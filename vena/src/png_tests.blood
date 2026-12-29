@@ -1,0 +1,17 @@
+namespace vena
+
+test "frame capture round trips through PNG with exact channel order" {
+    let pixels: Vec<u8> = [0,0,255,255, 0,255,0,255, 255,0,0,255, 40,30,20,255]
+    let png = png_bgra(2,2,pixels)
+    let texture = decode_png(png)?
+    assert texture.width == 2 && texture.height == 2
+    assert texture.rgba == [255,0,0,255, 0,255,0,255, 0,0,255,255, 20,30,40,255]
+    png[20] = png[20] ^ 1
+    assert (try decode_png(png)) is .Err(_)
+}
+
+test "all PNG row predictors reconstruct exactly" {
+    let rows: Vec<u8> = [0,3,7, 1,5,4, 2,2,2, 3,6,9, 4,2,3]
+    unfilter(mut rows,3,1,5)?
+    assert rows == [0,3,7, 1,5,9, 2,7,11, 3,9,19, 4,11,22]
+}

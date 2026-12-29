@@ -1,0 +1,8 @@
+/build/
+/gallery
+/vena-demo
+/relay
+/spin
+.DS_Store
+*.dSYM/
+.blood/

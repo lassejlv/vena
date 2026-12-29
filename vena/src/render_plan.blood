@@ -1,0 +1,199 @@
+namespace vena
+
+pub struct Frustum {
+    priv left: Vec4, priv right: Vec4, priv top: Vec4,
+    priv bottom: Vec4, priv near: Vec4, priv far: Vec4,
+}
+
+priv fn plane(row: Vec4) -> Vec4 { row.mul(1.0 / row.xyz().length().max(0.00000001)) }
+
+pub fn Frustum.from_clip(m: Mat4) -> Frustum {
+    let x = v4(m.x.x, m.y.x, m.z.x, m.w.x)
+    let y = v4(m.x.y, m.y.y, m.z.y, m.w.y)
+    let z = v4(m.x.z, m.y.z, m.z.z, m.w.z)
+    let w = v4(m.x.w, m.y.w, m.z.w, m.w.w)
+    // Metal clips at 0 <= z <= w, not -w <= z.
+    Frustum {
+        left: plane(w.add(x)), right: plane(w.add(x.mul(-1.0))),
+        bottom: plane(w.add(y)), top: plane(w.add(y.mul(-1.0))),
+        near: plane(z), far: plane(w.add(z.mul(-1.0))),
+    }
+}
+
+@inline(always)
+priv fn inside(p: Vec4, b: Bounds) -> bool {
+    p.x*b.center.x + p.y*b.center.y + p.z*b.center.z + p.w >= -b.radius
+}
+
+pub fn Frustum.intersects(f: Frustum, b: Bounds) -> bool {
+    inside(f.near, b) && inside(f.far, b) && inside(f.left, b) && inside(f.right, b)
+        && inside(f.top, b) && inside(f.bottom, b)
+}
+
+/// Largest row sum of abs(A^T A) bounds the squared scale, even with shear
+/// from a rotated child inheriting nonuniform parent scale.
+pub fn Bounds.transformed(b: Bounds, m: Mat4) -> Bounds {
+    let a = m.x.xyz()
+    let c = m.y.xyz()
+    let d = m.z.xyz()
+    let xy = a.dot(c).abs()
+    let yz = c.dot(d).abs()
+    let xz = a.dot(d).abs()
+    let max2 = (a.dot(a) + xy + xz).max(c.dot(c) + xy + yz).max(d.dot(d) + xz + yz)
+    Bounds { center: m.point(b.center), radius: max2.sqrt() * b.radius }
+}
+
+// These structures are mirrored by the shader. ABI tests guard their sizes.
+@repr(C)
+priv struct Instance {
+    model: Mat4,
+    base_roughness: Vec4,
+    emission_metallic: Vec4,
+    params: Vec4,
+}
+
+priv struct Batch {
+    mesh: u64,
+    texture: u64,
+    faces: u64,
+    program: u64,
+    next: u64,
+    instances: Vec<Instance>,
+}
+
+priv struct DrawList {
+    heads: Vec<u64>,
+    batches: Vec<Batch>,
+    count: u64 = 0,
+    triangles: u64 = 0,
+    draws: u64 = 0,
+}
+
+priv fn DrawList.new() -> DrawList { DrawList { heads: [], batches: [] } }
+priv fn DrawList.reset(mut list: DrawList, meshes: u64) {
+    list.count = 0
+    list.triangles = 0
+    list.draws = 0
+    if meshes > list.heads.len() {
+        list.heads.reserve(meshes - list.heads.len())
+        while list.heads.len() < meshes { list.heads.push(0) }
+    }
+    for batch in mut list.batches { batch.instances.clear() }
+}
+
+priv fn DrawList.push(mut list: DrawList, mesh: u64, texture: u64, faces: u64, tris: u64, move item: Instance) {
+    // One sparse head per mesh, with separate batches for texture and raster state.
+    let program: u64 = if item.params.y > 0.0 { 2 } else if item.params.x > 0.0 { 1 } else { 0 }
+    let entry = list.heads[mesh]
+    while entry > 0 && (list.batches[entry - 1].texture != texture || list.batches[entry - 1].faces != faces
+        || list.batches[entry-1].program != program) {
+        entry = list.batches[entry - 1].next
+    }
+    if entry == 0 {
+        list.batches.push(Batch { mesh, texture, faces, program, next: list.heads[mesh], instances: [] })
+        entry = list.batches.len()
+        list.heads[mesh] = entry
+    }
+    if list.batches[entry - 1].instances.is_empty() { list.draws += 1 }
+    list.batches[entry - 1].instances.push(move item)
+    list.count += 1
+    list.triangles += tris
+}
+
+@derive(Copy, Show)
+pub struct Stats {
+    visible: u64 = 0, culled: u64 = 0, draws: u64 = 0, triangles: u64 = 0,
+    shadow_instances: u64 = 0, shadow_draws: u64 = 0, shadow_triangles: u64 = 0,
+}
+
+pub struct RenderPlan {
+    priv identity: u64 = 0,
+    priv palette: Vec<Mat4>,
+    priv color: DrawList,
+    priv shadow: DrawList,
+    priv clip: Mat4 = Mat4 {},
+    priv light_clip: Mat4 = Mat4 {},
+    stats: Stats = Stats {},
+}
+
+pub fn RenderPlan.new() -> RenderPlan { RenderPlan { palette: [], color: DrawList.new(), shadow: DrawList.new() } }
+
+// Joint matrices transform bind-pose vertices directly into world space.
+// Union their transformed bounds before culling so a bent limb cannot vanish.
+priv fn append_skin(mut palette: Vec<Mat4>, w: World, skin: Skin, bounds: Bounds) -> Option<Bounds> {
+    let lo = splat(std.f32.MAX)
+    let hi = splat(-std.f32.MAX)
+    for j in 0..skin.joints.len() {
+        let .Some(m) = w.global(skin.joints[j]) else { return .None }
+        let matrix = m.mul(skin.inverse_bind[j])
+        palette.push(matrix)
+        let b = bounds.transformed(matrix)
+        let a = b.center.sub(splat(b.radius))
+        let c = b.center.add(splat(b.radius))
+        lo = v3(lo.x.min(a.x),lo.y.min(a.y),lo.z.min(a.z))
+        hi = v3(hi.x.max(c.x),hi.y.max(c.y),hi.z.max(c.z))
+    }
+    .Some(Bounds { center: lo.lerp(hi,0.5), radius: hi.sub(lo).length()*0.5 })
+}
+
+/// Camera and light visibility are independent. Off-camera objects can cast shadows.
+pub fn RenderPlan.extract(mut plan: RenderPlan, w: World, aspect: f32) {
+    if plan.identity != w.assets.identity {
+        plan.color = DrawList.new()
+        plan.shadow = DrawList.new()
+        plan.identity = w.assets.identity
+    }
+    plan.palette.clear()
+    plan.palette.push(Mat4 {})
+    plan.color.reset(w.assets.mesh_count())
+    plan.shadow.reset(w.assets.mesh_count())
+    plan.clip = w.camera.clip(aspect)
+    plan.light_clip = w.sun.clip()
+    let camera = Frustum.from_clip(plan.clip)
+    let sun = Frustum.from_clip(plan.light_clip)
+    let culled: u64 = 0
+    for i in 0..w.renderables.len() {
+        let r = w.renderables.values[i]
+        if !r.visible || (!w.hidden_tree.is_empty() && !w.visible(w.renderables.owners[i])) { continue }
+        let .Some(model) = w.global(w.renderables.owners[i]) else { continue }
+        let mesh = r.mesh.index
+        let sphere = w.assets.bounds[mesh].transformed(model)
+        let start = plan.palette.len()
+        let joint: f32 = 0.0
+        if w.skins.len() > 0 && w.skins.get_view(w.renderables.owners[i]) is .Some(bound) {
+            if bound.mesh != r.mesh { continue }
+            let .Some(b) = append_skin(mut plan.palette, w, bound.skin, w.assets.bounds[mesh]) else {
+                plan.palette.truncate(start)
+                continue
+            }
+            sphere = b
+            joint = start.to_f32()
+        }
+        let visible = camera.intersects(sphere)
+        let casts = w.sun.shadows && r.casts_shadow && sun.intersects(sphere)
+        if !visible { culled += 1 }
+        if !visible && !casts {
+            if joint > 0.0 { plan.palette.truncate(start) }
+            continue
+        }
+        let m = w.assets.materials[r.material.index]
+        let tris = w.assets.meshes[mesh].indices.len() / 3
+        let color = m.color.hadamard(r.tint).extend(m.roughness)
+        let emission = m.emission.hadamard(r.tint).extend(m.metallic)
+        let flipped = model.x.xyz().cross(model.y.xyz()).dot(model.z.xyz()) < 0.0
+        let faces: u64 = if m.double_sided { 2 } else if flipped { 1 } else { 0 }
+        let params = v4(joint, m.alpha_cutoff, if flipped { -1.0 } else { 1.0 }, m.opacity)
+        let tex = if m.texture is .Some(t) { t.index + 1 } else { 0u64 }
+        if visible {
+            plan.color.push(mesh, tex, faces, tris, Instance { model, base_roughness: color, emission_metallic: emission, params })
+        }
+        if casts {
+            let mask = if m.alpha_cutoff > 0.0 { tex } else { 0u64 }
+            plan.shadow.push(mesh, mask, faces, tris, Instance { model, base_roughness: color, emission_metallic: emission, params })
+        }
+    }
+    plan.stats = Stats {
+        visible: plan.color.count, culled, draws: plan.color.draws, triangles: plan.color.triangles,
+        shadow_instances: plan.shadow.count, shadow_draws: plan.shadow.draws, shadow_triangles: plan.shadow.triangles,
+    }
+}

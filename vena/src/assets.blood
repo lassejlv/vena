@@ -1,0 +1,117 @@
+namespace vena
+
+@repr(C) @derive(Copy)
+pub struct Vertex {
+    position: Vec3,
+    normal: Vec3,
+    u: f32 = 0.0,
+    v: f32 = 0.0,
+    color: Vec4 = Vec4 { x: 1.0, y: 1.0, z: 1.0, w: 1.0 },
+}
+
+pub struct Mesh { vertices: Vec<Vertex>, indices: Vec<u32>, influences: Vec<Influence> = [] }
+
+pub fn Mesh.new() -> Mesh { Mesh { vertices: [], indices: [] } }
+
+pub fn Mesh.triangle(mut m: Mesh, a: u32, b: u32, c: u32) {
+    m.indices.push(a)
+    m.indices.push(b)
+    m.indices.push(c)
+}
+
+pub fn Mesh.valid(m: Mesh) -> bool {
+    if m.vertices.is_empty() || m.indices.is_empty() || m.indices.len() % 3 != 0 { return false }
+    if !m.influences.is_empty() && m.influences.len() != m.vertices.len() { return false }
+    for i in m.indices { if i.to_u64() >= m.vertices.len() { return false } }
+    for v in m.vertices {
+        if !v.position.dot(v.position).is_finite() || !v.normal.dot(v.normal).is_finite() { return false }
+    }
+    true
+}
+
+@derive(Copy, Eq, Show)
+pub struct MeshId { priv index: u64 }
+@derive(Copy, Eq, Show)
+pub struct MaterialId { priv index: u64 }
+@derive(Copy, Eq, Show)
+pub struct TextureId { priv index: u64 }
+
+/// Linear RGB. Emission may exceed one. Texture data is RGBA8 sRGB.
+@derive(Copy)
+pub struct Material {
+    color: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 },
+    metallic: f32 = 0.0,
+    roughness: f32 = 0.5,
+    emission: Vec3 = Vec3 {},
+    texture: Option<TextureId> = .None,
+    double_sided: bool = false,
+    alpha_cutoff: f32 = 0.0,
+    opacity: f32 = 1.0,
+}
+
+pub struct Texture { width: u64, height: u64, rgba: Vec<u8> }
+
+priv fn linear_channel(byte: u32) -> f32 {
+    let v = (byte & 255).to_f32() / 255.0
+    if v <= 0.04045 { v / 12.92 } else { std.f32.pow((v + 0.055) / 1.055, 2.4) }
+}
+
+/// Convert a web-style 0xRRGGBB color to scene-linear RGB.
+pub fn srgb(rgb: u32) -> Vec3 { v3(linear_channel(rgb >> 16), linear_channel(rgb >> 8), linear_channel(rgb)) }
+
+@derive(Copy)
+pub struct Bounds { center: Vec3, radius: f32 }
+
+pub fn Mesh.bounds(m: Mesh) -> Bounds {
+    if m.vertices.is_empty() { return Bounds { center: Vec3 {}, radius: 0.0 } }
+    let lo = m.vertices[0].position
+    let hi = lo
+    for v in m.vertices {
+        let p = v.position
+        lo = v3(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z))
+        hi = v3(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z))
+    }
+    let center = lo.lerp(hi, 0.5)
+    let r2: f32 = 0.0
+    for v in m.vertices {
+        let d = v.position.sub(center)
+        r2 = r2.max(d.dot(d))
+    }
+    Bounds { center, radius: r2.sqrt() }
+}
+
+/// Append-only handles. New mesh and texture data upload on the next rendered frame.
+pub struct Assets {
+    priv identity: u64,
+    priv meshes: Vec<Mesh>,
+    priv bounds: Vec<Bounds>,
+    priv materials: Vec<Material>,
+    priv textures: Vec<Texture>,
+}
+
+pub fn Assets.new() -> Assets { Assets { identity: std.sync.next_unique_id(), meshes: [], bounds: [], materials: [], textures: [] } }
+pub fn Assets.add_mesh(mut a: Assets, move mesh: Mesh) -> MeshId {
+    assert mesh.valid()
+    let h = MeshId { index: a.meshes.len() }
+    a.bounds.push(mesh.bounds())
+    a.meshes.push(move mesh)
+    h
+}
+pub fn Assets.add_texture(mut a: Assets, move texture: Texture) -> TextureId {
+    assert texture.width > 0 && texture.height > 0 && texture.width <= 16384 && texture.height <= 16384
+    assert texture.rgba.len() == texture.width * texture.height * 4
+    let h = TextureId { index: a.textures.len() }
+    a.textures.push(move texture)
+    h
+}
+pub fn Assets.add_material(mut a: Assets, material: Material) -> MaterialId {
+    let h = MaterialId { index: a.materials.len() }
+    a.materials.push(material)
+    h
+}
+pub fn Assets.mesh(a: Assets, id: MeshId) -> view Mesh { a.meshes[id.index] }
+pub fn Assets.material(a: Assets, id: MaterialId) -> Material { a.materials[id.index] }
+pub fn Assets.set_material(mut a: Assets, id: MaterialId, value: Material) { a.materials[id.index] = value }
+pub fn Assets.mesh_count(a: Assets) -> u64 { a.meshes.len() }
+pub fn Assets.texture_count(a: Assets) -> u64 { a.textures.len() }
+pub fn Assets.material_count(a: Assets) -> u64 { a.materials.len() }

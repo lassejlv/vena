@@ -1,0 +1,217 @@
+namespace vena
+
+@derive(Copy)
+pub struct Camera {
+    eye: Vec3 = Vec3 { x: 4.0, y: 3.0, z: 7.0 },
+    target: Vec3 = Vec3 {},
+    up: Vec3 = Vec3 { y: 1.0 },
+    fov_y: f32 = 0.88,
+    near: f32 = 0.05,
+    far: f32 = 300.0,
+    /// Set to the visible vertical height for orthographic projection.
+    ortho_height: f32 = 0.0,
+}
+
+pub fn Camera.clip(c: Camera, aspect: f32) -> Mat4 {
+    let proj = if c.ortho_height > 0.0 {
+        orthographic(c.ortho_height * aspect * 0.5, c.ortho_height * 0.5, c.near, c.far)
+    } else { perspective(c.fov_y, aspect, c.near, c.far) }
+    proj.mul(look_at(c.eye, c.target, c.up))
+}
+
+@derive(Copy)
+pub struct Sun {
+    /// Direction from a surface toward the sun.
+    direction: Vec3 = Vec3 { x: -0.5, y: 0.8, z: 0.35 },
+    light: Vec3 = Vec3 { x: 3.6, y: 3.3, z: 3.0 },
+    shadow_center: Vec3 = Vec3 {},
+    shadow_extent: f32 = 12.0,
+    shadows: bool = true,
+    disk_radius: f32 = 0.0,
+}
+
+pub fn Sun.clip(sun: Sun) -> Mat4 {
+    let d = sun.shadow_extent.max(0.01)
+    let eye = sun.shadow_center.add(sun.direction.unit().mul(2.0*d))
+    orthographic(d, d, 0.01, 4.0*d).mul(look_at(eye, sun.shadow_center, v3(0.0, 1.0, 0.0)))
+}
+
+@derive(Copy)
+pub struct PointLight { light: Vec3, range: f32 = 8.0 }
+
+@derive(Copy)
+pub struct Environment {
+    horizon: Vec3 = Vec3 { x: 0.53, y: 0.64, z: 0.80 },
+    zenith: Vec3 = Vec3 { x: 0.10, y: 0.24, z: 0.42 },
+    ground: Vec3 = Vec3 { x: 0.15, y: 0.13, z: 0.12 },
+    ambient: f32 = 0.65,
+    fog: f32 = 0.012,
+    exposure: f32 = 1.0,
+    bloom: f32 = 0.12,
+}
+
+@derive(Copy)
+pub struct Renderable {
+    mesh: MeshId,
+    material: MaterialId,
+    tint: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 },
+    visible: bool = true,
+    casts_shadow: bool = true,
+}
+
+pub struct World {
+    priv entities: Entities,
+    transforms: Components<Transform>,
+    renderables: Components<Renderable>,
+    lights: Components<PointLight>,
+    priv skins: Components<BoundSkin>,
+    priv parents: Components<Entity>,
+    priv globals: Vec<Mat4>,
+    priv resolved: Vec<bool>,
+    priv hidden: Components<bool>,
+    priv hidden_tree: Vec<bool>,
+    priv path: Vec<u64>,
+    exit_requested: bool = false,
+    commands: Commands,
+    audio: Audio,
+    hud: Hud,
+    physics: Physics,
+    assets: Assets,
+    camera: Camera = Camera {},
+    sun: Sun = Sun {},
+    environment: Environment = Environment {},
+}
+
+pub fn World.new() -> World {
+    World {
+        entities: Entities.new(), transforms: Components.new(), renderables: Components.new(),
+        skins: Components.new(), lights: Components.new(), parents: Components.new(), globals: [], resolved: [], hidden: Components.new(), hidden_tree: [], path: [],
+        commands: Commands.new(), audio: Audio.new(), hud: Hud.new(), physics: Physics.new(), assets: Assets.new(),
+    }
+}
+
+pub fn World.ids(w: World) -> view Entities { w.entities }
+pub fn World.len(w: World) -> u64 { w.entities.len() }
+pub fn World.alive(w: World, e: Entity) -> bool { w.entities.contains(e) }
+
+pub fn World.spawn(mut w: World, transform: Transform = Transform {}) -> Entity {
+    let e = w.entities.spawn()
+    put(mut w.transforms, e, transform)
+    e
+}
+pub fn World.spawn_mesh(mut w: World, mesh: MeshId, material: MaterialId, transform: Transform = Transform {}) -> Entity {
+    let e = w.spawn(transform)
+    put(mut w.renderables, e, Renderable { mesh, material })
+    e
+}
+pub fn World.spawn_light(mut w: World, pos: Vec3, light: PointLight) -> Entity {
+    let e = w.spawn(Transform { translation: pos })
+    put(mut w.lights, e, light)
+    e
+}
+
+pub fn World.despawn(mut w: World, e: Entity) -> bool {
+    if !w.entities.despawn(e) { return false }
+    let _ = w.transforms.remove(e)
+    let _ = w.renderables.remove(e)
+    let _ = w.lights.remove(e)
+    let _ = w.skins.remove(e)
+    let _ = w.physics.bodies.remove(e)
+    let _ = w.parents.remove(e)
+    let _ = w.hidden.remove(e)
+    // Detach immediate children, keeping their local transforms.
+    let i: u64 = 0
+    while i < w.parents.len() {
+        if w.parents.values[i] == e {
+            let child = w.parents.owners[i]
+            let _ = w.parents.remove(child)
+        } else { i += 1 }
+    }
+    true
+}
+
+pub fn World.parent(w: World, child: Entity) -> Option<Entity> { w.parents.get(child) }
+pub fn World.detach(mut w: World, child: Entity) -> bool { w.parents.remove(child) }
+
+/// Reject cycles and stale links atomically.
+pub fn World.set_parent(mut w: World, child: Entity, parent: Entity) -> bool {
+    if !w.alive(child) || !w.alive(parent) || w.physics.bodies.contains(child) { return false }
+    let p = parent
+    while true {
+        if p == child { return false }
+        let .Some(next) = w.parent(p) else { break }
+        p = next
+    }
+    put(mut w.parents, child, parent)
+    true
+}
+
+/// Hide a subtree in the camera and shadow passes without removing its bodies.
+pub fn World.set_visible(mut w: World, e: Entity, visible: bool) {
+    if !w.alive(e) { return }
+    if visible { let _ = w.hidden.remove(e) } else { put(mut w.hidden, e, true) }
+}
+
+/// Effective visibility after propagate, including hidden ancestors.
+pub fn World.visible(w: World, e: Entity) -> bool {
+    if !w.alive(e) { return false }
+    if w.hidden_tree.is_empty() { return true }
+    let .Some(i) = w.transforms.row(e) else { return false }
+    i < w.hidden_tree.len() && !w.hidden_tree[i]
+}
+
+/// Resolve even reverse-ordered chains without recursion. Each local transform
+/// is converted once and each edge is followed at most once per pass.
+pub fn World.propagate(mut w: World) {
+    let n = w.transforms.len()
+    w.globals.clear()
+    w.globals.reserve(n)
+    for t in w.transforms.values { w.globals.push(t.matrix()) }
+    w.hidden_tree.clear()
+    if w.hidden.len() != 0 {
+        w.hidden_tree.reserve(n)
+        for e in w.transforms.owners { w.hidden_tree.push(w.hidden.contains(e)) }
+    }
+    if w.parents.len() == 0 { return }
+    w.resolved.clear()
+    w.resolved.reserve(n)
+    for _i in 0..n { w.resolved.push(false) }
+    for i in 0..n {
+        if w.resolved[i] { continue }
+        w.path.clear()
+        let j = i
+        while !w.resolved[j] {
+            let .Some(p) = w.parents.get(w.transforms.owners[j]) else {
+                w.resolved[j] = true
+                break
+            }
+            let .Some(parent_row) = w.transforms.row(p) else {
+                w.resolved[j] = true
+                break
+            }
+            w.path.push(j)
+            j = parent_row
+        }
+        let global = w.globals[j]
+        let hidden = !w.hidden_tree.is_empty() && w.hidden_tree[j]
+        let k = w.path.len()
+        while k > 0 {
+            k -= 1
+            let row = w.path[k]
+            global = global.mul(w.globals[row])
+            w.globals[row] = global
+            if !w.hidden_tree.is_empty() {
+                hidden = hidden || w.hidden_tree[row]
+                w.hidden_tree[row] = hidden
+            }
+            w.resolved[row] = true
+        }
+    }
+}
+
+/// Read the last propagated pose. Call propagate after structural changes.
+pub fn World.global(w: World, e: Entity) -> Option<Mat4> {
+    let .Some(i) = w.transforms.row(e) else { return .None }
+    if i >= w.globals.len() { return .None }
+    .Some(w.globals[i])
+}

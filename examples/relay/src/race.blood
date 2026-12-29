@@ -1,0 +1,201 @@
+namespace relay
+
+// Everything in this package is ordinary game code. It only uses Vena's
+// public surface. No window, Metal or native calls are needed here.
+priv const GATES: u64 = 24
+priv const TARGET: u64 = 16
+priv const FINISH: f32 = 1128.0
+priv const LANES: [i32; 24] = [
+    0, 1, 0, -1, -1, 0, 1, -1, 0, 1, 1, 0,
+    -1, 1, 0, -1, 0, 1, -1, 0, 1, 0, -1, 0,
+]
+
+priv fn gate_at(i: u64) -> f32 { 42.0 + 46.0*i.to_f32() }
+priv fn lane_x(lane: i32) -> f32 { 3.9 * lane.to_f32() }
+priv fn course(s: f32) -> vena.Vec3 {
+    vena.v3(
+        4.3*std.f32.sin(s*0.027) - 2.4*std.f32.sin(s*0.048),
+        1.6*std.f32.sin(s*0.031) - 0.75*std.f32.sin(s*0.06),
+        -s,
+    )
+}
+priv fn slope(s: f32) -> vena.Quat {
+    let v = course(s+0.5).sub(course(s-0.5))
+    vena.Quat.y_rotation(-std.f32.atan2(v.x, 1.0)).mul(vena.Quat.x_rotation(std.f32.atan2(v.y, 1.0)))
+}
+
+@derive(Copy, Eq, Show)
+priv enum Phase { Ready, Running, Paused, Won, Lost }
+
+@derive(Copy)
+priv struct Marker { row: u64, safe: bool }
+
+@derive(Copy)
+priv struct Pilot { x: f32 = 0.0, velocity: f32 = 0.0, distance: f32 = 0.0, speed: f32 = 0.0 }
+
+priv struct Progress {
+    phase: Phase = .Ready,
+    pilot: Pilot = Pilot {},
+    previous: Pilot = Pilot {},
+    seconds: f32 = 0.0,
+    charge: f32 = 0.55,
+    boosting: bool = false,
+    gates: u64 = 0,
+    next: u64 = 0,
+    shields: u64 = 3,
+    combo: u64 = 0,
+    hit: f32 = 0.0,
+    gain: f32 = 0.0,
+    miss: f32 = 0.0,
+    best: f32 = 0.0,
+}
+
+priv struct Race {
+    driver: vena.Entity,
+    ship: vena.Entity,
+    markers: vena.Components<Marker>,
+    jets: Vec<vena.Entity>,
+    rotors: Vec<vena.Entity>,
+    state: Progress = Progress {},
+    auto_drive: bool = false,
+    ui_clock: f32 = 0.0,
+    sounds: Option<Sounds> = .None,
+    motor: Option<vena.Voice> = .None,
+    last_phase: Phase = .Ready,
+    last_gates: u64 = 0,
+    last_shields: u64 = 3,
+    boosting: bool = false,
+    roll: f32 = 0.0,
+    fov: f32 = 0.91,
+}
+
+priv fn marker(mut w: vena.World, mut g: Race, row: u64, lane: i32) {
+    let safe = lane == LANES[row]
+    let pos = course(gate_at(row)).add(vena.v3(lane_x(lane), 0.95, 0.0))
+    let e = w.spawn(vena.Transform { translation: pos })
+    let half: f32 = if safe { 1.24 } else { 1.38 }
+    assert w.add_body(e, half: vena.v3(half, 1.8, 0.35), sensor: true, layer: 2, mask: 1)
+    assert g.markers.insert(w.ids(), e, Marker { row, safe })
+}
+
+priv fn simulation(autoplay: bool) -> vena.App<Race> {
+    let w = vena.World.new()
+    let driver = w.spawn(vena.at(0.0, 0.9, 0.0))
+    assert w.add_body(driver, half: vena.v3(0.58, 0.42, 0.94), motion: .Kinematic, mask: 2)
+    let game = Race { driver, ship: w.spawn(), markers: vena.Components.new(), jets: [], rotors: [], auto_drive: autoplay }
+    for i in 0..GATES {
+        marker(mut w, mut game, i, LANES[i])
+        if i >= 1 {
+            let hazard: i32 = if LANES[i] == 0 { if i % 4 == 0 { 1 } else { -1 } } else { 0 }
+            marker(mut w, mut game, i, hazard)
+            if i >= 7 && (i % 3 != 1) { marker(mut w, mut game, i, -LANES[i] - hazard) }
+        }
+    }
+    let app = vena.App.new(move game)
+    app.world = move w
+    app.fixed_dt = 1.0/120.0
+    app.max_steps = 16
+    app.add_system(.FixedUpdate, drive)
+    app.add_system(.AfterPhysics, collect)
+    app
+}
+
+priv fn controls(p: Progress, input: vena.Input, auto: bool) -> f32 {
+    if auto && p.next < GATES {
+        let target = lane_x(LANES[p.next])
+        let error = target - p.pilot.x - p.pilot.velocity*0.095
+        return (error*1.05).clamp(-1.0,1.0)
+    }
+    let steer: f32 = 0.0
+    if input.down(.A) || input.down(.Left) { steer -= 1.0 }
+    if input.down(.D) || input.down(.Right) { steer += 1.0 }
+    steer
+}
+
+priv fn place_driver(mut w: vena.World, e: vena.Entity, pilot: Pilot) {
+    let pos = course(pilot.distance).add(vena.v3(pilot.x, 0.9, 0.0))
+    let _ = w.transforms.edit(e) { t => t.translation = pos }
+}
+
+priv fn begin(mut g: Race) {
+    let best = g.state.best
+    g.state = Progress { phase: .Running, best }
+    g.roll = 0.0
+    g.fov = 0.91
+}
+
+priv fn drive(mut w: vena.World, mut g: Race, frame: vena.Frame) {
+    let input = frame.input
+    let dt = frame.time.delta
+    if !input.focused && !g.auto_drive && g.state.phase == .Running {
+        g.state.phase = .Paused
+        return
+    }
+    let h = (800.0/input.aspect.max(0.1)).max(720.0)
+    let w_units = h*input.aspect
+    let x = w_units*(input.x-0.057)
+    let y = h*(input.y-0.49)
+    let click = input.just_pressed(.MouseLeft) && x >= 0.0 && x <= 265.0 && y >= 90.0 && y <= 148.0
+    let start = input.just_pressed(.Space) || input.just_pressed(.Return) || (click && g.state.phase == .Ready)
+    if input.just_pressed(.R) || ((g.auto_drive || start) && g.state.phase == .Ready)
+        || (start && (g.state.phase == .Won || g.state.phase == .Lost)) {
+        begin(mut g)
+    } else if input.just_pressed(.P) {
+        if g.state.phase == .Running { g.state.phase = .Paused }
+        else if g.state.phase == .Paused { g.state.phase = .Running }
+    }
+    if g.state.phase != .Running { return }
+
+    let p = g.state.pilot
+    g.state.previous = p
+    g.state.seconds += dt
+    g.state.hit = (g.state.hit - dt).max(0.0)
+    g.state.gain = (g.state.gain - dt).max(0.0)
+    g.state.miss = (g.state.miss - dt).max(0.0)
+    let steer = controls(g.state, input, g.auto_drive)
+    p.velocity += (steer*11.0 - p.velocity)*(1.0-std.f32.exp(-10.0*dt))
+    p.x = (p.x + p.velocity*dt).clamp(-5.4, 5.4)
+    if p.x.abs() >= 5.4 { p.velocity = 0.0 }
+    let brake = input.down(.S) || input.down(.Down)
+    let use_charge = input.down(.Space) || input.down(.W) || input.down(.Up) || g.auto_drive
+    g.state.boosting = !brake && use_charge && g.state.charge > 0.0 && g.state.hit <= 0.0
+    if g.state.boosting { g.state.charge = (g.state.charge - dt*0.31).max(0.0) }
+    let goal: f32 = if g.state.hit > 0.38 { 11.0 } else if brake { 16.0 } else if g.state.boosting { 44.0 } else { 28.0 }
+    p.speed += (goal-p.speed)*(1.0-std.f32.exp(-3.2*dt))
+    p.distance += p.speed*dt
+    g.state.pilot = p
+    place_driver(mut w, g.driver, p)
+}
+
+priv fn collect(mut w: vena.World, mut g: Race, _frame: vena.Frame) {
+    if g.state.phase != .Running { return }
+    for contact in w.physics.contacts {
+        let .Some(other) = contact.other(g.driver) else { continue }
+        let .Some(tag) = g.markers.get(other) else { continue }
+        if tag.row != g.state.next { continue }
+        if tag.safe {
+            g.state.gates += 1
+            g.state.combo += 1
+            g.state.gain = 0.54
+            g.state.charge = (g.state.charge + 0.28).min(1.0)
+        } else {
+            g.state.combo = 0
+            g.state.shields -= 1
+            g.state.hit = 0.93
+            g.state.pilot.speed *= 0.42
+            if g.state.shields == 0 { g.state.phase = .Lost }
+        }
+        g.state.next += 1
+    }
+    if g.state.next < GATES && g.state.pilot.distance > gate_at(g.state.next) + 1.5 {
+        g.state.next += 1
+        g.state.combo = 0
+        g.state.miss = 0.5
+    }
+    if g.state.pilot.distance >= FINISH {
+        if g.state.gates >= TARGET && g.state.shields > 0 {
+            g.state.phase = .Won
+            if g.state.best == 0.0 || g.state.seconds < g.state.best { g.state.best = g.state.seconds }
+        } else { g.state.phase = .Lost }
+    }
+}

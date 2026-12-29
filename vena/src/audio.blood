@@ -1,0 +1,151 @@
+namespace vena
+
+@derive(Copy, Eq)
+pub struct SoundId { priv index: u64 }
+
+@derive(Copy, Eq)
+pub struct Voice { priv index: u64, priv serial: u64 }
+
+@derive(Copy)
+pub struct Playback {
+    volume: f32 = 1.0,
+    pan: f32 = 0.0,
+    rate: f32 = 1.0,
+    looping: bool = false,
+}
+
+priv struct Sound {
+    data: Vec<u8>,
+    first: u64,
+    count: u64,
+    next: u64 = 0,
+}
+
+@derive(Copy)
+priv struct PlayState {
+    serial: u64 = 0,
+    request: Playback = Playback {},
+    on: bool = false,
+}
+
+/// A fixed voice pool per sound. Simulation asks for playback and the window
+/// synchronizes changes to AVAudioPlayer. CPU tests and snapshots stay silent.
+pub struct Audio {
+    priv identity: u64,
+    priv sounds: Vec<Sound>,
+    priv voices: Vec<PlayState>,
+    volume: f32 = 1.0,
+    muted: bool = false,
+}
+
+pub fn Audio.new() -> Audio { Audio { identity: std.sync.next_unique_id(), sounds: [], voices: [] } }
+
+/// Register encoded audio (e.g. WAV, AIFF) and reserve independent voices.
+pub fn Audio.add(mut a: Audio, move data: Vec<u8>, voices: u64 = 1) -> SoundId {
+    assert !data.is_empty() && voices > 0 && voices <= 64
+    let id = SoundId { index: a.sounds.len() }
+    a.sounds.push(Sound { data: move data, first: a.voices.len(), count: voices })
+    for _i in 0..voices { a.voices.push(PlayState {}) }
+    id
+}
+
+pub fn Audio.play(mut a: Audio, sound: SoundId, options: Playback = Playback {}) -> Voice {
+    let i = sound.index
+    let slot = a.sounds[i].first+a.sounds[i].next
+    a.sounds[i].next = (a.sounds[i].next+1)%a.sounds[i].count
+    let serial = a.voices[slot].serial + 1
+    a.voices[slot] = PlayState { serial, request: options, on: true }
+    Voice { index: slot, serial }
+}
+
+pub fn Audio.adjust(mut a: Audio, v: Voice, options: Playback) {
+    if v.index < a.voices.len() && v.serial == a.voices[v.index].serial {
+        a.voices[v.index].request = options
+    }
+}
+
+pub fn Audio.stop(mut a: Audio, v: Voice) {
+    if v.index < a.voices.len() && v.serial == a.voices[v.index].serial {
+        a.voices[v.index].on = false
+    }
+}
+
+/// Encode mono or interleaved stereo signed PCM. The result can be passed
+/// straight to Audio.add or written to a WAV file for inspection.
+pub fn wav(samples: [f32], rate: u32 = 48000, channels: u16 = 1) -> Vec<u8> {
+    assert (channels == 1 || channels == 2) && rate > 0 && rate <= 384000
+    assert samples.len()%channels.to_u64() == 0 && samples.len() <= 2147483629
+    let bytes = (samples.len()*2).to_u32()
+    let file: Vec<u8> = Vec.with_capacity(44+bytes.to_u64())
+    file.push_bytes(b"RIFF")
+    file.push_u32_le(bytes+36)
+    file.push_bytes(b"WAVEfmt ")
+    file.push_u32_le(16)
+    file.push_u16_le(1)
+    file.push_u16_le(channels)
+    file.push_u32_le(rate)
+    file.push_u32_le(rate*channels.to_u32()*2)
+    file.push_u16_le(channels*2)
+    file.push_u16_le(16)
+    file.push_bytes(b"data")
+    file.push_u32_le(bytes)
+    for x in samples {
+        let y = if x.is_finite() { x.clamp(-1.0,1.0) } else { 0.0 }
+        file.push_u16_le((32767.0*y).round().to_i16().to_u16())
+    }
+    file
+}
+
+@derive(Copy)
+priv struct Player { id: Id, last: PlayState = PlayState {}, gain: f32 = -1.0 }
+priv struct Mixer { players: Vec<Player>, loaded: u64 = 0, identity: u64 = 0 }
+
+priv fn close_audio(m: Mixer) needs { Metal } {
+    for p in m.players {
+        Metal.stop_audio(p.id)
+        Metal.release(p.id)
+    }
+}
+
+priv fn sync_audio(mut m: Mixer, audio: Audio, audible: bool) needs { Metal } fails { EngineError } {
+    if m.identity != audio.identity {
+        close_audio(m)
+        m.players.clear()
+        m.loaded = 0
+        m.identity = audio.identity
+    }
+    for i in m.loaded..audio.sounds.len() {
+        let sound: view Sound = audio.sounds[i]
+        let bytes = Metal.data_copy(Metal.data_class(),sound.data,sound.data.len())
+        for _n in 0..sound.count {
+            let error: u64 = 0
+            let .Some(player) = Metal.init_player(Metal.alloc(Metal.player_class()),bytes,mut error) else {
+                fail EngineError { message: "Invalid sound $i: ${error_text(error)}" }
+            }
+            Metal.enable_rate(player,true)
+            let _ = Metal.prepare_audio(player)
+            m.players.push(Player { id: player })
+        }
+        m.loaded += 1
+    }
+    let master = if audio.muted || !audible { 0.0 } else { audio.volume.clamp(0.0,1.0) }
+    for i in 0..m.players.len() {
+        let p = m.players[i]
+        let state = audio.voices[i]
+        let request = state.request
+        let fresh = state.serial != p.last.serial
+        let gain = master*request.volume.clamp(0.0,1.0)
+        if gain != p.gain { Metal.volume(p.id,gain) }
+        if state.on {
+            if fresh || request.pan != p.last.request.pan { Metal.pan(p.id,request.pan.clamp(-1.0,1.0)) }
+            if fresh || request.rate != p.last.request.rate { Metal.rate(p.id,request.rate.clamp(0.5,2.0)) }
+            if fresh || request.looping != p.last.request.looping { Metal.loops(p.id,if request.looping { -1 } else { 0 }) }
+            if fresh {
+                Metal.seek_audio(p.id,0.0)
+                let _ = Metal.play_audio(p.id)
+            }
+        } else if p.last.on { Metal.pause_audio(p.id) }
+        m.players[i].gain = gain
+        m.players[i].last = state
+    }
+}

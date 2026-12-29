@@ -1,0 +1,43 @@
+namespace vena
+
+/// Orbit and pan around a target. Drag to turn, right drag to pan, wheel to zoom.
+/// All angles in radians. A positive elevation looks down onto the target.
+@derive(Copy)
+pub struct Orbit {
+    center: Vec3 = Vec3 {},
+    yaw: f32 = 0.55,
+    pitch: f32 = 0.32,
+    distance: f32 = 8.0,
+    min_distance: f32 = 0.5,
+    max_distance: f32 = 120.0,
+}
+
+pub fn Orbit.apply(o: Orbit, mut camera: Camera) {
+    let (sy, cy) = std.f32.sin_cos(o.yaw)
+    let (sp, cp) = std.f32.sin_cos(o.pitch)
+    camera.eye = o.center.add(v3(sy*cp, sp, cy*cp).mul(o.distance))
+    camera.target = o.center
+    camera.up = v3(0.0, 1.0, 0.0)
+}
+
+pub fn Orbit.control(mut o: Orbit, frame: Frame) {
+    let input = frame.input
+    let step = frame.time.delta * 1.45
+    if input.down(.MouseLeft) {
+        o.yaw -= input.dx * 0.006
+        o.pitch += input.dy * 0.006
+    }
+    if input.down(.Left) || input.down(.A) { o.yaw -= step }
+    if input.down(.Right) || input.down(.D) { o.yaw += step }
+    if input.down(.Up) || input.down(.W) { o.pitch += step }
+    if input.down(.Down) || input.down(.S) { o.pitch -= step }
+    o.pitch = o.pitch.clamp(-1.54, 1.54)
+    o.distance = (o.distance * std.f32.exp(-0.09 * input.scroll)).clamp(o.min_distance, o.max_distance)
+    if input.down(.MouseRight) || input.down(.MouseMiddle) {
+        let (sy, cy) = std.f32.sin_cos(o.yaw)
+        let (sp, cp) = std.f32.sin_cos(o.pitch)
+        let right = v3(cy, 0.0, -sy)
+        let up = v3(-sy*sp, cp, -cy*sp)
+        o.center = o.center.add(up.mul(input.dy).sub(right.mul(input.dx)).mul(o.distance * 0.0015))
+    }
+}

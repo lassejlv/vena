@@ -1,0 +1,158 @@
+namespace vena
+
+// Right handed, +Y up, camera looks down -Z. Column-major matrices match Metal.
+@repr(C) @derive(Copy, Show)
+pub struct Vec3 { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0 }
+
+@repr(C) @derive(Copy, Show)
+pub struct Vec4 { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0, w: f32 = 0.0 }
+
+@inline(always)
+pub fn v3(x: f32, y: f32, z: f32) -> Vec3 { Vec3 { x, y, z } }
+
+@inline(always)
+pub fn v4(x: f32, y: f32, z: f32, w: f32) -> Vec4 { Vec4 { x, y, z, w } }
+
+pub fn splat(v: f32) -> Vec3 { v3(v, v, v) }
+pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+pub fn Vec3.sub(a: Vec3, b: Vec3) -> Vec3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+pub fn Vec3.mul(a: Vec3, s: f32) -> Vec3 { v3(a.x * s, a.y * s, a.z * s) }
+pub fn Vec3.hadamard(a: Vec3, b: Vec3) -> Vec3 { v3(a.x * b.x, a.y * b.y, a.z * b.z) }
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 {
+    v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+pub fn Vec3.length(a: Vec3) -> f32 { a.dot(a).sqrt() }
+pub fn Vec3.unit(a: Vec3) -> Vec3 {
+    let n = a.length()
+    if n > 0.0000001 { a.mul(1.0 / n) } else { Vec3 {} }
+}
+pub fn Vec3.lerp(a: Vec3, b: Vec3, t: f32) -> Vec3 { a.add(b.sub(a).mul(t)) }
+pub fn Vec3.extend(a: Vec3, w: f32) -> Vec4 { v4(a.x, a.y, a.z, w) }
+pub fn Vec4.xyz(a: Vec4) -> Vec3 { v3(a.x, a.y, a.z) }
+pub fn Vec4.add(a: Vec4, b: Vec4) -> Vec4 { v4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w) }
+pub fn Vec4.mul(a: Vec4, s: f32) -> Vec4 { v4(a.x * s, a.y * s, a.z * s, a.w * s) }
+
+@derive(Copy, Show)
+pub struct Quat { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0, w: f32 = 1.0 }
+
+pub fn Quat.axis(axis: Vec3, radians: f32) -> Quat {
+    let a = axis.unit()
+    if a.dot(a) < 0.5 { return Quat {} }
+    let (s, c) = std.f32.sin_cos(radians * 0.5)
+    Quat { x: a.x * s, y: a.y * s, z: a.z * s, w: c }
+}
+
+pub fn Quat.x_rotation(angle: f32) -> Quat { Quat.axis(v3(1.0, 0.0, 0.0), angle) }
+pub fn Quat.y_rotation(angle: f32) -> Quat { Quat.axis(v3(0.0, 1.0, 0.0), angle) }
+pub fn Quat.z_rotation(angle: f32) -> Quat { Quat.axis(v3(0.0, 0.0, 1.0), angle) }
+
+pub fn Quat.mul(a: Quat, b: Quat) -> Quat {
+    Quat {
+        x: a.w*b.x + a.x*b.w + a.y*b.z - a.z*b.y,
+        y: a.w*b.y - a.x*b.z + a.y*b.w + a.z*b.x,
+        z: a.w*b.z + a.x*b.y - a.y*b.x + a.z*b.w,
+        w: a.w*b.w - a.x*b.x - a.y*b.y - a.z*b.z,
+    }
+}
+
+pub fn Quat.unit(q: Quat) -> Quat {
+    let n = std.f32.sqrt(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w)
+    if n < 0.0000001 { return Quat {} }
+    Quat { x: q.x/n, y: q.y/n, z: q.z/n, w: q.w/n }
+}
+
+pub fn Quat.slerp(a: Quat, b: Quat, t: f32) -> Quat {
+    let d = a.x*b.x + a.y*b.y + a.z*b.z + a.w*b.w
+    let l = 1.0 - t
+    let r = t
+    if d.abs() < 0.9995 {
+        let angle = std.f32.acos(d.abs())
+        let inv = 1.0 / std.f32.sin(angle)
+        l = std.f32.sin(l * angle) * inv
+        r = std.f32.sin(r * angle) * inv
+    }
+    if d < 0.0 { r = -r }
+    Quat { x: a.x*l+b.x*r, y: a.y*l+b.y*r, z: a.z*l+b.z*r, w: a.w*l+b.w*r }.unit()
+}
+
+pub fn Quat.rotate(q: Quat, v: Vec3) -> Vec3 {
+    let u = v3(q.x, q.y, q.z)
+    let t = u.cross(v).mul(2.0)
+    v.add(t.mul(q.w)).add(u.cross(t))
+}
+
+@repr(C) @derive(Copy, Show)
+pub struct Mat4 {
+    x: Vec4 = Vec4 { x: 1.0 },
+    y: Vec4 = Vec4 { y: 1.0 },
+    z: Vec4 = Vec4 { z: 1.0 },
+    w: Vec4 = Vec4 { w: 1.0 },
+}
+
+@derive(Copy, Show)
+pub struct Transform {
+    translation: Vec3 = Vec3 {},
+    rotation: Quat = Quat {},
+    scale: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 },
+}
+
+pub fn at(x: f32, y: f32, z: f32) -> Transform { Transform { translation: v3(x, y, z) } }
+
+pub fn Transform.matrix(t: Transform) -> Mat4 {
+    let q = t.rotation
+    let xx = 2.0*q.x*q.x
+    let yy = 2.0*q.y*q.y
+    let zz = 2.0*q.z*q.z
+    let xy = 2.0*q.x*q.y
+    let xz = 2.0*q.x*q.z
+    let yz = 2.0*q.y*q.z
+    let wx = 2.0*q.w*q.x
+    let wy = 2.0*q.w*q.y
+    let wz = 2.0*q.w*q.z
+    Mat4 {
+        x: v4(1.0-yy-zz, xy+wz, xz-wy, 0.0).mul(t.scale.x),
+        y: v4(xy-wz, 1.0-xx-zz, yz+wx, 0.0).mul(t.scale.y),
+        z: v4(xz+wy, yz-wx, 1.0-xx-yy, 0.0).mul(t.scale.z),
+        w: t.translation.extend(1.0),
+    }
+}
+
+pub fn Mat4.transform(m: Mat4, v: Vec4) -> Vec4 {
+    m.x.mul(v.x).add(m.y.mul(v.y)).add(m.z.mul(v.z)).add(m.w.mul(v.w))
+}
+pub fn Mat4.point(m: Mat4, v: Vec3) -> Vec3 { m.transform(v.extend(1.0)).xyz() }
+pub fn Mat4.mul(a: Mat4, b: Mat4) -> Mat4 {
+    Mat4 { x: a.transform(b.x), y: a.transform(b.y), z: a.transform(b.z), w: a.transform(b.w) }
+}
+
+pub fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Mat4 {
+    let z = eye.sub(target).unit()
+    if z.dot(z) < 0.5 { z = v3(0.0, 0.0, 1.0) }
+    let x = up.cross(z).unit()
+    if x.dot(x) < 0.5 {
+        x = if z.x.abs() < 0.99 { v3(1.0, 0.0, 0.0).cross(z).unit() } else { v3(0.0, 0.0, 1.0).cross(z).unit() }
+    }
+    let y = z.cross(x)
+    Mat4 {
+        x: v4(x.x, y.x, z.x, 0.0), y: v4(x.y, y.y, z.y, 0.0), z: v4(x.z, y.z, z.z, 0.0),
+        w: v4(-x.dot(eye), -y.dot(eye), -z.dot(eye), 1.0),
+    }
+}
+
+pub fn perspective(fov_y: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
+    let sy = 1.0 / std.f32.tan(0.5 * fov_y)
+    let sz = far / (near - far)
+    Mat4 {
+        x: v4(sy / aspect, 0.0, 0.0, 0.0), y: v4(0.0, sy, 0.0, 0.0),
+        z: v4(0.0, 0.0, sz, -1.0), w: v4(0.0, 0.0, sz * near, 0.0),
+    }
+}
+
+pub fn orthographic(half_width: f32, half_height: f32, near: f32, far: f32) -> Mat4 {
+    let sz = 1.0 / (near - far)
+    Mat4 {
+        x: v4(1.0/half_width, 0.0, 0.0, 0.0), y: v4(0.0, 1.0/half_height, 0.0, 0.0),
+        z: v4(0.0, 0.0, sz, 0.0), w: v4(0.0, 0.0, sz * near, 1.0),
+    }
+}

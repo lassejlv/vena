@@ -1,0 +1,54 @@
+namespace vena
+
+test "stale entity cannot remove, update, or overwrite its replacement" {
+    let ids = Entities.new()
+    let a = ids.spawn()
+    let data: Components<u64> = Components.new()
+    assert data.insert(ids, a, 17)
+    assert ids.despawn(a)
+    assert !ids.despawn(a)
+    let b = ids.spawn()
+    assert b != a && b.index() == a.index()
+    assert data.get(b) is .None
+    assert data.insert(ids, b, 41)
+    assert !data.insert(ids, a, 45)
+    assert !data.remove(a)
+    assert data.get(b) is .Some(41)
+    assert data.len() == 1
+}
+
+test "dense swap removal repairs the moved index, owned data can be pruned" {
+    let ids = Entities.new()
+    let data: Components<str> = Components.new()
+    let a = ids.spawn()
+    let b = ids.spawn()
+    let c = ids.spawn()
+    assert data.insert(ids, a, "one")
+    assert data.insert(ids, b, "two")
+    assert data.insert(ids, c, "three")
+    assert data.remove(b)
+    assert data.row(c) is .Some(1)
+    assert ids.despawn(a)
+    data.prune(ids)
+    assert data.len() == 1 && data.entity(0) == c
+    assert data.get_view(c) is .Some(v) && v == "three"
+}
+
+test "component query skips missing rows and updates without allocation" {
+    let ids = Entities.new()
+    let positions: Components<Vec3> = Components.new()
+    let velocities: Components<Vec3> = Components.new()
+    for i in 0..5000 {
+        let e = ids.spawn()
+        assert positions.insert(ids, e, Vec3 {})
+        if i % 2 == 0 { assert velocities.insert(ids, e, v3(2.0, 0.0, 0.0)) }
+    }
+    let before = std.perf.heap_allocs()
+    let dt: f32 = 0.25
+    positions.join(velocities) { _e, p, v => p.x += v.x * dt }
+    assert std.perf.heap_allocs() == before
+    for i in 0..positions.len() {
+        let want: f32 = if i % 2 == 0 { 0.5 } else { 0.0 }
+        assert positions.value(i).x == want
+    }
+}

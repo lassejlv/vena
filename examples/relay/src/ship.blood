@@ -1,0 +1,144 @@
+namespace relay
+
+priv fn v(x: f32, y: f32, z: f32) -> vena.Vec3 { vena.v3(x, y, z) }
+priv fn paint(mut w: vena.World, rgb: u32, metal: f32, rough: f32) -> vena.MaterialId {
+    w.assets.add_material(vena.Material { color: vena.srgb(rgb), metallic: metal, roughness: rough })
+}
+priv fn neon(mut w: vena.World, rgb: u32, power: f32) -> vena.MaterialId {
+    let c = vena.srgb(rgb)
+    w.assets.add_material(vena.Material { color: c.mul(0.25), emission: c.mul(power) })
+}
+
+priv fn block(mut w: vena.World, mesh: vena.MeshId, mat: vena.MaterialId, pos: vena.Vec3, size: vena.Vec3, rotation: vena.Quat = vena.Quat {}) -> vena.Entity {
+    w.spawn_mesh(mesh, mat, vena.Transform { translation: pos, scale: size, rotation })
+}
+
+priv fn part(mut w: vena.World, parent: vena.Entity, mesh: vena.MeshId, mat: vena.MaterialId,
+    pos: vena.Vec3, size: vena.Vec3, rotation: vena.Quat = vena.Quat {}) -> vena.Entity {
+    let e = block(mut w, mesh, mat, pos, size, rotation)
+    assert w.set_parent(e, parent)
+    e
+}
+
+@derive(Copy)
+priv struct Section { z: f32, width: f32, low: f32, high: f32 }
+
+priv fn ring(s: Section) -> [vena.Vec3; 8] {
+    let a = s.width
+    let lo = s.low
+    let hi = s.high
+    let d = hi-lo
+    [
+        v(-0.74*a,lo,s.z), v(0.74*a,lo,s.z), v(a,lo+0.28*d,s.z), v(a,hi-0.38*d,s.z),
+        v(a*0.68,hi,s.z), v(-a*0.68,hi,s.z), v(-a,hi-0.38*d,s.z), v(-a,lo+0.28*d,s.z),
+    ]
+}
+
+priv fn facet(mut m: vena.Mesh, a: vena.Vec3, b: vena.Vec3, c: vena.Vec3) {
+    let n = b.sub(a).cross(c.sub(a)).unit()
+    let k = m.vertices.len().to_u32()
+    m.vertices.push(vena.Vertex { position: a, normal: n })
+    m.vertices.push(vena.Vertex { position: b, normal: n })
+    m.vertices.push(vena.Vertex { position: c, normal: n })
+    m.triangle(k,k+1,k+2)
+}
+
+// Lofted octagonal sections keep the silhouettes sharp and catch light on
+// the chamfers. Local -Z is the nose. All dimensions below are in metres.
+priv fn loft(sections: [Section]) -> vena.Mesh {
+    let mesh = vena.Mesh.new()
+    let front = ring(sections[0])
+    let back = ring(sections[sections.len()-1])
+    for i in 1..7 {
+        facet(mut mesh, front[0], front[i+1], front[i])
+        facet(mut mesh, back[0], back[i], back[i+1])
+    }
+    for k in 1..sections.len() {
+        let a = ring(sections[k-1])
+        let b = ring(sections[k])
+        for i in 0..8 {
+            let j = (i+1)%8
+            facet(mut mesh, a[i],a[j],b[j])
+            facet(mut mesh, a[i],b[j],b[i])
+        }
+    }
+    mesh
+}
+
+priv fn craft(mut w: vena.World, mut g: Race) {
+    let root = g.ship
+    let shell = paint(mut w, 0xf3eee1, 0.26, 0.22)
+    let red = paint(mut w, 0xff4021, 0.34, 0.25)
+    let carbon = paint(mut w, 0x18202d, 0.62, 0.33)
+    let steel = paint(mut w, 0x637280, 0.78, 0.27)
+    let canopy = paint(mut w, 0x163248, 0.72, 0.11)
+    let lamp = neon(mut w, 0xff290e, 5.5)
+    let ion = neon(mut w, 0x22edff, 5.0)
+    let bright = neon(mut w, 0xd8ffff, 6.0)
+    let body = w.assets.add_mesh(loft([
+        Section { z: -2.35, width: 0.12, low: -0.07, high: 0.07 },
+        Section { z: -1.08, width: 0.48, low: -0.22, high: 0.18 },
+        Section { z: 0.43, width: 0.72, low: -0.27, high: 0.32 },
+        Section { z: 1.22, width: 0.60, low: -0.19, high: 0.20 },
+    ]))
+    let glass = w.assets.add_mesh(loft([
+        Section { z: -1.32, width: 0.08, low: 0.10, high: 0.17 },
+        Section { z: -0.3, width: 0.34, low: 0.145, high: 0.52 },
+        Section { z: 0.23, width: 0.36, low: 0.19, high: 0.56 },
+        Section { z: 0.74, width: 0.3, low: 0.20, high: 0.34 },
+    ]))
+    let pod = w.assets.add_mesh(loft([
+        Section { z: -1.45, width: 0.09, low: -0.05, high: 0.09 },
+        Section { z: -0.40, width: 0.29, low: -0.15, high: 0.20 },
+        Section { z: 0.75, width: 0.41, low: -0.28, high: 0.34 },
+        Section { z: 1.48, width: 0.34, low: -0.29, high: 0.3 },
+    ]))
+    let spine = w.assets.add_mesh(loft([
+        Section { z: 0.06, width: 0.05, low: 0.06, high: 0.21 },
+        Section { z: 0.76, width: 0.136, low: 0.18, high: 0.364 },
+        Section { z: 1.46, width: 0.11, low: 0.10, high: 0.32 },
+    ]))
+    let fin = w.assets.add_mesh(loft([
+        Section { z: -0.5, width: 0.025, low: -0.05, high: 0.015 },
+        Section { z: 0.29, width: 0.052, low: -0.14, high: 0.55 },
+        Section { z: 0.48, width: 0.032, low: 0.01, high: 0.56 },
+    ]))
+    let exhaust = w.assets.add_mesh(loft([
+        Section { z: 0.0, width: 0.16, low: -0.16, high: 0.16 },
+        Section { z: 0.32, width: 0.09, low: -0.09, high: 0.09 },
+        Section { z: 1.0, width: 0.008, low: -0.008, high: 0.008 },
+    ]))
+    let box_id = w.assets.add_mesh(vena.cuboid(vena.splat(1.0), 0.055))
+    let nozzle = w.assets.add_mesh(vena.cylinder(1.0,1.0,24,0.07))
+    let rim = w.assets.add_mesh(vena.torus(0.232,0.024,32,8))
+    let unit = vena.splat(1.0)
+    let zero = vena.Vec3 {}
+    let back = vena.Quat.x_rotation(std.f32.HALF_PI)
+    let _ = part(mut w,root,body,shell,zero,unit)
+    let _ = part(mut w,root,glass,canopy,zero,unit)
+    let _ = part(mut w,root,box_id,carbon,v(0.0,0.0,0.42),v(2.26,0.19,1.45))
+    let _ = part(mut w,root,box_id,carbon,v(0.0,0.0,1.20),v(1.23,0.29,0.18))
+    let _ = part(mut w,root,box_id,lamp,v(0.0,0.075,1.303),v(0.99,0.035,0.026))
+    let _ = part(mut w,root,box_id,steel,v(0.0,-0.196,1.17),v(1.25,0.048,0.32))
+    for j in 0..7 {
+        let _ = part(mut w,root,box_id,carbon,v(0.0,0.334-0.013*j.to_f32(),0.74+0.068*j.to_f32()),
+            v(0.66-0.03*j.to_f32(),0.035,0.036),vena.Quat.x_rotation(-0.18))
+    }
+    for s in [-1.0f32,1.0] {
+        let pos = v(0.99*s,0.0,0.0)
+        let _ = part(mut w,root,pod,shell,pos,unit)
+        let _ = part(mut w,root,spine,red,pos,unit)
+        let _ = part(mut w,root,fin,red,v(s*1.25,0.21,0.98),unit,vena.Quat.z_rotation(-0.51*s))
+        let _ = part(mut w,root,box_id,red,v(s*1.47,0.0,0.86),v(0.46,0.075,0.72),vena.Quat.y_rotation(-s*0.46))
+        let _ = part(mut w,root,box_id,lamp,v(s*1.60,0.02,1.24),v(0.22,0.036,0.048))
+        let _ = part(mut w,root,box_id,steel,v(s*0.59,0.10,0.92),v(0.16,0.08,0.74))
+        let _ = part(mut w,root,nozzle,carbon,v(s*0.99,0.0,1.5),v(0.31,0.29,0.31),back)
+        let _ = part(mut w,root,rim,steel,v(s*0.99,0.0,1.66),unit,back)
+        let _ = part(mut w,root,nozzle,ion,v(s*0.99,0.0,1.668),v(0.203,0.06,0.203),back)
+        let _ = part(mut w,root,nozzle,bright,v(s*0.99,0.0,1.697),v(0.139,0.04,0.139),back)
+        let jet = part(mut w,root,exhaust,ion,v(s*0.99,0.0,1.71),v(1.0,1.0,0.2))
+        g.jets.push(jet)
+        let glow = w.spawn_light(v(s*0.99,-0.34,1.75), light: v(0.03,1.0,1.45), range: 2.8)
+        assert w.set_parent(glow, root)
+    }
+}

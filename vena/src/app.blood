@@ -1,0 +1,111 @@
+namespace vena
+
+@derive(Copy, Eq)
+pub enum Stage { Startup, FixedUpdate, AfterPhysics, Update, PostUpdate }
+
+@derive(Copy)
+pub struct Time {
+    delta: f32 = 0.0,
+    elapsed: f32 = 0.0,
+    tick: u64 = 0,
+    frame: u64 = 0,
+    /// Fraction between the last simulated tick and the next.
+    alpha: f32 = 0.0,
+}
+
+pub struct Frame {
+    time: Time = Time {},
+    input: Input = Input {},
+}
+
+@derive(Copy)
+priv struct System<G> {
+    stage: Stage,
+    run: fn(mut World, mut G, Frame) -> (),
+}
+
+/// G holds typed game resources, including custom Components<T> stores.
+/// Systems run in insertion order within each stage.
+pub struct App<G> {
+    world: World,
+    game: G,
+    priv systems: Vec<System<G>>,
+    priv started: bool = false,
+    priv clock: f64 = 0.0,
+    priv fixed_clock: f64 = 0.0,
+    priv carry: f64 = 0.0,
+    priv tick: u64 = 0,
+    priv frame: u64 = 0,
+    priv pending: Input = Input {},
+    fixed_dt: f64 = 0.016666666666666666,
+    max_steps: u64 = 8,
+    dropped_ticks: u64 = 0,
+}
+
+pub fn App.new<G>(move game: G) -> App<G> {
+    App { world: World.new(), game: move game, systems: [] }
+}
+
+pub fn App.add_system<G>(mut a: App<G>, stage: Stage, system: fn(mut World, mut G, Frame) -> ()) {
+    a.systems.push(System { stage, run: system })
+}
+
+pub fn App.add_plugin<G: std.Storable>(mut a: App<G>, plugin: (mut App<G>) -> () from {}) {
+    plugin(mut a)
+}
+
+priv fn dispatch<G: std.Storable>(mut a: App<G>, stage: Stage, frame: Frame) {
+    for s in a.systems {
+        if s.stage == stage {
+            let run = s.run
+            run(mut a.world, mut a.game, frame)
+        }
+    }
+    a.world.flush()
+}
+
+pub fn App.start<G: std.Storable>(mut a: App<G>) {
+    if !a.started {
+        dispatch(mut a, .Startup, Frame {})
+        a.started = true
+    }
+}
+
+/// Advance simulation independently of a GPU or a wall clock. Edges survive
+/// render-only frames and reach exactly one fixed tick, even during catch-up.
+pub fn App.step<G: std.Storable>(mut a: App<G>, delta: f64, input: Input = Input {}) {
+    a.start()
+    assert a.fixed_dt >= 0.000001 && a.fixed_dt.is_finite() && a.max_steps > 0
+    let dt = if delta.is_finite() { delta.clamp(0.0, 0.25) } else { 0.0 }
+    a.clock += dt
+    a.carry += dt
+    a.pending.accumulate(input)
+    let steps: u64 = 0
+    while a.carry >= a.fixed_dt && steps < a.max_steps {
+        a.carry -= a.fixed_dt
+        a.fixed_clock += a.fixed_dt
+        let tick = Frame {
+            time: Time { delta: a.fixed_dt.to_f32(), elapsed: a.fixed_clock.to_f32(), tick: a.tick, frame: a.frame },
+            input: a.pending,
+        }
+        dispatch(mut a, .FixedUpdate, tick)
+        a.world.physics.step(mut a.world.transforms, tick.time.delta)
+        dispatch(mut a, .AfterPhysics, tick)
+        a.pending.clear_edges()
+        a.tick += 1
+        steps += 1
+    }
+    if a.carry >= a.fixed_dt {
+        let skipped = std.f64.floor(a.carry / a.fixed_dt)
+        a.dropped_ticks += skipped.to_u64()
+        a.carry -= skipped * a.fixed_dt
+    }
+    let time = Time {
+        delta: dt.to_f32(), elapsed: a.clock.to_f32(), tick: a.tick, frame: a.frame,
+        alpha: (a.carry / a.fixed_dt).to_f32(),
+    }
+    let frame = Frame { time, input }
+    dispatch(mut a, .Update, frame)
+    dispatch(mut a, .PostUpdate, frame)
+    a.frame += 1
+}

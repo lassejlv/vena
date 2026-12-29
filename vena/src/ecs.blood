@@ -1,0 +1,156 @@
+namespace vena
+
+/// Stable within a world. Reusing the slot does not revive old handles.
+@derive(Copy, Eq, Show)
+pub struct Entity { priv slot: u32, priv generation: u32 }
+
+pub fn Entity.index(e: Entity) -> u64 { e.slot.to_u64() }
+
+@derive(Copy)
+priv struct Slot { generation: u32 = 1, live: bool = true }
+
+pub struct Entities {
+    priv slots: Vec<Slot>,
+    priv free: Vec<u32>,
+    priv count: u64,
+}
+
+pub fn Entities.new() -> Entities { Entities { slots: [], free: [], count: 0 } }
+pub fn Entities.len(es: Entities) -> u64 { es.count }
+pub fn Entities.contains(es: Entities, e: Entity) -> bool {
+    let i = e.index()
+    i < es.slots.len() && es.slots[i].live && es.slots[i].generation == e.generation
+}
+
+pub fn Entities.spawn(mut es: Entities) -> Entity {
+    es.count += 1
+    if !es.free.is_empty() {
+        let i = es.free.pop() ?? std.u32.MAX
+        es.slots[i.to_u64()].live = true
+        return Entity { slot: i, generation: es.slots[i.to_u64()].generation }
+    }
+    let i = es.slots.len()
+    assert i < std.u32.MAX_U64
+    es.slots.push(Slot {})
+    Entity { slot: i.to_u32(), generation: 1 }
+}
+
+pub fn Entities.despawn(mut es: Entities, e: Entity) -> bool {
+    if !es.contains(e) { return false }
+    es.count -= 1
+    let i = e.index()
+    es.slots[i].live = false
+    // Permanently retire a slot on generation exhaustion instead of wrapping.
+    if e.generation < std.u32.MAX {
+        es.slots[i].generation += 1
+        es.free.push(e.slot)
+    }
+    true
+}
+
+/// Sparse set. Zero is a vacant sparse entry. Nonzero entries are dense index + 1.
+/// Dense order changes on removal, so persist Entity handles, never row indices.
+pub struct Components<T> {
+    priv sparse: Vec<u32>,
+    priv owners: Vec<Entity>,
+    priv values: Vec<T>,
+}
+
+pub fn Components.new<T>() -> Components<T> { Components { sparse: [], owners: [], values: [] } }
+pub fn Components.len<T>(s: Components<T>) -> u64 { s.owners.len() }
+pub fn Components.entity<T>(s: Components<T>, row: u64) -> Entity { s.owners[row] }
+pub fn Components.value<T>(s: Components<T>, row: u64) -> view T { s.values[row] }
+
+@inline(always)
+pub fn Components.row<T>(s: Components<T>, e: Entity) -> Option<u64> {
+    let i = e.index()
+    if i >= s.sparse.len() { return .None }
+    let pos = s.sparse[i].to_u64()
+    if pos == 0 || s.owners[pos - 1] != e { return .None }
+    .Some(pos - 1)
+}
+
+pub fn Components.contains<T>(s: Components<T>, e: Entity) -> bool { s.row(e) is .Some(_) }
+
+pub fn Components.get<T: std.Copy>(s: Components<T>, e: Entity) -> Option<T> {
+    let .Some(i) = s.row(e) else { return .None }
+    .Some(s.values[i])
+}
+
+pub fn Components.get_view<T>(s: Components<T>, e: Entity) -> Option<view T> {
+    let .Some(i) = s.row(e) else { return .None }
+    .Some(s.values[i])
+}
+
+priv fn put<T>(mut s: Components<T>, e: Entity, move value: T) {
+    let i = e.index()
+    if i >= s.sparse.len() {
+        let need = i + 1
+        s.sparse.reserve(need - s.sparse.len())
+        while s.sparse.len() < need { s.sparse.push(0) }
+    }
+    let pos = s.sparse[i].to_u64()
+    if pos != 0 {
+        s.owners[pos - 1] = e
+        s.values[pos - 1] = move value
+        return
+    }
+    s.owners.push(e)
+    s.values.push(move value)
+    s.sparse[i] = s.owners.len().to_u32()
+}
+
+pub fn Components.insert<T>(mut s: Components<T>, es: Entities, e: Entity, move value: T) -> bool {
+    if !es.contains(e) { return false }
+    put(mut s, e, move value)
+    true
+}
+
+pub fn Components.remove<T>(mut s: Components<T>, e: Entity) -> bool {
+    let .Some(i) = s.row(e) else { return false }
+    let _ = s.owners.swap_remove(i) catch { std.NotFound {} => return false }
+    let _ = s.values.swap_remove(i) catch { std.NotFound {} => return false }
+    s.sparse[e.index()] = 0
+    if i < s.len() { s.sparse[s.owners[i].index()] = (i + 1).to_u32() }
+    true
+}
+
+/// Remove rows from application-owned stores after bulk despawns.
+pub fn Components.prune<T>(mut s: Components<T>, es: Entities) {
+    let i: u64 = 0
+    while i < s.len() {
+        let e = s.owners[i]
+        if es.contains(e) { i += 1 } else { let _ = s.remove(e) }
+    }
+}
+
+pub fn Components.edit<T: std.Storable>(mut s: Components<T>, e: Entity, f: (mut T) -> () from {}) -> bool {
+    let .Some(i) = s.row(e) else { return false }
+    f(mut s.values[i])
+    true
+}
+
+/// Mutable iteration without allocation or exposing structurally mutable columns.
+pub fn Components.each<T: std.Storable>(mut s: Components<T>, f: (Entity, mut T) -> () from {}) {
+    for i in 0..s.len() { f(s.owners[i], mut s.values[i]) }
+}
+
+/// A mutable/read-only query. Visit the shorter column and probe the other in O(1).
+pub fn Components.join<T: std.Storable, U: std.Storable>(mut s: Components<T>, other: Components<U>, f: (Entity, mut T, U) -> () from {}) {
+    if s.len() <= other.len() {
+        for i in 0..s.len() {
+            let e = s.owners[i]
+            if other.row(e) is .Some(j) { f(e, mut s.values[i], other.values[j]) }
+        }
+    } else {
+        for j in 0..other.len() {
+            let e = other.owners[j]
+            if s.row(e) is .Some(i) { f(e, mut s.values[i], other.values[j]) }
+        }
+    }
+}
+
+/// Carry a separate mutable resource, such as a command queue, through a query.
+pub fn Components.each_with<T: std.Storable, U: std.Storable>(mut s: Components<T>, mut context: U, f: (Entity, mut T, mut U) -> () from {}) {
+    for i in 0..s.len() { f(s.owners[i], mut s.values[i], mut context) }
+}

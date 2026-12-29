@@ -1,0 +1,226 @@
+namespace vena
+
+// The supported glTF 2.0 schema. Optional fields have spec defaults. The
+// interchange structs never escape the importer or become per-frame data.
+@derive(std.Json)
+priv struct FileAsset { version: str }
+@derive(std.Json)
+priv struct FileBuffer {
+    @std.Json(rename: "byteLength") length: u64,
+    uri: Option<str> = .None,
+}
+@derive(std.Json, Copy)
+priv struct FileView {
+    buffer: u64,
+    @std.Json(rename: "byteOffset") offset: u64 = 0,
+    @std.Json(rename: "byteLength") length: u64,
+    @std.Json(rename: "byteStride") stride: u64 = 0,
+}
+@derive(std.Json)
+priv struct FileAccessor {
+    @std.Json(rename: "bufferView") buffer_view: u64,
+    @std.Json(rename: "byteOffset") offset: u64 = 0,
+    @std.Json(rename: "componentType") component: u64,
+    @std.Json(rename: "type") shape: str,
+    count: u64,
+    normalized: bool = false,
+    sparse: Option<std.json.Value> = .None,
+}
+@derive(std.Json)
+priv struct FileAttributes {
+    @std.Json(rename: "POSITION") position: u64,
+    @std.Json(rename: "NORMAL") normal: Option<u64> = .None,
+    @std.Json(rename: "TEXCOORD_0") uv: Option<u64> = .None,
+    @std.Json(rename: "COLOR_0") color: Option<u64> = .None,
+    @std.Json(rename: "JOINTS_0") joints: Option<u64> = .None,
+    @std.Json(rename: "WEIGHTS_0") weights: Option<u64> = .None,
+}
+@derive(std.Json)
+priv struct FilePrimitive {
+    attributes: FileAttributes,
+    indices: Option<u64> = .None,
+    material: Option<u64> = .None,
+    mode: u64 = 4,
+}
+@derive(std.Json)
+priv struct FileMesh { primitives: Vec<FilePrimitive> }
+@derive(std.Json)
+priv struct FileNode {
+    name: str = "",
+    mesh: Option<u64> = .None,
+    skin: Option<u64> = .None,
+    children: Vec<u64> = [],
+    matrix: Vec<f32> = [],
+    translation: Vec<f32> = [],
+    rotation: Vec<f32> = [],
+    scale: Vec<f32> = [],
+}
+@derive(std.Json, Copy)
+priv struct FileTexture { source: u64 }
+@derive(std.Json, Copy)
+priv struct FileTextureRef {
+    index: u64,
+    @std.Json(rename: "texCoord") uv: u64 = 0,
+}
+@derive(std.Json)
+priv struct FileImage {
+    @std.Json(rename: "bufferView") buffer_view: u64,
+    @std.Json(rename: "mimeType") mime: str,
+}
+@derive(std.Json)
+priv struct FilePbr {
+    @std.Json(rename: "baseColorFactor") base: Vec<f32> = [],
+    @std.Json(rename: "roughnessFactor") roughness: f32 = 1.0,
+    @std.Json(rename: "metallicFactor") metal: f32 = 1.0,
+    @std.Json(rename: "baseColorTexture") texture: Option<FileTextureRef> = .None,
+}
+@derive(std.Json)
+priv struct FileMaterial {
+    @std.Json(rename: "pbrMetallicRoughness") pbr: FilePbr = FilePbr {},
+    @std.Json(rename: "emissiveFactor") emission: Vec<f32> = [],
+    @std.Json(rename: "doubleSided") double_sided: bool = false,
+    @std.Json(rename: "alphaMode") alpha_mode: str = "OPAQUE",
+    @std.Json(rename: "alphaCutoff") cutoff: f32 = 0.5,
+}
+@derive(std.Json)
+priv struct FileSkin {
+    @std.Json(rename: "inverseBindMatrices") inverse: Option<u64> = .None,
+    joints: Vec<u64>,
+}
+@derive(std.Json)
+priv struct FileSampler { input: u64, output: u64, interpolation: str = "LINEAR" }
+@derive(std.Json)
+priv struct FileTarget { node: u64, path: str }
+@derive(std.Json)
+priv struct FileChannel { sampler: u64, target: FileTarget }
+@derive(std.Json)
+priv struct FileAnimation {
+    name: str = "",
+    samplers: Vec<FileSampler>,
+    channels: Vec<FileChannel>,
+}
+@derive(std.Json)
+priv struct FileScene { nodes: Vec<u64> = [] }
+@derive(std.Json)
+priv struct Glb {
+    asset: FileAsset,
+    buffers: Vec<FileBuffer>,
+    @std.Json(rename: "bufferViews") views: Vec<FileView>,
+    @std.Json(rename: "extensionsRequired") required: Vec<str> = [],
+    accessors: Vec<FileAccessor>,
+    meshes: Vec<FileMesh>,
+    materials: Vec<FileMaterial> = [],
+    images: Vec<FileImage> = [],
+    textures: Vec<FileTexture> = [],
+    nodes: Vec<FileNode>,
+    scenes: Vec<FileScene> = [],
+    scene: u64 = 0,
+    skins: Vec<FileSkin> = [],
+    animations: Vec<FileAnimation> = [],
+}
+
+priv fn invalid(why: str) -> EngineError { EngineError { message: "GLB: $why" } }
+
+@derive(Copy)
+priv struct Access {
+    start: u64,
+    count: u64,
+    stride: u64,
+    size: u64,
+    component: u64,
+    lanes: u64,
+    normalized: bool,
+}
+
+priv fn view_data(doc: Glb, id: u64) -> FileView fails { EngineError } {
+    if id >= doc.views.len() { fail invalid("bufferView $id does not exist") }
+    let b = doc.views[id]
+    let n = doc.buffers[0].length
+    if b.buffer != 0 || b.offset > n || b.length > n-b.offset { fail invalid("bufferView $id is out of bounds") }
+    b
+}
+
+/// Validate byte ranges before any multiplication or per-element reads.
+priv fn access(doc: Glb, id: u64, expected_lanes: u64) -> Access fails { EngineError } {
+    if id >= doc.accessors.len() { fail invalid("accessor $id does not exist") }
+    let a: view FileAccessor = doc.accessors[id]
+    if a.sparse is .Some(_) { fail invalid("sparse accessors are unsupported") }
+    let b = view_data(doc, a.buffer_view)?
+    let lanes: u64 = match a.shape {
+        "SCALAR" => 1, "VEC2" => 2, "VEC3" => 3, "VEC4" => 4, "MAT4" => 16,
+        _ => fail invalid("unsupported accessor shape ${a.shape}"),
+    }
+    if expected_lanes != 0 && lanes != expected_lanes { fail invalid("accessor $id has wrong vector length") }
+    let size: u64 = match a.component {
+        5120 | 5121 => 1, 5122 | 5123 => 2, 5125 | 5126 => 4,
+        _ => fail invalid("unknown component type ${a.component}"),
+    }
+    let element = size*lanes
+    let stride = if b.stride > 0 { b.stride } else { element }
+    if stride < element || stride > 252 || stride%size != 0 || a.offset%size != 0 { fail invalid("invalid accessor stride or alignment") }
+    if a.count == 0 || a.offset > b.length || element > b.length-a.offset
+        || a.count-1 > (b.length-a.offset-element)/stride { fail invalid("accessor $id exceeds its bufferView") }
+    Access { start: b.offset+a.offset, count: a.count, stride, size, component: a.component, lanes, normalized: a.normalized }
+}
+
+priv fn optional_access(doc: Glb, id: Option<u64>, lanes: u64, count: u64) -> Option<Access> fails { EngineError } {
+    let .Some(index) = id else { return .None }
+    let a = access(doc,index,lanes)?
+    if a.count != count { fail invalid("vertex attribute counts disagree") }
+    .Some(a)
+}
+
+priv fn unsigned_value(a: Access, data: [u8], i: u64, lane: u64) -> u32 {
+    let at = a.start+a.stride*i+a.size*lane
+    if a.size == 1 { data[at].to_u32() } else if a.size == 2 { std.bytes.load_u16_le(data,at).to_u32() }
+    else { std.bytes.load_u32_le(data,at) }
+}
+
+priv fn component(a: Access, data: [u8], i: u64, lane: u64) -> f32 fails { EngineError } {
+    let at = a.start+a.stride*i+a.size*lane
+    if a.component == 5126 {
+        let v = std.f32.from_bits(std.bytes.load_u32_le(data,at))
+        if !v.is_finite() { fail invalid("non-finite float in accessor") }
+        return v
+    }
+    let n = match a.component {
+        5120 => data[at].to_i8().to_f32(),
+        5122 => std.bytes.load_i16_le(data,at).to_f32(),
+        _ => unsigned_value(a,data,i,lane).to_f32(),
+    }
+    if !a.normalized { return n }
+    match a.component {
+        5120 => (n/127.0).max(-1.0), 5121 => n/255.0,
+        5122 => (n/32767.0).max(-1.0), 5123 => n/65535.0,
+        _ => fail invalid("invalid normalized component"),
+    }
+}
+
+priv fn vec_at(a: Access, data: [u8], i: u64, base: u64) -> Vec4 fails { EngineError } {
+    v4(component(a,data,i,base)?,component(a,data,i,base+1)?,component(a,data,i,base+2)?,
+        if a.lanes >= 4 { component(a,data,i,base+3)? } else { 1.0 })
+}
+
+priv fn read_header(data: [u8]) -> (Glb, u64) fails { EngineError } {
+    if data.len() < 28 || std.bytes.load_u32_le(data,0) != 0x46546c67 || std.bytes.load_u32_le(data,4) != 2 {
+        fail invalid("expected a binary glTF 2.0 file")
+    }
+    if data.len() != std.bytes.load_u32_le(data,8).to_u64() { fail invalid("incorrect file length") }
+    let size = std.bytes.load_u32_le(data,12).to_u64()
+    if size > data.len()-28 || size%4 != 0 || std.bytes.load_u32_le(data,16) != 0x4e4f534a {
+        fail invalid("invalid JSON chunk")
+    }
+    let offset = 28+size
+    let length = std.bytes.load_u32_le(data,offset-8).to_u64()
+    if std.bytes.load_u32_le(data,offset-4) != 0x004e4942 || length > data.len()-offset || length%4 != 0 {
+        fail invalid("invalid BIN chunk")
+    }
+    let json = std.text.from_utf8_slice(data[20..20+size]) catch { std.Malformed { .. } => fail invalid("JSON is not UTF-8") }
+    let doc = std.json.decode<Glb>(json) catch { e => fail invalid("JSON at byte ${e.at}, expected ${e.expected}, field ${e.field}") }
+    if doc.asset.version != "2.0" || doc.buffers.len() != 1 || doc.buffers[0].uri is .Some(_)
+        || doc.buffers[0].length > length || length-doc.buffers[0].length > 3 {
+        fail invalid("expected glTF 2.0 and one embedded buffer")
+    }
+    if !doc.required.is_empty() { fail invalid("required extension ${doc.required[0]} is unsupported") }
+    (move doc, offset)
+}

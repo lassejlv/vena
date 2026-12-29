@@ -1,0 +1,165 @@
+namespace gallery
+
+@derive(Copy, Eq, Show)
+priv enum Scene { Cube, Wave, Model }
+@derive(Copy, Eq)
+priv enum Mode { Window, Snapshot, Cpu, Gpu, Help }
+
+priv struct Config {
+    scene: Scene = .Model,
+    model: str = "",
+    clip: u64 = 0,
+    mode: Mode = .Window,
+    path: str = "",
+    count: u64 = 10000,
+    width: u64 = 1280,
+    height: u64 = 720,
+    frames: u64 = 0,
+    samples: u64 = 4,
+    time: f32 = 0.0,
+    retina: bool = true,
+    vsync: bool = true,
+    no_shadows: bool = false,
+    no_bloom: bool = false,
+}
+
+priv struct Usage { message: str }
+
+priv fn help() -> str {
+    r#"Vena | native Metal examples
+  blood run -- [--scene beacon|cube|wave] [--count N]
+  --model FILE       View a binary glTF model and play a clip (--clip N)
+  --snapshot FILE    Render a PNG without opening a window
+  --time SECONDS     Initial scene time
+  --bench            Time rendered frames offscreen
+  --bench-cpu        Time the CPU simulation and render plan only
+  --frames N         Frame limit (benchmark default 180)
+  --width W --height H --samples 1|4
+  --no-retina --no-vsync --no-shadows --no-bloom
+
+Drag to orbit, right drag to pan, scroll to zoom, R to reset.
+Space pauses motion, L toggles shadows, F toggles wireframe,
+Tab toggles frame statistics, Esc quits."#
+}
+
+priv fn number(value: str, min: u64, max: u64) -> u64 fails { Usage } {
+    let n = std.num.parse_u64(value) catch {
+        std.Malformed { .. } | std.Overflow {} => fail Usage { message: "Expected an integer, got '$value'" },
+    }
+    if n < min || n > max { fail Usage { message: "Expected $min to $max, got '$value'" } }
+    n
+}
+
+priv fn options(args: [str]) -> Config fails { Usage } {
+    let c = Config {}
+    let i: u64 = 0
+    while i < args.len() {
+        let flag: view str = args[i]
+        i += 1
+        match flag {
+            "--help" | "-h" => c.mode = .Help,
+            "--bench" => c.mode = .Gpu,
+            "--bench-cpu" => c.mode = .Cpu,
+            "--no-retina" => c.retina = false,
+            "--no-vsync" => c.vsync = false,
+            "--no-shadows" => c.no_shadows = true,
+            "--no-bloom" => c.no_bloom = true,
+            _ => {
+                if i >= args.len() { fail Usage { message: "Unknown or incomplete option '$flag'" } }
+                let arg: view str = args[i]
+                i += 1
+                match flag {
+                    "--scene" => c.scene = match arg {
+                        "beacon" => .Model, "cube" => .Cube, "wave" => .Wave,
+                        _ => fail Usage { message: "Unknown scene '$arg'" },
+                    },
+                    "--clip" => c.clip = number(arg,0,100000)?,
+                    "--model" => {
+                        c.scene = .Model
+                        c.model = arg.to_owned()
+                    },
+                    "--snapshot" => {
+                        c.path = arg.to_owned()
+                        c.mode = .Snapshot
+                    },
+                    "--count" => c.count = number(arg, 1, 1000000)?,
+                    "--width" => c.width = number(arg, 64, 8192)?,
+                    "--height" => c.height = number(arg, 64, 8192)?,
+                    "--frames" => c.frames = number(arg, 1, 1000000)?,
+                    "--samples" => {
+                        c.samples = number(arg, 1, 4)?
+                        if c.samples != 1 && c.samples != 4 { fail Usage { message: "Samples must be 1 or 4" } }
+                    },
+                    "--time" => {
+                        c.time = std.num.parse_f32(arg) ?? -1.0
+                        if !c.time.is_finite() || c.time < 0.0 { fail Usage { message: "Expected nonnegative seconds" } }
+                    },
+                    _ => fail Usage { message: "Unknown option '$flag'" },
+                }
+            },
+        }
+    }
+    c
+}
+
+priv fn fmt(n: f64) -> str { std.text.fmt_f64_fixed(n, 3) }
+priv fn stats(s: vena.Stats) -> str {
+    "${s.visible} visible, ${s.culled} culled, ${s.triangles} triangles, ${s.draws} color draws, ${s.shadow_draws} shadow draws"
+}
+
+priv fn run(cfg: Config) -> str needs { vena.Metal, std.sys.Fs } fails { vena.EngineError, std.sys.IoError } {
+    if cfg.mode == .Help { return help() }
+    let app = make_app(cfg)?
+    let samples = vena.Graphics { samples: cfg.samples }
+    let bench = vena.Benchmark {
+        width: cfg.width, height: cfg.height, graphics: samples,
+        frames: if cfg.frames == 0 { 180 } else { cfg.frames },
+    }
+    match cfg.mode {
+        .Window => {
+            let name = match cfg.scene { .Cube => "Materials", .Wave => "Wave", .Model => "Model viewer" }
+            vena.run(mut app, vena.Window {
+                title: "Vena  /  $name", width: cfg.width, height: cfg.height, graphics: samples,
+                vsync: cfg.vsync, retina: cfg.retina, frame_limit: cfg.frames,
+            })?
+            "Closed Vena"
+        },
+        .Snapshot => {
+            let data = vena.snapshot(mut app.world, cfg.width, cfg.height, samples)?
+            std.sys.Fs.write_atomic(cfg.path, data)?
+            "Saved ${cfg.path} (${cfg.width} x ${cfg.height})"
+        },
+        .Cpu => {
+            let cpu = vena.benchmark_cpu(mut app, bench)
+            "CPU | ${bench.frames} frames after ${bench.warmup} warmup\n${stats(cpu.stats)}\n${fmt(cpu.simulation_ms)} ms update, ${fmt(cpu.extraction_ms)} ms transforms + extraction\n${cpu.allocations} Blood heap allocations, ${cpu.copies} buffer copies"
+        },
+        .Gpu => {
+            let gpu = vena.benchmark(mut app, bench)?
+            "${gpu.gpu} | ${cfg.width} x ${cfg.height} | ${cfg.samples}x MSAA | ${bench.frames} frames after ${bench.warmup} warmup\n${stats(gpu.stats)}\n${fmt(gpu.throughput)} fps offscreen, ${fmt(gpu.gpu_ms)} ms GPU, ${fmt(gpu.p50_ms)}/${fmt(gpu.p95_ms)} ms submission p50/p95"
+        },
+        .Help => help(),
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let cfg = options(std.os.args()) catch {
+        Usage { message } => {
+            std.sys.Stdio.eprintln("Vena: $message. See --help.")
+            return 2
+        },
+    }
+    provide { vena.Metal } {
+        let result = run(cfg) catch {
+            vena.EngineError { message } => {
+                std.sys.Stdio.eprintln("Vena: $message")
+                return 1
+            },
+            e => {
+                std.sys.Stdio.eprintln("File error: $e")
+                return 1
+            },
+        }
+        std.sys.Stdio.write_out("$result\n") catch { std.sys.IoError { .. } => return 1 }
+    }
+    0
+}

@@ -1,0 +1,91 @@
+namespace relay
+
+priv struct Options {
+    autoplay: bool = false,
+    mute: bool = false,
+    output: str = "",
+    time: f32 = 0.0,
+    frames: u64 = 0,
+    bench: bool = false,
+    width: u64 = 1280,
+    height: u64 = 720,
+}
+
+priv fn parse(args: [str]) -> Options fails { vena.EngineError } {
+    let cfg = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let flag: view str = args[i]
+        i += 1
+        if flag == "--demo" { cfg.autoplay = true }
+        else if flag == "--mute" { cfg.mute = true }
+        else if flag == "--bench" {
+            cfg.bench = true
+            cfg.autoplay = true
+        } else {
+            if i >= args.len() { fail vena.EngineError { message: "Invalid or incomplete option $flag" } }
+            let arg: view str = args[i]
+            i += 1
+            if flag == "--snapshot" { cfg.output = arg.to_owned() }
+            else if flag == "--time" {
+                cfg.time = std.num.parse_f32(arg) ?? -1.0
+                if !cfg.time.is_finite() || cfg.time < 0.0 || cfg.time > 90.0 {
+                    fail vena.EngineError { message: "Expected 0 to 90 seconds" }
+                }
+            } else {
+                let n = std.num.parse_u64(arg) ?? 0
+                if flag == "--frames" && n > 0 && n <= 1000000 { cfg.frames = n }
+                else if flag == "--width" && n >= 360 && n <= 4096 { cfg.width = n }
+                else if flag == "--height" && n >= 240 && n <= 4096 { cfg.height = n }
+                else { fail vena.EngineError { message: "Invalid option $flag $arg" } }
+            }
+        }
+    }
+    cfg
+}
+
+priv fn run(args: [str]) -> str needs { vena.Metal, std.sys.Fs } fails { vena.EngineError, std.sys.IoError } {
+    let cfg = parse(args)?
+    let app = game(cfg.autoplay)
+    app.world.audio.muted = cfg.mute
+    let input = vena.Input.new()
+    input.aspect = cfg.width.to_f32()/cfg.height.to_f32()
+    app.step(0.0, input)
+    for _i in 0..(cfg.time*60.0).to_u64() { app.step(1.0/60.0,input) }
+    if cfg.bench {
+        let timing = vena.benchmark(mut app, width: cfg.width, height: cfg.height,
+            frames: if cfg.frames == 0 { 360 } else { cfg.frames })?
+        let rate = std.text.fmt_f64_fixed(timing.throughput, 1)
+        let gpu = std.text.fmt_f64_fixed(timing.gpu_ms, 3)
+        return "Relay / ${timing.gpu} / ${cfg.width} x ${cfg.height} / $rate fps offscreen / $gpu ms GPU / ${timing.stats}"
+    }
+    if !cfg.output.is_empty() {
+        let png = vena.snapshot(mut app.world, cfg.width, cfg.height)?
+        std.sys.Fs.write_atomic(cfg.output,png)?
+        return "Relay / ${app.game.state.phase} / ${app.game.state.gates} gates / ${cfg.output}"
+    }
+    vena.run(mut app, title: "Relay", width: cfg.width, height: cfg.height, frame_limit: cfg.frames, show_stats: false)?
+    "Relay / ${app.game.state.phase} / ${app.game.state.gates} gates"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let args = std.os.args()
+    if args.contains("--help") {
+        std.sys.Stdio.eprintln("Relay | Space starts and boosts, A/D steer, S brakes, P pauses, M mutes, R restarts, Esc quits.\n--demo --mute --snapshot FILE --time SECONDS --bench --frames N --width W --height H")
+        return 0
+    }
+    provide { vena.Metal } {
+        let result = run(args) catch {
+            vena.EngineError { message } => {
+                std.sys.Stdio.eprintln("Relay: $message")
+                return 1
+            },
+            e => {
+                std.sys.Stdio.eprintln("File error: $e")
+                return 1
+            },
+        }
+        std.sys.Stdio.write_out("$result\n") catch { std.sys.IoError { .. } => return 1 }
+    }
+    0
+}

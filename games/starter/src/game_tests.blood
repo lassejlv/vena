@@ -1,0 +1,20 @@
+namespace game_starter
+
+test "move to a pickup, collect it once and restart" {
+    let app = vena.App.new(Game {})
+    app.add_plugin(game_plugin)
+    let input = vena.Input.new()
+    for _i in 0..40 { app.step(1.0/60.0,input) }
+    input.set(.W,true)
+    input.set(.D,true)
+    for _i in 0..43 {
+        app.step(1.0/60.0,input)
+        input.clear_edges()
+    }
+    assert app.game.score == 1
+    input.release_all()
+    input.set(.R,true)
+    app.step(1.0/60.0,input)
+    assert app.game.score == 0
+    assert app.world.len() == 6
+}

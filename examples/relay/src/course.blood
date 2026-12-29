@@ -1,0 +1,184 @@
+namespace relay
+
+priv fn strip(mut w: vena.World, mat: vena.MaterialId, left: f32, right: f32, y: f32) {
+    let m = vena.Mesh.new()
+    for i in 0..=660 {
+        let s = i.to_f32()*2.0-60.0
+        let p = course(s)
+        let dy = course(s+0.5).y-course(s-0.5).y
+        let n = v(0.0,1.0,dy).unit()
+        m.vertices.push(vena.Vertex { position: p.add(v(left,y,0.0)), normal: n, u: 0.0, v: s*0.1 })
+        m.vertices.push(vena.Vertex { position: p.add(v(right,y,0.0)), normal: n, u: 1.0, v: s*0.1 })
+        if i > 0 {
+            let b = i.to_u32()*2
+            m.triangle(b-2,b-1,b)
+            m.triangle(b,b-1,b+1)
+        }
+    }
+    let id = w.assets.add_mesh(move m)
+    let e = w.spawn_mesh(id, mat)
+    let _ = w.renderables.edit(e) { r => r.casts_shadow = false }
+}
+
+priv fn roadway(mut w: vena.World, cube: vena.MeshId) {
+    let asphalt = paint(mut w,0x303d50,0.14,0.68)
+    let concrete = paint(mut w,0xb8bdc6,0.21,0.38)
+    let iron = paint(mut w,0x212535,0.61,0.38)
+    let white = paint(mut w,0xf0edde,0.1,0.35)
+    let accent = paint(mut w,0xfd481b,0.23,0.29)
+    let light = neon(mut w,0x54f7ff,2.4)
+    let stripe = paint(mut w,0x536273,0.33,0.39)
+    strip(mut w,asphalt,-6.45,6.45,0.0)
+    for s in [-1.0f32,1.0] {
+        let x = s*5.96
+        strip(mut w,white,x-0.084,x+0.084,0.035)
+        strip(mut w,stripe,s*1.94-0.028,s*1.94+0.028,0.027)
+        strip(mut w,stripe,s*5.57-0.024,s*5.57+0.024,0.021)
+    }
+    for i in 0..310 {
+        let d = i.to_f32()*4.0-36.0
+        let p = course(d)
+        let rot = slope(d)
+        let _ = block(mut w,cube,iron,p.add(v(0.0,-0.65,0.0)),v(13.45,0.85,4.27),rot)
+        let _ = block(mut w,cube,iron,p.add(v(0.0,0.017,0.0)),v(11.9,0.012,0.036))
+        for s in [-1.0f32,1.0] {
+            let edge = p.add(v(s*6.54,0.0,0.0))
+            let _ = block(mut w,cube,if i%8 < 2 { accent } else { concrete },edge,v(0.61,0.84,4.12),rot)
+            let _ = block(mut w,cube,iron,edge.add(v(0.0,0.48,0.0)),v(0.57,0.12,4.14),rot)
+            let _ = block(mut w,cube,light,edge.add(v(-0.318*s,0.29,0.0)),v(0.036,0.063,3.54),rot)
+            if i%2 == 0 {
+                let _ = block(mut w,cube,white,p.add(v(1.94*s,0.036,0.0)),v(0.125,0.02,2.4),rot)
+            }
+            if i%5 == 0 {
+                let _ = block(mut w,cube,iron,edge.add(v(0.0,1.19,0.0)),v(0.39,1.74,0.36),rot)
+                let _ = block(mut w,cube,light,edge.add(v(0.0,1.75,0.0)),v(0.405,0.4,0.37),rot)
+            }
+        }
+        if i%6 == 0 {
+            let _ = block(mut w,cube,concrete,p.add(v(0.0,-9.6,0.0)),v(4.0,18.0,3.7))
+        }
+    }
+    for i in 0..24 {
+        let x = -5.75 + i.to_f32()*0.5
+        for row in 0..2 {
+            let mat = if (i+row)%2 == 0 { white } else { iron }
+            let _ = block(mut w,cube,mat,course(FINISH).add(v(x,0.04,row.to_f32()*0.50)),v(0.5,0.03,0.5))
+        }
+    }
+    for s in [-1.0f32,1.0] {
+        let _ = block(mut w,cube,white,course(FINISH).add(v(s*6.6,4.0,0.0)),v(0.9,8.0,1.2))
+    }
+    let _ = block(mut w,cube,iron,course(FINISH).add(v(0.0,7.3,0.0)),v(14.5,1.4,1.1))
+    let _ = block(mut w,cube,light,course(FINISH).add(v(0.0,6.67,0.6)),v(14.5,0.12,0.14))
+}
+
+priv fn markers(mut w: vena.World, g: Race, cube: vena.MeshId) {
+    let aqua = neon(mut w,0x00ffca,3.4)
+    let white = neon(mut w,0x89ffe6,2.8)
+    let teal = paint(mut w,0x027b77,0.48,0.27)
+    let iron = paint(mut w,0x222536,0.52,0.36)
+    let orange = paint(mut w,0xff3611,0.23,0.41)
+    let warning = neon(mut w,0xff1406,4.0)
+    for i in 0..g.markers.len() {
+        let e = g.markers.entity(i)
+        let tag = g.markers.value(i)
+        if tag.safe {
+            for s in [-1.0f32,1.0] {
+                let _ = part(mut w,e,cube,teal,v(1.83*s,0.72,0.0),v(0.24,3.38,0.70))
+                let _ = part(mut w,e,cube,aqua,v(1.76*s,0.74,0.37),v(0.145,3.32,0.086))
+                let _ = part(mut w,e,cube,iron,v(1.8*s,-0.62,0.0),v(0.46,0.69,0.84))
+                let _ = part(mut w,e,cube,white,v(1.02*s,2.38,0.385),v(0.56,0.145,0.1))
+                for j in 0..3 {
+                    let _ = part(mut w,e,cube,aqua,v(s*0.31,-0.863,2.0+j.to_f32()*1.14),
+                        v(0.77,0.026,0.19),vena.Quat.y_rotation(-0.55*s))
+                }
+            }
+            let _ = part(mut w,e,cube,teal,v(0.0,2.42,0.0),v(3.91,0.29,0.70))
+            let _ = part(mut w,e,cube,aqua,v(0.0,2.34,0.37),v(3.67,0.16,0.08))
+        } else {
+            let _ = part(mut w,e,cube,iron,v(0.0,0.0,0.0),v(3.35,1.95,1.35))
+            let _ = part(mut w,e,cube,orange,v(0.0,0.0,0.7),v(3.22,1.71,0.14))
+            for j in 0..6 {
+                let x = (j.to_f32()-2.5)*0.46
+                let _ = part(mut w,e,cube,iron,v(x,0.0,0.80),v(0.218,1.32,0.06),vena.Quat.z_rotation(-0.46))
+            }
+            for s in [-1.0f32,1.0] {
+                let _ = part(mut w,e,cube,warning,v(0.0,0.85*s,0.86),v(3.35,0.127,0.086))
+                let _ = part(mut w,e,cube,warning,v(s*1.59,0.0,0.86),v(0.138,1.72,0.086))
+            }
+        }
+    }
+}
+
+priv fn noise(index: u64) -> f32 {
+    let n = index.wrapping_mul(2654435761)
+    let h = (n ^ (n >> 15)).wrapping_mul(2246822519)
+    (h & 65535).to_f32() / 65535.0
+}
+
+priv fn landscape(mut w: vena.World, mut g: Race, cube: vena.MeshId) {
+    let sand = paint(mut w,0xb26356,0.0,0.96)
+    let strata = paint(mut w,0x653c48,0.0,0.87)
+    let cream = paint(mut w,0xd78c66,0.0,0.88)
+    let stone = paint(mut w,0x895258,0.0,0.95)
+    let white = paint(mut w,0xeee1d4,0.29,0.42)
+    let graphite = paint(mut w,0x393844,0.55,0.32)
+    let beacon = neon(mut w,0xff481a,4.0)
+    let ground = w.assets.add_mesh(vena.cuboid(v(900.0,3.0,1800.0)))
+    let _ = w.spawn_mesh(ground,sand,vena.at(0.0,-14.0,-600.0))
+    let rock = w.assets.add_mesh(vena.lathe([
+        vena.profile(1.0,0.0,1.0,0.32), vena.profile(0.86,0.25,1.0,0.27),
+        vena.profile(0.68,0.35,1.0,0.2), vena.profile(0.59,0.94,1.0,0.13),
+        vena.profile(0.51,1.0,0.0,1.0), vena.profile(0.0,1.0,0.0,1.0),
+    ],7))
+    let tower = w.assets.add_mesh(vena.cylinder(1.0,1.0,12))
+    let colors = [sand,strata,cream,stone]
+    for i in 0..540 {
+        let u = i * 11
+        let s: f32 = if i%2 == 0 { 1.0 } else { -1.0 }
+        let d = 1325.0*noise(u+1)-50.0
+        let r = 2.4+noise(u+2)*18.0
+        let x = (12.0+r+noise(u+3)*79.0)*s
+        let h = 8.0 + noise(u+4)*38.0
+        let p = course(d).add(v(x,-14.3,0.0))
+        let _ = block(mut w,rock,colors[i%4],p,v(r,h,r*1.26),vena.Quat.y_rotation(noise(u+5)*3.0))
+        if i%4 == 2 {
+            let _ = block(mut w,rock,cream,p.add(v(0.0,h*0.80,0.0)),v(r*0.66,h*0.033,r*0.78))
+        }
+    }
+    for i in 0..27 {
+        let d = 22.0 + 46.0*i.to_f32()
+        let s: f32 = if i%3 == 0 { -1.0 } else { 1.0 }
+        let p = course(d).add(v((18.0+noise(i)*8.0)*s,0.0,0.0))
+        let h = 12.0+noise(i+90)*6.0
+        let _ = block(mut w,tower,white,p.add(v(0.0,(h-15.0)*0.5,0.0)),v(0.48,h+15.0,0.48))
+        let _ = block(mut w,tower,graphite,p.add(v(0.0,h-2.0,0.0)),v(0.51,0.61,0.51))
+        let _ = block(mut w,cube,white,p.add(v(0.0,h,0.0)),v(1.26,1.16,3.0))
+        let _ = block(mut w,cube,beacon,p.add(v(0.0,h+0.62,0.0)),v(0.33,0.2,0.33))
+        let hub = w.spawn(vena.Transform { translation: p.add(v(0.0,h,1.58)) })
+        let _ = part(mut w,hub,tower,white,v(0.0,0.0,0.2),v(0.65,0.72,0.65),vena.Quat.x_rotation(std.f32.HALF_PI))
+        for arm in 0..3 {
+            let q = vena.Quat.z_rotation(arm.to_f32()*std.f32.TAU/3.0)
+            let _ = part(mut w,hub,cube,white,q.rotate(v(0.0,4.48,0.0)),v(0.47,8.4,0.22),q)
+            let _ = part(mut w,hub,cube,graphite,q.rotate(v(0.0,8.28,0.0)),v(0.48,0.56,0.24),q)
+        }
+        g.rotors.push(hub)
+    }
+}
+
+priv fn build_track(mut w: vena.World, mut game: Race) {
+    let cube = w.assets.add_mesh(vena.cuboid(vena.splat(1.0)))
+    roadway(mut w,cube)
+    markers(mut w,game,cube)
+    landscape(mut w,mut game,cube)
+    w.sun = vena.Sun {
+        direction: v(0.23,0.225,-1.0), light: v(5.1,3.25,2.06), disk_radius: 0.077,
+        shadow_extent: 38.0,
+    }
+    w.environment = vena.Environment {
+        horizon: vena.srgb(0xf99565), zenith: vena.srgb(0x254599), ground: vena.srgb(0x656387),
+        fog: 0.0071, ambient: 1.06, exposure: 1.04, bloom: 0.23,
+    }
+    w.camera.near = 0.12
+    w.camera.far = 260.0
+}

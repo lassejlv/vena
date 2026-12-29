@@ -1,0 +1,115 @@
+namespace vena
+
+priv fn face(mut m: Mesh, center: Vec3, right: Vec3, up: Vec3, normal: Vec3, bevel: f32, inner: Vec3) {
+    let n: u64 = if bevel > 0.0 { 7 } else { 1 }
+    let base = m.vertices.len()
+    for j in 0..=n {
+        for i in 0..=n {
+            let u = bevel_coord(i, n, bevel, right.length())
+            let v = bevel_coord(j, n, bevel, up.length())
+            let p = center.add(right.mul(u)).add(up.mul(v))
+            let norm = normal
+            if bevel > 0.0 {
+                let b = v3(p.x.clamp(-inner.x, inner.x), p.y.clamp(-inner.y, inner.y), p.z.clamp(-inner.z, inner.z))
+                norm = p.sub(b).unit()
+                p = b.add(norm.mul(bevel))
+            }
+            m.vertices.push(Vertex { position: p, normal: norm, u: u*0.5+0.5, v: 0.5-v*0.5 })
+            if j < n && i < n {
+                let k = (base + j * (n + 1) + i).to_u32()
+                let d = k + n.to_u32() + 1
+                m.triangle(k, k + 1, d)
+                m.triangle(d, k + 1, d + 1)
+            }
+        }
+    }
+}
+
+priv fn bevel_coord(i: u64, n: u64, bevel: f32, half: f32) -> f32 {
+    if n == 1 { return if i == 0 { -1.0 } else { 1.0 } }
+    if i < 4 { -1.0 + (i.to_f32() / 3.0) * (bevel / half) }
+    else { 1.0 - ((n - i).to_f32() / 3.0) * (bevel / half) }
+}
+
+pub fn cuboid(size: Vec3, corner: f32 = 0.0) -> Mesh {
+    assert size.x > 0.0 && size.y > 0.0 && size.z > 0.0
+    let h = size.mul(0.5)
+    let b = corner.clamp(0.0, 0.999 * h.x.min(h.y).min(h.z))
+    let inner = h.sub(splat(b))
+    let m = Mesh.new()
+    let x = v3(h.x, 0.0, 0.0)
+    let y = v3(0.0, h.y, 0.0)
+    let z = v3(0.0, 0.0, h.z)
+    for s in [-1.0f32, 1.0] {
+        face(mut m, x.mul(s), z.mul(-s), y, x.mul(s).unit(), b, inner)
+        face(mut m, y.mul(s), x, z.mul(-s), y.mul(s).unit(), b, inner)
+        face(mut m, z.mul(s), x.mul(s), y, z.mul(s).unit(), b, inner)
+    }
+    m
+}
+
+/// A point on a surface of revolution. dr and dy are the radial and vertical
+/// components of the normal. Duplicate a point with another normal for a crease.
+@derive(Copy)
+pub struct Profile { r: f32, y: f32, dr: f32, dy: f32 }
+
+pub fn profile(r: f32, y: f32, dr: f32, dy: f32) -> Profile { Profile { r, y, dr, dy } }
+
+pub fn lathe(points: [Profile], segments: u64, sweep: f32 = std.f32.TAU) -> Mesh {
+    assert points.len() >= 2 && segments >= 3 && segments <= 65535
+    let m = Mesh.new()
+    for i in 0..=segments {
+        let u = i.to_f32() / segments.to_f32()
+        let (s, c) = std.f32.sin_cos(sweep * u)
+        for j in 0..points.len() {
+            let p = points[j]
+            m.vertices.push(Vertex {
+                position: v3(c*p.r, p.y, -s*p.r),
+                normal: v3(c*p.dr, p.dy, -s*p.dr).unit(),
+                u, v: 1.0 - j.to_f32() / (points.len()-1).to_f32(),
+            })
+            if i == segments || j + 1 == points.len() { continue }
+            let q = points[j + 1]
+            if p.r == q.r && p.y == q.y { continue }
+            let a = (i * points.len() + j).to_u32()
+            let b = a + points.len().to_u32()
+            if p.r > 0.0 { m.triangle(a, b, a + 1) }
+            if q.r > 0.0 { m.triangle(a + 1, b, b + 1) }
+        }
+    }
+    m
+}
+
+pub fn sphere(radius: f32, segments: u64 = 32, rings: u64 = 16) -> Mesh {
+    assert rings >= 2 && radius > 0.0
+    let points: Vec<Profile> = []
+    for i in 0..=rings {
+        let (s, c) = std.f32.sin_cos(std.f32.PI * i.to_f32() / rings.to_f32() - std.f32.HALF_PI)
+        let r = if i == 0 || i == rings { 0.0 } else { c * radius }
+        points.push(profile(r, s * radius, c, s))
+    }
+    lathe(points, segments)
+}
+
+pub fn torus(major: f32, minor: f32, segments: u64 = 64, sides: u64 = 12, sweep: f32 = std.f32.TAU) -> Mesh {
+    assert major > minor && minor > 0.0 && sides >= 3
+    let points: Vec<Profile> = []
+    for i in 0..=sides {
+        let (s, c) = std.f32.sin_cos(std.f32.TAU * i.to_f32() / sides.to_f32())
+        points.push(profile(major + minor*c, minor*s, c, s))
+    }
+    lathe(points, segments, sweep)
+}
+
+pub fn cylinder(radius: f32, height: f32, segments: u64 = 48, bevel: f32 = 0.0) -> Mesh {
+    let h = height * 0.5
+    assert h > 0.0 && radius > 0.0
+    let b = bevel.clamp(0.0, h.min(radius) * 0.999)
+    lathe([
+        profile(0.0, -h, 0.0, -1.0), profile(radius-b, -h, 0.0, -1.0),
+        profile(radius-b, -h, 0.707, -0.707), profile(radius, -h+b, 0.707, -0.707),
+        profile(radius, -h+b, 1.0, 0.0), profile(radius, h-b, 1.0, 0.0),
+        profile(radius, h-b, 0.707, 0.707), profile(radius-b, h, 0.707, 0.707),
+        profile(radius-b, h, 0.0, 1.0), profile(0.0, h, 0.0, 1.0),
+    ], segments)
+}

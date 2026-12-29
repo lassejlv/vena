@@ -1,0 +1,60 @@
+namespace vena
+
+priv fn triangle_file(index: u8, cycle: bool) -> Vec<u8> {
+    let children = if cycle { "[0]" } else { "[]" }
+    let doc = r#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":39}],"bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":3}],"accessors":[{"bufferView":0,"componentType":5126,"type":"VEC3","count":3},{"bufferView":1,"componentType":5121,"type":"SCALAR","count":3}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1,"material":0}]}],"materials":[{"pbrMetallicRoughness":{"baseColorFactor":[1,0.5,0,1]}}],"nodes":[{"mesh":0,"name":"Triangle","translation":[1,2,3],"children":"#
+    doc.push(children)
+    doc.push("}]}")
+    while doc.len()%4 != 0 { doc.push(" ") }
+    let out: Vec<u8> = []
+    out.push_u32_le(0x46546c67)
+    out.push_u32_le(2)
+    out.push_u32_le((28+doc.len()+40).to_u32())
+    out.push_u32_le(doc.len().to_u32())
+    out.push_u32_le(0x4e4f534a)
+    out.push_str(doc)
+    out.push_u32_le(40)
+    out.push_u32_le(0x004e4942)
+    for x in [0.0f32,0.0,0.0, 1.0,0.0,0.0, 0.0,1.0,0.0] { out.push_u32_le(x.to_bits()) }
+    out.push_bytes([0,1,index,0])
+    out
+}
+
+test "GLB import shares geometry, preserves local poses and generates missing normals" {
+    let w = World.new()
+    let model = import_glb(mut w.assets,triangle_file(2,false))?
+    assert model.find("Triangle") is .Some(0)
+    let a = model.spawn(mut w)
+    let b = model.spawn(mut w,at(2.0,0.0,0.0))
+    assert a.nodes[0] != b.nodes[0] && w.assets.mesh_count() == 1
+    w.propagate()
+    assert w.global(a.primitives[0]) is .Some(x) && x.w.x == 1.0
+    assert w.global(b.primitives[0]) is .Some(y) && y.w.x == 3.0
+    assert w.assets.meshes[0].vertices[0].normal.z == 1.0
+    assert w.assets.materials[0].color.y == 0.5
+    ModelInstance.despawn(move a,mut w)
+    assert w.len() == 3
+}
+
+test "invalid mesh, corrupt chunks and cyclic hierarchy leave the asset store unchanged" {
+    let a = Assets.new()
+    let _ = a.add_material(Material {})
+    assert (try import_glb(mut a,triangle_file(3,false))) is .Err(_)
+    assert a.mesh_count() == 0 && a.material_count() == 1
+    assert (try import_glb(mut a,triangle_file(2,true))) is .Err(_)
+    let bytes = triangle_file(2,false)
+    for n in 0..bytes.len() { assert (try import_glb(mut a,bytes.view_range(0,n))) is .Err(_) }
+    bytes.put_u32_le(12,0xfffffffc)
+    assert (try import_glb(mut a,bytes)) is .Err(_)
+    assert a.mesh_count() == 0 && a.material_count() == 1
+}
+
+test "mirrored TRS decomposes without changing the model matrix" {
+    let transform = Transform { translation: v3(1.0,2.0,3.0), rotation: Quat.y_rotation(2.4), scale: v3(-2.0,3.0,1.0) }
+    let m = transform.matrix()
+    let data: Vec<f32> = []
+    for c in [m.x,m.y,m.z,m.w] { data.push(c.x); data.push(c.y); data.push(c.z); data.push(c.w) }
+    let pose = node_pose(FileNode { matrix: move data })?
+    let v = v3(1.0,-2.0,3.0)
+    assert pose.matrix().point(v).sub(m.point(v)).length() < 0.0001
+}

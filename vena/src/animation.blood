@@ -1,0 +1,93 @@
+namespace vena
+
+@derive(Copy, Eq)
+pub enum Channel { Translation, Rotation, Scale }
+@derive(Copy, Eq)
+pub enum Interpolation { Step, Linear, CubicSpline }
+
+pub struct Track {
+    node: u64,
+    channel: Channel,
+    interpolation: Interpolation,
+    times: Vec<f32>,
+    // Cubic data is a sequence of (in tangent, value, out tangent) triples.
+    values: Vec<Vec4>,
+}
+
+pub struct Clip { name: str, duration: f32, tracks: Vec<Track> }
+
+priv fn quaternion(v: Vec4) -> Quat { Quat { x: v.x, y: v.y, z: v.z, w: v.w }.unit() }
+priv fn xyzw(q: Quat) -> Vec4 { v4(q.x, q.y, q.z, q.w) }
+
+pub fn Track.sample(t: Track, seconds: f32) -> Vec4 {
+    let n = t.times.len()
+    let cubic = t.interpolation == .CubicSpline
+    assert n != 0 && t.values.len() == (if cubic { 3*n } else { n })
+    if seconds <= t.times[0] || n == 1 { return t.values[if cubic { 1 } else { 0 }] }
+    if seconds >= t.times[n-1] { return t.values[if cubic { 3*n-2 } else { n-1 }] }
+    let lo: u64 = 0
+    let hi = n-1
+    while lo+1 < hi {
+        let mid = lo+(hi-lo)/2
+        if t.times[mid] <= seconds { lo = mid } else { hi = mid }
+    }
+    let span = t.times[hi]-t.times[lo]
+    let f = (seconds-t.times[lo])/span
+    if t.interpolation == .Step { return t.values[lo] }
+    if cubic {
+        let f2 = f*f
+        let f3 = f*f2
+        let start = t.values[lo*3+1].mul(2.0*f3-3.0*f2+1.0)
+        let out_tangent = t.values[lo*3+2].mul(span*(f3-2.0*f2+f))
+        let end = t.values[hi*3+1].mul(3.0*f2-2.0*f3)
+        let in_tangent = t.values[hi*3].mul(span*(f3-f2))
+        let value = start.add(out_tangent).add(end).add(in_tangent)
+        return if t.channel == .Rotation { xyzw(quaternion(value)) } else { value }
+    }
+    let a = t.values[lo]
+    let b = t.values[hi]
+    if t.channel == .Rotation { xyzw(quaternion(a).slerp(quaternion(b), f)) }
+    else { a.mul(1.0-f).add(b.mul(f)) }
+}
+
+/// Apply local animation channels to a model instance. Supply weight for a
+/// cross-fade from the pose currently in the world. Deleted targets are skipped.
+pub fn Clip.apply(clip: Clip, mut w: World, targets: [Entity], seconds: f32, looping: bool = true, weight: f32 = 1.0) {
+    let time = if looping && clip.duration > 0.0 { seconds.rem_euclid(clip.duration) } else { seconds }
+    let blend = weight.clamp(0.0,1.0)
+    for t in clip.tracks {
+        if t.node >= targets.len() { continue }
+        let .Some(row) = w.transforms.row(targets[t.node]) else { continue }
+        let pose = w.transforms.values[row]
+        let v = t.sample(time)
+        match t.channel {
+            .Translation => pose.translation = pose.translation.lerp(v.xyz(), blend),
+            .Scale => pose.scale = pose.scale.lerp(v.xyz(), blend),
+            .Rotation => pose.rotation = if blend == 1.0 { quaternion(v) } else { pose.rotation.slerp(quaternion(v), blend) },
+        }
+        w.transforms.values[row] = pose
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct Influence {
+    a: u16, b: u16, c: u16, d: u16, padding: u64 = 0, weights: Vec4,
+}
+
+pub struct Skin { joints: Vec<Entity>, inverse_bind: Vec<Mat4> }
+
+priv struct BoundSkin { mesh: MeshId, skin: Skin }
+
+pub fn World.bind_skin(mut w: World, entity: Entity, move skin: Skin) -> bool {
+    if skin.joints.is_empty() || skin.joints.len() != skin.inverse_bind.len() { return false }
+    let .Some(draw) = w.renderables.get(entity) else { return false }
+    let mesh: view Mesh = w.assets.meshes[draw.mesh.index]
+    if mesh.influences.len() != mesh.vertices.len() { return false }
+    for joint in skin.joints { if !w.alive(joint) { return false } }
+    for v in mesh.influences {
+        if v.a.to_u64() >= skin.joints.len() || v.b.to_u64() >= skin.joints.len()
+            || v.c.to_u64() >= skin.joints.len() || v.d.to_u64() >= skin.joints.len() { return false }
+    }
+    put(mut w.skins, entity, BoundSkin { mesh: draw.mesh, skin: move skin })
+    true
+}

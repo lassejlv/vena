@@ -1,0 +1,179 @@
+namespace vena
+
+@derive(Show)
+pub struct EngineError { message: str }
+
+priv const SRGB_BGRA: u64 = 81
+priv const SRGB_RGBA: u64 = 71
+priv const HDR_RGBA: u64 = 115
+priv const DEPTH32: u64 = 252
+
+@derive(Copy)
+pub struct Graphics {
+    samples: u64 = 4,
+    shadow_size: u64 = 2048,
+    wireframe: bool = false,
+    backface_culling: bool = true,
+}
+
+priv struct Pipelines {
+    queue: Id,
+    shadow: [Id; 3],
+    sky: Id,
+    surface: [Id; 3],
+    bright: Id,
+    blur_x: Id,
+    blur_y: Id,
+    finish: Id,
+    hud: Id,
+    depth: Id,
+}
+
+priv fn open_device() -> Id needs { Metal } fails { EngineError } {
+    let .Some(device) = Metal.device() else {
+        fail EngineError { message: "No Metal device. Use a Metal-capable Mac with GPU access." }
+    }
+    Metal.auto(device)
+}
+
+priv fn pipeline(device: Id, lib: Id, vertex: str, fragment: str, format: u64, depth: bool, samples: u64) -> Id
+    needs { Metal } fails { EngineError } {
+    let desc = Metal.auto(Metal.create(Metal.pipeline_class()))
+    let .Some(vs) = Metal.function(lib, ns(vertex)) else {
+        fail EngineError { message: "Missing vertex shader $vertex" }
+    }
+    Metal.vertex_function(desc, Metal.auto(vs))
+    if !fragment.is_empty() {
+        let .Some(fs) = Metal.function(lib, ns(fragment)) else {
+            fail EngineError { message: "Missing fragment shader $fragment" }
+        }
+        Metal.fragment_function(desc, Metal.auto(fs))
+        let color = Metal.item(Metal.colors(desc), 0)
+        if format != 0 { Metal.pixel_format(color, format) }
+        if fragment == "hud_fs" {
+            Metal.blending(color, true)
+            Metal.source_rgb(color, 4)
+            Metal.destination_rgb(color, 5)
+            Metal.source_alpha(color, 1)
+            Metal.destination_alpha(color, 5)
+        }
+    }
+    if depth { Metal.depth_format(desc, DEPTH32) }
+    Metal.samples(desc, samples)
+    let err: u64 = 0
+    let .Some(state) = Metal.pipeline(device, desc, mut err) else {
+        fail EngineError { message: "Pipeline $vertex / $fragment failed: ${error_text(err)}" }
+    }
+    Metal.auto(state)
+}
+
+// Pipeline objects live in the enclosing session pool, across all frame pools.
+priv fn compile_pipelines(device: Id, samples: u64) -> Pipelines needs { Metal } fails { EngineError } {
+    if samples != 1 && samples != 4 {
+        fail EngineError { message: "Choose 1 or 4 samples per pixel" }
+    }
+    let .Some(queue) = Metal.queue(device) else { fail EngineError { message: "Could not create Metal command queue" } }
+    let q = Metal.auto(queue)
+    let err: u64 = 0
+    let .Some(library) = Metal.library(device, ns(shader_source()), .None, mut err) else {
+        fail EngineError { message: "Shader compilation failed: ${error_text(err)}" }
+    }
+    let lib = Metal.auto(library)
+    let desc = Metal.auto(Metal.create(Metal.depth_class()))
+    Metal.write_depth(desc, true)
+    Metal.compare(desc, 1)
+    let .Some(state) = Metal.depth_state(device, desc) else { fail EngineError { message: "Depth state failed" } }
+    let depth = Metal.auto(state)
+    Pipelines {
+        queue: q, depth,
+        // Keep discard_fragment and joint fetches out of opaque rigid draws.
+        shadow: [
+            pipeline(device, lib, "depth_vs", "", 0, true, 1)?,
+            pipeline(device, lib, "skin_depth_vs", "", 0, true, 1)?,
+            pipeline(device, lib, "shadow_vs", "shadow_fs", 0, true, 1)?,
+        ],
+        sky: pipeline(device, lib, "screen_vs", "sky_fs", HDR_RGBA, true, samples)?,
+        surface: [
+            pipeline(device, lib, "rigid_vs", "opaque_fs", HDR_RGBA, true, samples)?,
+            pipeline(device, lib, "mesh_vs", "opaque_fs", HDR_RGBA, true, samples)?,
+            pipeline(device, lib, "mesh_vs", "masked_fs", HDR_RGBA, true, samples)?,
+        ],
+        bright: pipeline(device, lib, "screen_vs", "bright_fs", HDR_RGBA, false, 1)?,
+        blur_x: pipeline(device, lib, "screen_vs", "blur_x", HDR_RGBA, false, 1)?,
+        blur_y: pipeline(device, lib, "screen_vs", "blur_y", HDR_RGBA, false, 1)?,
+        hud: pipeline(device, lib, "hud_vs", "hud_fs", SRGB_BGRA, false, 1)?,
+        finish: pipeline(device, lib, "screen_vs", "finish_fs", SRGB_BGRA, false, 1)?,
+    }
+}
+
+@derive(Copy)
+priv struct TextureSpec {
+    format: u64,
+    width: u64,
+    height: u64,
+    samples: u64 = 1,
+    shared: bool = false,
+    mipmapped: bool = false,
+    usage: u64 = 5, // render target + shader read
+}
+
+priv fn generate_mips(queue: Id, texture: Id) needs { Metal } {
+    let cmd = Metal.command(queue)
+    let enc = Metal.blit(cmd)
+    Metal.mipmaps(enc, texture)
+    Metal.end_encoding(enc)
+    Metal.commit(cmd)
+}
+
+/// Returned with +1 ownership. Release explicitly or transfer to a pool.
+priv fn new_texture(device: Id, s: TextureSpec) -> Id needs { Metal } fails { EngineError } {
+    if s.width == 0 || s.height == 0 || s.width > 16384 || s.height > 16384 {
+        fail EngineError { message: "Invalid texture size ${s.width} x ${s.height}" }
+    }
+    let desc = Metal.texture_desc(Metal.texture_class(), s.format, s.width, s.height, s.mipmapped)
+    Metal.storage(desc, if s.shared { 0 } else { 2 })
+    Metal.usage(desc, s.usage)
+    if s.samples > 1 {
+        Metal.texture_type(desc, 4)
+        Metal.texture_samples(desc, s.samples)
+    }
+    let .Some(tex) = Metal.texture(device, desc) else {
+        fail EngineError { message: "Metal texture allocation failed (${s.width} x ${s.height}, format ${s.format})" }
+    }
+    tex
+}
+
+@derive(Copy)
+priv struct Targets {
+    width: u64, height: u64,
+    color: Id, msaa: Option<Id>, depth: Id,
+    glow: Id, scratch: Id,
+}
+
+priv fn release_optional(id: Option<Id>) needs { Metal } {
+    if id is .Some(obj) { Metal.release(obj) }
+}
+
+priv fn close_targets(t: Targets) needs { Metal } {
+    Metal.release(t.color)
+    release_optional(t.msaa)
+    Metal.release(t.depth)
+    Metal.release(t.glow)
+    Metal.release(t.scratch)
+}
+
+priv fn new_targets(device: Id, width: u64, height: u64, samples: u64) -> Targets needs { Metal } fails { EngineError } {
+    let color = new_texture(device, width: width, height: height, format: HDR_RGBA)?
+    errdefer Metal.release(color)
+    let depth = new_texture(device, width: width, height: height, samples: samples, format: DEPTH32, usage: 4)?
+    errdefer Metal.release(depth)
+    let msaa: Option<Id> = if samples > 1 {
+        .Some(new_texture(device, width: width, height: height, samples: samples, format: HDR_RGBA, usage: 4)?)
+    } else { .None }
+    errdefer release_optional(msaa)
+    let small = TextureSpec { width: (width+3)/4, height: (height+3)/4, format: HDR_RGBA }
+    let glow = new_texture(device, small)?
+    errdefer Metal.release(glow)
+    let scratch = new_texture(device, small)?
+    Targets { width, height, color, msaa, depth, glow, scratch }
+}

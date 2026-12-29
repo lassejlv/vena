@@ -1,0 +1,63 @@
+namespace vena
+
+test "a dynamic body settles on a static floor" {
+    let w = World.new()
+    let floor = w.spawn(at(0.0,-0.5,0.0))
+    let ball = w.spawn(at(0.0,3.0,0.0))
+    assert w.add_body(floor, half: v3(5.0,0.5,5.0))
+    assert w.add_body(ball, half: splat(0.5), motion: .Dynamic)
+    assert !w.set_parent(ball, floor)
+    for _i in 0..120 { w.physics.step(mut w.transforms, 1.0/60.0) }
+    assert w.transforms.get(ball) is .Some(t) && (t.translation.y-0.5).abs() < 0.0001
+    assert w.physics.bodies.get(ball) is .Some(b) && b.grounded && b.velocity.y.abs() < 0.0001
+    assert w.physics.contacts.len() == 1
+    let n = std.perf.heap_allocs()
+    w.physics.step(mut w.transforms, 1.0/60.0)
+    assert std.perf.heap_allocs() == n
+}
+
+test "kinematic overlap honors filters, produces sensor contacts and leaves velocity alone" {
+    let w = World.new()
+    let a = w.spawn()
+    let b = w.spawn(at(0.0,0.0,1.0))
+    assert w.add_body(a, half: splat(0.5), motion: .Kinematic, velocity: v3(0.0,0.0,1.0), mask: 2)
+    assert w.add_body(b, half: splat(0.6), sensor: true, layer: 1)
+    w.physics.step(mut w.transforms, 0.1)
+    assert w.physics.contacts.is_empty()
+    assert w.physics.bodies.edit(b, { item => item.layer = 2 })
+    w.physics.step(mut w.transforms, 0.1)
+    assert w.physics.contacts.len() == 1
+    assert w.physics.contacts[0].sensor && w.physics.contacts[0].other(a) == .Some(b)
+    assert w.transforms.get(a) is .Some(t) && t.translation.z == 0.2
+    assert w.despawn(b)
+    assert w.physics.bodies.len() == 1
+}
+
+test "screen ray, swept box and masking choose the nearest valid hit" {
+    let w = World.new()
+    w.camera.eye = v3(0.0,0.0,5.0)
+    let far = w.spawn(at(0.0,0.0,-2.0))
+    let near = w.spawn()
+    assert w.add_body(far, half: splat(1.0), layer: 2)
+    assert w.add_body(near, half: splat(0.5))
+    let ray = w.camera.ray(0.5, 0.5, 1.0)
+    assert w.cast(ray) is .Some(hit) && hit.entity == near && hit.distance == 4.5 && hit.normal.z == 1.0
+    assert w.cast(ray, mask: 2) is .Some(b) && b.entity == far && b.distance == 6.0
+    assert w.cast(ray, distance: 4.0) is .None
+    assert w.cast(ray, half: splat(0.5)) is .Some(c) && c.distance == 4.0
+    assert w.cast(w.camera.ray(1.0, 0.5, 1.0)) is .None
+}
+
+test "projection and picking rays agree in both camera modes" {
+    let c = Camera { eye: v3(2.0,1.5,4.0) }
+    let p = v3(0.65,0.8,-1.7)
+    for height in [0.0f32,4.0] {
+        c.ortho_height = height
+        let hit = c.project(p,1.78)
+        assert hit is .Some(_)
+        if hit is .Some(v) {
+            let ray = c.ray(v.x,v.y,1.78)
+            assert ray.direction.cross(p.sub(ray.origin)).length() < 0.00001
+        }
+    }
+}

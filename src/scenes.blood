@@ -1,0 +1,177 @@
+namespace gallery
+
+@derive(Copy)
+priv struct Spin {
+    base: vena.Quat,
+    axis: vena.Vec3,
+    speed: f32,
+}
+
+@derive(Copy)
+priv struct Wave { phase: f32, radius: f32 }
+
+priv struct Game {
+    rigs: Vec<Rig> = [],
+    orbit: vena.Orbit = vena.Orbit {},
+    initial: vena.Orbit = vena.Orbit {},
+    spins: vena.Components<Spin>,
+    waves: vena.Components<Wave>,
+    elapsed: f32 = 0.0,
+    paused: bool = false,
+}
+
+priv fn spin(mut w: vena.World, mut g: Game, e: vena.Entity, axis: vena.Vec3, speed: f32) {
+    let .Some(t) = w.transforms.get(e) else { return }
+    let _ = g.spins.insert(w.ids(), e, Spin { base: t.rotation, axis, speed })
+}
+
+priv fn controls(mut w: vena.World, mut g: Game, frame: vena.Frame) {
+    if frame.input.just_pressed(.Space) { g.paused = !g.paused }
+    if frame.input.just_pressed(.R) { g.orbit = g.initial }
+    if frame.input.just_pressed(.L) { w.sun.shadows = !w.sun.shadows }
+    g.orbit.control(frame)
+    g.orbit.apply(mut w.camera)
+    if !g.paused { g.elapsed += frame.time.delta }
+}
+
+priv fn animate(mut w: vena.World, mut g: Game, _frame: vena.Frame) {
+    let clock = g.elapsed
+    for rig in g.rigs {
+        if rig.clip < rig.model.clips.len() { rig.model.clips[rig.clip].apply(mut w,rig.instance.nodes,clock) }
+    }
+    w.transforms.join(g.spins) { _e, t, s =>
+        t.rotation = vena.Quat.axis(s.axis, clock * s.speed).mul(s.base)
+    }
+    w.transforms.join(g.waves) { _e, t, wave =>
+        let y = 0.75 + 0.38 * std.f32.sin(wave.phase + 2.4 * clock)
+            + 0.26 * std.f32.sin(wave.radius - 3.2 * clock)
+        t.translation.y = y * 0.5
+        t.scale.y = y
+    }
+}
+
+priv fn cube_scene(mut w: vena.World, mut g: Game) {
+    let cube = w.assets.add_mesh(vena.cuboid(vena.splat(1.7), 0.1))
+    let floor = w.assets.add_mesh(vena.cuboid(vena.v3(60.0, 0.1, 60.0)))
+    let sphere = w.assets.add_mesh(vena.sphere(0.85, 64, 32))
+    let rust = w.assets.add_material(vena.Material { color: vena.srgb(0xd84412), metallic: 0.52, roughness: 0.21 })
+    let gold = w.assets.add_material(vena.Material { color: vena.srgb(0xffbf6a), metallic: 0.92, roughness: 0.22 })
+    let stone = w.assets.add_material(vena.Material { color: vena.srgb(0x69757a), roughness: 0.68 })
+    let shape = w.spawn_mesh(cube, rust, vena.at(-1.0, 0.0, 0.0))
+    spin(mut w, mut g, shape, vena.v3(0.0, 1.0, 0.0), 0.48)
+    let _ = w.spawn_mesh(sphere, gold, vena.at(1.2, 0.0, 0.0))
+    let _ = w.spawn_mesh(floor, stone, vena.at(0.0, -0.9, 0.0))
+    g.orbit = vena.Orbit { distance: 6.4, yaw: 0.36, pitch: 0.32 }
+}
+
+priv fn wave_scene(mut w: vena.World, mut g: Game, count: u64) {
+    let cube = w.assets.add_mesh(vena.cuboid(vena.splat(1.0)))
+    let mat = w.assets.add_material(vena.Material { roughness: 0.32, metallic: 0.12 })
+    let side = std.f32.ceil(count.to_f32().sqrt()).to_u64()
+    let pitch = 11.0 / side.to_f32()
+    for i in 0..count {
+        let x = ((i % side).to_f32() + 0.5) * pitch - 5.5
+        let z = ((i / side).to_f32() + 0.5) * pitch - 5.5
+        let phase = x * 1.5 + z * 0.82
+        let radius = std.f32.sqrt(x*x + z*z)
+        let t = vena.Transform {
+            translation: vena.v3(x, 0.0, z),
+            scale: vena.v3(pitch * 0.91, 1.0, pitch * 0.91),
+        }
+        let e = w.spawn_mesh(cube, mat, t)
+        let mix = 0.5 + 0.5 * std.f32.cos(radius * 1.43 + x*0.68)
+        let color = vena.srgb(0x194978).lerp(vena.srgb(0x24d4b8), mix)
+        let tint = color.lerp(vena.srgb(0xff9f40), std.f32.smoothstep(0.86, 1.0, mix))
+        let _ = w.renderables.edit(e) { r => r.tint = tint }
+        let _ = g.waves.insert(w.ids(), e, Wave { phase, radius: radius * 2.15 })
+    }
+    w.environment.horizon = vena.srgb(0x182535)
+    w.environment.zenith = vena.srgb(0x0b121d)
+    w.environment.ground = vena.srgb(0x324764)
+    w.environment.fog = 0.003
+    w.sun.direction = vena.v3(0.4, 1.0, 0.5)
+    w.sun.shadow_extent = 8.5
+    g.orbit = vena.Orbit { distance: 18.0, yaw: 0.53, pitch: 0.68, center: vena.v3(0.0, 0.6, 0.0) }
+}
+
+priv fn make_app(cfg: Config) -> vena.App<Game> needs { std.sys.Fs, vena.Metal } fails { vena.EngineError } {
+    let app = vena.App.new(Game { spins: vena.Components.new(), waves: vena.Components.new() })
+    match cfg.scene {
+        .Model => model_scene(mut app.world,mut app.game,cfg)?,
+        .Cube => cube_scene(mut app.world, mut app.game),
+        .Wave => wave_scene(mut app.world, mut app.game, cfg.count),
+    }
+    app.game.initial = app.game.orbit
+    app.game.elapsed = cfg.time
+    if cfg.no_shadows { app.world.sun.shadows = false }
+    if cfg.no_bloom { app.world.environment.bloom = 0.0 }
+    app.add_system(.Update, controls)
+    app.add_system(.Update, animate)
+    app.step(0.0)
+    app
+}
+
+priv struct Rig { model: vena.Prefab, instance: vena.ModelInstance, clip: u64 }
+
+priv fn model_scene(mut w: vena.World, mut g: Game, cfg: Config) needs { std.sys.Fs, vena.Metal } fails { vena.EngineError } {
+    let builtin = cfg.model.is_empty()
+    let path = if builtin { vena.asset_path("assets/beacon.glb") } else { cfg.model.clone() }
+    let model = vena.load_glb(mut w.assets,path)?
+    let instance = model.spawn(mut w)
+    if cfg.clip > 0 && cfg.clip >= model.clips.len() { fail vena.EngineError { message: "Animation index out of bounds" } }
+    g.rigs.push(Rig { model: move model, instance: move instance, clip: cfg.clip })
+    if !builtin {
+        w.propagate()
+        let lo = vena.splat(std.f32.MAX)
+        let hi = vena.splat(-std.f32.MAX)
+        for e in g.rigs[0].instance.primitives {
+            let .Some(draw) = w.renderables.get(e) else { continue }
+            let .Some(matrix) = w.global(e) else { continue }
+            let mesh: view vena.Mesh = w.assets.mesh(draw.mesh)
+            for vertex in mesh.vertices {
+                let v = matrix.point(vertex.position)
+                lo = vena.v3(lo.x.min(v.x),lo.y.min(v.y),lo.z.min(v.z))
+                hi = vena.v3(hi.x.max(v.x),hi.y.max(v.y),hi.z.max(v.z))
+            }
+        }
+        let size = hi.sub(lo).length()
+        if size <= 0.00001 || !size.is_finite() { fail vena.EngineError { message: "Model has no visible geometry" } }
+        let scale = 3.2/size
+        let _ = w.transforms.edit(g.rigs[0].instance.root) { t =>
+            t.scale = vena.splat(scale)
+            t.translation = lo.lerp(hi,0.5).mul(-scale)
+        }
+        g.orbit = vena.Orbit { distance: 4.7, yaw: 0.48, pitch: 0.22 }
+        return
+    }
+    let midnight = w.assets.add_material(vena.Material { color: vena.srgb(0x10232e), metallic: 0.46, roughness: 0.31 })
+    let tile = w.assets.add_material(vena.Material { color: vena.srgb(0x274551), metallic: 0.33, roughness: 0.38 })
+    let silver = w.assets.add_material(vena.Material { color: vena.srgb(0xa6c6d1), metallic: 0.86, roughness: 0.26 })
+    let glow = w.assets.add_material(vena.Material { color: vena.srgb(0x04b39f), emission: vena.v3(0.06,2.4,1.95) })
+    let floor = w.assets.add_mesh(vena.cuboid(vena.v3(140.0,0.2,140.0)))
+    let _ = w.spawn_mesh(floor,midnight,vena.at(0.0,-0.36,0.0))
+    let base = w.assets.add_mesh(vena.cylinder(1.79,0.25,128,0.045))
+    let _ = w.spawn_mesh(base,midnight,vena.at(0.0,-0.143,0.0))
+    let disc = w.assets.add_mesh(vena.cylinder(1.67,0.04,128,0.014))
+    let _ = w.spawn_mesh(disc,tile,vena.at(0.0,-0.02,0.0))
+    for radius in [1.32f32,1.6,1.74,2.44,3.54] {
+        let ring = w.assets.add_mesh(vena.torus(radius,0.008,144,6))
+        let y: f32 = if radius > 1.8 { -0.258 } else if radius > 1.68 { -0.018 } else { 0.001 }
+        let _ = w.spawn_mesh(ring, if radius == 1.6 { glow } else { silver },vena.at(0.0,y,0.0))
+    }
+    let tick = w.assets.add_mesh(vena.cuboid(vena.v3(0.012,0.005,0.09)))
+    for i in 0..96 {
+        let rot = vena.Quat.y_rotation(i.to_f32()*std.f32.TAU/96.0)
+        let pos = rot.rotate(vena.v3(0.0,0.001,1.47))
+        let _ = w.spawn_mesh(tick,if i%8 == 0 { glow } else { silver },vena.Transform { translation: pos, rotation: rot })
+    }
+    let _ = w.spawn_light(vena.v3(2.4,2.75,-1.7),light: vena.v3(4.0,14.0,23.0),range: 7.0)
+    let _ = w.spawn_light(vena.v3(-1.6,3.6,2.2),light: vena.v3(12.0,8.0,4.0),range: 6.5)
+    w.sun = vena.Sun { direction: vena.v3(-0.54,0.83,0.62), light: vena.v3(3.1,2.92,2.65), shadow_extent: 4.6 }
+    w.environment = vena.Environment {
+        horizon: vena.srgb(0x243849), zenith: vena.srgb(0x07121d), ground: vena.srgb(0x515663),
+        ambient: 1.32, fog: 0.065, bloom: 0.16,
+    }
+    g.orbit = vena.Orbit { center: vena.v3(0.17,1.24,0.0), distance: 6.35, yaw: 0.39, pitch: 0.27 }
+    w.camera.fov_y = 0.73
+}

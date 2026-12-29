@@ -1,0 +1,102 @@
+namespace relay
+
+// Original effects generated at startup. No decoded assets or I/O on the
+// gameplay path. The motor loop uses whole cycles over two seconds.
+@derive(Copy)
+priv enum Effect { Motor, Gate, Crash, Launch, Finish }
+
+priv fn effect(kind: Effect) -> Vec<u8> {
+    let count: u64 = match kind {
+        .Motor => 96000, .Gate => 14000, .Crash => 24000, .Launch => 32000, .Finish => 48000,
+    }
+    let samples: Vec<f32> = Vec.with_capacity(count)
+    let noise_state: u32 = 1234567
+    let low: f32 = 0.0
+    let mid: f32 = 0.0
+    let phase: f32 = 0.0
+    for i in 0..count {
+        let t = i.to_f32()/48000.0
+        let u = i.to_f32()/count.to_f32()
+        let tau = std.f32.TAU
+        noise_state = noise_state.wrapping_mul(1664525).wrapping_add(1013904223)
+        let noise = (noise_state >> 8).to_f32() / 8388608.0 - 1.0
+        low += (noise-low)*0.024
+        mid += (noise-mid)*0.21
+        let tail = 1.0-u
+        let sample = match kind {
+            .Motor => {
+                let cycle = tau*t
+                let bed = 0.21*std.f32.sin(63.0*cycle) + 0.16*std.f32.sin(67.5*cycle)
+                    + 0.082*std.f32.sin(133.0*cycle+0.38*std.f32.sin(2.5*cycle))
+                let turbine = 0.045*std.f32.sin(526.5*cycle+1.5*std.f32.sin(cycle))
+                bed+turbine+(low*0.52+mid*0.12)*(u*64.0).min(1.0)*(tail*64.0).min(1.0)
+            },
+            .Gate => {
+                phase += tau*(620.0+870.0*std.f32.smoothstep(0.0,0.64,u))/48000.0
+                let envelope = (t*260.0).min(1.0)*tail*tail
+                (0.32*std.f32.sin(phase)+0.085*std.f32.sin(phase*2.03)+0.18*mid)*envelope
+            },
+            .Crash => {
+                phase += tau*(39.0+165.0*std.f32.exp(-28.0*t))/48000.0
+                (0.65*std.f32.sin(phase)+low*1.1+mid*0.76+noise*std.f32.exp(-32.0*t)*0.44)*tail*tail*tail
+            },
+            .Launch => {
+                phase += tau*(38.0+380.0*u*u)/48000.0
+                let envelope = std.f32.sin(u*std.f32.PI)
+                (1.7*low+0.24*mid+0.18*std.f32.sin(phase))*envelope
+            },
+            .Finish => {
+                phase += tau*(240.0+1510.0*u)/48000.0
+                let burst = std.f32.sin(std.f32.PI*u)
+                (0.23*std.f32.sin(phase)+mid*0.24+low*1.35)*burst*tail
+            },
+        }
+        samples.push(sample)
+    }
+    vena.wav(samples)
+}
+
+@derive(Copy)
+priv struct Sounds {
+    motor: vena.SoundId, gate: vena.SoundId, crash: vena.SoundId, launch: vena.SoundId, finish: vena.SoundId,
+}
+
+priv fn install_sounds(mut w: vena.World, mut g: Race) {
+    g.sounds = .Some(Sounds {
+        motor: w.audio.add(effect(.Motor)),
+        gate: w.audio.add(effect(.Gate),2),
+        crash: w.audio.add(effect(.Crash)),
+        launch: w.audio.add(effect(.Launch)),
+        finish: w.audio.add(effect(.Finish)),
+    })
+}
+
+priv fn playback(mut w: vena.World, mut g: Race, frame: vena.Frame) {
+    if frame.input.just_pressed(.M) { w.audio.muted = !w.audio.muted }
+    let .Some(s) = g.sounds else { return }
+    let state: view Progress = g.state
+    if state.phase == .Running {
+        let speed = state.pilot.speed / 44.0
+        let sound = vena.Playback {
+            looping: true, volume: 0.13+0.10*speed,
+            pan: state.pilot.x*0.066, rate: 0.72+0.81*speed,
+        }
+        if g.motor is .Some(voice) { w.audio.adjust(voice,sound) }
+        else { g.motor = .Some(w.audio.play(s.motor,sound)) }
+        if (state.boosting && !g.boosting) || g.last_phase == .Ready {
+            let _ = w.audio.play(s.launch, volume: 0.31)
+        }
+        if state.gates > g.last_gates {
+            let _ = w.audio.play(s.gate, volume: 0.28, pan: state.pilot.x*0.073)
+        }
+    } else if g.motor is .Some(v) {
+        w.audio.stop(v)
+        g.motor = .None
+    }
+    if state.shields < g.last_shields { let _ = w.audio.play(s.crash, volume: 0.38) }
+    if state.phase == .Won && g.last_phase != .Won { let _ = w.audio.play(s.finish, volume: 0.42) }
+    g.last_shields = state.shields
+    g.last_gates = state.gates
+    g.last_phase = state.phase
+    g.boosting = state.boosting
+}

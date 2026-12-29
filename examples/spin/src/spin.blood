@@ -1,0 +1,33 @@
+namespace spin
+
+@derive(Copy)
+struct Game { cube: Option<vena.Entity> = .None }
+
+fn setup(mut world: vena.World, mut game: Game, _frame: vena.Frame) {
+    let mesh = world.assets.add_mesh(vena.cuboid(vena.splat(2.0), 0.08))
+    let paint = world.assets.add_material(vena.Material { color: vena.srgb(0x15c9b0), metallic: 0.4 })
+    game.cube = .Some(world.spawn_mesh(mesh, paint))
+    world.camera.eye = vena.v3(2.6, 2.2, 4.5)
+}
+
+fn rotate(mut world: vena.World, mut game: Game, frame: vena.Frame) {
+    let .Some(cube) = game.cube else { return }
+    let speed: f32 = if frame.input.down(.Space) { 4.0 } else { 1.0 }
+    let delta = vena.Quat.y_rotation(frame.time.delta * speed)
+    let _ = world.transforms.edit(cube) { pose => pose.rotation = delta.mul(pose.rotation).unit() }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let app = vena.App.new(Game {})
+    app.add_system(.Startup, setup)
+    app.add_system(.Update, rotate)
+    provide { vena.Metal } {
+        vena.run(mut app, title: "Spin") catch {
+            vena.EngineError { message } => {
+                std.sys.Stdio.eprintln(message)
+                return 1
+            },
+        }
+    }
+    0
+}

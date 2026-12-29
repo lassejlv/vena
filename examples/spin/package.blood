@@ -1,0 +1,6 @@
+Package {
+    name: "spin"
+    entry: "spin.main"
+    caps: [.Stdio]
+    deps: [Dep { name: "vena", allow_ffi: true }]
+}

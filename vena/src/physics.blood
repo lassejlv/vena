@@ -1,0 +1,160 @@
+namespace vena
+
+@repr(u8) @derive(Copy, Eq)
+pub enum Motion { Static, Kinematic, Dynamic }
+
+/// An axis-aligned box in world units on a root entity. Mesh rotation and
+/// scale do not resize the collider, so visuals can bank and squash freely.
+@derive(Copy)
+pub struct Body {
+    half: Vec3,
+    offset: Vec3 = Vec3 {},
+    velocity: Vec3 = Vec3 {},
+    inverse_mass: f32 = 1.0,
+    gravity_scale: f32 = 1.0,
+    restitution: f32 = 0.0,
+    friction: f32 = 0.5,
+    layer: u32 = 1,
+    mask: u32 = std.u32.MAX,
+    motion: Motion = .Static,
+    active: bool = true,
+    sensor: bool = false,
+    grounded: bool = false,
+}
+
+priv fn mass_weight(b: Body) -> f32 {
+    if b.motion == .Dynamic { b.inverse_mass.max(0.0) } else { 0.0 }
+}
+
+@derive(Copy)
+pub struct Contact {
+    a: Entity, b: Entity,
+    /// Direction in which A must move to separate from B.
+    normal: Vec3,
+    depth: f32,
+    sensor: bool,
+}
+
+pub fn Contact.other(c: Contact, e: Entity) -> Option<Entity> {
+    if c.a == e { .Some(c.b) } else if c.b == e { .Some(c.a) } else { .None }
+}
+
+@derive(Copy)
+priv struct Interval { body: u64, pose: u64, lo: f32, hi: f32 }
+
+pub struct Physics {
+    bodies: Components<Body>,
+    contacts: Vec<Contact>,
+    gravity: Vec3 = Vec3 { y: -9.81 },
+    paused: bool = false,
+    priv sweep: Vec<Interval>,
+}
+
+pub fn Physics.new() -> Physics { Physics { bodies: Components.new(), contacts: [], sweep: [] } }
+pub fn World.add_body(mut w: World, entity: Entity, body: Body) -> bool {
+    if w.parent(entity) is .Some(_) || !w.alive(entity) { return false }
+    if body.half.x <= 0.0 || body.half.y <= 0.0 || body.half.z <= 0.0 { return false }
+    put(mut w.physics.bodies, entity, body)
+    true
+}
+
+priv fn direction(n: f32) -> f32 { if n < 0.0 { -1.0 } else { 1.0 } }
+
+priv fn intersect_boxes(a: Body, b: Body, ta: Transform, tb: Transform) -> Option<Vec4> {
+    let d = ta.translation.add(a.offset).sub(tb.translation.add(b.offset))
+    let extent = a.half.add(b.half)
+    let dx = extent.x - d.x.abs()
+    let dy = extent.y - d.y.abs()
+    let dz = extent.z - d.z.abs()
+    if dx < 0.0 || dy < 0.0 || dz < 0.0 { return .None }
+    if dy <= dx && dy <= dz { return .Some(v4(0.0, direction(d.y), 0.0, dy)) }
+    if dx < dz { return .Some(v4(direction(d.x), 0.0, 0.0, dx)) }
+    .Some(v4(0.0, 0.0, direction(d.z), dz))
+}
+
+priv fn resolve(mut p: Physics, mut poses: Components<Transform>, first: Interval, second: Interval) {
+    let i = first.body
+    let j = second.body
+    let a = p.bodies.values[i]
+    let b = p.bodies.values[j]
+    if a.motion == .Static && b.motion == .Static { return }
+    if (a.mask & b.layer) == 0 || (b.mask & a.layer) == 0 { return }
+    let .Some(hit) = intersect_boxes(a, b, poses.values[first.pose], poses.values[second.pose]) else { return }
+    let n = hit.xyz()
+    p.contacts.push(Contact {
+        a: p.bodies.owners[i], b: p.bodies.owners[j], normal: n,
+        depth: hit.w, sensor: a.sensor || b.sensor,
+    })
+    if a.sensor || b.sensor { return }
+    let wa = mass_weight(a)
+    let wb = mass_weight(b)
+    if wa + wb <= 0.0 { return }
+    let inv = 1.0 / (wa + wb)
+    let correction = n.mul(hit.w * inv)
+    if n.y > 0.5 { p.bodies.values[i].grounded = true }
+    if n.y < -0.5 { p.bodies.values[j].grounded = true }
+    let pa = poses.values[first.pose].translation
+    let pb = poses.values[second.pose].translation
+    poses.values[first.pose].translation = pa.add(correction.mul(wa))
+    poses.values[second.pose].translation = pb.sub(correction.mul(wb))
+    let relative = a.velocity.sub(b.velocity)
+    let speed = relative.dot(n)
+    if speed >= 0.0 { return }
+    let bounce = a.restitution.max(b.restitution).clamp(0.0, 1.0)
+    let magnitude = -(1.0 + bounce)*speed*inv
+    let tangent = relative.sub(n.mul(speed))
+    let friction = (a.friction.max(0.0)*b.friction.max(0.0)).sqrt()
+    let drag = (magnitude*friction).min(tangent.length()*inv)
+    let impulse = n.mul(magnitude).sub(tangent.unit().mul(drag))
+    p.bodies.values[i].velocity = a.velocity.add(impulse.mul(wa))
+    p.bodies.values[j].velocity = b.velocity.sub(impulse.mul(wb))
+}
+
+/// Semi-implicit Euler followed by a sweep along the axis with the largest
+/// spread. On equal minima the dense row is a stable tie breaker.
+pub fn Physics.step(mut p: Physics, mut poses: Components<Transform>, dt: f32) {
+    p.contacts.clear()
+    if p.paused || p.bodies.len() == 0 { return }
+    p.sweep.clear()
+    p.sweep.reserve(p.bodies.len())
+    let lo = splat(std.f32.MAX)
+    let hi = splat(-std.f32.MAX)
+    for i in 0..p.bodies.len() {
+        let .Some(k) = poses.row(p.bodies.owners[i]) else { continue }
+        let b = p.bodies.values[i]
+        if !b.active { continue }
+        p.bodies.values[i].grounded = false
+        if b.motion == .Dynamic { b.velocity = b.velocity.add(p.gravity.mul(b.gravity_scale*dt)) }
+        if b.motion != .Static {
+            let at = poses.values[k].translation
+            poses.values[k].translation = at.add(b.velocity.mul(dt))
+            p.bodies.values[i].velocity = b.velocity
+        }
+        let v = poses.values[k].translation.add(b.offset)
+        lo = v3(v.x.min(lo.x), v.y.min(lo.y), v.z.min(lo.z))
+        hi = v3(v.x.max(hi.x), v.y.max(hi.y), v.z.max(hi.z))
+        p.sweep.push(Interval { body: i, pose: k, lo: 0.0, hi: 0.0 })
+    }
+    if p.sweep.len() < 2 { return }
+    let span = hi.sub(lo)
+    let axis = if span.z > span.x && span.z >= span.y { v3(0.0,0.0,1.0) }
+        else if span.y > span.x { v3(0.0,1.0,0.0) } else { v3(1.0,0.0,0.0) }
+    for entry in mut p.sweep {
+        let b = p.bodies.values[entry.body]
+        let center = poses.values[entry.pose].translation.add(b.offset).dot(axis)
+        let half = b.half.dot(axis)
+        entry.lo = center - half
+        entry.hi = center + half
+    }
+    p.sweep.sort_unstable_by { a, b =>
+        if a.lo < b.lo { .Less } else if a.lo > b.lo { .Greater } else { a.body.cmp(b.body) }
+    }
+    for i in 0..p.sweep.len() {
+        let a = p.sweep[i]
+        for j in (i+1)..p.sweep.len() {
+            let b = p.sweep[j]
+            if b.lo > a.hi { break }
+            resolve(mut p, mut poses, a, b)
+        }
+    }
+}

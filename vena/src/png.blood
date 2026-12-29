@@ -1,0 +1,165 @@
+namespace vena
+
+priv fn chunk(mut png: Vec<u8>, name: [u8], data: [u8]) {
+    png.push_u32_be(data.len().to_u32())
+    let start = png.len()
+    png.push_bytes(name)
+    png.push_bytes(data)
+    let crc = std.hash.crc32(png.view_range(start, png.len()))
+    png.push_u32_be(crc)
+}
+
+/// Encode an opaque BGRA8 sRGB Metal readback. The PNG Sub filter makes smooth
+/// gradients and regions of solid color inexpensive to store.
+pub fn png_bgra(width: u64, height: u64, bgra: [u8]) -> Vec<u8> {
+    assert width > 0 && height > 0 && width <= 16384 && height <= 16384
+    assert bgra.len() == width * height * 4
+    let png: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
+    let header: Vec<u8> = []
+    header.push_u32_be(width.to_u32())
+    header.push_u32_be(height.to_u32())
+    header.push_bytes([8, 2, 0, 0, 0])
+    chunk(mut png, b"IHDR", header)
+    chunk(mut png, b"sRGB", [0])
+    let data: Vec<u8> = Vec.with_capacity((width*3 + 1) * height)
+    for y in 0..height {
+        data.push(1)
+        let r: u8 = 0
+        let g: u8 = 0
+        let b: u8 = 0
+        for x in 0..width {
+            let at = (y*width + x)*4
+            data.push(bgra[at+2].wrapping_sub(r))
+            data.push(bgra[at+1].wrapping_sub(g))
+            data.push(bgra[at].wrapping_sub(b))
+            r = bgra[at+2]
+            g = bgra[at+1]
+            b = bgra[at]
+        }
+    }
+    chunk(mut png, b"IDAT", std.compress.deflate.deflate_zlib(data))
+    chunk(mut png, b"IEND", b"")
+    png
+}
+
+priv fn png_error(why: str) -> EngineError { EngineError { message: "PNG: $why" } }
+
+priv fn paeth(a: u8, b: u8, c: u8) -> u8 {
+    let x = a.to_i32()
+    let y = b.to_i32()
+    let z = c.to_i32()
+    let pa = (y-z).abs()
+    let pb = (x-z).abs()
+    let pc = (x+y-2*z).abs()
+    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+}
+
+priv fn unfilter(mut data: Vec<u8>, pitch: u64, bpp: u64, height: u64) fails { EngineError } {
+    for y in 0..height {
+        let start = y*pitch
+        let filter = data[start]
+        if filter == 0 { continue }
+        if filter > 4 { fail png_error("unknown scanline filter") }
+        for i in (start+1)..(start+pitch) {
+            let a: u8 = if i > start+bpp { data[i-bpp] } else { 0 }
+            let b: u8 = if y > 0 { data[i-pitch] } else { 0 }
+            let c: u8 = if y > 0 && i > start+bpp { data[i-pitch-bpp] } else { 0 }
+            let predict = match filter {
+                1 => a, 2 => b, 3 => ((a.to_u16()+b.to_u16())/2).to_u8(),
+                _ => paeth(a,b,c),
+            }
+            data[i] = data[i].wrapping_add(predict)
+        }
+    }
+}
+
+/// Read a noninterlaced 8-bit PNG into tightly packed RGBA8 pixels.
+pub fn decode_png(src: [u8]) -> Texture fails { EngineError } {
+    if src.len() < 33 || std.bytes.load_u64_be(src,0) != 0x89504e470d0a1a0a { fail png_error("invalid header") }
+    let at: u64 = 8
+    let width: u64 = 0
+    let height: u64 = 0
+    let channels: u64 = 0
+    let mode: u8 = 0
+    let compressed: Vec<u8> = []
+    let palette: Vec<u8> = []
+    let alpha: Vec<u8> = []
+    let done = false
+    while at < src.len() {
+        if src.len()-at < 12 { fail png_error("truncated chunk header") }
+        let n = std.bytes.load_u32_be(src,at).to_u64()
+        if n > src.len()-at-12 { fail png_error("truncated chunk") }
+        let kind = std.bytes.load_u32_be(src,at+4)
+        let bytes = src[at+8..at+8+n]
+        if std.hash.crc32(src[at+4..at+8+n]) != std.bytes.load_u32_be(src,at+8+n) { fail png_error("chunk checksum mismatch") }
+        match kind {
+            0x49484452 => {
+                if at != 8 || n != 13 { fail png_error("invalid IHDR") }
+                width = std.bytes.load_u32_be(bytes,0).to_u64()
+                height = std.bytes.load_u32_be(bytes,4).to_u64()
+                if width == 0 || height == 0 || width > 8192 || height > 8192 { fail png_error("invalid dimensions") }
+                if bytes[8] != 8 || bytes[10] != 0 || bytes[11] != 0 || bytes[12] != 0 {
+                    fail png_error("expected 8-bit, noninterlaced data")
+                }
+                mode = bytes[9]
+                channels = match mode { 0 | 3 => 1, 2 => 3, 4 => 2, 6 => 4, _ => fail png_error("unsupported color type") }
+            },
+            0x504c5445 => {
+                if n > 768 || n%3 != 0 { fail png_error("invalid PLTE") }
+                palette.push_bytes(bytes)
+            },
+            0x74524e53 => {
+                if n > 256 { fail png_error("invalid tRNS") }
+                alpha.push_bytes(bytes)
+            },
+            0x49444154 => compressed.push_bytes(bytes),
+            0x49454e44 => {
+                done = true
+                break
+            },
+            _ => {
+                if (kind & 0x20000000) == 0 { fail png_error("unsupported critical chunk") }
+            },
+        }
+        at += 12+n
+    }
+    if channels == 0 || compressed.is_empty() || !done { fail png_error("missing required chunk") }
+    let pitch = width*channels+1
+    let expected = pitch*height
+    let raw = std.compress.deflate.inflate_zlib(compressed, max_out: expected, size_hint: expected) catch {
+        e => fail png_error("bad compressed data: $e"),
+    }
+    if raw.len() != expected { fail png_error("incorrect scanline length") }
+    unfilter(mut raw, pitch, channels, height)?
+    let pixels: Vec<u8> = Vec.with_capacity(width*height*4)
+    for row in 0..height {
+        let start = row*pitch+1
+        if mode == 6 {
+            pixels.push_bytes(raw.view_range(start,start+width*4))
+            continue
+        }
+        for x in 0..width {
+            let i = start+x*channels
+            let a = raw[i]
+            match mode {
+                0 | 4 => {
+                    let opacity: u8 = if mode == 4 { raw[i+1] }
+                        else if alpha.len() == 2 && alpha[0] == 0 && a == alpha[1] { 0 } else { 255 }
+                    pixels.push_bytes([a,a,a,opacity])
+                },
+                2 => {
+                    let transparent = alpha.len() == 6 && alpha[0] == 0 && alpha[2] == 0 && alpha[4] == 0
+                        && a == alpha[1] && raw[i+1] == alpha[3] && raw[i+2] == alpha[5]
+                    pixels.push_bytes([a,raw[i+1],raw[i+2],if transparent { 0 } else { 255 }])
+                },
+                3 => {
+                    let k = a.to_u64()
+                    if k*3+2 >= palette.len() { fail png_error("palette index out of bounds") }
+                    pixels.push_bytes([palette[k*3],palette[k*3+1],palette[k*3+2],if k < alpha.len() { alpha[k] } else { 255 }])
+                },
+                _ => fail png_error("unsupported color type"),
+            }
+        }
+    }
+    Texture { width, height, rgba: move pixels }
+}

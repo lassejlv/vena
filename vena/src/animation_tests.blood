@@ -1,0 +1,29 @@
+namespace vena
+
+test "step, cubic spline and linear curves sample endpoints and uneven key times" {
+    let t = Track { node: 0, channel: .Translation, interpolation: .Step, times: [0.0,1.0,3.0],
+        values: [Vec4 {},Vec4 { x: 1.0 },Vec4 { x: 5.0 }] }
+    assert t.sample(1.4).x == 1.0
+    t.interpolation = .Linear
+    assert t.sample(2.0).x == 3.0
+    assert t.sample(4.0).x == 5.0
+    let cubic = Track { node: 0, channel: .Translation, interpolation: .CubicSpline, times: [0.0,2.0],
+        values: [Vec4 {},Vec4 {},Vec4 { x: 2.0 },Vec4 {},Vec4 { x: 3.0 },Vec4 {}] }
+    assert cubic.sample(1.0).x == 2.0
+    assert cubic.sample(2.0).x == 3.0
+}
+
+test "animation loops, blends and ignores despawned targets" {
+    let w = World.new()
+    let e = w.spawn()
+    let clip = Clip { name: "test", duration: 2.0, tracks: [
+        Track { node: 0, channel: .Translation, interpolation: .Linear, times: [0.0,2.0], values: [Vec4 {},Vec4 { x: 4.0 }] },
+    ] }
+    clip.apply(mut w,[e],3.0,true,0.5)
+    assert w.transforms.get(e) is .Some(v) && v.translation.x == 1.0
+    assert w.despawn(e)
+    let other = w.spawn()
+    clip.apply(mut w,[e],1.0)
+    assert w.transforms.get(other) is .Some(t) && t.translation.x == 0.0
+    assert std.mem.size_of<Influence>() == 32
+}

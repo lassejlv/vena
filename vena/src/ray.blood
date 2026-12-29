@@ -1,0 +1,76 @@
+namespace vena
+
+@derive(Copy)
+pub struct Ray { origin: Vec3, direction: Vec3 }
+
+@derive(Copy)
+pub struct Hit { entity: Entity, distance: f32, position: Vec3, normal: Vec3 }
+
+/// Screen coordinates in [0,1] with the same top-left origin as Input.
+pub fn Camera.ray(camera: Camera, x: f32, y: f32, aspect: f32) -> Ray {
+    let dir = camera.target.sub(camera.eye).unit()
+    let right = dir.cross(camera.up).unit()
+    let up = right.cross(dir)
+    let offset = right.mul((2.0*x-1.0)*aspect).add(up.mul(1.0-2.0*y))
+    if camera.ortho_height > 0.0 {
+        return Ray { origin: camera.eye.add(offset.mul(camera.ortho_height*0.5)), direction: dir }
+    }
+    let scale = std.f32.tan(camera.fov_y*0.5)
+    Ray { origin: camera.eye, direction: dir.add(offset.mul(scale)).unit() }
+}
+
+@derive(Copy)
+priv struct Span { enter: f32, exit: f32, normal: Vec3 }
+
+priv fn slab(mut s: Span, point: f32, dir: f32, radius: f32, axis: Vec3) -> bool {
+    if dir.abs() < 0.0000001 { return point.abs() <= radius }
+    let a = (-radius - point)/dir
+    let b = (radius - point)/dir
+    if a.min(b) > s.enter {
+        s.enter = a.min(b)
+        s.normal = if a < b { axis.mul(-1.0) } else { axis }
+    }
+    s.exit = s.exit.min(a.max(b))
+    s.enter <= s.exit
+}
+
+@derive(Copy)
+pub struct Query {
+    distance: f32 = 10000.0,
+    mask: u32 = std.u32.MAX,
+    sensors: bool = false,
+    ignore: Option<Entity> = .None,
+    /// Nonzero half-extents turn the ray into a swept box.
+    half: Vec3 = Vec3 {},
+}
+
+pub fn World.cast(w: World, ray: Ray, query: Query = Query {}) -> Option<Hit> {
+    let d = ray.direction.unit()
+    if d.dot(d) < 0.5 || query.distance < 0.0 { return .None }
+    let nearest: Option<Hit> = .None
+    let limit = query.distance
+    for i in 0..w.physics.bodies.len() {
+        let entity = w.physics.bodies.owners[i]
+        if query.ignore is .Some(skip) && entity == skip { continue }
+        let b = w.physics.bodies.values[i]
+        if !b.active || (b.sensor && !query.sensors) || (query.mask & b.layer) == 0 { continue }
+        let .Some(t) = w.transforms.get(entity) else { continue }
+        let p = ray.origin.sub(t.translation.add(b.offset))
+        let half = b.half.add(query.half)
+        let s = Span { enter: 0.0, exit: limit, normal: Vec3 {} }
+        if !slab(mut s, p.x, d.x, half.x, v3(1.0,0.0,0.0)) { continue }
+        if !slab(mut s, p.y, d.y, half.y, v3(0.0,1.0,0.0)) { continue }
+        if !slab(mut s, p.z, d.z, half.z, v3(0.0,0.0,1.0)) { continue }
+        limit = s.enter
+        nearest = .Some(Hit { entity, distance: limit, position: ray.origin.add(d.mul(limit)), normal: s.normal })
+    }
+    nearest
+}
+
+/// Perspective divide into normalized screen coordinates, with depth in [0,1].
+/// Offscreen x/y are preserved so callers can place directional indicators.
+pub fn Camera.project(camera: Camera, point: Vec3, aspect: f32) -> Option<Vec3> {
+    let v = camera.clip(aspect).transform(point.extend(1.0))
+    if v.w <= 0.0 || v.z < 0.0 || v.z > v.w { return .None }
+    .Some(v3(0.5+0.5*v.x/v.w, 0.5-0.5*v.y/v.w, v.z/v.w))
+}

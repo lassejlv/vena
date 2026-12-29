@@ -1,0 +1,21 @@
+namespace vena
+
+test "reverse hierarchy resolves once, rejects cycles and detaches orphans" {
+    let w = World.new()
+    let tip = w.spawn(at(1.0, 0.0, 0.0))
+    let mid = w.spawn(Transform { rotation: Quat.z_rotation(std.f32.HALF_PI) })
+    let root = w.spawn(at(0.0, 3.0, 0.0))
+    assert w.set_parent(tip, mid) && w.set_parent(mid, root)
+    assert !w.set_parent(root, tip) && !w.set_parent(root, root)
+    w.propagate()
+    let pos = w.global(tip)
+    assert pos is .Some(m) && m.w.xyz().sub(v3(0.0, 4.0, 0.0)).length() < 0.0001
+    let before = std.perf.heap_allocs()
+    w.propagate()
+    assert std.perf.heap_allocs() == before
+    assert w.despawn(mid)
+    assert w.parent(tip) is .None
+    assert !w.set_parent(tip, mid)
+    w.propagate()
+    assert w.global(tip) is .Some(n) && n.w.x == 1.0
+}

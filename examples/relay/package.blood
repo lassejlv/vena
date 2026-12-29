@@ -1,0 +1,6 @@
+Package {
+    name: "relay"
+    entry: "relay.main"
+    caps: [.Stdio, .Env, .Fs]
+    deps: [Dep { name: "vena", allow_ffi: true }]
+}

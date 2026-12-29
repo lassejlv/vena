@@ -1,0 +1,59 @@
+namespace vena
+
+@repr(C)
+priv struct Uniforms {
+    clip: Mat4,
+    light_clip: Mat4,
+    eye: Vec4,
+    sun: Vec4,
+    sunlight: Vec4,
+    horizon: Vec4,
+    zenith: Vec4,
+    ground: Vec4,
+    right: Vec4,
+    up: Vec4,
+    forward: Vec4,
+    light0: Vec4, power0: Vec4,
+    light1: Vec4, power1: Vec4,
+    light2: Vec4, power2: Vec4,
+    light3: Vec4, power3: Vec4,
+}
+
+priv fn uniforms(w: World, plan: RenderPlan, aspect: f32) -> Uniforms {
+    let c = w.camera
+    let env = w.environment
+    let forward = c.target.sub(c.eye).unit()
+    let right = forward.cross(c.up).unit()
+    let up = right.cross(forward)
+    let scale = std.f32.tan(c.fov_y * 0.5)
+    let lights = [Vec4 {}, Vec4 {}, Vec4 {}, Vec4 {}]
+    let powers = [Vec4 {}, Vec4 {}, Vec4 {}, Vec4 {}]
+    let n: u64 = 0
+    for i in 0..w.lights.len() {
+        if !w.visible(w.lights.owners[i]) { continue }
+        let .Some(model) = w.global(w.lights.owners[i]) else { continue }
+        let point = w.lights.values[i]
+        if point.range <= 0.0 { continue }
+        lights[n] = model.w.xyz().extend(point.range)
+        powers[n] = point.light.extend(0.0)
+        n += 1
+        if n == 4 { break }
+    }
+    let shadow: f32 = if w.sun.shadows && plan.shadow.count > 0 { 1.0 } else { 0.0 }
+    Uniforms {
+        clip: plan.clip, light_clip: plan.light_clip,
+        eye: c.eye.extend(env.exposure),
+        sun: w.sun.direction.unit().extend(shadow),
+        sunlight: w.sun.light.extend(env.ambient),
+        horizon: env.horizon.extend(env.fog),
+        zenith: env.zenith.extend(env.bloom),
+        ground: env.ground.extend(n.to_f32()),
+        right: right.mul(scale*aspect).extend(w.sun.disk_radius),
+        up: up.mul(scale).extend(0.0),
+        forward: forward.extend(c.ortho_height),
+        light0: lights[0], power0: powers[0],
+        light1: lights[1], power1: powers[1],
+        light2: lights[2], power2: powers[2],
+        light3: lights[3], power3: powers[3],
+    }
+}

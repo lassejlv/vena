@@ -1,0 +1,140 @@
+namespace vena
+
+priv fn file_vec(values: [f32], fallback: Vec3) -> Vec3 fails { EngineError } {
+    if values.len() == 0 { return fallback }
+    if values.len() != 3 { fail invalid("expected three vector components") }
+    v3(values[0],values[1],values[2])
+}
+
+priv fn file_material(m: FileMaterial, doc: Glb, images: [TextureId]) -> Material fails { EngineError } {
+    let c: view Vec<f32> = m.pbr.base
+    if !c.is_empty() && c.len() != 4 { fail invalid("baseColorFactor must have four components") }
+    let tex: Option<TextureId> = .None
+    if m.pbr.texture is .Some(ref) {
+        if ref.uv != 0 || ref.index >= doc.textures.len() { fail invalid("invalid texture or nonzero UV set") }
+        let source = doc.textures[ref.index].source
+        if source >= images.len() { fail invalid("texture refers to a missing image") }
+        tex = .Some(images[source])
+    }
+    if m.alpha_mode != "OPAQUE" && m.alpha_mode != "MASK" { fail invalid("expected OPAQUE or MASK material") }
+    Material {
+        color: if c.is_empty() { splat(1.0) } else { v3(c[0],c[1],c[2]) },
+        metallic: m.pbr.metal, roughness: m.pbr.roughness, texture: tex,
+        emission: file_vec(m.emission,Vec3 {})?,
+        double_sided: m.double_sided,
+        alpha_cutoff: if m.alpha_mode == "MASK" { m.cutoff } else { 0.0 },
+        opacity: if c.is_empty() { 1.0 } else { c[3] },
+    }
+}
+
+pub fn Mesh.generate_normals(mut m: Mesh) {
+    for v in mut m.vertices { v.normal = Vec3 {} }
+    for i in 0..(m.indices.len()/3) {
+        let a = m.indices[3*i].to_u64()
+        let b = m.indices[3*i+1].to_u64()
+        let c = m.indices[3*i+2].to_u64()
+        let p = m.vertices[a].position
+        let n = m.vertices[b].position.sub(p).cross(m.vertices[c].position.sub(p))
+        for k in [a,b,c] {
+            let old = m.vertices[k].normal
+            m.vertices[k].normal = old.add(n)
+        }
+    }
+    for v in mut m.vertices {
+        let n = v.normal.unit()
+        v.normal = if n.dot(n) > 0.5 { n } else { v3(0.0,1.0,0.0) }
+    }
+}
+
+priv fn file_mesh(doc: Glb, data: [u8], p: FilePrimitive) -> Mesh fails { EngineError } {
+    if p.mode != 4 { fail invalid("only triangle primitives are supported") }
+    let pos = access(doc,p.attributes.position,3)?
+    let n = pos.count
+    if pos.component != 5126 || n > 4000000 { fail invalid("expected at most four million FLOAT positions") }
+    let normals = optional_access(doc,p.attributes.normal,3,n)?
+    let uv = optional_access(doc,p.attributes.uv,2,n)?
+    let colors = optional_access(doc,p.attributes.color,0,n)?
+    if colors is .Some(col) && col.lanes != 3 && col.lanes != 4 { fail invalid("expected VEC3 or VEC4 colors") }
+    let joints = optional_access(doc,p.attributes.joints,4,n)?
+    let weights = optional_access(doc,p.attributes.weights,4,n)?
+    if (joints is .Some(_)) != (weights is .Some(_)) { fail invalid("joint indices and weights must be paired") }
+    if joints is .Some(j) && ((j.component != 5121 && j.component != 5123) || j.normalized) {
+        fail invalid("expected unsigned joint indices")
+    }
+    let mesh = Mesh.new()
+    mesh.vertices.reserve(n)
+    if joints is .Some(_) { mesh.influences.reserve(n) }
+    for i in 0..n {
+        let point = vec_at(pos,data,i,0)?.xyz()
+        let vertex = Vertex { position: point, normal: Vec3 {} }
+        if normals is .Some(a) { vertex.normal = vec_at(a,data,i,0)?.xyz().unit() }
+        if colors is .Some(c) { vertex.color = vec_at(c,data,i,0)? }
+        if uv is .Some(t) {
+            vertex.u = component(t,data,i,0)?
+            vertex.v = component(t,data,i,1)?
+        }
+        if joints is .Some(bones) && weights is .Some(a) {
+            let w = vec_at(a,data,i,0)?
+            let sum = w.x+w.y+w.z+w.w
+            if !sum.is_finite() || sum < 0.000001 || w.x < 0.0 || w.y < 0.0 || w.z < 0.0 || w.w < 0.0 {
+                fail invalid("invalid vertex weights")
+            }
+            mesh.influences.push(Influence {
+                a: unsigned_value(bones,data,i,0).to_u16(), b: unsigned_value(bones,data,i,1).to_u16(),
+                c: unsigned_value(bones,data,i,2).to_u16(), d: unsigned_value(bones,data,i,3).to_u16(),
+                weights: w.mul(1.0 / sum),
+            })
+        }
+        mesh.vertices.push(vertex)
+    }
+    if p.indices is .Some(id) {
+        let index = access(doc,id,1)?
+        if index.normalized || (index.component != 5121 && index.component != 5123 && index.component != 5125)
+            || index.count%3 != 0 || index.count > 24000000 {
+            fail invalid("invalid triangle indices")
+        }
+        mesh.indices.reserve(index.count)
+        for i in 0..index.count {
+            let k = unsigned_value(index,data,i,0)
+            if k.to_u64() >= n { fail invalid("triangle refers to a missing vertex") }
+            mesh.indices.push(k)
+        }
+    } else {
+        if n%3 != 0 { fail invalid("triangle vertex count must be divisible by 3") }
+        mesh.indices.reserve(n)
+        for i in 0..n { mesh.indices.push(i.to_u32()) }
+    }
+    if normals is .None { mesh.generate_normals() }
+    if !mesh.valid() { fail invalid("invalid mesh") }
+    mesh
+}
+
+priv fn load_primitives(mut a: Assets, doc: Glb, data: [u8], move decoded: Vec<Texture>) -> Vec<Vec<Primitive>> fails { EngineError } {
+    let images: Vec<TextureId> = []
+    for tex in move decoded { images.push(a.add_texture(move tex)) }
+    let materials: Vec<MaterialId> = []
+    for m in doc.materials { materials.push(a.add_material(file_material(m,doc,images)?)) }
+    let fallback = a.add_material(Material { metallic: 1.0, roughness: 1.0 })
+    let groups: Vec<Vec<Primitive>> = []
+    let vertices: u64 = 0
+    for group in doc.meshes {
+        let primitives: Vec<Primitive> = []
+        for p in group.primitives {
+            let mat = fallback
+            if p.material is .Some(index) {
+                if index >= materials.len() { fail invalid("unknown material") }
+                mat = materials[index]
+            }
+            let mesh = file_mesh(doc,data,p)?
+            vertices += mesh.vertices.len()
+            if vertices > 8000000 { fail invalid("combined mesh budget exceeded") }
+            let id = a.add_mesh(move mesh)
+            primitives.push(Primitive { mesh: id, material: mat })
+        }
+        groups.push(move primitives)
+    }
+    groups
+}
+
+@derive(Copy)
+priv struct Primitive { mesh: MeshId, material: MaterialId }

@@ -1,0 +1,27 @@
+namespace vena
+
+test "TRS and quaternion rotation agree under nonuniform scale" {
+    let t = Transform { translation: v3(4.0, 2.0, 1.0), rotation: Quat.y_rotation(std.f32.HALF_PI), scale: v3(3.0, 2.0, 1.0) }
+    let p = t.matrix().point(v3(1.0, 0.0, 0.0))
+    assert p.sub(v3(4.0, 2.0, -2.0)).length() < 0.00001
+    assert t.rotation.rotate(v3(3.0, 0.0, 0.0)).add(t.translation).sub(p).length() < 0.00001
+    assert std.mem.size_of<Mat4>() == 64
+}
+
+test "perspective and orthographic depth both map to Metal zero to one" {
+    let view_matrix = look_at(v3(0.0, 0.0, 5.0), Vec3 {}, v3(0.0, 1.0, 0.0))
+    for proj in [perspective(1.0, 1.5, 1.0, 100.0), orthographic(2.0, 2.0, 1.0, 100.0)] {
+        let clip = proj.mul(view_matrix)
+        let a = clip.transform(v4(0.0, 0.0, 4.0, 1.0))
+        let b = clip.transform(v4(0.0, 0.0, -95.0, 1.0))
+        assert a.z.abs() < 0.00001
+        assert (b.z / b.w - 1.0).abs() < 0.00001
+    }
+}
+
+test "slerp uses the shortest arc and handles antipodes" {
+    let q = Quat {}.slerp(Quat { w: -1.0 }, 0.5)
+    assert q.w == 1.0
+    let r = Quat {}.slerp(Quat.z_rotation(std.f32.HALF_PI), 0.5)
+    assert (r.rotate(v3(1.0, 0.0, 0.0)).y - 0.707107).abs() < 0.00001
+}

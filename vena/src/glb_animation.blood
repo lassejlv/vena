@@ -1,0 +1,109 @@
+namespace vena
+
+priv struct Skeleton { joints: Vec<u64>, inverse: Vec<Mat4> }
+
+priv fn read_skeleton(doc: Glb, bytes: [u8], rig: FileSkin) -> Skeleton fails { EngineError } {
+    let count = rig.joints.len()
+    if count == 0 || count > 65536 { fail invalid("invalid joint count") }
+    for j in rig.joints { if j >= doc.nodes.len() { fail invalid("joint index out of bounds") } }
+    let inverse: Vec<Mat4> = Vec.with_capacity(count)
+    if rig.inverse is .Some(id) {
+        let a = access(doc,id,16)?
+        if a.component != 5126 || a.count < count { fail invalid("invalid inverse bind matrices") }
+        for i in 0..count {
+            inverse.push(Mat4 {
+                x: vec_at(a,bytes,i,0)?, y: vec_at(a,bytes,i,4)?,
+                z: vec_at(a,bytes,i,8)?, w: vec_at(a,bytes,i,12)?,
+            })
+        }
+    } else {
+        for _i in 0..count { inverse.push(Mat4 {}) }
+    }
+    Skeleton { joints: rig.joints.clone(), inverse: move inverse }
+}
+
+priv fn file_clip(doc: Glb, data: [u8], anim: FileAnimation) -> Clip fails { EngineError } {
+    let clip = Clip { name: anim.name.clone(), tracks: [], duration: 0.0 }
+    for c in anim.channels {
+        if c.target.node >= doc.nodes.len() || c.sampler >= anim.samplers.len() {
+            fail invalid("animation channel refers to a missing sampler or node")
+        }
+        let channel: Channel = match c.target.path {
+            "translation" => .Translation, "rotation" => .Rotation, "scale" => .Scale,
+            _ => fail invalid("unsupported animation channel ${c.target.path}"),
+        }
+        let s: view FileSampler = anim.samplers[c.sampler]
+        let interp: Interpolation = match s.interpolation {
+            "STEP" => .Step, "LINEAR" => .Linear, "CUBICSPLINE" => .CubicSpline,
+            _ => fail invalid("unknown interpolation ${s.interpolation}"),
+        }
+        let input = access(doc,s.input,1)?
+        let output = access(doc,s.output,if channel == .Rotation { 4 } else { 3 })?
+        let expected = if interp == .CubicSpline { input.count*3 } else { input.count }
+        if input.component != 5126 || output.count != expected || input.count > 2000000 {
+            fail invalid("invalid animation sample count or time format")
+        }
+        let times: Vec<f32> = Vec.with_capacity(input.count)
+        let values: Vec<Vec4> = Vec.with_capacity(output.count)
+        let last: f32 = -1.0
+        for i in 0..input.count {
+            let time = component(input,data,i,0)?
+            if time <= last || time < 0.0 { fail invalid("animation time must be strictly increasing") }
+            last = time
+            times.push(time)
+        }
+        for i in 0..output.count { values.push(vec_at(output,data,i,0)?) }
+        clip.duration = clip.duration.max(last)
+        clip.tracks.push(Track { node: c.target.node, channel, interpolation: interp, times: move times, values: move values })
+    }
+    clip
+}
+
+priv fn matrix_quat(x: Vec3, y: Vec3, z: Vec3) -> Quat {
+    let trace = x.x+y.y+z.z
+    if trace > 0.0 {
+        let s = 2.0*(1.0+trace).sqrt()
+        return Quat { w: 0.25*s, x: (y.z-z.y)/s, y: (z.x-x.z)/s, z: (x.y-y.x)/s }.unit()
+    }
+    if x.x > y.y && x.x > z.z {
+        let s = 2.0*(1.0+x.x-y.y-z.z).sqrt()
+        return Quat { x: 0.25*s, w: (y.z-z.y)/s, y: (x.y+y.x)/s, z: (x.z+z.x)/s }.unit()
+    }
+    if y.y > z.z {
+        let s = 2.0*(1.0+y.y-x.x-z.z).sqrt()
+        return Quat { y: 0.25*s, w: (z.x-x.z)/s, x: (x.y+y.x)/s, z: (y.z+z.y)/s }.unit()
+    }
+    let s = 2.0*(1.0+z.z-x.x-y.y).sqrt()
+    Quat { z: 0.25*s, w: (x.y-y.x)/s, x: (x.z+z.x)/s, y: (y.z+z.y)/s }.unit()
+}
+
+priv fn node_pose(n: FileNode) -> Transform fails { EngineError } {
+    if !n.matrix.is_empty() {
+        let a: [f32] = n.matrix
+        if a.len() != 16 || a[3] != 0.0 || a[7] != 0.0 || a[11] != 0.0 || a[15] != 1.0 {
+            fail invalid("expected an affine node matrix")
+        }
+        let x = v3(a[0],a[1],a[2])
+        let y = v3(a[4],a[5],a[6])
+        let z = v3(a[8],a[9],a[10])
+        let scale = v3(x.length(), y.length(), z.length())
+        if x.cross(y).dot(z) < 0.0 { scale.x = -scale.x }
+        if scale.x.abs().min(scale.y).min(scale.z) < 0.0000001 { fail invalid("singular node matrix") }
+        let ax = x.mul(1.0/scale.x)
+        let ay = y.mul(1.0/scale.y)
+        let az = z.mul(1.0/scale.z)
+        if ax.dot(ay).abs() > 0.0001 || ax.dot(az).abs() > 0.0001 || ay.dot(az).abs() > 0.0001 {
+            fail invalid("node matrix contains shear")
+        }
+        return Transform { translation: v3(a[12],a[13],a[14]), rotation: matrix_quat(ax,ay,az), scale }
+    }
+    let rotation = Quat {}
+    if !n.rotation.is_empty() {
+        if n.rotation.len() != 4 { fail invalid("expected quaternion") }
+        rotation = Quat { x: n.rotation[0], y: n.rotation[1], z: n.rotation[2], w: n.rotation[3] }.unit()
+    }
+    Transform {
+        translation: file_vec(n.translation,Vec3 {})?,
+        rotation, scale: file_vec(n.scale,splat(1.0))?,
+    }
+}

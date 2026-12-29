@@ -1,0 +1,243 @@
+namespace vena
+
+// The native boundary. Every selector is statically typed, and the package
+// manifest enumerates the corresponding symbols. No host-language shim.
+@repr(transparent) @derive(Copy)
+pub struct Id { priv raw: u64 }
+
+@repr(C) @derive(Copy)
+priv struct Region { x: u64 = 0, y: u64 = 0, z: u64 = 0, width: u64, height: u64, depth: u64 = 1 }
+
+@repr(C) @derive(Copy)
+priv struct Point { x: f64, y: f64 }
+@repr(C) @derive(Copy)
+priv struct Size { width: f64, height: f64 }
+@repr(C) @derive(Copy)
+priv struct Rect { x: f64 = 0.0, y: f64 = 0.0, width: f64, height: f64 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+pub extern service Metal {
+    @objc_class("NSAutoreleasePool") fn pool_class() -> Id
+    @objc_class("NSString") fn string_class() -> Id
+    @objc("alloc") fn alloc(cls: Id) -> Id
+    @objc("new") fn create(cls: Id) -> Id
+    @objc("initWithBytes:length:encoding:") fn init_string(obj: Id, @ptr bytes: [u8], length: u64, encoding: u64) -> Id
+    @objc("dataUsingEncoding:") fn data(text: Id, encoding: u64) -> Id
+    @objc("getBytes:length:") fn read(data: Id, @ptr mut bytes: [u8], length: u64)
+    @objc("length") fn length(data: Id) -> u64
+    @objc("localizedDescription") fn describe(error: Id) -> Id
+    @objc("drain") fn drain(pool: Id)
+    @objc("autorelease") fn auto(obj: Id) -> Id
+    @objc("retain") fn retain(obj: Id) -> Id
+    @objc("release") fn release(obj: Id)
+
+    fn device() -> Option<Id> = "MTLCreateSystemDefaultDevice"
+    @objc("name") fn name(device: Id) -> Id
+    @objc("newCommandQueue") fn queue(device: Id) -> Option<Id>
+    @objc("newLibraryWithSource:options:error:") fn library(device: Id, source: Id, options: Option<Id>, mut error: u64) -> Option<Id>
+    @objc("newFunctionWithName:") fn function(lib: Id, name: Id) -> Option<Id>
+    @objc_class("MTLRenderPipelineDescriptor") fn pipeline_class() -> Id
+    @objc("setVertexFunction:") fn vertex_function(desc: Id, shader: Id)
+    @objc("setFragmentFunction:") fn fragment_function(desc: Id, shader: Id)
+    @objc("setDepthAttachmentPixelFormat:") fn depth_format(desc: Id, format: u64)
+    @objc("setRasterSampleCount:") fn samples(desc: Id, count: u64)
+    @objc("setPixelFormat:") fn pixel_format(desc: Id, format: u64)
+    @objc("colorAttachments") fn colors(desc: Id) -> Id
+    @objc("objectAtIndexedSubscript:") fn item(array: Id, index: u64) -> Id
+    @objc("newRenderPipelineStateWithDescriptor:error:") fn pipeline(device: Id, desc: Id, mut error: u64) -> Option<Id>
+    @objc_class("MTLDepthStencilDescriptor") fn depth_class() -> Id
+    @objc("setDepthWriteEnabled:") fn write_depth(desc: Id, enabled: bool)
+    @objc("setDepthCompareFunction:") fn compare(desc: Id, op: u64)
+    @objc("newDepthStencilStateWithDescriptor:") fn depth_state(device: Id, desc: Id) -> Option<Id>
+
+    @objc("newBufferWithBytes:length:options:") fn vertices(device: Id, @ptr data: [Vertex], size: u64, options: u64) -> Option<Id>
+    @objc("newBufferWithBytes:length:options:") fn indices(device: Id, @ptr data: [u32], size: u64, options: u64) -> Option<Id>
+    @objc("newBufferWithLength:options:") fn buffer(device: Id, size: u64, options: u64) -> Option<Id>
+    @objc("contents") fn contents(buffer: Id) -> u64
+    fn copy_instances(dst: u64, @ptr data: [Instance], size: u64) -> u64 = "memcpy"
+
+    @objc_class("MTLTextureDescriptor") fn texture_class() -> Id
+    @objc("texture2DDescriptorWithPixelFormat:width:height:mipmapped:") fn texture_desc(cls: Id, format: u64, width: u64, height: u64, mipmapped: bool) -> Id
+    @objc("setUsage:") fn usage(desc: Id, usage: u64)
+    @objc("setStorageMode:") fn storage(desc: Id, mode: u64)
+    @objc("setTextureType:") fn texture_type(desc: Id, kind: u64)
+    @objc("setSampleCount:") fn texture_samples(desc: Id, count: u64)
+    @objc("newTextureWithDescriptor:") fn texture(device: Id, desc: Id) -> Option<Id>
+    @objc("getBytes:bytesPerRow:fromRegion:mipmapLevel:") fn read_pixels(texture: Id, @ptr mut dst: [u8], pitch: u64, move area: Region, mip: u64)
+    @objc("replaceRegion:mipmapLevel:withBytes:bytesPerRow:") fn write_pixels(texture: Id, move area: Region, mip: u64, @ptr data: [u8], pitch: u64)
+    @objc("width") fn width(texture: Id) -> u64
+    @objc("height") fn height(texture: Id) -> u64
+
+    @objc_class("MTLRenderPassDescriptor") fn pass_class() -> Id
+    @objc("renderPassDescriptor") fn pass_desc(cls: Id) -> Id
+    @objc("depthAttachment") fn depth_attachment(desc: Id) -> Id
+    @objc("setTexture:") fn attach(desc: Id, texture: Id)
+    @objc("setResolveTexture:") fn resolve(desc: Id, texture: Id)
+    @objc("setLoadAction:") fn load_action(desc: Id, action: u64)
+    @objc("setStoreAction:") fn store_action(desc: Id, action: u64)
+    @objc("setClearDepth:") fn clear_depth(desc: Id, depth: f64)
+    @objc("commandBuffer") fn command(queue: Id) -> Id
+    @objc("renderCommandEncoderWithDescriptor:") fn encoder(cmd: Id, pass: Id) -> Id
+    @objc("setRenderPipelineState:") fn set_pipeline(enc: Id, state: Id)
+    @objc("setDepthStencilState:") fn set_depth(enc: Id, state: Id)
+    @objc("setCullMode:") fn culling(enc: Id, mode: u64)
+    @objc("setFrontFacingWinding:") fn winding(enc: Id, direction: u64)
+    @objc("setTriangleFillMode:") fn fill_mode(enc: Id, mode: u64)
+    @objc("setDepthBias:slopeScale:clamp:") fn depth_bias(enc: Id, bias: f32, slope: f32, limit: f32)
+    @objc("setVertexBuffer:offset:atIndex:") fn vertex_buffer(enc: Id, buffer: Id, offset: u64, slot: u64)
+    @objc("setVertexBytes:length:atIndex:") fn vertex_uniforms(enc: Id, data: Uniforms, size: u64, slot: u64)
+    @objc("setFragmentBytes:length:atIndex:") fn fragment_uniforms(enc: Id, data: Uniforms, size: u64, slot: u64)
+    @objc("setFragmentTexture:atIndex:") fn fragment_texture(enc: Id, texture: Id, slot: u64)
+    @objc("drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:") fn indexed(enc: Id, kind: u64, count: u64, index_type: u64, buffer: Id, offset: u64, instances: u64)
+    @objc("drawPrimitives:vertexStart:vertexCount:") fn draw(enc: Id, kind: u64, start: u64, count: u64)
+    @objc("endEncoding") fn end_encoding(enc: Id)
+    @objc("presentDrawable:") fn present(cmd: Id, drawable: Id)
+    @objc("commit") fn commit(cmd: Id)
+    @objc("waitUntilCompleted") fn wait(cmd: Id)
+    @objc("status") fn status(cmd: Id) -> u64
+    @objc("error") fn error(cmd: Id) -> Option<Id>
+    @objc("GPUStartTime") fn gpu_start(cmd: Id) -> f64
+    @objc("GPUEndTime") fn gpu_end(cmd: Id) -> f64
+
+    @objc_class("NSApplication") fn application_class() -> Id
+    @objc_class("NSWindow") fn window_class() -> Id
+    @objc_class("CAMetalLayer") fn layer_class() -> Id
+    @objc_class("NSDate") fn date_class() -> Id
+    @objc("sharedApplication") fn application(cls: Id) -> Id
+    @objc("setActivationPolicy:") fn activation_policy(app: Id, mode: i64) -> bool
+    @objc("finishLaunching") fn finish_launching(app: Id)
+    @objc("activateIgnoringOtherApps:") fn activate(app: Id, ignore: bool)
+    @objc("initWithContentRect:styleMask:backing:defer:") fn init_window(obj: Id, move rect: Rect, style: u64, backing: u64, later: bool) -> Option<Id>
+    @objc("setReleasedWhenClosed:") fn release_on_close(win: Id, value: bool)
+    @objc("setAcceptsMouseMovedEvents:") fn mouse_events(win: Id, value: bool)
+    @objc("setContentMinSize:") fn min_size(win: Id, move size: Size)
+    @objc("setTitle:") fn title(win: Id, text: Id)
+    @objc("contentView") fn content(win: Id) -> Id
+    @objc("bounds") fn bounds(content: Id) -> Rect
+    @objc("backingScaleFactor") fn scale(win: Id) -> f64
+    @objc("center") fn center(win: Id)
+    @objc("makeKeyAndOrderFront:") fn show(win: Id, sender: Option<Id>)
+    @objc("isVisible") fn visible(win: Id) -> bool
+    @objc("isKeyWindow") fn focused(win: Id) -> bool
+    @objc("isMiniaturized") fn minimized(win: Id) -> bool
+    @objc("close") fn close(win: Id)
+    @objc("layer") fn make_layer(cls: Id) -> Id
+    @objc("setDevice:") fn set_device(layer: Id, device: Id)
+    @objc("setFramebufferOnly:") fn framebuffer_only(layer: Id, enabled: bool)
+    @objc("setDisplaySyncEnabled:") fn sync(layer: Id, enabled: bool)
+    @objc("setMaximumDrawableCount:") fn max_drawables(layer: Id, count: u64)
+    @objc("setContentsScale:") fn content_scale(layer: Id, scale: f64)
+    @objc("setDrawableSize:") fn drawable_size(layer: Id, move size: Size)
+    @objc("setWantsLayer:") fn wants_layer(obj: Id, value: bool)
+    @objc("setLayer:") fn set_layer(obj: Id, value: Id)
+    @objc("nextDrawable") fn drawable(layer: Id) -> Option<Id>
+    @objc("texture") fn drawable_texture(drawable: Id) -> Id
+    @objc("distantPast") fn past(cls: Id) -> Id
+    @objc("dateWithTimeIntervalSinceNow:") fn after(cls: Id, seconds: f64) -> Id
+    @objc("nextEventMatchingMask:untilDate:inMode:dequeue:") fn next(app: Id, mask: u64, until: Id, mode: Id, dequeue: bool) -> Option<Id>
+    @objc("sendEvent:") fn send(app: Id, event: Id)
+    @objc("updateWindows") fn update_windows(app: Id)
+    @objc("type") fn event_type(event: Id) -> u64
+    @objc("keyCode") fn key_code(event: Id) -> u16
+    @objc("modifierFlags") fn flags(event: Id) -> u64
+    @objc("mouseLocationOutsideOfEventStream") fn cursor(win: Id) -> Point
+    @objc("deltaX") fn dx(event: Id) -> f64
+    @objc("deltaY") fn dy(event: Id) -> f64
+    @objc("scrollingDeltaY") fn scroll_y(event: Id) -> f64
+    @objc("hasPreciseScrollingDeltas") fn precise(event: Id) -> bool
+
+    @objc("setBlendingEnabled:") fn blending(desc: Id, enabled: bool)
+    @objc("setSourceRGBBlendFactor:") fn source_rgb(desc: Id, factor: u64)
+    @objc("setDestinationRGBBlendFactor:") fn destination_rgb(desc: Id, factor: u64)
+    @objc("setSourceAlphaBlendFactor:") fn source_alpha(desc: Id, factor: u64)
+    @objc("setDestinationAlphaBlendFactor:") fn destination_alpha(desc: Id, factor: u64)
+    @objc("drawPrimitives:vertexStart:vertexCount:instanceCount:") fn overlay_draw(enc: Id, primitive: u64, start: u64, count: u64, instances: u64)
+    @objc("setVertexBytes:length:atIndex:") fn canvas_size(enc: Id, size: Vec4, bytes: u64, slot: u64)
+    fn copy_quads(dst: u64, @ptr data: [HudQuad], size: u64) -> u64 = "memmove"
+
+    fn gray_space() -> Id = "CGColorSpaceCreateDeviceGray"
+    fn release_space(space: Id) = "CGColorSpaceRelease"
+    fn bitmap(data: u64, width: u64, height: u64, bits: u64, stride: u64, space: Id, flags: u32) -> Option<Id> = "CGBitmapContextCreate"
+    fn bitmap_data(context: Id) -> u64 = "CGBitmapContextGetData"
+    fn gray_fill(context: Id, white: f64, alpha: f64) = "CGContextSetGrayFillColor"
+    fn smoothing(context: Id, enabled: bool) = "CGContextSetShouldSmoothFonts"
+    fn release_context(context: Id) = "CGContextRelease"
+    fn font(name: Id, size: f64, matrix: u64) -> Id = "CTFontCreateWithName"
+    fn release_cf(obj: Id) = "CFRelease"
+    fn glyphs(font: Id, @ptr characters: [u16], @ptr mut glyphs: [u16], count: i64) -> bool = "CTFontGetGlyphsForCharacters"
+    fn advances(font: Id, orientation: u32, @ptr glyphs: [u16], @ptr mut sizes: [Size], count: i64) -> f64 = "CTFontGetAdvancesForGlyphs"
+    fn draw_glyphs(font: Id, @ptr glyphs: [u16], @ptr positions: [Point], count: u64, context: Id) = "CTFontDrawGlyphs"
+    @objc("replaceRegion:mipmapLevel:withBytes:bytesPerRow:") fn write_bitmap(texture: Id, move area: Region, mip: u64, data: u64, row: u64)
+    @objc("blitCommandEncoder") fn blit(cmd: Id) -> Id
+    @objc("generateMipmapsForTexture:") fn mipmaps(enc: Id, texture: Id)
+    @objc("newBufferWithBytes:length:options:") fn influences(device: Id, @ptr data: [Influence], size: u64, options: u64) -> Option<Id>
+    fn copy_matrices(dst: u64, @ptr data: [Mat4], size: u64) -> u64 = "memcpy"
+    @objc_class("NSBundle") fn bundle_class() -> Id
+    @objc("mainBundle") fn bundle(cls: Id) -> Id
+    @objc("pathForResource:ofType:") fn resource(bundle: Id, name: Id, kind: Option<Id>) -> Option<Id>
+
+    @objc_class("AVAudioPlayer") fn player_class() -> Id
+    @objc_class("NSData") fn data_class() -> Id
+    @objc("dataWithBytes:length:") fn data_copy(cls: Id, @ptr data: [u8], length: u64) -> Id
+    @objc("initWithData:error:") fn init_player(obj: Id, data: Id, mut error: u64) -> Option<Id>
+    @objc("setEnableRate:") fn enable_rate(player: Id, enabled: bool)
+    @objc("prepareToPlay") fn prepare_audio(player: Id) -> bool
+    @objc("setVolume:") fn volume(player: Id, value: f32)
+    @objc("setPan:") fn pan(player: Id, value: f32)
+    @objc("setRate:") fn rate(player: Id, value: f32)
+    @objc("setCurrentTime:") fn seek_audio(player: Id, value: f64)
+    @objc("setNumberOfLoops:") fn loops(player: Id, value: i64)
+    @objc("play") fn play_audio(player: Id) -> bool
+    @objc("pause") fn pause_audio(player: Id)
+    @objc("stop") fn stop_audio(player: Id)
+
+    fn image_source(data: Id, options: u64) -> Option<Id> = "CGImageSourceCreateWithData"
+    fn image_at(source: Id, index: u64, options: u64) -> Option<Id> = "CGImageSourceCreateImageAtIndex"
+    fn image_width(image: Id) -> u64 = "CGImageGetWidth"
+    fn image_height(image: Id) -> u64 = "CGImageGetHeight"
+    fn rgb_space() -> Id = "CGColorSpaceCreateDeviceRGB"
+    fn draw_image(context: Id, move rect: Rect, image: Id) = "CGContextDrawImage"
+    fn flush_context(context: Id) = "CGContextFlush"
+    fn copy_pixels(@ptr mut dst: [u8], src: u64, bytes: u64) -> u64 = "memcpy"
+}
+
+priv fn pool() -> Id needs { Metal } { Metal.create(Metal.pool_class()) }
+
+priv fn ns(s: str) -> Id needs { Metal } {
+    Metal.auto(Metal.init_string(Metal.alloc(Metal.string_class()), s, s.len(), 4))
+}
+
+priv fn text(obj: Id) -> str needs { Metal } {
+    let data = Metal.data(obj, 4)
+    let len = Metal.length(data)
+    if len == 0 { return "" }
+    let bytes = Vec.zeroed_u8(len)
+    Metal.read(data, mut bytes, len)
+    bytes.into_str_lossy()
+}
+
+priv fn error_text(error: u64) -> str needs { Metal } {
+    if error == 0 { return "Metal returned no error description" }
+    text(Metal.describe(Id { raw: error }))
+}
+
+/// Resolve a resource from a macOS application bundle, falling back to the
+/// supplied relative path for a CLI build running in the project directory.
+pub fn asset_path(path: str) -> str needs { Metal } {
+    let p = pool()
+    defer Metal.drain(p)
+    let main = Metal.bundle(Metal.bundle_class())
+    if Metal.resource(main,ns(path),.None) is .Some(file) { return text(file) }
+    path.clone()
+}

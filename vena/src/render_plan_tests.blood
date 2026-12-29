@@ -1,0 +1,60 @@
+namespace vena
+
+test "mixed materials share a batch and off-camera casters remain in the light pass" {
+    let w = World.new()
+    w.camera.eye = v3(0.0, 0.0, 5.0)
+    let mesh = w.assets.add_mesh(cuboid(splat(1.0)))
+    let red = w.assets.add_material(Material { color: v3(1.0, 0.0, 0.0) })
+    let blue = w.assets.add_material(Material { color: v3(0.0, 0.0, 1.0) })
+    let _ = w.spawn_mesh(mesh, red)
+    let _ = w.spawn_mesh(mesh, blue, at(1.0, 0.0, 0.0))
+    let _ = w.spawn_mesh(mesh, red, at(0.0, 0.0, 8.0))
+    let _ = w.spawn_mesh(mesh, blue, at(100.0, 0.0, 0.0))
+    let plan = RenderPlan.new()
+    w.propagate()
+    plan.extract(w, 1.0)
+    assert plan.stats.visible == 2 && plan.stats.culled == 2
+    assert plan.stats.draws == 1 && plan.stats.triangles == 24
+    assert plan.stats.shadow_instances == 3 && plan.stats.shadow_draws == 1
+    let before = std.perf.heap_allocs()
+    w.propagate()
+    plan.extract(w, 1.0)
+    assert before == std.perf.heap_allocs()
+    w.sun.shadows = false
+    plan.extract(w, 1.0)
+    assert plan.stats.shadow_draws == 0
+    assert std.mem.size_of<Instance>() == 112
+}
+
+test "frustum accepts touching bounds and rejects depth outside the clip interval" {
+    let fr = Frustum.from_clip(orthographic(1.0, 1.0, 1.0, 10.0))
+    assert fr.intersects(Bounds { center: v3(1.2, 0.0, -2.0), radius: 0.21 })
+    assert !fr.intersects(Bounds { center: v3(0.0, 0.0, -0.5), radius: 0.1 })
+    assert !fr.intersects(Bounds { center: v3(0.0, 0.0, -12.0), radius: 0.1 })
+}
+
+test "material cutouts and reflected winding split batches, replacing assets resets cached heads" {
+    let w = World.new()
+    let plan = RenderPlan.new()
+    let geometry = w.assets.add_mesh(cuboid(splat(1.0)))
+    let opaque = w.assets.add_material(Material {})
+    let mask = w.assets.add_material(Material { alpha_cutoff: 0.5 })
+    let _ = w.spawn_mesh(geometry,opaque)
+    let _ = w.spawn_mesh(geometry,mask,at(1.5,0.0,0.0))
+    let _ = w.spawn_mesh(geometry,opaque,Transform { translation: v3(-1.5,0.0,0.0), scale: v3(-1.0,1.0,1.0) })
+    w.propagate()
+    plan.extract(w,1.5)
+    assert plan.stats.draws == 3 && plan.stats.shadow_draws == 3
+    w = World.new()
+    w.propagate()
+    plan.extract(w,1.5)
+    assert plan.stats.draws == 0 && plan.color.heads.len() == 0
+}
+
+test "all host layouts match the Metal shader strides" {
+    assert std.mem.size_of<Vertex>() == 48
+    assert std.mem.size_of<Instance>() == 112
+    assert std.mem.size_of<Influence>() == 32
+    assert std.mem.size_of<Uniforms>() == 400
+    assert std.mem.size_of<HudQuad>() == 64
+}

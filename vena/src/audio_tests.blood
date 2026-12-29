@@ -1,0 +1,24 @@
+namespace vena
+
+test "PCM encoder clips and interleaves without changing channel order" {
+    let data = wav([-2.0,1.0,0.0,0.25],44100,2)
+    assert data.len() == 52
+    assert std.bytes.load_u32_le(data,24) == 44100
+    assert std.bytes.load_u16_le(data,22) == 2
+    assert std.bytes.load_i16_le(data,44) == -32767
+    assert std.bytes.load_i16_le(data,46) == 32767
+    assert std.bytes.load_i16_le(data,50) == 8192
+}
+
+test "voice stealing invalidates old handles and requires no allocations" {
+    let audio = Audio.new()
+    let s = audio.add(wav([0.0]),2)
+    let before = std.perf.heap_allocs()
+    let a = audio.play(s)
+    let b = audio.play(s)
+    let c = audio.play(s,volume: 0.5)
+    audio.stop(a)
+    audio.stop(b)
+    assert c != a && audio.voices[c.index].on && !audio.voices[b.index].on
+    assert std.perf.heap_allocs() == before
+}

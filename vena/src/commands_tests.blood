@@ -1,0 +1,60 @@
+namespace vena
+
+priv fn remove_below(mut w: World, mut _count: u64, _frame: Frame) {
+    w.transforms.each_with(mut w.commands) { e, t, commands =>
+        if t.translation.y < 0.0 { commands.despawn(e) }
+    }
+}
+priv fn count_stage(mut w: World, mut count: u64, _frame: Frame) { count += w.len() }
+
+test "structural commands are deferred to stage boundaries and do not invalidate queries" {
+    let a = App.new(0u64)
+    for i in 0..100 { let _ = a.world.spawn(at(0.0,i.to_f32()-50.0,0.0)) }
+    a.add_system(.Update,remove_below)
+    a.add_system(.Update,count_stage)
+    a.add_system(.PostUpdate,count_stage)
+    a.step(0.01)
+    assert a.game == 150 && a.world.len() == 50
+    assert a.world.renderables.len() == 0
+}
+
+test "readers see each event exactly once across two buffers" {
+    let e: Events<u64> = Events.new()
+    let first = Reader.new()
+    let second = Reader.new()
+    let sum: u64 = 0
+    e.send(1)
+    e.read(mut first) { x => sum += x }
+    e.advance()
+    e.send(2)
+    e.read(mut first) { x => sum += x }
+    e.read(mut first) { x => sum += x }
+    assert sum == 3
+    e.read(mut second) { x => sum += x }
+    assert sum == 6
+    e.advance()
+    let third = Reader.new()
+    e.read(mut third) { x => sum += x }
+    assert sum == 8
+}
+
+test "hidden parents suppress their subtree in both passes" {
+    let w = World.new()
+    let parent = w.spawn()
+    let child = w.spawn()
+    let mesh = w.assets.add_mesh(cuboid(splat(1.0)))
+    let mat = w.assets.add_material(Material {})
+    let part = w.spawn_mesh(mesh,mat)
+    assert w.set_parent(child,parent)
+    assert w.set_parent(part,child)
+    w.set_visible(parent,false)
+    w.propagate()
+    let plan = RenderPlan.new()
+    plan.extract(w,1.0)
+    assert !w.visible(part) && plan.stats.visible == 0 && plan.stats.shadow_instances == 0
+    w.commands.set_visible(parent,true)
+    w.flush()
+    w.propagate()
+    plan.extract(w,1.0)
+    assert w.visible(part) && plan.stats.visible == 1
+}

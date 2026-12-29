@@ -1,0 +1,68 @@
+namespace vena
+
+priv enum Change {
+    Spawn { draw: Renderable, pose: Transform },
+    Despawn(Entity),
+    Attach { child: Entity, parent: Entity },
+    Detach(Entity),
+    Visibility { entity: Entity, visible: bool },
+}
+
+/// Enqueue structural changes while a component query is borrowing the world.
+/// App applies them in order at the end of the current stage.
+pub struct Commands { priv pending: Vec<Change> }
+
+pub fn Commands.new() -> Commands { Commands { pending: [] } }
+pub fn Commands.spawn(mut c: Commands, draw: Renderable, pose: Transform = Transform {}) {
+    c.pending.push(.Spawn { draw, pose })
+}
+pub fn Commands.despawn(mut c: Commands, e: Entity) { c.pending.push(.Despawn(e)) }
+pub fn Commands.set_parent(mut c: Commands, child: Entity, parent: Entity) { c.pending.push(.Attach { child, parent }) }
+pub fn Commands.detach(mut c: Commands, child: Entity) { c.pending.push(.Detach(child)) }
+pub fn Commands.set_visible(mut c: Commands, e: Entity, visible: bool) { c.pending.push(.Visibility { entity: e, visible }) }
+
+pub fn World.flush(mut w: World) {
+    if w.commands.pending.is_empty() { return }
+    let changes = std.mem.replace(mut w.commands.pending,[])
+    for change in changes {
+        match change {
+            .Despawn(e) => { let _ = w.despawn(e) },
+            .Attach { child, parent } => { let _ = w.set_parent(child,parent) },
+            .Detach(e) => { let _ = w.detach(e) },
+            .Visibility { entity, visible } => w.set_visible(entity,visible),
+            .Spawn { draw, pose } => {
+                let e = w.spawn(pose)
+                put(mut w.renderables,e,draw)
+            },
+        }
+    }
+    changes.clear()
+    w.commands.pending = move changes
+}
+
+/// Each reader independently consumes a stream. Call advance once per frame
+/// (or tick) to keep this generation and the previous one, reusing both buffers.
+pub struct Events<T> { priv prior: Vec<T>, priv current: Vec<T>, priv start: u64 = 0 }
+@derive(Copy)
+pub struct Reader { priv next: u64 = 0 }
+
+pub fn Reader.new() -> Reader { Reader {} }
+pub fn Events.new<T>() -> Events<T> { Events { prior: [], current: [] } }
+pub fn Events.send<T>(mut events: Events<T>, move event: T) { events.current.push(move event) }
+pub fn Events.advance<T: std.Storable>(mut events: Events<T>) {
+    events.start += events.prior.len()
+    let fresh = std.mem.replace(mut events.current,[])
+    let old = std.mem.replace(mut events.prior,move fresh)
+    old.clear()
+    events.current = move old
+}
+pub fn Events.read<T: std.Storable>(events: Events<T>, mut reader: Reader, f: T -> () from {}) {
+    let end = events.start+events.prior.len()+events.current.len()
+    if reader.next < events.start || reader.next > end { reader.next = events.start }
+    while reader.next < end {
+        let i = reader.next-events.start
+        if i < events.prior.len() { f(events.prior[i]) }
+        else { f(events.current[i-events.prior.len()]) }
+        reader.next += 1
+    }
+}

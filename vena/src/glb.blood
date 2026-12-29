@@ -1,0 +1,187 @@
+namespace vena
+
+priv struct ModelNode {
+    name: str,
+    transform: Transform,
+    parent: Option<u64>,
+    mesh: Option<u64>,
+    skin: Option<u64>,
+    active: bool,
+}
+
+/// Reusable glTF asset. Each spawn has an independent hierarchy and animation
+/// pose. Geometry, textures, materials and animation curves are shared.
+pub struct Prefab {
+    priv nodes: Vec<ModelNode>,
+    priv groups: Vec<Vec<Primitive>>,
+    priv skeletons: Vec<Skeleton>,
+    clips: Vec<Clip>,
+}
+
+pub struct ModelInstance {
+    root: Entity,
+    nodes: Vec<Entity>,
+    primitives: Vec<Entity>,
+}
+
+pub fn Prefab.node_count(p: Prefab) -> u64 { p.nodes.len() }
+pub fn Prefab.skin_count(p: Prefab) -> u64 { p.skeletons.len() }
+pub fn Prefab.find(p: Prefab, name: str) -> Option<u64> {
+    for i in 0..p.nodes.len() { if p.nodes[i].name == name { return .Some(i) } }
+    .None
+}
+
+pub fn Prefab.spawn(p: Prefab, mut w: World, transform: Transform = Transform {}) -> ModelInstance {
+    let root = w.spawn(transform)
+    let nodes: Vec<Entity> = Vec.with_capacity(p.nodes.len())
+    let primitives: Vec<Entity> = []
+    for n in p.nodes { nodes.push(w.spawn(n.transform)) }
+    for i in 0..nodes.len() {
+        let n: view ModelNode = p.nodes[i]
+        let parent = if n.parent is .Some(id) { nodes[id] } else { root }
+        assert w.set_parent(nodes[i],parent)
+        if !n.active { continue }
+        let .Some(group) = n.mesh else { continue }
+        for part in p.groups[group] {
+            let e = w.spawn_mesh(part.mesh,part.material)
+            assert w.set_parent(e,nodes[i])
+            if n.skin is .Some(s) {
+                let rig: view Skeleton = p.skeletons[s]
+                let joints: Vec<Entity> = Vec.with_capacity(rig.joints.len())
+                for j in rig.joints { joints.push(nodes[j]) }
+                assert w.bind_skin(e, Skin { joints: move joints, inverse_bind: rig.inverse.clone() })
+            }
+            primitives.push(e)
+        }
+    }
+    ModelInstance { root, nodes: move nodes, primitives: move primitives }
+}
+
+pub fn ModelInstance.despawn(move instance: ModelInstance, mut w: World) {
+    for e in instance.primitives { let _ = w.despawn(e) }
+    for e in instance.nodes { let _ = w.despawn(e) }
+    let _ = w.despawn(instance.root)
+}
+
+priv fn nodes_from(doc: Glb) -> Vec<ModelNode> fails { EngineError } {
+    let count = doc.nodes.len()
+    let parents: Vec<Option<u64>> = Vec.filled(count,.None)
+    for i in 0..count {
+        for j in doc.nodes[i].children {
+            if j >= count || parents[j] is .Some(_) { fail invalid("invalid child or multiple parents") }
+            parents[j] = .Some(i)
+        }
+    }
+    let roots: Vec<u64> = []
+    if doc.scenes.is_empty() {
+        for i in 0..count { if parents[i] is .None { roots.push(i) } }
+    } else {
+        if doc.scene >= doc.scenes.len() { fail invalid("invalid default scene") }
+        roots = doc.scenes[doc.scene].nodes.clone()
+    }
+    let active = Vec.filled(count,false)
+    for i in roots {
+        if i >= count || parents[i] is .Some(_) { fail invalid("invalid scene root") }
+        active[i] = true
+    }
+    let queue: Vec<u64> = []
+    for i in 0..count { if parents[i] is .None { queue.push(i) } }
+    let head: u64 = 0
+    while head < queue.len() {
+        let i = queue[head]
+        head += 1
+        for j in doc.nodes[i].children {
+            active[j] = active[i]
+            queue.push(j)
+        }
+    }
+    if queue.len() != count { fail invalid("cyclic node graph") }
+    let nodes: Vec<ModelNode> = Vec.with_capacity(count)
+    for i in 0..count {
+        let n: view FileNode = doc.nodes[i]
+        if n.mesh is .Some(k) && k >= doc.meshes.len() { fail invalid("mesh index out of bounds") }
+        if n.skin is .Some(k) && (k >= doc.skins.len() || n.mesh is .None) { fail invalid("invalid skin binding") }
+        nodes.push(ModelNode {
+            name: n.name.clone(), transform: node_pose(n)?, parent: parents[i], active: active[i],
+            mesh: n.mesh, skin: n.skin,
+        })
+    }
+    nodes
+}
+
+priv fn validate_bindings(nodes: [ModelNode], groups: [Vec<Primitive>], skeletons: [Skeleton], assets: Assets) fails { EngineError } {
+    for n in nodes {
+        let .Some(id) = n.skin else { continue }
+        let .Some(group) = n.mesh else { fail invalid("skin without geometry") }
+        let count = skeletons[id].joints.len()
+        for part in groups[group] {
+            let m: view Mesh = assets.meshes[part.mesh.index]
+            if m.influences.is_empty() { fail invalid("skinned mesh has no weights") }
+            for v in m.influences {
+                if v.a.to_u64() >= count || v.b.to_u64() >= count || v.c.to_u64() >= count || v.d.to_u64() >= count {
+                    fail invalid("joint index exceeds skin")
+                }
+            }
+        }
+    }
+}
+
+/// Import a GLB from memory. All asset handles are local to the destination
+/// world's Assets. A rejected file never leaves partially installed geometry.
+pub fn import_glb(mut assets: Assets, bytes: [u8]) -> Prefab fails { EngineError } {
+    let (doc, offset) = read_header(bytes)?
+    let data = bytes[offset..offset+doc.buffers[0].length]
+    let images: Vec<Texture> = []
+    let pixels: u64 = 0
+    for image in doc.images {
+        let b = view_data(doc,image.buffer_view)?
+        if image.mime != "image/png" { fail invalid("use load_glb for JPEG textures") }
+        let tex = decode_png(data[b.offset..b.offset+b.length])?
+        pixels += tex.width*tex.height
+        if pixels > 134217728 { fail invalid("combined texture budget exceeded") }
+        images.push(move tex)
+    }
+    install_model(mut assets,doc,data,move images)?
+}
+
+priv fn install_model(mut assets: Assets, doc: Glb, data: [u8], move images: Vec<Texture>) -> Prefab fails { EngineError } {
+    let nodes = nodes_from(doc)?
+    let skeletons: Vec<Skeleton> = []
+    for s in doc.skins { skeletons.push(read_skeleton(doc,data,s)?) }
+    let clips: Vec<Clip> = []
+    for a in doc.animations { clips.push(file_clip(doc,data,a)?) }
+    let meshes = assets.meshes.len()
+    let materials = assets.materials.len()
+    let textures = assets.textures.len()
+    errdefer {
+        assets.meshes.truncate(meshes)
+        assets.bounds.truncate(meshes)
+        assets.materials.truncate(materials)
+        assets.textures.truncate(textures)
+    }
+    let groups = load_primitives(mut assets,doc,data,move images)?
+    validate_bindings(nodes,groups,skeletons,assets)?
+    Prefab { nodes: move nodes, skeletons: move skeletons, clips: move clips, groups: move groups }
+}
+
+/// PNGs are decoded by Vena. For embedded JPEGs the macOS loader calls ImageIO.
+pub fn load_glb(mut assets: Assets, path: str) -> Prefab needs { std.sys.Fs, Metal } fails { EngineError } {
+    let data = std.sys.Fs.read_regular_bounded(path,268435456) catch { e => fail invalid("cannot read '$path': $e") }
+    let (doc,offset) = read_header(data)?
+    let bin = data.view_range(offset,offset+doc.buffers[0].length)
+    let images: Vec<Texture> = []
+    let pixels: u64 = 0
+    for image in doc.images {
+        let b = view_data(doc,image.buffer_view)?
+        let image_bytes = bin[b.offset..b.offset+b.length]
+        let tex = match image.mime {
+            "image/png" => decode_png(image_bytes)?,
+            "image/jpeg" => decode_jpeg(image_bytes)?,
+            _ => fail invalid("unsupported embedded image format"),
+        }
+        pixels += tex.width*tex.height
+        if pixels > 134217728 { fail invalid("combined texture budget exceeded") }
+        images.push(move tex)
+    }
+    install_model(mut assets,doc,bin,move images)?
+}

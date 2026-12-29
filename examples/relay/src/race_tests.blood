@@ -1,0 +1,64 @@
+namespace relay
+
+test "space starts, P freezes simulation, R restarts with a full hull" {
+    let app = simulation(false)
+    let input = vena.Input.new()
+    app.step(0.05, input)
+    assert app.game.state.phase == .Ready
+    input.set(.Space, true)
+    app.step(0.05, input)
+    assert app.game.state.pilot.distance > 0.0 && app.game.state.boosting
+    input.clear_edges()
+    input.set(.P, true)
+    app.step(0.05, input)
+    let d = app.game.state.pilot.distance
+    input.clear_edges()
+    app.step(0.05, input)
+    assert app.game.state.phase == .Paused && app.game.state.pilot.distance == d
+    input.set(.R, true)
+    app.step(0.01, input)
+    assert app.game.state.phase == .Running && app.game.state.shields == 3 && app.game.state.pilot.distance < d
+}
+
+test "all gates can be collected through physics at different frame rates" {
+    for dt in [1.0f64/30.0, 1.0/144.0] {
+        let app = simulation(true)
+        for _i in 0..9000 {
+            app.step(dt)
+            if app.game.state.phase == .Won || app.game.state.phase == .Lost { break }
+        }
+        assert app.game.state.phase == .Won
+        assert app.game.state.gates == GATES
+        assert app.game.state.shields == 3
+        assert app.game.state.best > 0.0
+    }
+}
+
+test "driving straight loses to hazards, no gate can fire twice" {
+    let app = simulation(false)
+    let input = vena.Input.new()
+    input.set(.Return, true)
+    app.step(0.02, input)
+    for _i in 0..1800 {
+        app.step(1.0/60.0)
+        if app.game.state.phase == .Lost { break }
+    }
+    assert app.game.state.phase == .Lost
+    assert app.game.state.shields == 0
+    assert app.game.state.gates == 2
+}
+
+test "the on-screen start button launches the run and focus loss pauses it" {
+    let app = simulation(false)
+    let input = vena.Input.new()
+    input.aspect = 1280.0/720.0
+    input.x = 0.15
+    input.y = 0.65
+    input.set(.MouseLeft,true)
+    app.step(1.0/60.0,input)
+    assert app.game.state.phase == .Running
+    input.clear_edges()
+    input.focused = false
+    app.step(1.0/60.0,input)
+    assert app.game.state.phase == .Paused
+}

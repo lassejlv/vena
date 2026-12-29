@@ -1,0 +1,111 @@
+namespace game_starter
+
+// Change the level here. Each point becomes a collectible trigger.
+priv fn pickups() -> [vena.Vec3; 4] {
+    [
+        vena.v3(-2.6,0.65,-2.6), vena.v3(2.6,0.65,-2.6),
+        vena.v3(-2.6,0.65,2.6), vena.v3(2.6,0.65,2.6),
+    ]
+}
+
+priv struct Game {
+    player: Option<vena.Entity> = .None,
+    coins: Vec<vena.Entity> = [],
+    score: u64 = 0,
+}
+
+priv fn setup(mut w: vena.World, mut g: Game, _frame: vena.Frame) {
+    w.camera.eye = vena.v3(0.0,9.0,9.8)
+    w.sun.shadow_extent = 7.0
+    let floor = w.assets.add_mesh(vena.cuboid(vena.v3(9.0,0.5,9.0),0.1))
+    let stone = w.assets.add_material(vena.Material { color: vena.srgb(0x26374d), roughness: 0.62 })
+    let ground = w.spawn_mesh(floor,stone,vena.at(0.0,-0.25,0.0))
+    assert w.add_body(ground, half: vena.v3(4.5,0.25,4.5))
+
+    let pawn = w.assets.add_mesh(vena.cuboid(vena.splat(0.8),0.12))
+    let mint = w.assets.add_material(vena.Material { color: vena.srgb(0x19ebbf), metallic: 0.35 })
+    let player = w.spawn_mesh(pawn,mint,vena.at(0.0,1.0,0.0))
+    assert w.add_body(player, half: vena.splat(0.4), motion: .Dynamic, gravity_scale: 2.0)
+    g.player = .Some(player)
+
+    let coin = w.assets.add_mesh(vena.torus(0.32,0.082,40,12))
+    let gold = w.assets.add_material(vena.Material {
+        color: vena.srgb(0xffaf20), metallic: 0.72, roughness: 0.24, emission: vena.v3(0.45,0.19,0.01),
+    })
+    for p in pickups() {
+        let e = w.spawn_mesh(coin,gold,vena.Transform { translation: p })
+        assert w.add_body(e, half: vena.splat(0.38), sensor: true)
+        g.coins.push(e)
+    }
+}
+
+priv fn drive(mut w: vena.World, mut g: Game, frame: vena.Frame) {
+    let .Some(e) = g.player else { return }
+    let .Some(t) = w.transforms.get(e) else { return }
+    let keys = frame.input
+    if t.translation.y < -3.0 || keys.just_pressed(.R) {
+        let _ = w.transforms.edit(e) { pose => pose.translation = vena.v3(0.0,1.0,0.0) }
+        let _ = w.physics.bodies.edit(e) { body => body.velocity = vena.Vec3 {} }
+        g.score = 0
+        for coin in g.coins {
+            w.set_visible(coin,true)
+            let _ = w.physics.bodies.edit(coin) { b => b.active = true }
+        }
+        return
+    }
+    let dir = vena.Vec3 {}
+    if keys.down(.W) || keys.down(.Up) { dir.z -= 1.0 }
+    if keys.down(.S) || keys.down(.Down) { dir.z += 1.0 }
+    if keys.down(.A) || keys.down(.Left) { dir.x -= 1.0 }
+    if keys.down(.D) || keys.down(.Right) { dir.x += 1.0 }
+    let speed = dir.unit().mul(5.2)
+    let _ = w.physics.bodies.edit(e) { body =>
+        body.velocity.x = speed.x
+        body.velocity.z = speed.z
+        if body.grounded && keys.just_pressed(.Space) { body.velocity.y = 7.0 }
+    }
+}
+
+priv fn collect(mut w: vena.World, mut g: Game, _frame: vena.Frame) {
+    let .Some(player) = g.player else { return }
+    for i in 0..w.physics.contacts.len() {
+        let contact = w.physics.contacts[i]
+        if !contact.sensor { continue }
+        let .Some(coin) = contact.other(player) else { continue }
+        w.set_visible(coin,false)
+        let _ = w.physics.bodies.edit(coin) { b => b.active = false }
+        g.score += 1
+    }
+}
+
+priv fn draw(mut w: vena.World, mut g: Game, frame: vena.Frame) {
+    let spin = vena.Quat.y_rotation(frame.time.elapsed*2.2).mul(vena.Quat.x_rotation(std.f32.HALF_PI))
+    for coin in g.coins { let _ = w.transforms.edit(coin) { t => t.rotation = spin } }
+    let center = w.hud.height*frame.input.aspect*0.5
+    w.hud.clear()
+    let label = if g.score == g.coins.len() { "CLEARED" } else { "${g.score} / ${g.coins.len()}" }
+    w.hud.rect(center-114.0,26.0,228.0,58.0,color: vena.srgb(0x122139),radius: 14.0)
+    w.hud.text(center,66.0,label,size: 32.0,font: .Display,align: .Center)
+    w.hud.text(center,689.0,"WASD  MOVE     SPACE  JUMP     R  RESET",size: 17.0,align: .Center,font: .Mono,color: vena.srgb(0x102034))
+}
+
+priv fn game_plugin(mut app: vena.App<Game>) {
+    app.add_system(.Startup,setup)
+    app.add_system(.FixedUpdate,drive)
+    app.add_system(.AfterPhysics,collect)
+    app.add_system(.Update,draw)
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let app = vena.App.new(Game {})
+    app.add_plugin(game_plugin)
+    provide { vena.Metal } {
+        vena.run(mut app,title: "Starter",width: 1000,height: 740,show_stats: false) catch {
+            vena.EngineError { message } => {
+                std.sys.Stdio.eprintln(message)
+                return 1
+            },
+        }
+    }
+    0
+}

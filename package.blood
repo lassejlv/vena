@@ -1,0 +1,7 @@
+Package {
+    name: "gallery"
+    version: "0.1.0"
+    entry: "gallery.main"
+    caps: [.Stdio, .Fs, .Clock, .Process, .Env]
+    deps: [Dep { name: "vena", allow_ffi: true }]
+}

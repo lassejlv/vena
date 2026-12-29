@@ -1,0 +1,56 @@
+#!/bin/sh
+# Build ad-hoc signed bundles suitable for running directly on this Mac.
+set -eu
+cd "$(dirname "$0")/.."
+mkdir -p build
+bundle() {
+    name=$1
+    entry=$2
+    id=$3
+    root="build/$name.app/Contents"
+    mkdir -p "$root/MacOS" "$root/Resources"
+    blood build "$entry" --release --opt 3 -o "$root/MacOS/$name"
+    cat > "$root/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIconFile</key><string>AppIcon.icns</string>
+  <key>CFBundleName</key><string>$name</string>
+  <key>CFBundleDisplayName</key><string>$name</string>
+  <key>CFBundleIdentifier</key><string>local.vena.$id</string>
+  <key>CFBundleExecutable</key><string>$name</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
+</dict></plist>
+PLIST
+    icon="assets/icons/$name.icns"
+    if [ ! -f "$icon" ]; then icon=assets/icons/Vena.icns; fi
+    if [ -f "games/$name/AppIcon.icns" ]; then icon="games/$name/AppIcon.icns"; fi
+    cp "$icon" "$root/Resources/AppIcon.icns"
+    if [ "$id" = gallery ]; then
+        mkdir -p "$root/Resources/assets"
+        cp assets/beacon.glb "$root/Resources/assets/"
+    elif [ -d "games/$name/assets" ]; then
+        ditto "games/$name/assets" "$root/Resources/assets"
+    fi
+    plutil -lint "$root/Info.plist"
+    codesign --force --sign - "build/$name.app"
+    codesign --verify --strict "build/$name.app"
+}
+case "${1:-all}" in
+    relay) bundle Relay relay.main relay ;;
+    vena) bundle Vena gallery.main gallery ;;
+    all) bundle Relay relay.main relay; bundle Vena gallery.main gallery ;;
+    game)
+        name=${2:-}
+        case "$name" in ''|[!a-z]*|*[!a-z0-9_]*) echo "Select a game in games/" >&2; exit 2 ;; esac
+        test -f "games/$name/package.blood" || { echo "No game at games/$name" >&2; exit 1; }
+        id=$(printf '%s' "$name" | tr '_' '-')
+        bundle "$name" "game_$name.main" "game.$id"
+        ;;
+    *) echo "Use scripts/bundle.sh [relay|vena|all|game NAME]" >&2; exit 2 ;;
+esac

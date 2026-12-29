@@ -1,0 +1,80 @@
+namespace vena
+
+/// Physical key positions. Mouse coordinates are normalized, origin top left.
+@derive(Copy, Eq)
+pub enum Key {
+    A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
+    Zero, One, Two, Three, Four, Five, Six, Seven, Eight, Nine,
+    Left, Right, Down, Up, Space, Escape, Return, Shift, Tab,
+    MouseLeft, MouseRight, MouseMiddle,
+}
+
+priv fn key_bit(k: Key) -> u64 {
+    let n: u64 = match k {
+        .A => 0, .B => 1, .C => 2, .D => 3, .E => 4, .F => 5, .G => 6, .H => 7,
+        .I => 8, .J => 9, .K => 10, .L => 11, .M => 12, .N => 13, .O => 14,
+        .P => 15, .Q => 16, .R => 17, .S => 18, .T => 19, .U => 20, .V => 21,
+        .W => 22, .X => 23, .Y => 24, .Z => 25, .Zero => 26, .One => 27,
+        .Two => 28, .Three => 29, .Four => 30, .Five => 31, .Six => 32, .Seven => 33,
+        .Eight => 34, .Nine => 35, .Left => 36, .Right => 37, .Down => 38, .Up => 39,
+        .Space => 40, .Escape => 41, .Return => 42, .Shift => 43, .Tab => 44,
+        .MouseLeft => 45, .MouseRight => 46, .MouseMiddle => 47,
+    }
+    1u64 << n
+}
+
+@derive(Copy)
+pub struct Input {
+    priv held: u64 = 0,
+    priv pressed: u64 = 0,
+    priv released: u64 = 0,
+    x: f32 = 0.5,
+    y: f32 = 0.5,
+    dx: f32 = 0.0,
+    dy: f32 = 0.0,
+    scroll: f32 = 0.0,
+    aspect: f32 = 1.0,
+    focused: bool = true,
+}
+
+pub fn Input.down(input: Input, key: Key) -> bool { (input.held & key_bit(key)) != 0 }
+pub fn Input.just_pressed(input: Input, key: Key) -> bool { (input.pressed & key_bit(key)) != 0 }
+pub fn Input.just_released(input: Input, key: Key) -> bool { (input.released & key_bit(key)) != 0 }
+pub fn Input.set(mut input: Input, key: Key, down: bool) {
+    let bit = key_bit(key)
+    if down && (input.held & bit) == 0 {
+        input.pressed = input.pressed | bit
+        input.held = input.held | bit
+    } else if !down && (input.held & bit) != 0 {
+        input.released = input.released | bit
+        input.held = input.held ^ bit
+    }
+}
+
+pub fn Input.clear_edges(mut input: Input) {
+    input.pressed = 0
+    input.released = 0
+    input.dx = 0.0
+    input.dy = 0.0
+    input.scroll = 0.0
+}
+
+pub fn Input.release_all(mut input: Input) {
+    input.released = input.released | input.held
+    input.held = 0
+}
+
+pub fn Input.accumulate(mut input: Input, next: Input) {
+    input.held = next.held
+    input.pressed = input.pressed | next.pressed
+    input.released = input.released | next.released
+    input.x = next.x
+    input.y = next.y
+    input.dx += next.dx
+    input.dy += next.dy
+    input.scroll += next.scroll
+    input.aspect = next.aspect
+    input.focused = next.focused
+}
+
+pub fn Input.new() -> Input { Input {} }
