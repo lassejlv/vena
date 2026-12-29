@@ -1,0 +1,103 @@
+namespace vena
+
+/// A rigid piece in local model coordinates. Relative densities distribute the
+/// total mass in Body.inverse_mass. Overlapping pieces count separately.
+@derive(Copy)
+pub struct Collider {
+    shape: Shape = .Box,
+    half: Vec3 = Vec3 {x:0.5,y:0.5,z:0.5},
+    offset: Vec3 = Vec3 {},
+    rotation: Quat = Quat {},
+    density: f32 = 1.0,
+}
+
+priv struct Compound { children: Vec<Geometry>, moment: Tensor, inverse: Tensor }
+
+priv fn tensor_scale(t: Tensor, k: f32) -> Tensor {
+    Tensor {x:t.x.mul(k),y:t.y.mul(k),z:t.z.mul(k)}
+}
+
+priv fn tensor_rotate(t: Tensor, q: Quat) -> Tensor {
+    let a = basis3(q.conjugate())
+    Tensor {x:q.rotate(tensor_mul(t,a[0])),y:q.rotate(tensor_mul(t,a[1])),z:q.rotate(tensor_mul(t,a[2]))}
+}
+
+priv fn invert_tensor(t: Tensor) -> Option<Tensor> {
+    let x = t.y.cross(t.z)
+    let det = t.x.dot(x)
+    if det <= 1.0e-20 || !det.is_finite() { return .None }
+    // A real inertia tensor is symmetric, so the cofactor matrix is symmetric.
+    .Some(tensor_scale(Tensor {x,y:t.z.cross(t.x),z:t.x.cross(t.y)},1.0/det))
+}
+
+pub fn World.add_compound(mut w: World, entity: Entity, parts: [Collider], options: Body = Body {}) -> bool {
+    if parts.len() == 0 { return false }
+    let mass: f32 = 0.0
+    let center = Vec3 {}
+    for c in parts {
+        if c.shape is .Plane || !valid_shape(c.shape,c.half) || !finite3(c.offset)
+            || c.density <= 0.0 || !c.density.is_finite() { return false }
+        let m = Body {shape:c.shape,half:c.half}.volume()*c.density
+        mass += m
+        center = center.add(c.offset.mul(m))
+    }
+    if mass <= 0.0 || !mass.is_finite() { return false }
+    center = center.mul(1.0/mass)
+    let children: Vec<Geometry> = Vec.with_capacity(parts.len())
+    let moment = Tensor {}
+    let half = Vec3 {}
+    for c in parts {
+        let local = c.offset.sub(center)
+        let b = Body {shape:c.shape,half:c.half}
+        let weight = b.volume()*c.density/mass
+        let child = Geometry {center:local,rotation:c.rotation.unit(),half:c.half,shape:c.shape}
+        children.push(child)
+        let bounds = geometry_bounds(child)
+        half = half.max(bounds.lo.abs()).max(bounds.hi.abs())
+        let rotated = tensor_world(inertia_unit(b),child.rotation)
+        // Parallel-axis theorem, including products of inertia.
+        let d2 = local.dot(local)
+        moment.x = moment.x.add(rotated.x.add(axis3(0).mul(d2)).sub(local.mul(local.x)).mul(weight))
+        moment.y = moment.y.add(rotated.y.add(axis3(1).mul(d2)).sub(local.mul(local.y)).mul(weight))
+        moment.z = moment.z.add(rotated.z.add(axis3(2).mul(d2)).sub(local.mul(local.z)).mul(weight))
+    }
+    let .Some(inverse) = invert_tensor(moment) else { return false }
+    let body = Body {shape:.Box,half,offset:options.offset.add(center),..options.clone()}
+    if !w.add_body(entity,body) { return false }
+    put(mut w.physics.compounds,entity,Compound {children:move children,moment,inverse})
+    true
+}
+
+pub fn Physics.collider_count(p: Physics, entity: Entity) -> u64 {
+    if p.compounds.get_view(entity) is .Some(group) { return group.children.len() }
+    if p.bodies.contains(entity) { 1 } else { 0 }
+}
+
+priv fn part_count(p: Physics, e: Entity) -> u64 {
+    if p.compounds.len() > 0 && p.compounds.get_view(e) is .Some(group) { group.children.len() } else { 1 }
+}
+
+priv fn world_shape(p: Physics, e: Entity, base: Geometry, index: u64) -> Geometry {
+    if p.compounds.len() == 0 { return base }
+    let .Some(group) = p.compounds.get_view(e) else { return base }
+    let c = group.children[index]
+    Geometry {center:world_point(base,c.center),rotation:base.rotation.mul(c.rotation).unit(),..c}
+}
+
+priv fn inverse_mass_tensor(p: Physics, e: Entity, b: Body, q: Quat) -> Tensor {
+    if b.motion != .Dynamic || b.lock_rotation { return Tensor {} }
+    if p.compounds.len() > 0 && p.compounds.get_view(e) is .Some(group) {
+        return tensor_scale(tensor_rotate(group.inverse,q),b.inverse_mass)
+    }
+    tensor_world(b.inverse_inertia(),q)
+}
+
+pub fn World.angular_momentum(w: World, entity: Entity) -> Option<Vec3> {
+    let .Some(b) = w.physics.bodies.get_view(entity) else { return .None }
+    let .Some(t) = w.transforms.get(entity) else { return .None }
+    if b.motion != .Dynamic || b.lock_rotation || b.inverse_mass <= 0.0 { return .None }
+    let moment = if w.physics.compounds.get_view(entity) is .Some(group) {
+        tensor_rotate(group.moment,t.rotation)
+    } else { tensor_world(inertia_unit(b),t.rotation) }
+    .Some(tensor_mul(moment,b.angular_velocity).mul(1.0/b.inverse_mass))
+}

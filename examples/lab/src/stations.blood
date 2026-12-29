@@ -1,0 +1,126 @@
+namespace lab
+
+@derive(Copy, Eq, Show)
+priv enum Scene { Impact, Cradle, Motor, Traverse }
+
+@derive(Copy)
+priv struct Cord { anchor: vena.Vec3, bob: vena.Entity, line: vena.Entity }
+
+priv struct Lab {
+    scene: Scene, kit: Kit, camera: vena.Orbit, demo: bool,
+    clock: f32 = 0.0, paused: bool = false, debug: bool = false, slow: bool = false,
+    shots: Vec<vena.Entity> = [], cords: Vec<Cord> = [], bobs: Vec<vena.Entity> = [],
+    motor: Option<vena.JointId> = .None, reverse: bool = false,
+    player: Option<vena.Entity> = .None, on_floor: bool = false,
+    up_speed: f32 = 0.0, reached: bool = false, goal: Option<vena.Entity> = .None,
+    grip: Option<vena.Entity> = .None, local_grab: vena.Vec3 = vena.Vec3 {}, reach: f32 = 0.0,
+    scripted: u64 = 0,
+}
+
+priv fn cargo(mut w: vena.World, color: u32, texture: vena.TextureId) -> vena.MaterialId {
+    w.assets.add_material(vena.Material {color:vena.srgb(color),texture:.Some(texture),roughness:0.36,metallic:0.2})
+}
+
+priv fn impact(mut w: vena.World, mut lab: Lab) {
+    let k: view Kit = lab.kit
+    lab.camera = vena.Orbit {center:v(0.0,2.18,0.0),distance:13.6,pitch:0.30,yaw:0.37,min_distance:5.0,max_distance:32.0}
+    let pixels: Vec<u8> = Vec.with_capacity(128*128*4)
+    for y in 0..128 {
+        for x in 0..128 {
+            let edge = x < 11 || y < 11 || x > 116 || y > 116
+            let rivet = (x > 14 && x < 20 || x>107 && x<113) && (y>14 && y<20 || y>107 && y<113)
+            let stripe = y >= 90 && y < 104 && x > 27 && x < 101 && ((x+128-y)%14 < 7)
+            let line = x >= 23 && x <= 104 && (y == 25 || y == 80)
+            let d: u8 = if rivet || stripe { 62 } else if line { 142 } else if edge { 201 } else { 249 }
+            pixels.push_bytes([d,d,d,255])
+        }
+    }
+    let tex = w.assets.add_texture(vena.Texture {width:128,height:128,rgba:move pixels})
+    let colors = [cargo(mut w,0xf6eedd,tex),cargo(mut w,0xed492d,tex),cargo(mut w,0xe7934a,tex),cargo(mut w,0x5395a5,tex)]
+    for y in 0..6 {
+        for x in 0..8 {
+            let dx = x.to_f32()-3.5
+            let dy = y.to_f32()+0.5
+            let color: u64 = if x+y == 7 || x+y == 6 { 1 } else if x+y == 5 { 2 }
+                else if (x==0 || x==7) && y%3==0 { 3 } else { 0 }
+            let e = obj(mut w,k.block,colors[color],v(dx*0.94,dy*0.9,0.0),vena.splat(0.90))
+            assert w.add_body(e,motion:.Dynamic,half:vena.splat(0.45),friction:0.64,restitution:0.09)
+        }
+    }
+    for i in 0..3 {
+        let r = 2.1+i.to_f32()*0.22
+        detail(mut w,k.hoop,if i==0 {k.green_light} else {k.line},v(0.0,0.003,0.0),v(r,0.5,r))
+    }
+}
+
+priv fn cradle(mut w: vena.World, mut lab: Lab) {
+    let k: view Kit = lab.kit
+    lab.camera = vena.Orbit {center:v(0.0,2.28,0.0),distance:12.9,pitch:0.19,yaw:0.28,min_distance:5.0,max_distance:30.0}
+    let _ = obj(mut w,k.block,k.rubber,v(0.0,0.15,0.0),v(10.4,0.30,3.9))
+    let _ = obj(mut w,k.block,k.steel,v(0.0,0.30,0.0),v(10.1,0.065,3.62))
+    let _ = obj(mut w,k.block,k.slate,v(0.0,0.36,0.0),v(10.03,0.075,3.5))
+    for s in [-1.0f32,1.0] {
+        let _ = bar(mut w,k,k.steel,v(-4.65,4.70,s*1.42),v(4.65,4.70,s*1.42),0.078)
+        for side in [-1.0f32,1.0] {
+            let x = side*4.65
+            let _ = bar(mut w,k,k.steel,v(x,0.30,s*1.42),v(x,4.68,s*1.42),0.085)
+            let _ = obj(mut w,k.ball,k.copper,v(x,4.70,s*1.42),vena.splat(0.13))
+            let _ = obj(mut w,k.rod,k.copper,v(x,0.54,s*1.42),v(0.18,0.31,0.18))
+        }
+    }
+    for i in 0..5 {
+        let x = (i.to_f32()-2.0)*1.122
+        let mat = if i==0 || i==4 { k.copper } else { k.steel }
+        let bob = ball(mut w,k,mat,v(x,1.31,0.0),0.56,0.994)
+        lab.bobs.push(bob)
+        for s in [-1.0f32,1.0] {
+            let point = v(x,4.70,s*1.42)
+            let anchor = obj(mut w,k.rod,k.copper,point,v(0.12,0.20,0.12),vena.Quat.z_rotation(std.f32.HALF_PI))
+            assert w.add_body(anchor,half:vena.splat(0.1))
+            let length = point.sub(v(x,1.31,0.0)).length()
+            let link = w.add_joint(anchor,bob,kind:.Distance(length))
+            assert link is .Some(_)
+            let line = bar(mut w,k,k.snow,point,v(x,1.31,0.0),0.013)
+            lab.cords.push(Cord {anchor:point,bob,line})
+        }
+    }
+    let _ = w.transforms.edit(lab.bobs[0]) { pose =>
+        pose.translation = v(-2.244-3.39*std.f32.sin(0.92),4.70-3.39*std.f32.cos(0.92),0.0)
+    }
+    w.physics.velocity_iterations = 20
+    w.physics.bounce_threshold = 0.08
+}
+
+priv fn motor(mut w: vena.World, mut lab: Lab) {
+    let k: view Kit = lab.kit
+    lab.camera = vena.Orbit {center:v(0.0,-0.5,0.0),distance:18.7,pitch:0.73,yaw:0.58,min_distance:6.0,max_distance:32.0}
+    for side in [-1.0f32,1.0] {
+        let _ = solid(mut w,k,k.slate,v(5.2*side,0.57,0.0),v(0.30,1.14,10.36))
+        let _ = solid(mut w,k,k.slate,v(0.0,0.57,5.2*side),v(10.7,1.14,0.30))
+        detail(mut w,k.box_id,k.green_light,v(5.2*side,1.15,0.0),v(0.046,0.015,10.44))
+        detail(mut w,k.box_id,k.green_light,v(0.0,1.15,5.2*side),v(10.44,0.015,0.046))
+    }
+    let pivot = obj(mut w,k.rod,k.steel,v(0.0,0.46,0.0),v(0.58,0.92,0.58))
+    assert w.add_body(pivot,half:v(0.41,0.46,0.41))
+    let arm = obj(mut w,k.block,k.signal,v(0.0,0.46,0.0),v(7.5,0.34,0.39))
+    assert w.add_body(arm,motion:.Dynamic,half:v(3.75,0.17,0.195),inverse_mass:0.1,restitution:0.32)
+    lab.motor = w.add_joint(pivot,arm,kind:.Hinge,motor:vena.Motor {speed:1.85,max_force:340.0})
+    assert lab.motor is .Some(_)
+    let _ = obj(mut w,k.rod,k.orange_light,v(0.0,0.94,0.0),v(0.30,0.05,0.30))
+    let cap = w.assets.add_mesh(capsule_mesh(0.24,0.32))
+    let paints = [k.snow,k.yellow,k.mint,k.copper]
+    for i in 0..42 {
+        let x = ((i%7).to_f32()-3.0)*1.24
+        let z = ((i/7).to_f32()-2.5)*1.36
+        let p = v(x,1.75+0.40*std.f32.sin(i.to_f32()),z)
+        let mat = paints[i%4]
+        if i%3==0 { let _ = ball(mut w,k,mat,p,0.36,0.44) }
+        else if i%3==1 {
+            let e = obj(mut w,k.block,mat,p,vena.splat(0.64),vena.Quat.y_rotation(i.to_f32()))
+            assert w.add_body(e,motion:.Dynamic,half:vena.splat(0.32))
+        } else {
+            let e = obj(mut w,cap,mat,p,vena.splat(1.0),vena.Quat.z_rotation(0.7))
+            assert w.add_body(e,motion:.Dynamic,shape:.Capsule {radius:0.24,half_length:0.32},restitution:0.21)
+        }
+    }
+}

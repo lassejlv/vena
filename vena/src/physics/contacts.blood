@@ -1,0 +1,271 @@
+namespace vena
+
+// Contact normals point from B to A. Positive separation is a conservative
+// distance bound for casting. The witnesses store midpoint xyz and depth w.
+priv struct Patch {
+    normal: Vec3 = Vec3 {},
+    gap: f32 = std.f32.MAX,
+    count: u64 = 0,
+    points: [Vec4; 8] = [Vec4 {},Vec4 {},Vec4 {},Vec4 {},Vec4 {},Vec4 {},Vec4 {},Vec4 {}],
+}
+
+priv fn witness(mut patch: Patch, p: Vec3, depth: f32) {
+    for k in 0..patch.count {
+        let d = p.sub(patch.points[k].xyz())
+        if d.dot(d) < 1.0e-10 { return }
+    }
+    if patch.count < 8 {
+        patch.points[patch.count] = p.extend(depth.max(0.0))
+        patch.count += 1
+    }
+}
+
+priv fn flip_patch(move p: Patch) -> Patch {
+    p.normal = p.normal.negated()
+    p
+}
+
+priv fn box_support(g: Geometry, n: Vec3) -> Vec3 {
+    let v = g.rotation.inverse_rotate(n)
+    let signs = v3(direction(v.x),direction(v.y),direction(v.z))
+    g.center.add(g.rotation.rotate(g.half.hadamard(signs)))
+}
+
+priv fn contact_plane(a: Geometry, plane_body: Geometry, tolerance: f32) -> Patch {
+    let n = plane_body.rotation.rotate(axis3(1))
+    let out = Patch { normal: n }
+    if a.shape is .Box {
+        let h = a.half
+        let closest = box_support(a,n.negated())
+        out.gap = closest.sub(plane_body.center).dot(n)
+        if out.gap > tolerance { return out }
+        let directions = basis3(a.rotation)
+        for sx in [-1.0f32,1.0] {
+            for sy in [-1.0f32,1.0] {
+                for sz in [-1.0f32,1.0] {
+                    let v = a.center.add(directions[0].mul(h.x*sx)).add(directions[1].mul(h.y*sy)).add(directions[2].mul(h.z*sz))
+                    let d = v.sub(plane_body.center).dot(n)
+                    if d <= tolerance { witness(mut out,v.sub(n.mul(0.5*d)), -d) }
+                }
+            }
+        }
+    } else {
+        let seg = spine(a)
+        for end in [seg.a,seg.b] {
+            let d = end.sub(plane_body.center).dot(n) - seg.radius
+            out.gap = out.gap.min(d)
+            if d <= tolerance { witness(mut out,end.sub(n.mul(seg.radius+0.5*d)), -d) }
+        }
+    }
+    out
+}
+
+priv fn contact_round(a: Geometry, b: Geometry, tolerance: f32) -> Patch {
+    let s = spine(a)
+    let t = spine(b)
+    let (p,q) = closest_segments(s,t)
+    let offset = p.sub(q)
+    let length = offset.length()
+    let fallback = safe_unit(a.center.sub(b.center),axis3(1))
+    let n = safe_unit(offset,fallback)
+    let gap = length-s.radius-t.radius
+    let out = Patch { normal: n, gap }
+    if gap <= tolerance {
+        witness(mut out,p.sub(n.mul(s.radius+gap*0.5)), -gap)
+        // Add the other end of the contact line of parallel capsules.
+        if a.shape is .Capsule { .. } && b.shape is .Capsule { .. } {
+            let du = s.b.sub(s.a).unit()
+            let dv = t.b.sub(t.a).unit()
+            if du.dot(dv).abs() > 0.99999 {
+                for end in [s.a,s.b] {
+                    let other = closest_on(t,end)
+                    let separation = end.sub(other).length()-s.radius-t.radius
+                    if separation <= tolerance { witness(mut out,end.sub(n.mul(s.radius+0.5*separation)),-separation) }
+                }
+                for end in [t.a,t.b] {
+                    let other = closest_on(s,end)
+                    let separation = end.sub(other).length()-s.radius-t.radius
+                    if separation <= tolerance { witness(mut out,end.add(n.mul(t.radius+0.5*separation)),-separation) }
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn contact_round_box(round_body: Geometry, box_body: Geometry, tolerance: f32) -> Patch {
+    let s = spine(round_body)
+    let q = box_body.rotation
+    let h = box_body.half
+    let a = q.inverse_rotate(s.a.sub(box_body.center))
+    let b = q.inverse_rotate(s.b.sub(box_body.center))
+    let (p,t) = closest_segment_box(a,b,h)
+    let displacement = p.sub(t)
+    let distance = displacement.length()
+    let n = displacement.unit()
+    let gap = distance-s.radius
+    let point = t.add(n.mul(0.5*gap))
+    if distance <= 0.000001 {
+        // Spine pierces the box. Find the minimum escape translation on
+        // the Minkowski sum of a segment and the box, then add the radius.
+        let mid = a.lerp(b,0.5)
+        let axis = b.sub(a).mul(0.5)
+        gap = -std.f32.MAX
+        for i in 0..6 {
+            let candidate = if i < 3 { axis3(i) } else { axis.cross(axis3(i-3)).unit() }
+            if candidate.dot(candidate) < 0.5 { continue }
+            let d = mid.dot(candidate)
+            let sep = d.abs()-h.dot(candidate.abs())-axis.dot(candidate).abs()-s.radius
+            if sep > gap {
+                gap = sep
+                n = candidate.mul(direction(d))
+            }
+        }
+        let end = if a.dot(n) < b.dot(n) { a } else { b }
+        point = end.sub(n.mul(s.radius+0.5*gap))
+    }
+    let out = Patch { normal: q.rotate(n), gap }
+    if gap > tolerance { return out }
+    witness(mut out,box_body.center.add(q.rotate(point)),-gap)
+    if round_body.shape is .Capsule { .. } {
+        for end in [a,b] {
+            let c = clamp_to_box(end,h)
+            let v = end.sub(c)
+            let sep = v.length()-s.radius
+            if sep <= tolerance && v.dot(n) >= 0.999*v.length() && v.length() > 0.000001 {
+                witness(mut out,box_body.center.add(q.rotate(c.add(n.mul(0.5*sep)))),-sep)
+            }
+        }
+    }
+    out
+}
+
+priv fn projection(axes: [Vec3;3], h: Vec3, n: Vec3) -> f32 {
+    h.x*axes[0].dot(n).abs()+h.y*axes[1].dot(n).abs()+h.z*axes[2].dot(n).abs()
+}
+
+priv struct Polygon {
+    points: [Vec3; 10] = [Vec3 {},Vec3 {},Vec3 {},Vec3 {},Vec3 {},Vec3 {},Vec3 {},Vec3 {},Vec3 {},Vec3 {}],
+    count: u64 = 0,
+}
+
+priv fn add_corner(mut p: Polygon, v: Vec3) {
+    if p.count == 10 { return }
+    p.points[p.count] = v
+    p.count += 1
+}
+
+// Sutherland-Hodgman clipping against a half-space, using fixed scratch storage.
+priv fn clip_side(input: Polygon, mut output: Polygon, n: Vec3, limit: f32) {
+    output.count = 0
+    if input.count == 0 { return }
+    let prev = input.points[input.count-1]
+    let dp = prev.dot(n)-limit
+    for i in 0..input.count {
+        let curr = input.points[i]
+        let dc = curr.dot(n)-limit
+        if (dp > 0.0) != (dc > 0.0) {
+            add_corner(mut output,prev.lerp(curr,dp/(dp-dc)))
+        }
+        if dc <= 0.0 { add_corner(mut output,curr) }
+        prev = curr
+        dp = dc
+    }
+}
+
+priv fn incident_face(g: Geometry, axes: [Vec3;3], n: Vec3, origin: Vec3) -> Polygon {
+    let axis: u64 = 0
+    for k in 1..3 {
+        if axes[k].dot(n).abs() > axes[axis].dot(n).abs() { axis = k }
+    }
+    let center = g.center.sub(origin).sub(axes[axis].mul(direction(axes[axis].dot(n))*g.half.component(axis)))
+    let u = (axis+1)%3
+    let v = (axis+2)%3
+    let dx = axes[u].mul(g.half.component(u))
+    let dy = axes[v].mul(g.half.component(v))
+    let poly = Polygon {}
+    add_corner(mut poly,center.sub(dx).sub(dy))
+    add_corner(mut poly,center.add(dx).sub(dy))
+    add_corner(mut poly,center.add(dx).add(dy))
+    add_corner(mut poly,center.sub(dx).add(dy))
+    poly
+}
+
+priv fn face_patch(mut out: Patch, base: Geometry, other: Geometry, index: u64, n: Vec3, tol: f32) {
+    let axes = basis3(base.rotation)
+    let poly = incident_face(other,basis3(other.rotation),n,base.center)
+    let scratch = Polygon {}
+    for k in 0..3 {
+        if k == index { continue }
+        let h = base.half.component(k)
+        clip_side(poly,mut scratch,axes[k],h)
+        clip_side(scratch,mut poly,axes[k].negated(),h)
+    }
+    for i in 0..poly.count {
+        let v = poly.points[i]
+        let d = v.dot(n)-base.half.component(index)
+        if d <= tol {
+            witness(mut out,base.center.add(v).sub(n.mul(d*0.5)),-d)
+        }
+    }
+}
+
+priv fn support_edge(g: Geometry, axes: [Vec3;3], k: u64, n: Vec3) -> Segment {
+    let center = g.center
+    for i in 0..3 {
+        if i != k { center = center.add(axes[i].mul(direction(axes[i].dot(n))*g.half.component(i))) }
+    }
+    let extent = axes[k].mul(g.half.component(k))
+    Segment { a: center.sub(extent), b: center.add(extent) }
+}
+
+/// Separating axes for two oriented boxes. A small tie bias favors a face
+/// manifold over a single edge contact when nearly parallel axes coincide.
+priv fn contact_boxes(a: Geometry, b: Geometry, tolerance: f32) -> Patch {
+    let ax = basis3(a.rotation)
+    let bx = basis3(b.rotation)
+    let d = a.center.sub(b.center)
+    let best = -std.f32.MAX
+    let index: u64 = 0
+    let n = axis3(1)
+    for k in 0..15 {
+        let v = if k < 3 { ax[k] } else if k < 6 { bx[k-3] }
+            else { ax[(k-6)/3].cross(bx[(k-6)%3]) }
+        if k >= 6 {
+            let len = v.dot(v)
+            if len < 0.00000001 { continue }
+            v = v.mul(1.0/len.sqrt())
+        }
+        let signed = d.dot(v)
+        let sep = signed.abs()-projection(ax,a.half,v)-projection(bx,b.half,v)
+        if sep > best && (k < 6 || sep > best+0.00002 || sep > tolerance) {
+            n = v.mul(direction(signed))
+            best = sep
+            index = k
+        }
+    }
+    let out = Patch { normal: n, gap: best }
+    if best > tolerance { return out }
+    if index < 3 { face_patch(mut out,a,b,index,n.negated(),tolerance) }
+    else if index < 6 { face_patch(mut out,b,a,index-3,n,tolerance) }
+    else {
+        let e1 = support_edge(a,ax,(index-6)/3,n.negated())
+        let e2 = support_edge(b,bx,(index-6)%3,n)
+        let (p,q) = closest_segments(e1,e2)
+        witness(mut out,p.lerp(q,0.5),-best)
+    }
+    if out.count == 0 {
+        witness(mut out,box_support(a,n.negated()).lerp(box_support(b,n),0.5),-best)
+    }
+    out
+}
+
+priv fn collide(a: Geometry, b: Geometry, tolerance: f32) -> Patch {
+    if a.shape is .Plane && b.shape is .Plane { return Patch {} }
+    if a.shape is .Plane { return flip_patch(contact_plane(b,a,tolerance)) }
+    if b.shape is .Plane { return contact_plane(a,b,tolerance) }
+    if a.shape is .Box && b.shape is .Box { return contact_boxes(a,b,tolerance) }
+    if a.shape is .Box { return flip_patch(contact_round_box(b,a,tolerance)) }
+    if b.shape is .Box { return contact_round_box(a,b,tolerance) }
+    contact_round(a,b,tolerance)
+}

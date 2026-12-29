@@ -1,0 +1,242 @@
+namespace vena
+
+@derive(Copy, Eq)
+pub enum JointKind {
+    Ball, Fixed, Hinge, Slider, Distance(f32),
+    Spring { rest: f32, stiffness: f32, damping: f32 },
+}
+
+@derive(Copy, Eq, Show)
+pub struct JointId { priv serial: u64 }
+
+@derive(Copy)
+pub struct Limits { min: f32, max: f32 }
+@derive(Copy)
+pub struct Motor { speed: f32 = 0.0, max_force: f32 = 0.0 }
+
+/// Anchors are measured from each center of mass in its local frame. The axis
+/// belongs to A. Positive speed moves B along or about that axis relative to A.
+pub struct Joint {
+    kind: JointKind,
+    anchor_a: Vec3 = Vec3 {}, anchor_b: Vec3 = Vec3 {},
+    axis: Vec3 = Vec3 { y: 1.0 },
+    limits: Option<Limits> = .None,
+    motor: Motor = Motor {},
+    collide_connected: bool = false,
+}
+
+priv struct Binding {
+    id: JointId, a: Entity, b: Entity,
+    joint: Joint, rest: Quat, coordinate: f32 = 0.0,
+}
+
+/// Rows constrain the relative velocity of B with respect to A. A motor has
+/// bounded impulses. A spring adds compliance, a limit has a one-sided bound.
+priv struct JointRow {
+    a: u64, b: u64, ra: Vec3, rb: Vec3,
+    n: Vec3, angular: bool, mass: f32, error: f32,
+    bias: f32 = 0.0, soft: f32 = 0.0, positional: bool = true,
+    min: f32 = std.f32.MIN, max: f32 = std.f32.MAX,
+    lambda: f32 = 0.0, push: f32 = 0.0,
+}
+
+pub fn World.add_joint(mut w: World, a: Entity, b: Entity, joint: Joint) -> Option<JointId> {
+    if a == b || !w.physics.bodies.contains(a) || !w.physics.bodies.contains(b) { return .None }
+    let .Some(ta) = w.transforms.get(a) else { return .None }
+    let .Some(tb) = w.transforms.get(b) else { return .None }
+    if !finite3(joint.anchor_a) || !finite3(joint.anchor_b) || !finite3(joint.axis) || joint.axis.length() < 0.00001 { return .None }
+    if joint.limits is .Some(l) && (l.min > l.max || !l.min.is_finite() || !l.max.is_finite()) { return .None }
+    if !joint.motor.speed.is_finite() || !joint.motor.max_force.is_finite() || joint.motor.max_force < 0.0 { return .None }
+    if joint.kind is .Distance(d) && (!d.is_finite() || d < 0.0) { return .None }
+    if joint.kind is .Spring {rest,stiffness,damping}
+        && (rest < 0.0 || stiffness <= 0.0 || damping < 0.0 || !(rest+stiffness+damping).is_finite()) { return .None }
+    let id = JointId { serial: w.physics.next_joint }
+    w.physics.next_joint += 1
+    let rest = ta.rotation.conjugate().mul(tb.rotation).unit()
+    w.physics.joints.push(Binding { id,a,b,joint: joint.clone(),rest })
+    w.physics.wake_all()
+    .Some(id)
+}
+
+pub fn Physics.joint_count(p: Physics) -> u64 { p.joints.len() }
+
+pub fn Physics.joint_coordinate(p: Physics, id: JointId) -> Option<f32> {
+    for link in p.joints { if link.id == id { return .Some(link.coordinate) } }
+    .None
+}
+
+pub fn Physics.set_motor(mut p: Physics, id: JointId, motor: Motor) -> bool {
+    if !motor.speed.is_finite() || !motor.max_force.is_finite() || motor.max_force < 0.0 { return false }
+    for i in 0..p.joints.len() {
+        if p.joints[i].id == id && p.joints[i].joint.kind is .Slider | .Hinge {
+            p.joints[i].joint.motor = motor
+            p.wake_all()
+            return true
+        }
+    }
+    false
+}
+
+pub fn Physics.remove_joint(mut p: Physics, id: JointId) -> bool {
+    for i in 0..p.joints.len() {
+        if p.joints[i].id == id {
+            let _ = p.joints.swap_remove(i) catch { std.NotFound {} => return false }
+            p.wake_all()
+            return true
+        }
+    }
+    false
+}
+
+priv fn connected_filter(joints: Vec<Binding>, a: Entity, b: Entity) -> bool {
+    for link in joints {
+        if !link.joint.collide_connected && ((link.a == a && link.b == b) || (link.a == b && link.b == a)) { return true }
+    }
+    false
+}
+
+@derive(Copy)
+priv struct LinkArms { a: u64,b: u64, ra: Vec3, rb: Vec3 }
+
+priv fn make_row(states: Vec<Rigid>, arms: LinkArms, n: Vec3, error: f32, angular: bool) -> JointRow {
+    let a: view Rigid = states[arms.a]
+    let b: view Rigid = states[arms.b]
+    let mass = axis_mass(a,b,arms.ra,arms.rb,n)
+    if angular {
+        let k = n.dot(tensor_mul(a.inv,n).add(tensor_mul(b.inv,n)))
+        mass = if k > 1.0e-12 { 1.0/k } else { 0.0 }
+    }
+    JointRow { a: arms.a,b: arms.b,ra: arms.ra,rb: arms.rb,n,angular,mass,error }
+}
+
+priv fn drive_joint(mut p: Physics, joint: Joint, arms: LinkArms, axis: Vec3, value: f32, angular: bool, dt: f32) {
+    let speed = joint.motor.speed
+    if joint.limits is .Some(l) {
+        if value <= l.min || value >= l.max {
+            let target = value.clamp(l.min,l.max)
+            let row = make_row(p.states,arms,axis,value-target,angular)
+            if value <= l.min {
+                row.min = 0.0
+                speed = speed.max(0.0)
+            } else {
+                row.max = 0.0
+                speed = speed.min(0.0)
+            }
+            p.joint_rows.push(move row)
+        }
+    }
+    if joint.motor.max_force > 0.0 {
+        let row = make_row(p.states,arms,axis,0.0,angular)
+        row.bias = -speed
+        row.max = joint.motor.max_force*dt
+        row.min = -row.max
+        row.positional = false
+        p.joint_rows.push(move row)
+    }
+}
+
+priv fn prepare_joint(mut p: Physics, k: u64, dt: f32) {
+    let .Some(i) = p.bodies.row(p.joints[k].a) else { return }
+    let .Some(j) = p.bodies.row(p.joints[k].b) else { return }
+    if !p.states[i].active || !p.states[j].active || (!p.states[i].dynamic && !p.states[j].dynamic) { return }
+    let conf = p.joints[k].joint.clone()
+    if conf.motor.max_force > 0.0 && conf.motor.speed != 0.0 {
+        let a = root_of(p.states,i)
+        let b = root_of(p.states,j)
+        if p.states[i].dynamic { p.states[a].awake = true }
+        if p.states[j].dynamic { p.states[b].awake = true }
+    }
+    connect(mut p.states,i,j)
+    let a = p.states[i].geo
+    let b = p.states[j].geo
+    let ra = a.rotation.rotate(conf.anchor_a)
+    let rb = b.rotation.rotate(conf.anchor_b)
+    let arms = LinkArms { a:i,b:j,ra,rb }
+    let d = b.center.add(rb).sub(a.center.add(ra))
+    if conf.kind is .Distance(_) | .Spring { .. } {
+        let len = d.length()
+        p.joints[k].coordinate = len
+        let n = safe_unit(d,axis3(0))
+        if conf.kind is .Distance(rest) {
+            p.joint_rows.push(make_row(p.states,arms,n,len-rest,false))
+        } else if conf.kind is .Spring {rest,stiffness,damping} {
+            let row = make_row(p.states,arms,n,len-rest,false)
+            row.soft = 1.0/(dt*(damping+dt*stiffness)).max(1.0e-12)
+            row.bias = (len-rest)*dt*stiffness*row.soft
+            row.mass = row.mass/(1.0+row.mass*row.soft)
+            row.positional = false
+            p.joint_rows.push(move row)
+        }
+        return
+    }
+
+    let axis = a.rotation.rotate(conf.axis.unit())
+    let t = perpendicular(axis)
+    let u = axis.cross(t)
+    let error = b.rotation.mul(p.joints[k].rest.conjugate()).mul(a.rotation.conjugate()).unit()
+    let rot = rotation_vector(error)
+    if conf.kind == .Slider {
+        let slide = d.dot(axis)
+        p.joints[k].coordinate = slide
+        let line = LinkArms { ra:ra.add(axis.mul(slide)),..arms }
+        for n in [t,u] { p.joint_rows.push(make_row(p.states,line,n,d.dot(n),false)) }
+        drive_joint(mut p,conf,arms,axis,slide,false,dt)
+    } else {
+        for h in 0..3 {
+            let n = axis3(h)
+            p.joint_rows.push(make_row(p.states,arms,n,d.dot(n),false))
+        }
+    }
+    if conf.kind == .Ball { return }
+    if conf.kind == .Hinge {
+        let actual = error.rotate(axis)
+        let cross = axis.cross(actual)
+        let swing = safe_unit(cross,t).mul(std.f32.atan2(cross.length(),axis.dot(actual)))
+        for n in [t,u] { p.joint_rows.push(make_row(p.states,arms,n,swing.dot(n),true)) }
+        let v = v3(error.x,error.y,error.z).dot(axis)
+        let angle = (2.0*std.f32.atan2(v,error.w)+std.f32.PI).rem_euclid(std.f32.TAU)-std.f32.PI
+        p.joints[k].coordinate = angle
+        drive_joint(mut p,conf,arms,axis,angle,true,dt)
+    } else {
+        for h in 0..3 {
+            let n = axis3(h)
+            p.joint_rows.push(make_row(p.states,arms,n,rot.dot(n),true))
+        }
+    }
+}
+
+priv fn joint_push(mut state: Rigid, arm: Vec3, j: Vec3, angular: bool, positional: bool) {
+    if !state.dynamic { return }
+    if angular {
+        let change = tensor_mul(state.inv,j)
+        if positional { state.turn = state.turn.add(change) }
+        else { state.angular = state.angular.add(change) }
+    } else if positional { correct(mut state,arm,j) }
+    else { kick(mut state,arm,j) }
+}
+
+priv fn joint_speed(s: Rigid, arm: Vec3, angular: bool, positional: bool) -> Vec3 {
+    if angular { if positional { s.turn } else { s.angular } }
+    else if positional { point_shift(s,arm) } else { point_speed(s,arm) }
+}
+
+priv fn solve_joint(mut states: Vec<Rigid>, mut r: JointRow, position: bool) {
+    if position && !r.positional { return }
+    if !states[r.a].awake && !states[r.b].awake { return }
+    let va = joint_speed(states[r.a],r.ra,r.angular,position)
+    let vb = joint_speed(states[r.b],r.rb,r.angular,position)
+    let relative = vb.sub(va).dot(r.n)
+    let change: f32 = 0.0
+    if position {
+        let old = r.push
+        r.push = (old - 0.90*r.mass*(relative+r.error.clamp(-0.3,0.3))).clamp(r.min,r.max)
+        change = r.push-old
+    } else {
+        let old = r.lambda
+        r.lambda = (old-r.mass*(relative+r.bias+old*r.soft)).clamp(r.min,r.max)
+        change = r.lambda-old
+    }
+    let impulse = r.n.mul(change)
+    joint_push(mut states[r.a],r.ra,impulse.negated(),r.angular,position)
+    joint_push(mut states[r.b],r.rb,impulse,r.angular,position)
+}

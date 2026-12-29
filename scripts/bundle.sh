@@ -2,6 +2,7 @@
 # Build ad-hoc signed bundles suitable for running directly on this Mac.
 set -eu
 cd "$(dirname "$0")/.."
+if [ "$(uname -s)" = Linux ]; then exec ./scripts/linux.sh "$@"; fi
 mkdir -p build
 bundle() {
     name=$1
@@ -20,7 +21,7 @@ bundle() {
   <key>CFBundleIdentifier</key><string>local.vena.$id</string>
   <key>CFBundleExecutable</key><string>$name</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleShortVersionString</key><string>0.2.0</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -44,7 +45,8 @@ PLIST
 case "${1:-all}" in
     relay) bundle Relay relay.main relay ;;
     vena) bundle Vena gallery.main gallery ;;
-    all) bundle Relay relay.main relay; bundle Vena gallery.main gallery ;;
+    lab) bundle "Vena Lab" lab.main lab ;;
+    all) bundle "Vena Lab" lab.main lab; bundle Relay relay.main relay; bundle Vena gallery.main gallery ;;
     game)
         name=${2:-}
         case "$name" in ''|[!a-z]*|*[!a-z0-9_]*) echo "Select a game in games/" >&2; exit 2 ;; esac
@@ -52,5 +54,5 @@ case "${1:-all}" in
         id=$(printf '%s' "$name" | tr '_' '-')
         bundle "$name" "game_$name.main" "game.$id"
         ;;
-    *) echo "Use scripts/bundle.sh [relay|vena|all|game NAME]" >&2; exit 2 ;;
+    *) echo "Use scripts/bundle.sh [relay|vena|lab|all|game NAME]" >&2; exit 2 ;;
 esac

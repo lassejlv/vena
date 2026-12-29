@@ -1,6 +1,6 @@
 Package {
     name: "vena"
-    version: "0.1.0"
+    version: "0.2.0"
     caps: []
     ffi: Ffi {
         symbols: [
@@ -14,6 +14,28 @@ Package {
             "MTLCreateSystemDefaultDevice", "MTLDepthStencilDescriptor", "MTLRenderPassDescriptor",
             "MTLRenderPipelineDescriptor", "MTLTextureDescriptor", "NSApplication",
             "NSAutoreleasePool", "NSBundle", "NSData", "NSDate", "NSString", "NSWindow",
+            "SDL_AcquireGPUCommandBuffer", "SDL_BeginGPUCopyPass", "SDL_BeginGPURenderPass",
+            "SDL_BindGPUFragmentSamplers", "SDL_BindGPUGraphicsPipeline", "SDL_BindGPUIndexBuffer",
+            "SDL_BindGPUVertexStorageBuffers", "SDL_CancelGPUCommandBuffer",
+            "SDL_ClaimWindowForGPUDevice", "SDL_CreateGPUBuffer", "SDL_CreateGPUDevice",
+            "SDL_CreateGPUGraphicsPipeline", "SDL_CreateGPUSampler", "SDL_CreateGPUShader",
+            "SDL_CreateGPUTexture", "SDL_CreateGPUTransferBuffer", "SDL_CreateWindow", "SDL_Delay",
+            "SDL_DestroyAudioStream", "SDL_DestroyGPUDevice", "SDL_DestroyWindow",
+            "SDL_DownloadFromGPUTexture", "SDL_DrawGPUIndexedPrimitives", "SDL_DrawGPUPrimitives",
+            "SDL_EndGPUCopyPass", "SDL_EndGPURenderPass", "SDL_GPUTextureSupportsSampleCount",
+            "SDL_GenerateMipmapsForGPUTexture", "SDL_GetAudioStreamQueued", "SDL_GetBasePath",
+            "SDL_GetError", "SDL_GetGPUDeviceDriver", "SDL_GetGPUSwapchainTextureFormat",
+            "SDL_GetMouseState", "SDL_GetWindowSize", "SDL_Init", "SDL_InitSubSystem",
+            "SDL_MapGPUTransferBuffer", "SDL_OpenAudioDeviceStream", "SDL_PollEvent",
+            "SDL_PushGPUFragmentUniformData", "SDL_PushGPUVertexUniformData",
+            "SDL_PutAudioStreamData", "SDL_Quit", "SDL_ReleaseGPUBuffer",
+            "SDL_ReleaseGPUGraphicsPipeline", "SDL_ReleaseGPUSampler", "SDL_ReleaseGPUShader",
+            "SDL_ReleaseGPUTexture", "SDL_ReleaseGPUTransferBuffer",
+            "SDL_ReleaseWindowFromGPUDevice", "SDL_ResumeAudioStreamDevice",
+            "SDL_SetGPUSwapchainParameters", "SDL_SetWindowMinimumSize", "SDL_SetWindowTitle",
+            "SDL_SubmitGPUCommandBuffer", "SDL_UnmapGPUTransferBuffer", "SDL_UploadToGPUBuffer",
+            "SDL_UploadToGPUTexture", "SDL_WaitAndAcquireGPUSwapchainTexture", "SDL_WaitForGPUIdle",
+            "SDL_WindowSupportsGPUPresentMode", "SDL_free", "SDL_malloc",
             "activateIgnoringOtherApps:", "alloc", "autorelease", "backingScaleFactor",
             "blitCommandEncoder", "bounds", "center", "close", "colorAttachments", "commandBuffer",
             "commit", "contentView", "contents", "dataUsingEncoding:", "dataWithBytes:length:",
@@ -51,10 +73,12 @@ Package {
             "setStorageMode:", "setStoreAction:", "setTexture:", "setTextureType:", "setTitle:",
             "setTriangleFillMode:", "setUsage:", "setVertexBuffer:offset:atIndex:",
             "setVertexBytes:length:atIndex:", "setVertexFunction:", "setVolume:", "setWantsLayer:",
-            "sharedApplication", "status", "stop", "texture",
+            "sharedApplication", "status", "stop", "strlen", "texture",
             "texture2DDescriptorWithPixelFormat:width:height:mipmapped:", "type", "updateWindows",
             "waitUntilCompleted", "width",
         ]
+        linux: Link { libs: ["SDL3"] }
+        windows: Link { libs: ["SDL3"] }
         macos: Link { frameworks: ["AppKit", "Foundation", "QuartzCore", "Metal", "CoreText", "CoreGraphics", "AVFAudio", "ImageIO"] }
     }
 }

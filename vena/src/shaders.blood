@@ -260,10 +260,14 @@ vertex Overlay hud_vs(uint vid [[vertex_id]], uint iid [[instance_id]],
     float2 t = corners[vid];
     HudQuad q = items[iid];
     float2 p = q.rect.xy + t*q.rect.zw;
-    p.x += (1-t.y)*q.shape.y;
+    if (q.shape.z == 4.f) {
+        float2 delta = q.rect.zw-q.rect.xy;
+        float len = max(0.001f,length(delta));
+        p = q.rect.xy + delta*t.x + float2(-delta.y,delta.x)*((t.y-0.5f)*q.shape.y/len);
+    } else p.x += (1-t.y)*q.shape.y;
     float2 clip = p/canvas.xy * float2(2,-2) + float2(-1,1);
     float4 color = q.color;
-    if (q.shape.z > 1.5f) color.a = mix(color.a, q.shape.w, q.shape.z > 2.5f ? t.x : t.y);
+    if (q.shape.z > 1.5f && q.shape.z < 3.5f) color.a = mix(color.a, q.shape.w, q.shape.z > 2.5f ? t.x : t.y);
     return { float4(clip,0,1), q.uv.xy+t*q.uv.zw, (t-0.5f)*q.rect.zw,
              q.rect.zw*0.5f, color, q.shape.xz };
 }

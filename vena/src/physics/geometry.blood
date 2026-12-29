@@ -1,0 +1,188 @@
+namespace vena
+
+/// Sizes are in metres, independent of rendering scale. Capsule half_length
+/// measures the segment between hemisphere centers divided by two.
+@derive(Copy, Eq, Show)
+pub enum Shape { Box, Sphere(f32), Capsule { radius: f32, half_length: f32 }, Plane }
+
+priv fn finite3(v: Vec3) -> bool { v.x.is_finite() && v.y.is_finite() && v.z.is_finite() }
+pub fn Vec3.negated(v: Vec3) -> Vec3 { v3(-v.x,-v.y,-v.z) }
+pub fn Vec3.abs(v: Vec3) -> Vec3 { v3(v.x.abs(),v.y.abs(),v.z.abs()) }
+pub fn Vec3.min(v: Vec3, b: Vec3) -> Vec3 { v3(v.x.min(b.x),v.y.min(b.y),v.z.min(b.z)) }
+pub fn Vec3.max(v: Vec3, b: Vec3) -> Vec3 { v3(v.x.max(b.x),v.y.max(b.y),v.z.max(b.z)) }
+pub fn Vec3.component(v: Vec3, i: u64) -> f32 { if i == 0 { v.x } else if i == 1 { v.y } else { v.z } }
+pub fn Quat.conjugate(q: Quat) -> Quat { Quat { x: -q.x, y: -q.y, z: -q.z, w: q.w } }
+pub fn Quat.inverse_rotate(q: Quat, v: Vec3) -> Vec3 { q.conjugate().rotate(v) }
+
+priv fn axis3(i: u64) -> Vec3 {
+    if i == 0 { Vec3 { x: 1.0 } } else if i == 1 { Vec3 { y: 1.0 } } else { Vec3 { z: 1.0 } }
+}
+
+priv fn basis3(q: Quat) -> [Vec3; 3] {
+    [q.rotate(axis3(0)),q.rotate(axis3(1)),q.rotate(axis3(2))]
+}
+
+priv fn perpendicular(v: Vec3) -> Vec3 {
+    if v.x.abs() < 0.7 { v.cross(axis3(0)).unit() } else { v.cross(axis3(1)).unit() }
+}
+
+priv fn safe_unit(v: Vec3, fallback: Vec3) -> Vec3 {
+    let n2 = v.dot(v)
+    if n2 > 0.000000000001 { v.mul(1.0/n2.sqrt()) } else { fallback }
+}
+
+priv fn advance_rotation(q: Quat, omega: Vec3, dt: f32) -> Quat {
+    let speed2 = omega.dot(omega)
+    if speed2 < 0.000000000001 { return q }
+    let speed = speed2.sqrt()
+    let (s,c) = std.f32.sin_cos(0.5*dt*speed)
+    let v = omega.mul(s/speed)
+    Quat { x: v.x, y: v.y, z: v.z, w: c }.mul(q).unit()
+}
+
+priv fn rotation_vector(original: Quat) -> Vec3 {
+    let sign: f32 = if original.w < 0.0 { -1.0 } else { 1.0 }
+    let xyz = v3(original.x,original.y,original.z).mul(sign)
+    let n = xyz.length()
+    if n < 0.00001 { xyz.mul(2.0) } else { xyz.mul(2.0*std.f32.atan2(n,original.w.abs())/n) }
+}
+
+@derive(Copy)
+priv struct Geometry {
+    center: Vec3,
+    rotation: Quat,
+    shape: Shape,
+    half: Vec3,
+}
+
+@derive(Copy)
+priv struct Aabb { lo: Vec3, hi: Vec3 }
+
+priv fn overlaps_box(a: Aabb, b: Aabb) -> bool {
+    a.lo.x <= b.hi.x && a.hi.x >= b.lo.x && a.lo.y <= b.hi.y && a.hi.y >= b.lo.y
+        && a.lo.z <= b.hi.z && a.hi.z >= b.lo.z
+}
+
+priv fn expand_bounds(a: Aabb, amount: f32) -> Aabb {
+    Aabb { lo: a.lo.sub(splat(amount)), hi: a.hi.add(splat(amount)) }
+}
+
+priv fn unite_bounds(a: Aabb, b: Aabb) -> Aabb { Aabb { lo: a.lo.min(b.lo), hi: a.hi.max(b.hi) } }
+
+priv fn valid_shape(shape: Shape, half: Vec3) -> bool {
+    match shape {
+        .Box => finite3(half) && half.x > 0.0 && half.y > 0.0 && half.z > 0.0,
+        .Sphere(r) => r.is_finite() && r > 0.0,
+        .Capsule { radius, half_length } => radius.is_finite() && radius > 0.0 && half_length.is_finite() && half_length >= 0.0,
+        .Plane => true,
+    }
+}
+
+priv fn geometry_bounds(g: Geometry) -> Aabb {
+    let extent = match g.shape {
+        .Plane => splat(1.0e15),
+        .Sphere(r) => splat(r),
+        .Capsule { radius, half_length } => g.rotation.rotate(axis3(1)).abs().mul(half_length).add(splat(radius)),
+        .Box => {
+            let axes = basis3(g.rotation)
+            axes[0].abs().mul(g.half.x).add(axes[1].abs().mul(g.half.y)).add(axes[2].abs().mul(g.half.z))
+        },
+    }
+    Aabb { lo: g.center.sub(extent), hi: g.center.add(extent) }
+}
+
+priv fn bounding_radius(g: Geometry) -> f32 {
+    match g.shape {
+        .Box => g.half.length(), .Sphere(r) => r,
+        .Capsule { radius, half_length } => radius + half_length, .Plane => 0.0,
+    }
+}
+
+@derive(Copy)
+priv struct Segment { a: Vec3, b: Vec3, radius: f32 = 0.0 }
+
+priv fn spine(g: Geometry) -> Segment {
+    if g.shape is .Capsule { radius, half_length } {
+        let v = g.rotation.rotate(axis3(1)).mul(half_length)
+        return Segment { a: g.center.sub(v), b: g.center.add(v), radius }
+    }
+    let r: f32 = if g.shape is .Sphere(s) { s } else { 0.0 }
+    Segment { a: g.center, b: g.center, radius: r }
+}
+
+priv fn closest_on(s: Segment, p: Vec3) -> Vec3 {
+    let d = s.b.sub(s.a)
+    let t = (p.sub(s.a).dot(d)/d.dot(d).max(1.0e-18)).clamp(0.0,1.0)
+    s.a.add(d.mul(t))
+}
+
+/// Pair of closest witnesses. Handles a zero-length segment at either end.
+priv fn closest_segments(a: Segment, b: Segment) -> (Vec3,Vec3) {
+    let u = a.b.sub(a.a)
+    let v = b.b.sub(b.a)
+    let r = a.a.sub(b.a)
+    let uu = u.dot(u)
+    let vv = v.dot(v)
+    if uu < 1.0e-14 { return (a.a,closest_on(b,a.a)) }
+    if vv < 1.0e-14 { return (closest_on(a,b.a),b.a) }
+    let uv = u.dot(v)
+    let ur = u.dot(r)
+    let vr = v.dot(r)
+    let determinant = uu*vv - uv*uv
+    let s: f32 = 0.0
+    if determinant > uu*vv*0.0000001 { s = ((uv*vr-vv*ur)/determinant).clamp(0.0,1.0) }
+    let t = ((uv*s+vr)/vv).clamp(0.0,1.0)
+    s = ((uv*t-ur)/uu).clamp(0.0,1.0)
+    (a.a.add(u.mul(s)),b.a.add(v.mul(t)))
+}
+
+priv fn clamp_to_box(p: Vec3, half: Vec3) -> Vec3 { p.max(half.negated()).min(half) }
+
+/// Minimize point-to-box squared distance along a segment. Each slab boundary
+/// splits the path into intervals where the objective is a single quadratic.
+priv fn closest_segment_box(a: Vec3, b: Vec3, half: Vec3) -> (Vec3,Vec3) {
+    let d = b.sub(a)
+    if d.dot(d) < 1.0e-16 { return (a,clamp_to_box(a,half)) }
+    let times = [0.0f32,1.0,1.0,1.0,1.0,1.0,1.0,1.0]
+    let n: u64 = 2
+    for i in 0..3 {
+        let vel = d.component(i)
+        if vel.abs() < 0.0000001 { continue }
+        for sign in [-1.0f32,1.0] {
+            let t = (sign*half.component(i)-a.component(i))/vel
+            if t <= 0.0 || t >= 1.0 { continue }
+            let k = n
+            while k > 0 && times[k-1] > t {
+                times[k] = times[k-1]
+                k -= 1
+            }
+            times[k] = t
+            n += 1
+        }
+    }
+    let best = a
+    let dist = std.f32.MAX
+    for k in 1..n {
+        let lo = times[k-1]
+        let hi = times[k]
+        let mid = a.add(d.mul(0.5*(lo+hi)))
+        let sum: f32 = 0.0
+        let squares: f32 = 0.0
+        for i in 0..3 {
+            let v = mid.component(i)
+            let h = half.component(i)
+            if v.abs() <= h { continue }
+            let vel = d.component(i)
+            sum += vel*(v.clamp(-h,h)-a.component(i))
+            squares += vel*vel
+        }
+        let t = if squares > 0.0 { (sum/squares).clamp(lo,hi) } else { 0.5*(lo+hi) }
+        let p = a.add(d.mul(t))
+        let diff = p.sub(clamp_to_box(p,half))
+        if diff.dot(diff) < dist {
+            dist = diff.dot(diff)
+            best = p
+        }
+    }
+    (best,clamp_to_box(best,half))
+}

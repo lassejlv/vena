@@ -1,0 +1,40 @@
+namespace vena
+
+priv fn block_at(pos: Vec3, half: Vec3, rot: Quat = Quat {}) -> Geometry {
+    Geometry { center: pos, rotation: rot, half, shape: .Box }
+}
+priv fn round_at(pos: Vec3, r: f32, stem: f32 = 0.0, rot: Quat = Quat {}) -> Geometry {
+    Geometry { center: pos, rotation: rot, half: Vec3 {},
+        shape: if stem > 0.0 { .Capsule { radius: r,half_length: stem } } else { .Sphere(r) } }
+}
+
+test "oriented box SAT rejects an AABB false positive and clips four supporting corners" {
+    let q = Quat.y_rotation(0.7)
+    let stick = block_at(Vec3 {},v3(2.0,0.2,0.1),q)
+    let other = block_at(q.rotate(v3(0.0,0.0,0.4)),stick.half,q)
+    assert overlaps_box(geometry_bounds(stick),geometry_bounds(other))
+    assert collide(stick,other,0.0).count == 0
+    let floor = block_at(v3(0.0,-0.5,0.0),v3(4.0,0.5,4.0))
+    let box_body = block_at(v3(0.0,0.485,0.0),splat(0.5),q)
+    let patch = collide(box_body,floor,0.0)
+    assert patch.count == 4 && patch.normal.y > 0.999
+    for i in 0..4 { assert (patch.points[i].w-0.015).abs() < 0.00001 }
+    let overlap = collide(block_at(v3(0.0,0.99,0.0),splat(0.5),q),block_at(Vec3 {},splat(0.5)),0.0)
+    assert overlap.count == 8
+}
+
+test "round geometry contacts use closest witnesses and preserve A/B symmetry" {
+    let box_body = block_at(Vec3 {},splat(1.0))
+    let ball = round_at(v3(1.25,1.25,0.0),0.4)
+    let p = collide(ball,box_body,0.0)
+    assert p.count == 1 && (p.normal.x-0.707107).abs() < 0.0001
+    assert (p.gap+0.046447).abs() < 0.00001
+    let reverse = collide(box_body,ball,0.0)
+    assert p.normal.add(reverse.normal).length() < 0.00001
+    let cap = round_at(v3(0.0,1.35,0.0),0.45,0.7,Quat.z_rotation(std.f32.HALF_PI))
+    let c = collide(cap,box_body,0.0)
+    assert c.count >= 2 && c.normal.y > 0.999
+    let d = collide(round_at(Vec3 {},0.5),box_body,0.0)
+    assert d.count > 0 && (d.gap+1.5).abs() < 0.00001
+    assert collide(cap,ball,0.0).count > 0
+}

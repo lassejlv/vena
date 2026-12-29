@@ -1,0 +1,79 @@
+namespace lab
+
+test "pause and single-step use the fixed clock at 30 and 144 fps" {
+    for dt in [1.0f64/30.0,1.0/144.0] {
+        let app = laboratory(.Impact,false)
+        let keys = vena.Input.new()
+        app.step(dt,keys)
+        keys.set(.P,true)
+        app.step(dt,keys)
+        keys.clear_edges()
+        app.step(dt,keys)
+        assert app.game.paused
+        let paused_time = app.game.clock
+        keys.set(.N,true)
+        app.step(dt,keys)
+        keys.clear_edges()
+        app.step(dt,keys)
+        assert (app.game.clock-paused_time-1.0/120.0).abs() < 0.00001
+        assert app.game.paused
+    }
+}
+
+test "all four stations can be selected and a reset clears shots and joints" {
+    let a = laboratory(.Impact,false)
+    let keys = vena.Input.new()
+    keys.set(.Space,true)
+    a.step(1.0/60.0,keys)
+    assert a.game.shots.len() == 1
+    keys = vena.Input.new()
+    keys.set(.Two,true)
+    a.step(1.0/60.0,keys)
+    assert a.game.scene == .Cradle && a.world.physics.joint_count() == 10 && a.game.shots.is_empty()
+    keys = vena.Input.new()
+    keys.set(.Three,true)
+    a.step(1.0/60.0,keys)
+    assert a.world.physics.joint_count() == 1
+    keys = vena.Input.new()
+    keys.set(.Four,true)
+    a.step(1.0/60.0,keys)
+    assert a.game.scene == .Traverse && a.world.physics.joint_count() == 0
+    keys = vena.Input.new()
+    keys.set(.One,true)
+    a.step(1.0/60.0,keys)
+    assert a.game.scene == .Impact && a.world.physics.bodies.len() == 49
+}
+
+test "the capsule completes the course using real step, jump and sensor logic" {
+    for dt in [1.0f64/30.0,1.0/144.0] {
+        let app = laboratory(.Traverse,true)
+        for _i in 0..800 {
+            app.step(dt)
+            if app.game.reached { break }
+        }
+        assert app.game.reached
+        assert app.game.clock > 2.8 && app.game.clock < 4.0
+    }
+}
+
+test "the cradle transfers the initial swing across all five balls" {
+    let app = laboratory(.Cradle,false)
+    let last = app.game.bobs[4]
+    let excursion: f32 = 0.0
+    for _i in 0..360 {
+        app.step(1.0/120.0)
+        if app.world.transforms.get(last) is .Some(t) { excursion = excursion.max(t.translation.x-2.244) }
+    }
+    assert excursion > 1.0 && excursion < 3.5
+}
+
+test "a projectile wakes the resting crate wall" {
+    let app = laboratory(.Impact,false)
+    for _i in 0..200 { app.step(1.0/60.0) }
+    assert app.world.physics.stats.sleeping == 48
+    let keys = vena.Input.new()
+    keys.set(.Space,true)
+    app.step(1.0/60.0,keys)
+    for _i in 0..35 { app.step(1.0/60.0) }
+    assert app.world.physics.stats.sleeping < 48 && app.game.shots.len() == 1
+}

@@ -100,14 +100,14 @@ pub fn wav(samples: [f32], rate: u32 = 48000, channels: u16 = 1) -> Vec<u8> {
 priv struct Player { id: Id, last: PlayState = PlayState {}, gain: f32 = -1.0 }
 priv struct Mixer { players: Vec<Player>, loaded: u64 = 0, identity: u64 = 0 }
 
-priv fn close_audio(m: Mixer) needs { Metal } {
+priv fn close_audio(m: Mixer) needs { Platform } {
     for p in m.players {
-        Metal.stop_audio(p.id)
-        Metal.release(p.id)
+        Platform.stop_audio(p.id)
+        Platform.release(p.id)
     }
 }
 
-priv fn sync_audio(mut m: Mixer, audio: Audio, audible: bool) needs { Metal } fails { EngineError } {
+priv fn sync_audio(mut m: Mixer, audio: Audio, audible: bool) needs { Platform } fails { EngineError } {
     if m.identity != audio.identity {
         close_audio(m)
         m.players.clear()
@@ -116,14 +116,14 @@ priv fn sync_audio(mut m: Mixer, audio: Audio, audible: bool) needs { Metal } fa
     }
     for i in m.loaded..audio.sounds.len() {
         let sound: view Sound = audio.sounds[i]
-        let bytes = Metal.data_copy(Metal.data_class(),sound.data,sound.data.len())
+        let bytes = Platform.data_copy(Platform.data_class(),sound.data,sound.data.len())
         for _n in 0..sound.count {
             let error: u64 = 0
-            let .Some(player) = Metal.init_player(Metal.alloc(Metal.player_class()),bytes,mut error) else {
+            let .Some(player) = Platform.init_player(Platform.alloc(Platform.player_class()),bytes,mut error) else {
                 fail EngineError { message: "Invalid sound $i: ${error_text(error)}" }
             }
-            Metal.enable_rate(player,true)
-            let _ = Metal.prepare_audio(player)
+            Platform.enable_rate(player,true)
+            let _ = Platform.prepare_audio(player)
             m.players.push(Player { id: player })
         }
         m.loaded += 1
@@ -135,16 +135,16 @@ priv fn sync_audio(mut m: Mixer, audio: Audio, audible: bool) needs { Metal } fa
         let request = state.request
         let fresh = state.serial != p.last.serial
         let gain = master*request.volume.clamp(0.0,1.0)
-        if gain != p.gain { Metal.volume(p.id,gain) }
+        if gain != p.gain { Platform.volume(p.id,gain) }
         if state.on {
-            if fresh || request.pan != p.last.request.pan { Metal.pan(p.id,request.pan.clamp(-1.0,1.0)) }
-            if fresh || request.rate != p.last.request.rate { Metal.rate(p.id,request.rate.clamp(0.5,2.0)) }
-            if fresh || request.looping != p.last.request.looping { Metal.loops(p.id,if request.looping { -1 } else { 0 }) }
+            if fresh || request.pan != p.last.request.pan { Platform.pan(p.id,request.pan.clamp(-1.0,1.0)) }
+            if fresh || request.rate != p.last.request.rate { Platform.rate(p.id,request.rate.clamp(0.5,2.0)) }
+            if fresh || request.looping != p.last.request.looping { Platform.loops(p.id,if request.looping { -1 } else { 0 }) }
             if fresh {
-                Metal.seek_audio(p.id,0.0)
-                let _ = Metal.play_audio(p.id)
+                Platform.seek_audio(p.id,0.0)
+                let _ = Platform.play_audio(p.id)
             }
-        } else if p.last.on { Metal.pause_audio(p.id) }
+        } else if p.last.on { Platform.pause_audio(p.id) }
         m.players[i].gain = gain
         m.players[i].last = state
     }

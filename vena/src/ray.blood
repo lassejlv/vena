@@ -4,7 +4,7 @@ namespace vena
 pub struct Ray { origin: Vec3, direction: Vec3 }
 
 @derive(Copy)
-pub struct Hit { entity: Entity, distance: f32, position: Vec3, normal: Vec3 }
+pub struct Hit { entity: Entity, distance: f32, position: Vec3, normal: Vec3, point: Vec3 }
 
 /// Screen coordinates in [0,1] with the same top-left origin as Input.
 pub fn Camera.ray(camera: Camera, x: f32, y: f32, aspect: f32) -> Ray {
@@ -44,27 +44,162 @@ pub struct Query {
     half: Vec3 = Vec3 {},
 }
 
+priv fn body_geometry(body: Body, t: Transform) -> Geometry {
+    Geometry { center: body.center(t), rotation: t.rotation.unit(), half: body.half, shape: body.shape }
+}
+
+priv fn eligible(w: World, i: u64, query: Query) -> bool {
+    if query.ignore is .Some(skip) && w.physics.bodies.owners[i] == skip { return false }
+    let b: view Body = w.physics.bodies.values[i]
+    b.active && (!b.sensor || query.sensors) && (query.mask & b.layer) != 0
+}
+
+priv fn ray_sphere(origin: Vec3, d: Vec3, center: Vec3, radius: f32, limit: f32) -> Option<Impact> {
+    let v = origin.sub(center)
+    let b = v.dot(d)
+    let c = v.dot(v)-radius*radius
+    let disc = b*b-c
+    if disc < 0.0 || (b >= 0.0 && c > 0.0) { return .None }
+    let time = (-b-disc.sqrt()).max(0.0)
+    if time > limit { return .None }
+    let point = origin.add(d.mul(time))
+    .Some(Impact { time,normal: safe_unit(point.sub(center),d.negated()),point,depth: 0.0 })
+}
+
+priv fn ray_primitive(origin: Vec3, d: Vec3, g: Geometry, limit: f32) -> Option<Impact> {
+    let o = g.rotation.inverse_rotate(origin.sub(g.center))
+    let v = g.rotation.inverse_rotate(d)
+    let time: f32 = 0.0
+    let n = Vec3 {}
+    match g.shape {
+        .Box => {
+            let s = Span { enter: 0.0,exit: limit,normal: Vec3 {} }
+            for k in 0..3 {
+                if !slab(mut s,o.component(k),v.component(k),g.half.component(k),axis3(k)) { return .None }
+            }
+            time = s.enter
+            n = s.normal
+        },
+        .Sphere(r) => return ray_sphere(origin,d,g.center,r,limit),
+        .Plane => {
+            if o.y > 0.0 {
+                if v.y >= 0.0 { return .None }
+                time = -o.y/v.y
+            }
+            n = axis3(1)
+        },
+        .Capsule {radius,half_length} => {
+            let h = half_length
+            let axis_point = v3(0.0,o.y.clamp(-h,h),0.0)
+            if o.sub(axis_point).length() <= radius { n = safe_unit(o.sub(axis_point),v.negated()) }
+            else {
+                let a = v.x*v.x+v.z*v.z
+                let b = o.x*v.x+o.z*v.z
+                let c = o.x*o.x+o.z*o.z-radius*radius
+                let disc = b*b-a*c
+                time = std.f32.MAX
+                if a > 1.0e-12 && disc >= 0.0 {
+                    let t = (-b-disc.sqrt())/a
+                    if t >= 0.0 && (o.y+t*v.y).abs() <= h {
+                        time = t
+                        n = v3(o.x+t*v.x,0.0,o.z+t*v.z).unit()
+                    }
+                }
+                for height in [-h,h] {
+                    if ray_sphere(o,v,v3(0.0,height,0.0),radius,limit) is .Some(end) && end.time < time {
+                        time = end.time
+                        n = end.normal
+                    }
+                }
+                if time == std.f32.MAX { return .None }
+            }
+        },
+    }
+    if time > limit { return .None }
+    .Some(Impact { time,point: origin.add(d.mul(time)),normal: g.rotation.rotate(n),depth: 0.0 })
+}
+
 pub fn World.cast(w: World, ray: Ray, query: Query = Query {}) -> Option<Hit> {
     let d = ray.direction.unit()
     if d.dot(d) < 0.5 || query.distance < 0.0 { return .None }
+    if query.half.dot(query.half) > 0.0 {
+        let moving = Geometry { center: ray.origin, rotation: Quat {},shape: .Box,half: query.half.abs() }
+        return sweep_world(w,moving,d,query.distance,query,false)
+    }
     let nearest: Option<Hit> = .None
     let limit = query.distance
     for i in 0..w.physics.bodies.len() {
+        if !eligible(w,i,query) { continue }
         let entity = w.physics.bodies.owners[i]
-        if query.ignore is .Some(skip) && entity == skip { continue }
-        let b = w.physics.bodies.values[i]
-        if !b.active || (b.sensor && !query.sensors) || (query.mask & b.layer) == 0 { continue }
         let .Some(t) = w.transforms.get(entity) else { continue }
-        let p = ray.origin.sub(t.translation.add(b.offset))
-        let half = b.half.add(query.half)
-        let s = Span { enter: 0.0, exit: limit, normal: Vec3 {} }
-        if !slab(mut s, p.x, d.x, half.x, v3(1.0,0.0,0.0)) { continue }
-        if !slab(mut s, p.y, d.y, half.y, v3(0.0,1.0,0.0)) { continue }
-        if !slab(mut s, p.z, d.z, half.z, v3(0.0,0.0,1.0)) { continue }
-        limit = s.enter
-        nearest = .Some(Hit { entity, distance: limit, position: ray.origin.add(d.mul(limit)), normal: s.normal })
+        let geo = body_geometry(w.physics.bodies.values[i],t)
+        for child in 0..part_count(w.physics,entity) {
+            let shape = world_shape(w.physics,entity,geo,child)
+            let hit = if w.physics.surfaces.get_view(entity) is .Some(tree) {
+                mesh_ray(tree,shape,ray.origin,d,limit)
+            } else { ray_primitive(ray.origin,d,shape,limit) }
+            if hit is .Some(h) {
+                limit = h.time
+                nearest = .Some(Hit {entity,distance:limit,position:h.point,normal:h.normal,point:h.point})
+            }
+        }
     }
     nearest
+}
+
+priv fn sweep_world(w: World, g: Geometry, dir: Vec3, length: f32, query: Query, slide: bool) -> Option<Hit> {
+    let nearest: Option<Hit> = .None
+    let limit = length.min(query.distance)
+    let start = geometry_bounds(g)
+    let v = dir.mul(limit)
+    let volume = expand_bounds(unite_bounds(start,Aabb { lo:start.lo.add(v),hi:start.hi.add(v) }),0.00001)
+    for i in 0..w.physics.bodies.len() {
+        if !eligible(w,i,query) { continue }
+        let entity = w.physics.bodies.owners[i]
+        let .Some(t) = w.transforms.get(entity) else { continue }
+        let other = body_geometry(w.physics.bodies.values[i],t)
+        if !overlaps_box(volume,geometry_bounds(other)) { continue }
+        for child in 0..part_count(w.physics,entity) {
+            let shape = world_shape(w.physics,entity,other,child)
+            let result = if w.physics.surfaces.get_view(entity) is .Some(tree) {
+                mesh_sweep(tree,shape,g,dir,Vec3 {},limit,0.0000004,false,slide)
+            } else { sweep_pair(g,dir,Vec3 {},shape,Vec3 {},Vec3 {},limit,0.0000004,false) }
+            let .Some(hit) = result else { continue }
+            if slide && dir.dot(hit.normal) >= -0.00001 { continue }
+            limit = hit.time
+            nearest = .Some(Hit { entity,distance:limit,position:g.center.add(dir.mul(limit)),normal:hit.normal,point:hit.point })
+        }
+    }
+    nearest
+}
+
+/// Sweep a fixed-orientation shape through the live world. Hit.position is the
+/// shape center at impact. Hit.point is the surface witness.
+pub fn World.sweep(w: World, body: Body, from_pose: Transform, delta: Vec3, query: Query = Query {}) -> Option<Hit> {
+    if body.shape is .Plane || !valid_shape(body.shape,body.half) || query.distance < 0.0 { return .None }
+    sweep_world(w,body_geometry(body,from_pose),delta.unit(),delta.length(),query,false)
+}
+
+/// Clear and refill the caller's result vector, preserving capacity.
+pub fn World.overlaps(w: World, body: Body, pose: Transform, mut results: Vec<Entity>, query: Query = Query {}) {
+    results.clear()
+    let g = body_geometry(body,pose)
+    for i in 0..w.physics.bodies.len() {
+        if !eligible(w,i,query) { continue }
+        let e = w.physics.bodies.owners[i]
+        let .Some(t) = w.transforms.get(e) else { continue }
+        let other = body_geometry(w.physics.bodies.values[i],t)
+        if w.physics.surfaces.get_view(e) is .Some(tree) {
+            if mesh_sweep(tree,other,g,Vec3 {},Vec3 {},0.0,0.0,false,false) is .Some(_) { results.push(e) }
+        } else {
+            for child in 0..part_count(w.physics,e) {
+                if collide(g,world_shape(w.physics,e,other,child),0.0).count > 0 {
+                    results.push(e)
+                    break
+                }
+            }
+        }
+    }
 }
 
 /// Perspective divide into normalized screen coordinates, with depth in [0,1].

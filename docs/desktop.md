@@ -1,0 +1,92 @@
+# Desktop builds
+
+Vena has one Blood game API, `vena.run`. The host is selected in [desktop.blood](../vena/src/desktop.blood) at compile time. The solver never calls Metal, Vulkan, SDL, C or another physics engine.
+
+## Prebuilt packages
+
+| Platform | Graphics | Start |
+|---|---|---|
+| macOS 15+ on Apple silicon | AppKit and native Metal | Open Vena Lab.app, Vena.app, or Relay.app |
+| Windows x64 | SDL3 GPU and Vulkan | Extract the whole ZIP. Run Lab.exe, Vena.exe, Relay.exe, or Starter.exe |
+| Linux x86-64 with glibc | SDL3 GPU and Vulkan | Extract the tarball. Run `./Lab`, `./Vena`, `./Relay`, or `./Starter` from its folder |
+
+The Windows and Linux packages include an SDL 3.4.22 runtime and its license. Keep it beside the executables. Install a working Vulkan driver for the GPU. The packaged Linux SDL build uses X11, including XWayland on Wayland desktops, and dynamically loads PulseAudio or ALSA. It targets glibc 2.31 or newer. The Mac app uses system frameworks only. Mac builds are locally ad-hoc signed. The packages are developer builds without public distribution signing or notarization.
+
+No runtime needs the Blood compiler, a web browser, Blender, Python, Zig, or internet access. Extract the entire package before launching. The viewer expects `assets/beacon.glb` in the bundle or next to its executable.
+
+## Build on the target machine
+
+Start from the directory containing `workspace.blood`. The workspace pins Blood 0.0.26. Install the matching compiler and a supported Clang toolchain. The Blood package lock contains no downloaded libraries. The platform linker must still find its native dependencies.
+
+### macOS
+
+Install the Xcode Command Line Tools, then run the following.
+
+```sh
+make test
+make apps
+open "build/Vena Lab.app"
+./scripts/new-game.sh orbit
+./scripts/bundle.sh game orbit
+```
+
+Use `games/orbit/assets/` for bundled data and optionally add `games/orbit/AppIcon.icns`. Metal compiles embedded MSL at runtime.
+
+### Linux
+
+Use a distribution with SDL3 development libraries and a Vulkan driver. For example, on Debian 13 install `clang`, `make`, `libsdl3-dev` and `libvulkan1` plus the appropriate GPU driver.
+
+```sh
+make test
+./scripts/linux.sh all
+./build/linux/Lab --verify
+./build/linux/Lab
+./scripts/new-game.sh orbit
+./scripts/linux.sh game orbit
+```
+
+A native Linux build links the distribution's SDL3. The provided x64 archive was cross-linked with a local SDL3 runtime and an executable-relative library search path.
+
+### Windows
+
+Use a Visual Studio Developer PowerShell with the desktop C++ tools, a Windows SDK, Clang and Blood. Download the [SDL3 VC development package](https://github.com/libsdl-org/SDL/releases/tag/release-3.4.22) and extract it. Point `$sdk` at the directory containing `lib\x64\SDL3.lib` and `lib\x64\SDL3.dll`.
+
+```powershell
+$sdk = 'C:\SDKs\SDL3-3.4.22'
+$env:LIB = "$sdk\lib\x64;$env:LIB"
+$env:PATH = "$sdk\lib\x64;$env:PATH"
+blood test --release --offline
+.\scripts\windows.ps1 -SdlRoot $sdk
+.\build\windows-x64\Lab.exe --verify
+.\scripts\new-game.ps1 -Name orbit
+.\scripts\windows.ps1 -SdlRoot $sdk -Game orbit
+```
+
+The native Windows script uses the SDK's import library and copies the runtime and license. No global installation of SDL3 is necessary.
+
+## Optional distribution build from macOS
+
+The [cross-build script](../scripts/cross-desktop.sh) uses Blood's target-specific LLVM IR, Clang and Zig's sysroots and linkers. It emits native x64 PE and ELF binaries. The local verification used Apple Clang 21 and Zig 0.15.2. The script downloads nothing.
+
+```sh
+export ZIG=/absolute/path/to/zig
+export SDL3_WINDOWS_SDK=/absolute/path/to/SDL3-3.4.22
+export SDL3_LINUX_LIBRARY=/absolute/path/to/libSDL3.so.0
+./scripts/cross-desktop.sh
+```
+
+Use matching SDL3 releases for both targets and an x86-64 Linux shared object. If you substitute an SDL runtime, include its actual license and dependencies. Output goes into `build/windows-x64` and `build/linux-x64`. Intermediate IR lives in `build/ir`. Cross-builds explicitly select a generic x64 CPU. The normal Mac build does not depend on SDL3 or Zig.
+
+## Platform details
+
+- The macOS host renders HUD text with Core Text. The Vulkan host uses a built-in pixel face with uppercase letterforms. The [Vulkan shaders](../vena/shaders) follow [SDL's shader resource layout](https://wiki.libsdl.org/SDL3/SDL_CreateGPUShader). Run `./scripts/shaders.sh` with `glslc` available after editing GLSL. The generated SPIR-V is checked in so normal builds do not need a shader compiler.
+- Use noninterlaced 8-bit PNG base-color images in GLBs for portability. The Mac file loader additionally supports JPEG via ImageIO. The pure Blood in-memory GLB path expects PNG.
+- Use mono or stereo 16-bit PCM WAV on every platform. The SDL host mixes in Blood at 48 kHz. A missing output device is allowed. The Apple host delegates playback to AVAudioPlayer.
+- Use `vena.asset_path` for resources copied into a bundle or installed beside a binary. It needs `vena.Platform` and `std.sys.Fs`. A CLI game falls back to relative paths. For generated games run from the directory containing your own `assets` folder, or use the bundle script.
+- Vulkan uses 4× MSAA when the adapter supports the requested color and depth textures. Otherwise it falls back to one sample. Vulkan benchmarks report throughput and submission latency. Metal additionally reports measured GPU command time.
+
+## What was verified
+
+The native Mac build ran on an M4. The Windows x64 executables ran under Wine 11 on macOS. The Linux x64 executables ran in a network-disabled QEMU VM with a Debian kernel, Xvfb and Mesa lavapipe. The VM loaded its bundled SDL3 shared library. Tests included the four headless lab replays, offscreen captures, the animated model, and windowed rendering. Lab replay summaries agreed across the three builds.
+
+Physical Windows and Linux hardware, non-Apple GPU drivers, native PowerShell compilation, and native Linux compilation remain separate validation targets. Neither Wine nor software Vulkan is a hardware performance test.

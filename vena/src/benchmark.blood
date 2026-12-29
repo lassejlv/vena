@@ -13,7 +13,8 @@ pub struct Timing {
     gpu: str,
     stats: Stats,
     throughput: f64,
-    gpu_ms: f64,
+    gpu_ms: Option<f64>,
+    samples: u64,
     p50_ms: f64,
     p95_ms: f64,
 }
@@ -21,21 +22,21 @@ pub struct Timing {
 /// Steady-state throughput, including simulation, submission and GPU drain.
 /// The sample distribution measures CPU frame submission including queue waits.
 /// GPU time comes from completed MTLCommandBuffers, never a wall-clock estimate.
-pub fn benchmark<G: std.Storable>(mut app: App<G>, cfg: Benchmark) -> Timing needs { Metal } fails { EngineError } {
+priv fn metal_benchmark<G: std.Storable>(mut app: App<G>, cfg: Benchmark) -> Timing needs { Platform } fails { EngineError } {
     if cfg.frames == 0 || cfg.frames > 1000000 { fail EngineError { message: "Invalid benchmark frame count" } }
     let session = pool()
-    defer Metal.drain(session)
+    defer Platform.drain(session)
     let device = open_device()?
     let r = open_renderer(device, cfg.graphics)?
     defer close_renderer(mut r)
-    let dst = Metal.auto(new_texture(device, width: cfg.width, height: cfg.height, format: SRGB_BGRA, usage: 4)?)
+    let dst = Platform.auto(new_texture(device, width: cfg.width, height: cfg.height, format: SRGB_BGRA, usage: 4)?)
     let plan = RenderPlan.new()
     let input = Input {}
     input.aspect = cfg.width.to_f32() / cfg.height.to_f32()
     app.start()
     for _i in 0..cfg.warmup {
         let p = pool()
-        defer Metal.drain(p)
+        defer Platform.drain(p)
         app.step(1.0/60.0, input)
         render_frame(mut r, mut app.world, mut plan, dst, .None)?
     }
@@ -47,7 +48,7 @@ pub fn benchmark<G: std.Storable>(mut app: App<G>, cfg: Benchmark) -> Timing nee
     for _i in 0..cfg.frames {
         let before = std.perf.now_ns()
         let p = pool()
-        defer Metal.drain(p)
+        defer Platform.drain(p)
         app.step(1.0/60.0, input)
         render_frame(mut r, mut app.world, mut plan, dst, .None)?
         ns.push(std.perf.now_ns() - before)
@@ -56,9 +57,9 @@ pub fn benchmark<G: std.Storable>(mut app: App<G>, cfg: Benchmark) -> Timing nee
     let elapsed = std.perf.now_ns() - start
     ns.sort_by { a, b => a.cmp(b) }
     Timing {
-        gpu: text(Metal.name(device)),
+        gpu: text(Platform.name(device)),
         throughput: cfg.frames.to_f64() * 1000000000.0 / elapsed.to_f64().max(1.0),
-        gpu_ms: r.gpu_ms / r.gpu_frames.to_f64().max(1.0),
+        gpu_ms: .Some(r.gpu_ms / r.gpu_frames.to_f64().max(1.0)), samples: cfg.graphics.samples,
         p50_ms: ns[(cfg.frames-1)/2].to_f64() / 1000000.0,
         p95_ms: ns[(cfg.frames*95-1)/100].to_f64() / 1000000.0,
         stats: plan.stats,

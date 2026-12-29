@@ -116,7 +116,7 @@ pub fn World.despawn(mut w: World, e: Entity) -> bool {
     let _ = w.renderables.remove(e)
     let _ = w.lights.remove(e)
     let _ = w.skins.remove(e)
-    let _ = w.physics.bodies.remove(e)
+    let _ = w.physics.remove_body(e)
     let _ = w.parents.remove(e)
     let _ = w.hidden.remove(e)
     // Detach immediate children, keeping their local transforms.

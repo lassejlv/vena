@@ -20,31 +20,31 @@ priv struct Desktop {
     stats: bool, quit: bool = false, wire: bool,
 }
 
-priv fn open_window(device: Id, options: Window) -> Desktop needs { Metal } fails { EngineError } {
-    let app = Metal.application(Metal.application_class())
-    let _ = Metal.activation_policy(app, 0)
-    Metal.finish_launching(app)
+priv fn open_window(device: Id, options: Window) -> Desktop needs { Platform } fails { EngineError } {
+    let app = Platform.application(Platform.application_class())
+    let _ = Platform.activation_policy(app, 0)
+    Platform.finish_launching(app)
     let rect = Rect { width: options.width.to_f64(), height: options.height.to_f64() }
-    let .Some(win) = Metal.init_window(Metal.alloc(Metal.window_class()), rect, 15, 2, false) else {
+    let .Some(win) = Platform.init_window(Platform.alloc(Platform.window_class()), rect, 15, 2, false) else {
         fail EngineError { message: "NSWindow initialization failed" }
     }
-    Metal.release_on_close(win, false)
-    let _ = Metal.auto(win)
-    Metal.mouse_events(win, true)
-    Metal.min_size(win, Size { width: 360.0, height: 240.0 })
-    Metal.title(win, ns(options.title))
-    let layer_id = Metal.make_layer(Metal.layer_class())
-    Metal.set_device(layer_id, device)
-    Metal.pixel_format(layer_id, SRGB_BGRA)
-    Metal.framebuffer_only(layer_id, true)
-    Metal.max_drawables(layer_id, 3)
-    Metal.sync(layer_id, options.vsync)
-    let content = Metal.content(win)
-    Metal.set_layer(content, layer_id)
-    Metal.wants_layer(content, true)
-    Metal.center(win)
-    Metal.show(win, .None)
-    Metal.activate(app, true)
+    Platform.release_on_close(win, false)
+    let _ = Platform.auto(win)
+    Platform.mouse_events(win, true)
+    Platform.min_size(win, Size { width: 360.0, height: 240.0 })
+    Platform.title(win, ns(options.title))
+    let layer_id = Platform.make_layer(Platform.layer_class())
+    Platform.set_device(layer_id, device)
+    Platform.pixel_format(layer_id, SRGB_BGRA)
+    Platform.framebuffer_only(layer_id, true)
+    Platform.max_drawables(layer_id, 3)
+    Platform.sync(layer_id, options.vsync)
+    let content = Platform.content(win)
+    Platform.set_layer(content, layer_id)
+    Platform.wants_layer(content, true)
+    Platform.center(win)
+    Platform.show(win, .None)
+    Platform.activate(app, true)
     Desktop {
         app, window: win, layer_id, mode: ns("kCFRunLoopDefaultMode"),
         stats: options.show_stats, wire: options.graphics.wireframe,
@@ -67,12 +67,12 @@ priv fn mac_key(code: u16) -> Option<Key> {
     }
 }
 
-priv fn process_event(mut d: Desktop, mut input: Input, event: Id, options: Window) needs { Metal } {
-    let kind = Metal.event_type(event)
+priv fn process_event(mut d: Desktop, mut input: Input, event: Id, options: Window) needs { Platform } {
+    let kind = Platform.event_type(event)
     match kind {
         10 | 11 => {
-            if mac_key(Metal.key_code(event)) is .Some(k) {
-                let cmd = (Metal.flags(event) & 0x100000) != 0
+            if mac_key(Platform.key_code(event)) is .Some(k) {
+                let cmd = (Platform.flags(event) & 0x100000) != 0
                 if kind == 10 && ((options.exit_on_escape && k == .Escape) || (cmd && (k == .Q || k == .W))) {
                     d.quit = true
                     return
@@ -83,83 +83,83 @@ priv fn process_event(mut d: Desktop, mut input: Input, event: Id, options: Wind
                 }
             }
         },
-        12 => input.set(.Shift, (Metal.flags(event) & 0x20000) != 0),
+        12 => input.set(.Shift, (Platform.flags(event) & 0x20000) != 0),
         1 | 2 => input.set(.MouseLeft, kind == 1),
         3 | 4 => input.set(.MouseRight, kind == 3),
         25 | 26 => input.set(.MouseMiddle, kind == 25),
         5 | 6 | 7 | 27 => {
-            input.dx += Metal.dx(event).to_f32()
-            input.dy += Metal.dy(event).to_f32()
+            input.dx += Platform.dx(event).to_f32()
+            input.dy += Platform.dy(event).to_f32()
         },
         22 => {
-            let gain: f32 = if Metal.precise(event) { 0.1 } else { 1.0 }
-            input.scroll += Metal.scroll_y(event).to_f32()*gain
+            let gain: f32 = if Platform.precise(event) { 0.1 } else { 1.0 }
+            input.scroll += Platform.scroll_y(event).to_f32()*gain
         },
         40 => input.release_all(),
         _ => {},
     }
-    Metal.send(d.app, event)
+    Platform.send(d.app, event)
 }
 
-priv fn poll_window(mut d: Desktop, mut input: Input, options: Window) -> bool needs { Metal } {
+priv fn poll_window(mut d: Desktop, mut input: Input, options: Window) -> bool needs { Platform } {
     input.clear_edges()
-    let past = Metal.past(Metal.date_class())
-    let until = if Metal.minimized(d.window) { Metal.after(Metal.date_class(), 0.05) } else { past }
+    let past = Platform.past(Platform.date_class())
+    let until = if Platform.minimized(d.window) { Platform.after(Platform.date_class(), 0.05) } else { past }
     for _i in 0..1024 {
-        let .Some(event) = Metal.next(d.app, std.u64.MAX, until, d.mode, true) else { break }
+        let .Some(event) = Platform.next(d.app, std.u64.MAX, until, d.mode, true) else { break }
         process_event(mut d, mut input, event, options)
         if d.quit { return false }
         until = past
     }
-    Metal.update_windows(d.app)
-    input.focused = Metal.focused(d.window)
+    Platform.update_windows(d.app)
+    input.focused = Platform.focused(d.window)
     if !input.focused { input.release_all() }
-    if Metal.minimized(d.window) { return false }
-    if !Metal.visible(d.window) {
+    if Platform.minimized(d.window) { return false }
+    if !Platform.visible(d.window) {
         d.quit = true
         return false
     }
-    let bounds = Metal.bounds(Metal.content(d.window))
+    let bounds = Platform.bounds(Platform.content(d.window))
     if bounds.width < 1.0 || bounds.height < 1.0 { return false }
-    let pos = Metal.cursor(d.window)
+    let pos = Platform.cursor(d.window)
     input.x = (pos.x / bounds.width).to_f32()
     input.y = (1.0 - pos.y / bounds.height).to_f32()
     input.aspect = (bounds.width / bounds.height).to_f32()
-    let scale = if options.retina { Metal.scale(d.window) } else { 1.0 }
+    let scale = if options.retina { Platform.scale(d.window) } else { 1.0 }
     let width = std.f64.round(bounds.width * scale)
     let height = std.f64.round(bounds.height * scale)
     if width != d.last_width || height != d.last_height || scale != d.last_scale {
-        Metal.content_scale(d.layer_id, scale)
-        Metal.drawable_size(d.layer_id, Size { width, height })
+        Platform.content_scale(d.layer_id, scale)
+        Platform.drawable_size(d.layer_id, Size { width, height })
         d.last_width = width
         d.last_height = height
         d.last_scale = scale
     }
     if options.debug_keys && input.just_pressed(.Tab) {
         d.stats = !d.stats
-        if !d.stats { Metal.title(d.window, ns(options.title)) }
+        if !d.stats { Platform.title(d.window, ns(options.title)) }
     }
     if options.debug_keys && input.just_pressed(.F) { d.wire = !d.wire }
     true
 }
 
-priv fn stats_title(d: Desktop, title: str, stats: Stats, fps: f64, gpu: f64) needs { Metal } {
+priv fn stats_title(d: Desktop, title: str, stats: Stats, fps: f64, gpu: f64) needs { Platform } {
     let rate = std.text.fmt_f64_fixed(fps, 0)
     let ms = std.text.fmt_f64_fixed(gpu, 2)
     let label = "$title   ·   $rate fps   ·   $ms ms GPU   ·   ${stats.visible} visible   ·   ${stats.draws} draws"
-    Metal.title(d.window, ns(label))
+    Platform.title(d.window, ns(label))
 }
 
 /// Call on the main thread. The event pump and the renderer share a single
 /// autorelease pool per frame, including when a drawable is unavailable.
-pub fn run<G: std.Storable>(mut app: App<G>, options: Window) needs { Metal } fails { EngineError } {
+priv fn metal_run<G: std.Storable>(mut app: App<G>, options: Window) needs { Platform } fails { EngineError } {
     let session = pool()
-    defer Metal.drain(session)
+    defer Platform.drain(session)
     let device = open_device()?
     let r = open_renderer(device, options.graphics)?
     defer close_renderer(mut r)
     let desktop = open_window(device, options)?
-    defer Metal.close(desktop.window)
+    defer Platform.close(desktop.window)
     let input = Input {}
     let plan = RenderPlan.new()
     app.start()
@@ -172,20 +172,20 @@ pub fn run<G: std.Storable>(mut app: App<G>, options: Window) needs { Metal } fa
     let shown: u64 = 0
     while !desktop.quit && !app.world.exit_requested && (options.frame_limit == 0 || shown < options.frame_limit) {
         let frame_pool = pool()
-        defer Metal.drain(frame_pool)
+        defer Platform.drain(frame_pool)
         if !poll_window(mut desktop, mut input, options) {
             sync_audio(mut mixer,app.world.audio,false)?
             last = std.perf.now_ns()
             continue
         }
-        let .Some(drawable) = Metal.drawable(desktop.layer_id) else { continue }
+        let .Some(drawable) = Platform.drawable(desktop.layer_id) else { continue }
         let now = std.perf.now_ns()
         let delta = (now - last).to_f64() * 0.000000001
         last = now
         app.step(delta, input)
         sync_audio(mut mixer,app.world.audio,input.focused)?
         r.graphics.wireframe = desktop.wire
-        render_frame(mut r, mut app.world, mut plan, Metal.drawable_texture(drawable), .Some(drawable))?
+        render_frame(mut r, mut app.world, mut plan, Platform.drawable_texture(drawable), .Some(drawable))?
         shown += 1
         frames += 1
         if now - period >= 500000000 {

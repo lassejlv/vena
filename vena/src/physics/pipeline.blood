@@ -1,0 +1,248 @@
+namespace vena
+
+@derive(Copy)
+priv struct Interval { index: u64, bounds: Aabb, lo: f32, hi: f32 }
+
+@derive(Copy)
+priv struct Candidate { i: u64, j: u64, key: u64 }
+
+priv fn gather(mut p: Physics, poses: Components<Transform>, dt: f32) {
+    p.states.clear()
+    p.states.reserve(p.bodies.len())
+    for i in 0..p.bodies.len() {
+        let entity = p.bodies.owners[i]
+        let index = p.bodies.values[i]
+        let row: u64 = if poses.row(entity) is .Some(k) { k } else { poses.len() }
+        let t = if row < poses.len() { poses.values[row] } else { Transform {} }
+        let q = t.rotation.unit()
+        let geo = Geometry { center: t.translation.add(q.rotate(index.offset)), rotation: q, shape: index.shape, half: index.half }
+        let dynamic = index.motion == .Dynamic
+        let diagonal = index.inverse_inertia()
+        let v = if index.motion == .Static { Vec3 {} } else { index.velocity }
+        let omega = if index.motion == .Static || index.lock_rotation { Vec3 {} } else { index.angular_velocity }
+        if index.motion == .Kinematic && p.targets.get(entity) is .Some(target) {
+            v = target.translation.add(target.rotation.rotate(index.offset)).sub(geo.center).mul(1.0/dt)
+            omega = rotation_vector(target.rotation.mul(q.conjugate())).mul(1.0/dt)
+        }
+        let moving = v.dot(v) + omega.dot(omega) > 1.0e-12
+        if index.sleeping && (moving || !index.can_sleep || index.force.dot(index.force) > 0.0 || index.torque.dot(index.torque) > 0.0) {
+            p.bodies.values[i].wake()
+        }
+        let awake = if dynamic { !p.bodies.values[i].sleeping } else { moving }
+        let active = index.active && row < poses.len()
+        if active {
+            if dynamic { p.stats.dynamic_bodies += 1 }
+            if index.ccd && index.motion != .Static { p.stats.continuous_bodies += 1 }
+        }
+        p.bodies.values[i].grounded = false
+        let inv = inverse_mass_tensor(p,entity,index,q)
+        p.states.push(Rigid {
+            entity, row, geo, linear: v, angular: omega, im: mass_weight(index), diagonal,
+            inv, awake, dynamic, active, root: i,
+        })
+    }
+}
+
+priv fn accelerate(mut p: Physics, dt: f32) {
+    for i in 0..p.states.len() {
+        let b: view Body = p.bodies.values[i]
+        if !p.states[i].active || !p.states[i].dynamic || !p.states[i].awake { continue }
+        let a = p.gravity.mul(b.gravity_scale).add(b.force.mul(b.inverse_mass))
+        let spin = tensor_mul(p.states[i].inv,b.torque)
+        let v = p.states[i].linear.add(a.mul(dt))
+        let w = p.states[i].angular.add(spin.mul(dt))
+        p.states[i].linear = v.mul(1.0/(1.0+b.linear_damping.max(0.0)*dt))
+        p.states[i].angular = w.mul(1.0/(1.0+b.angular_damping.max(0.0)*dt))
+    }
+}
+
+priv fn drift(mut p: Physics, dt: f32) {
+    for i in 0..p.states.len() {
+        p.states[i].root = i
+        p.states[i].shift = Vec3 {}
+        p.states[i].turn = Vec3 {}
+        p.states[i].quiet = true
+        if !p.states[i].active || !p.states[i].awake { continue }
+        let center = p.states[i].geo.center.add(p.states[i].linear.mul(dt))
+        let start = p.states[i].geo.rotation
+        let omega = p.states[i].angular
+        let entity = p.states[i].entity
+        let diag = p.states[i].diagonal
+        let compound = p.compounds.contains(entity)
+        let anisotropic = compound || diag.x != diag.y || diag.x != diag.z
+        let free_spin = p.states[i].dynamic && anisotropic && omega.dot(omega) > 0.0000001
+        let momentum = Vec3 {}
+        let mid = omega
+        if free_spin {
+            // Integrate orientation at the estimated mid-step angular velocity.
+            // Transport angular momentum in world space between principal frames.
+            let moment = if p.compounds.get_view(entity) is .Some(group) {
+                tensor_rotate(group.moment,start)
+            } else { tensor_world(inertia_unit(p.bodies.values[i]),start) }
+            momentum = tensor_mul(moment,omega).mul(1.0/p.states[i].im)
+            let half = advance_rotation(start,omega,dt*0.5)
+            mid = tensor_mul(inverse_mass_tensor(p,entity,p.bodies.values[i],half),momentum)
+        }
+        let q = advance_rotation(start,mid,dt)
+        p.states[i].geo.center = center
+        p.states[i].geo.rotation = q
+        let inv = if compound {
+            inverse_mass_tensor(p,entity,p.bodies.values[i],q)
+        } else { tensor_world(diag,q) }
+        p.states[i].inv = inv
+        if free_spin { p.states[i].angular = tensor_mul(inv,momentum) }
+    }
+}
+
+priv fn accepts(a: Body, b: Body) -> bool {
+    (a.motion != .Static || b.motion != .Static) && (a.mask & b.layer) != 0 && (b.mask & a.layer) != 0
+}
+
+priv fn broad_phase(mut p: Physics, horizon: f32) {
+    p.intervals.clear()
+    p.pairs.clear()
+    p.intervals.reserve(p.states.len())
+    let lo = splat(std.f32.MAX)
+    let hi = splat(-std.f32.MAX)
+    for i in 0..p.states.len() {
+        let s: view Rigid = p.states[i]
+        if !s.active { continue }
+        let center = s.geo.center
+        lo = lo.min(center)
+        hi = hi.max(center)
+        let bounds = geometry_bounds(s.geo)
+        if horizon > 0.0 && s.awake {
+            let travel = s.linear.mul(horizon)
+            bounds = unite_bounds(bounds,Aabb { lo: bounds.lo.add(travel),hi: bounds.hi.add(travel) })
+            if !(s.geo.shape is .Sphere(_)) {
+                bounds = expand_bounds(bounds,bounding_radius(s.geo)*(s.angular.length()*horizon).min(2.0))
+            }
+        }
+        bounds = expand_bounds(bounds,p.margin)
+        p.intervals.push(Interval { index: i,bounds,lo: 0.0,hi: 0.0 })
+    }
+    let span = hi.sub(lo)
+    let axis: u64 = if span.z > span.x && span.z >= span.y { 2 } else if span.y > span.x { 1 } else { 0 }
+    for interval in mut p.intervals {
+        interval.lo = interval.bounds.lo.component(axis)
+        interval.hi = interval.bounds.hi.component(axis)
+    }
+    p.intervals.sort_unstable_by { a,b =>
+        if a.lo < b.lo { .Less } else if a.lo > b.lo { .Greater } else { a.index.cmp(b.index) }
+    }
+    for x in 0..p.intervals.len() {
+        let a = p.intervals[x]
+        for y in (x+1)..p.intervals.len() {
+            let b = p.intervals[y]
+            if b.lo > a.hi { break }
+            let i = a.index
+            let j = b.index
+            if !overlaps_box(a.bounds,b.bounds) || !accepts(p.bodies.values[i],p.bodies.values[j]) { continue }
+            if horizon > 0.0 && !p.bodies.values[i].ccd && !p.bodies.values[j].ccd { continue }
+            if p.states[i].entity.index() > p.states[j].entity.index() { std.mem.swap(mut i,mut j) }
+            let key = pair_key(p.states[i].entity,p.states[j].entity)
+            if !p.joints.is_empty() && connected_filter(p.joints,p.states[i].entity,p.states[j].entity) { continue }
+            p.pairs.push(Candidate { i,j,key })
+        }
+    }
+    p.pairs.sort_unstable_by { a,b => a.key.cmp(b.key) }
+    p.stats.candidates += p.pairs.len()
+}
+
+priv fn report_patch(mut p: Physics, i: u64, j: u64, result: Patch, cursor: u64) {
+    if result.count == 0 { return }
+    let a = p.states[i].entity
+    let b = p.states[j].entity
+    let n = result.normal
+    let sensor = p.bodies.values[i].sensor || p.bodies.values[j].sensor
+    let report = p.contacts.len()
+    let center = Vec3 {}
+    for k in 0..result.count { center = center.add(result.points[k].xyz()) }
+    p.contacts.push(Contact {
+        a,b,normal: n,depth: (-result.gap).max(0.0),sensor,
+        point: center.mul(1.0/result.count.to_f32()), points: result.count.to_u32(),
+    })
+    if sensor { return }
+    if n.y > 0.55 { p.bodies.values[i].grounded = true }
+    if n.y < -0.55 { p.bodies.values[j].grounded = true }
+    if !p.states[i].dynamic && !p.states[j].dynamic { return }
+    connect(mut p.states,i,j)
+    for k in 0..result.count { emit_row(mut p,i,j,n,result.points[k],report,cursor) }
+}
+
+priv fn narrow_phase(mut p: Physics) {
+    p.rows.clear()
+    let cursor: u64 = 0
+    for pair_index in 0..p.pairs.len() {
+        let pair = p.pairs[pair_index]
+        let i = pair.i
+        let j = pair.j
+        let a = p.states[i].entity
+        let b = p.states[j].entity
+        while cursor < p.history.len() && pair_key(p.history[cursor].owner_a,p.history[cursor].owner_b) < pair.key {
+            cursor += 1
+        }
+        let count_a = part_count(p,a)
+        let count_b = part_count(p,b)
+        for ia in 0..count_a {
+            let ga = world_shape(p,a,p.states[i].geo,ia)
+            for ib in 0..count_b {
+                let gb = world_shape(p,b,p.states[j].geo,ib)
+                if count_a+count_b > 2 && !overlaps_box(expand_bounds(geometry_bounds(ga),p.margin),geometry_bounds(gb)) { continue }
+                p.patches.clear()
+                if p.surfaces.get_view(a) is .Some(tree) {
+                    mesh_contacts(tree,ga,gb,true,p.margin,mut p.patches)
+                } else if p.surfaces.get_view(b) is .Some(tree) {
+                    mesh_contacts(tree,gb,ga,false,p.margin,mut p.patches)
+                } else {
+                    let result = collide(ga,gb,p.margin)
+                    report_patch(mut p,i,j,result,cursor)
+                }
+                while !p.patches.is_empty() {
+                    let result = p.patches.pop() catch { std.NotFound {} => break }
+                    report_patch(mut p,i,j,result,cursor)
+                }
+            }
+        }
+    }
+    p.stats.solver_contacts += p.rows.len()
+}
+
+priv fn finish_tick(mut p: Physics, mut poses: Components<Transform>, dt: f32) {
+    let v2 = p.sleep_linear*p.sleep_linear
+    let w2 = p.sleep_angular*p.sleep_angular
+    for i in 0..p.states.len() {
+        if !p.states[i].dynamic || !p.states[i].active { continue }
+        let root = p.states[i].root
+        let v = p.states[i].linear
+        let w = p.states[i].angular
+        let slow = v.dot(v) <= v2 && w.dot(w) <= w2 && p.bodies.values[i].can_sleep
+        if slow { p.bodies.values[i].quiet_time += dt } else { p.bodies.values[i].quiet_time = 0.0 }
+        if !slow || p.bodies.values[i].quiet_time < p.sleep_after { p.states[root].quiet = false }
+    }
+    for i in 0..p.states.len() {
+        let s: view Rigid = p.states[i]
+        if !s.active { continue }
+        let b = p.bodies.values[i]
+        b.force = Vec3 {}
+        b.torque = Vec3 {}
+        if b.motion != .Static {
+            let pose = poses.values[s.row]
+            pose.rotation = s.geo.rotation
+            pose.translation = s.geo.center.sub(s.geo.rotation.rotate(b.offset))
+            b.sleeping = s.dynamic && p.states[s.root].quiet
+            if b.sleeping { p.stats.sleeping += 1 }
+            b.velocity = if b.sleeping { Vec3 {} } else { s.linear }
+            b.angular_velocity = if b.sleeping { Vec3 {} } else { s.angular }
+            if b.motion == .Kinematic && p.targets.get(s.entity) is .Some(target) {
+                pose.translation = target.translation
+                pose.rotation = target.rotation.unit()
+                b.velocity = Vec3 {}
+                b.angular_velocity = Vec3 {}
+                let _ = p.targets.remove(s.entity)
+            }
+            poses.values[s.row] = pose
+        }
+        p.bodies.values[i] = b
+    }
+}

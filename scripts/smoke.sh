@@ -1,9 +1,14 @@
 #!/bin/sh
-# Requires the live Metal device on an Apple silicon Mac. No windows or audio.
+# Uses the host GPU without opening a game window or playing audio.
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p build/review
-export MTL_DEBUG_LAYER=1
+if [ "$(uname -s)" = Darwin ]; then export MTL_DEBUG_LAYER=1; fi
+./build/lab --verify
+./build/lab --demo --time 2.15 --snapshot build/review/impact.png
+./build/lab --scene cradle --time 0.1 --snapshot build/review/cradle.png
+./build/lab --scene motor --debug --time 2.5 --snapshot build/review/motor.png
+./build/lab --scene traverse --demo --time 4.2 --snapshot build/review/traverse.png
 ./build/vena --time 0 --snapshot build/review/beacon-rest.png
 ./build/vena --time 1.94 --snapshot build/review/beacon-wave.png
 ./build/vena --scene wave --count 10000 --time 2 --snapshot build/review/instances.png
@@ -16,12 +21,14 @@ if cmp -s build/review/beacon-rest.png build/review/beacon-wave.png; then
     echo "Expected the animation to change the rendered pose" >&2
     exit 1
 fi
-for frame in build/review/*.png; do
+for scene in impact cradle motor traverse beacon-rest beacon-wave instances materials ready race finish; do
+    frame="build/review/$scene.png"
     test -s "$frame"
-    sips -g pixelWidth -g pixelHeight "$frame" | grep -q 'pixelWidth: 1280'
+    dimensions=$(od -An -tx1 -j16 -N8 "$frame" | tr -d '[:space:]')
+    test "$dimensions" = '00000500000002d0' || { echo "Bad PNG dimensions in $frame" >&2; exit 1; }
 done
 if ./build/vena --model build/review/nonexistent.glb --snapshot build/review/invalid.png; then
     echo "A missing model should be rejected" >&2
     exit 1
 fi
-echo "Metal captures passed. Inspect the frames in build/review."
+echo "Desktop captures passed. Inspect the frames in build/review."

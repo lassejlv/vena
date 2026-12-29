@@ -1,6 +1,6 @@
 namespace vena
 
-// Right handed, +Y up, camera looks down -Z. Column-major matrices match Metal.
+// Right handed, +Y up, camera looks down -Z. Column-major matrices match Platform.
 @repr(C) @derive(Copy, Show)
 pub struct Vec3 { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0 }
 

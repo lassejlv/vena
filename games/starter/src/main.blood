@@ -25,7 +25,7 @@ priv fn setup(mut w: vena.World, mut g: Game, _frame: vena.Frame) {
     let pawn = w.assets.add_mesh(vena.cuboid(vena.splat(0.8),0.12))
     let mint = w.assets.add_material(vena.Material { color: vena.srgb(0x19ebbf), metallic: 0.35 })
     let player = w.spawn_mesh(pawn,mint,vena.at(0.0,1.0,0.0))
-    assert w.add_body(player, half: vena.splat(0.4), motion: .Dynamic, gravity_scale: 2.0)
+    assert w.add_body(player, half: vena.splat(0.4), motion: .Dynamic, lock_rotation: true, gravity_scale: 2.0)
     g.player = .Some(player)
 
     let coin = w.assets.add_mesh(vena.torus(0.32,0.082,40,12))
@@ -99,7 +99,7 @@ priv fn game_plugin(mut app: vena.App<Game>) {
 pub fn main() -> u8 needs { std.sys.Stdio } {
     let app = vena.App.new(Game {})
     app.add_plugin(game_plugin)
-    provide { vena.Metal } {
+    provide { vena.Platform } {
         vena.run(mut app,title: "Starter",width: 1000,height: 740,show_stats: false) catch {
             vena.EngineError { message } => {
                 std.sys.Stdio.eprintln(message)

@@ -72,9 +72,10 @@ pub fn Components.row<T>(s: Components<T>, e: Entity) -> Option<u64> {
 
 pub fn Components.contains<T>(s: Components<T>, e: Entity) -> bool { s.row(e) is .Some(_) }
 
-pub fn Components.get<T: std.Copy>(s: Components<T>, e: Entity) -> Option<T> {
+/// Get an owned value. Use get_view when a component owns buffers.
+pub fn Components.get<T: std.Clone>(s: Components<T>, e: Entity) -> Option<T> {
     let .Some(i) = s.row(e) else { return .None }
-    .Some(s.values[i])
+    .Some(s.values[i].clone())
 }
 
 pub fn Components.get_view<T>(s: Components<T>, e: Entity) -> Option<view T> {

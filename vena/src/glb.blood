@@ -165,7 +165,7 @@ priv fn install_model(mut assets: Assets, doc: Glb, data: [u8], move images: Vec
 }
 
 /// PNGs are decoded by Vena. For embedded JPEGs the macOS loader calls ImageIO.
-pub fn load_glb(mut assets: Assets, path: str) -> Prefab needs { std.sys.Fs, Metal } fails { EngineError } {
+pub fn load_glb(mut assets: Assets, path: str) -> Prefab needs { std.sys.Fs, Platform } fails { EngineError } {
     let data = std.sys.Fs.read_regular_bounded(path,268435456) catch { e => fail invalid("cannot read '$path': $e") }
     let (doc,offset) = read_header(data)?
     let bin = data.view_range(offset,offset+doc.buffers[0].length)

@@ -1,7 +1,7 @@
 namespace vena
 
-// The native boundary. Every selector is statically typed, and the package
-// manifest enumerates the corresponding symbols. No host-language shim.
+// Native ABI shared by the Apple and SDL backends. Only the selected backend
+// is reachable after target pruning. The manifest lists its foreign symbols.
 @repr(transparent) @derive(Copy)
 pub struct Id { priv raw: u64 }
 
@@ -21,13 +21,7 @@ priv struct Rect { x: f64 = 0.0, y: f64 = 0.0, width: f64, height: f64 }
 
 
 
-
-
-
-
-
-
-pub extern service Metal {
+pub extern service Platform {
     @objc_class("NSAutoreleasePool") fn pool_class() -> Id
     @objc_class("NSString") fn string_class() -> Id
     @objc("alloc") fn alloc(cls: Id) -> Id
@@ -210,34 +204,109 @@ pub extern service Metal {
     fn draw_image(context: Id, move rect: Rect, image: Id) = "CGContextDrawImage"
     fn flush_context(context: Id) = "CGContextFlush"
     fn copy_pixels(@ptr mut dst: [u8], src: u64, bytes: u64) -> u64 = "memcpy"
+
+    // SDL3 video, input, and Vulkan. Calls are pruned from the Metal target.
+    fn init_sdl(flags: u32) -> bool = "SDL_Init"
+    fn quit_sdl() = "SDL_Quit"
+    fn sdl_error() -> u64 = "SDL_GetError"
+    fn sdl_base() -> u64 = "SDL_GetBasePath"
+    fn c_length(value: u64) -> u64 = "strlen"
+    fn sdl_alloc(size: u64) -> u64 = "SDL_malloc"
+    fn sdl_free(ptr: u64) = "SDL_free"
+    fn copy_bytes(dst: u64, @ptr bytes: [u8], size: u64) -> u64 = "memcpy"
+    fn sdl_window(title: std.ffi.CStr, width: i32, height: i32, flags: u64) -> u64 = "SDL_CreateWindow"
+    fn sdl_close(win: u64) = "SDL_DestroyWindow"
+    fn sdl_title(win: u64, @ptr title: [u8]) -> bool = "SDL_SetWindowTitle"
+    fn sdl_event(@ptr mut event: [u8]) -> bool = "SDL_PollEvent"
+    fn mouse_position(mut x: f32, mut y: f32) -> u32 = "SDL_GetMouseState"
+    fn window_size(win: u64, mut w: i32, mut h: i32) -> bool = "SDL_GetWindowSize"
+    fn delay(ms: u32) = "SDL_Delay"
+
+    fn create_gpu(formats: u32, debug: bool, driver: std.ffi.CStr) -> u64 = "SDL_CreateGPUDevice"
+    fn destroy_gpu(device: u64) = "SDL_DestroyGPUDevice"
+    fn claim(device: u64, win: u64) -> bool = "SDL_ClaimWindowForGPUDevice"
+    fn unclaim(device: u64, win: u64) = "SDL_ReleaseWindowFromGPUDevice"
+    fn swap_format(device: u64, win: u64) -> u32 = "SDL_GetGPUSwapchainTextureFormat"
+    fn swap_config(device: u64, win: u64, format: u32, sync: u32) -> bool = "SDL_SetGPUSwapchainParameters"
+    fn wait_idle(device: u64) -> bool = "SDL_WaitForGPUIdle"
+    fn begin_gpu(device: u64) -> u64 = "SDL_AcquireGPUCommandBuffer"
+    fn submit(cmd: u64) -> bool = "SDL_SubmitGPUCommandBuffer"
+    fn cancel(cmd: u64) -> bool = "SDL_CancelGPUCommandBuffer"
+    fn acquire(cmd: u64, win: u64, mut target: u64, mut width: u32, mut height: u32) -> bool = "SDL_WaitAndAcquireGPUSwapchainTexture"
+    fn gpu_shader(device: u64, info: ShaderInfo) -> u64 = "SDL_CreateGPUShader"
+    fn free_shader(device: u64, shader: u64) = "SDL_ReleaseGPUShader"
+    fn gpu_pipeline(device: u64, info: PipelineInfo) -> u64 = "SDL_CreateGPUGraphicsPipeline"
+    fn free_pipeline(device: u64, pipeline: u64) = "SDL_ReleaseGPUGraphicsPipeline"
+    fn copy_target(dst: u64, info: ColorDescription, size: u64) -> u64 = "memcpy"
+    fn gpu_sampler(device: u64, info: SamplerInfo) -> u64 = "SDL_CreateGPUSampler"
+    fn free_sampler(device: u64, sampler: u64) = "SDL_ReleaseGPUSampler"
+    fn gpu_texture(device: u64, info: TextureInfo) -> u64 = "SDL_CreateGPUTexture"
+    fn free_texture(device: u64, texture: u64) = "SDL_ReleaseGPUTexture"
+    fn gpu_buffer(device: u64, info: BufferInfo) -> u64 = "SDL_CreateGPUBuffer"
+    fn free_buffer(device: u64, buffer: u64) = "SDL_ReleaseGPUBuffer"
+    fn transfer_buffer(device: u64, info: BufferInfo) -> u64 = "SDL_CreateGPUTransferBuffer"
+    fn free_transfer(device: u64, buffer: u64) = "SDL_ReleaseGPUTransferBuffer"
+    fn map_transfer(device: u64, buffer: u64, cycle: bool) -> u64 = "SDL_MapGPUTransferBuffer"
+    fn unmap_transfer(device: u64, buffer: u64) = "SDL_UnmapGPUTransferBuffer"
+    fn begin_copy(cmd: u64) -> u64 = "SDL_BeginGPUCopyPass"
+    fn upload_buffer(pass: u64, src: BufferAddress, dst: BufferRegion, cycle: bool) = "SDL_UploadToGPUBuffer"
+    fn upload_texture(pass: u64, src: ImageTransfer, dst: TextureRegion, cycle: bool) = "SDL_UploadToGPUTexture"
+    fn download_texture(pass: u64, src: TextureRegion, dst: ImageTransfer) = "SDL_DownloadFromGPUTexture"
+    fn end_copy(pass: u64) = "SDL_EndGPUCopyPass"
+    fn generate_levels(cmd: u64, texture: u64) = "SDL_GenerateMipmapsForGPUTexture"
+    fn copy_vertices(dst: u64, @ptr v: [Vertex], size: u64) -> u64 = "memcpy"
+    fn copy_indices(dst: u64, @ptr v: [u32], size: u64) -> u64 = "memcpy"
+    fn copy_weights(dst: u64, @ptr v: [Influence], size: u64) -> u64 = "memcpy"
+    fn begin_pass(cmd: u64, @ptr colors: Option<[ColorTarget]>, n: u32, @ptr depth: Option<[DepthTarget]>) -> u64 = "SDL_BeginGPURenderPass"
+    fn end_pass(enc: u64) = "SDL_EndGPURenderPass"
+    fn bind_pipeline(enc: u64, state: u64) = "SDL_BindGPUGraphicsPipeline"
+    fn bind_storage(enc: u64, first: u32, @ptr buffers: [u64], count: u32) = "SDL_BindGPUVertexStorageBuffers"
+    fn bind_indices(enc: u64, buffer: BufferAddress, size: u32) = "SDL_BindGPUIndexBuffer"
+    fn bind_samplers(enc: u64, slot: u32, @ptr samplers: [SamplerBinding], count: u32) = "SDL_BindGPUFragmentSamplers"
+    fn push_vertex(cmd: u64, slot: u32, data: Uniforms, size: u32) = "SDL_PushGPUVertexUniformData"
+    fn push_draw(cmd: u64, slot: u32, data: Vec4, size: u32) = "SDL_PushGPUVertexUniformData"
+    fn push_fragment(cmd: u64, slot: u32, data: Uniforms, size: u32) = "SDL_PushGPUFragmentUniformData"
+    fn draw_primitives(enc: u64, count: u32, instances: u32, first: u32, base: u32) = "SDL_DrawGPUPrimitives"
+    fn draw_indices(enc: u64, count: u32, instances: u32, first: u32, offset: i32, base: u32) = "SDL_DrawGPUIndexedPrimitives"
+
+    fn audio_stream(device: u32, spec: AudioSpec, callback: u64, userdata: u64) -> u64 = "SDL_OpenAudioDeviceStream"
+    fn start_stream(stream: u64) -> bool = "SDL_ResumeAudioStreamDevice"
+    fn queued_audio(stream: u64) -> i32 = "SDL_GetAudioStreamQueued"
+    fn enqueue_audio(stream: u64, @ptr data: [f32], size: i32) -> bool = "SDL_PutAudioStreamData"
+    fn destroy_stream(stream: u64) = "SDL_DestroyAudioStream"
+    fn gpu_supports_samples(device: u64, format: u32, samples: u32) -> bool = "SDL_GPUTextureSupportsSampleCount"
+    fn gpu_supports_present(device: u64, window: u64, mode: u32) -> bool = "SDL_WindowSupportsGPUPresentMode"
+    fn driver_name(device: u64) -> u64 = "SDL_GetGPUDeviceDriver"
+    fn init_sdl_part(flags: u32) -> bool = "SDL_InitSubSystem"
+    fn set_minimum(win: u64, w: i32, h: i32) -> bool = "SDL_SetWindowMinimumSize"
 }
 
-priv fn pool() -> Id needs { Metal } { Metal.create(Metal.pool_class()) }
+priv fn pool() -> Id needs { Platform } { Platform.create(Platform.pool_class()) }
 
-priv fn ns(s: str) -> Id needs { Metal } {
-    Metal.auto(Metal.init_string(Metal.alloc(Metal.string_class()), s, s.len(), 4))
+priv fn ns(s: str) -> Id needs { Platform } {
+    Platform.auto(Platform.init_string(Platform.alloc(Platform.string_class()), s, s.len(), 4))
 }
 
-priv fn text(obj: Id) -> str needs { Metal } {
-    let data = Metal.data(obj, 4)
-    let len = Metal.length(data)
+priv fn text(obj: Id) -> str needs { Platform } {
+    let data = Platform.data(obj, 4)
+    let len = Platform.length(data)
     if len == 0 { return "" }
     let bytes = Vec.zeroed_u8(len)
-    Metal.read(data, mut bytes, len)
+    Platform.read(data, mut bytes, len)
     bytes.into_str_lossy()
 }
 
-priv fn error_text(error: u64) -> str needs { Metal } {
+priv fn error_text(error: u64) -> str needs { Platform } {
     if error == 0 { return "Metal returned no error description" }
-    text(Metal.describe(Id { raw: error }))
+    text(Platform.describe(Id { raw: error }))
 }
 
 /// Resolve a resource from a macOS application bundle, falling back to the
 /// supplied relative path for a CLI build running in the project directory.
-pub fn asset_path(path: str) -> str needs { Metal } {
+priv fn mac_asset_path(path: str) -> str needs { Platform } {
     let p = pool()
-    defer Metal.drain(p)
-    let main = Metal.bundle(Metal.bundle_class())
-    if Metal.resource(main,ns(path),.None) is .Some(file) { return text(file) }
+    defer Platform.drain(p)
+    let main = Platform.bundle(Platform.bundle_class())
+    if Platform.resource(main,ns(path),.None) is .Some(file) { return text(file) }
     path.clone()
 }

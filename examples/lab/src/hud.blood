@@ -1,0 +1,70 @@
+namespace lab
+
+priv fn scene_number(scene: Scene) -> u64 {
+    match scene { .Impact=>1,.Cradle=>2,.Motor=>3,.Traverse=>4 }
+}
+
+priv fn instruction(scene: Scene) -> str {
+    match scene {
+        .Impact => "Click to fire     Shift + drag to grab",
+        .Cradle => "Space to swing     Shift + drag to pull",
+        .Motor => "Space to reverse     Shift + drag to grab",
+        .Traverse => "WASD to move     Space to jump     Reach the ring",
+    }
+}
+
+priv fn draw_lab(mut w: vena.World, mut g: Lab, f: vena.Frame) {
+    let h = (950.0/f.input.aspect.max(0.1)).max(720.0)
+    let width = h*f.input.aspect
+    let mid = width*0.5
+    let ink = vena.srgb(0x040a13)
+    let pale = vena.srgb(0xfaf5e9)
+    let muted = vena.srgb(0xb5c6d6)
+    let accent = vena.srgb(0xff6046)
+    let aqua = vena.srgb(0x58ffdc)
+    let titles = ["Impact","Cradle","Rotor","Traverse"]
+    let num = scene_number(g.scene)
+    w.hud.clear()
+    w.hud.height = h
+    if g.debug { w.debug_physics(f.input.aspect) }
+    w.hud.fade(0.0,0.0,width,170.0,color:ink,start:0.86,end:0.0)
+    w.hud.fade(0.0,h-136.0,width,136.0,color:ink,start:0.0,end:0.92)
+    w.hud.rect(40.0,32.0,8.0,20.0,color:accent,slant:-8.5)
+    w.hud.rect(48.0,32.0,8.0,20.0,color:accent,slant:8.5)
+    w.hud.text(72.0,49.0,"VENA   /   PHYSICS",font:.Mono,size:15.0,tracking:1.75,color:pale)
+    w.hud.text(31.0,105.0,titles[num-1],font:.Display,size:50.0,color:pale,tracking:-0.8)
+    let stats = w.physics.stats
+    let awake = stats.dynamic_bodies-stats.sleeping
+    let contacts = w.physics.contacts.len()
+    let x = width-34.0
+    for i in 0..3 {
+        let numbers = [awake,stats.sleeping,contacts]
+        let labels = ["AWAKE","ASLEEP","CONTACTS"]
+        let px = x-106.0*(2-i).to_f32()
+        w.hud.text(px,45.0,labels[i],size:12.0,tracking:1.4,font:.Mono,color:muted,align:.Right)
+        w.hud.text(px,78.0,"${numbers[i]}",size:27.0,font:.Mono,color:if i==0 {aqua} else {pale},align:.Right)
+    }
+    w.hud.text(33.0,131.0,if g.debug { "B   Colliders on" } else { "B   Show colliders" },size:13.0,font:.Mono,color:if g.debug {aqua} else {muted})
+    let status = if g.paused { "PAUSED" } else if g.reached { "CHECKPOINT REACHED" } else { "" }
+    if !status.is_empty() {
+        w.hud.rect(mid-144.0,36.0,288.0,42.0,color:ink,opacity:0.89,radius:8.0)
+        w.hud.text(mid,64.0,status,font:.Mono,size:18.0,align:.Center,color:aqua)
+    }
+    let help = if g.paused { "N   Single step       P   Resume" } else { instruction(g.scene) }
+    w.hud.text(mid,h-86.0,help,size:17.0,align:.Center,color:pale)
+    w.hud.rect(mid-325.0,h-70.0,650.0,52.0,color:ink,opacity:0.87,radius:13.0)
+    for i in 0..4 {
+        let active = i+1 == num
+        let pos = mid-320.0+i.to_f32()*160.0
+        if active { w.hud.rect(pos,h-65.0,160.0,42.0,color:pale,radius:9.0) }
+        let fg = if active {ink} else {muted}
+        w.hud.text(pos+17.0,h-38.0,"${i+1}",size:15.0,font:.Mono,color:if active {accent} else {muted})
+        w.hud.text(pos+42.0,h-38.0,titles[i],size:17.0,color:fg)
+    }
+    if width > 1100.0 {
+        w.hud.text(33.0,h-47.0,"R   Reset",size:14.0,font:.Mono,color:muted)
+        w.hud.text(33.0,h-26.0,"P   Pause",size:14.0,font:.Mono,color:muted)
+        w.hud.text(x,h-47.0,"Right drag   Orbit",size:14.0,font:.Mono,align:.Right,color:muted)
+        w.hud.text(x,h-26.0,"Scroll   Zoom",size:14.0,font:.Mono,align:.Right,color:muted)
+    }
+}

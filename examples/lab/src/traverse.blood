@@ -1,0 +1,104 @@
+namespace lab
+
+// The visible ramp and its BVH collider come from the same indexed mesh.
+priv fn ramp(mut w: vena.World, k: Kit) {
+    let m = vena.Mesh.new()
+    for z in 0..=16 {
+        for x in 0..=40 {
+            let tx = x.to_f32()/40.0
+            let tz = z.to_f32()/16.0
+            let y = 0.02+1.14*std.f32.smoothstep(0.0,1.0,tx)
+            let pos = v(-4.4+4.4*tx,y,-3.0+3.0*tz)
+            let c = if x%4 == 0 { 0.72f32 } else { 1.0f32 }
+            m.vertices.push(vena.Vertex {position:pos,normal:v(0.0,1.0,0.0),color:vena.v4(c,c,c,1.0)})
+            if x<40 && z<16 {
+                let i = (z*41+x).to_u32()
+                m.triangle(i,i+41,i+1)
+                m.triangle(i+1,i+41,i+42)
+            }
+        }
+    }
+    m.generate_normals()
+    let id = w.assets.add_mesh(move m)
+    let e = w.spawn_mesh(id,k.mint)
+    assert w.add_mesh_collider(e,id)
+}
+
+priv fn traverse(mut w: vena.World, mut lab: Lab) {
+    let k: view Kit = lab.kit
+    lab.camera = vena.Orbit {center:v(0.0,0.38,0.0),distance:17.2,pitch:0.73,yaw:0.27,min_distance:5.0,max_distance:32.0}
+    ramp(mut w,k)
+    for i in 0..4 {
+        let h = 0.26*(i+1).to_f32()
+        let x = -4.0+0.9*i.to_f32()
+        let _ = solid(mut w,k,k.snow,v(x,h*0.5,2.4),v(0.9,h,2.2))
+        detail(mut w,k.box_id,k.signal,v(x-0.39,h+0.006,2.4),v(0.084,0.008,2.16))
+    }
+    let _ = solid(mut w,k,k.slate,v(0.51,0.58,0.23),v(2.72,1.16,6.54))
+    let _ = solid(mut w,k,k.signal,v(1.0,1.39,0.18),v(1.74,0.46,0.34))
+    let _ = solid(mut w,k,k.mint,v(2.79,0.58,-1.56),v(2.0,1.16,2.33))
+    let _ = solid(mut w,k,k.slate,v(5.1,0.58,-1.56),v(2.1,1.16,2.33))
+    for sign in [-1.0f32,1.0] {
+        let _ = solid(mut w,k,k.rubber,v(7.32*sign,0.21,0.0),v(0.18,0.46,11.8))
+        let _ = solid(mut w,k,k.rubber,v(0.0,0.21,5.81*sign),v(14.68,0.46,0.18))
+    }
+    let capsule = w.assets.add_mesh(capsule_mesh(0.36,0.42))
+    let hero = w.spawn_mesh(capsule,k.yellow,vena.at(-5.65,0.792,2.4))
+    assert w.add_body(hero,shape:.Capsule {radius:0.36,half_length:0.42},motion:.Kinematic)
+    lab.player = .Some(hero)
+    let band = obj(mut w,k.rod,k.rubber,v(0.0,0.26,0.0),v(0.376,0.23,0.376))
+    assert w.set_parent(band,hero)
+    for side in [-1.0f32,1.0] {
+        let eye = obj(mut w,k.ball,k.green_light,v(0.13*side,0.26,0.354),vena.splat(0.045))
+        assert w.set_parent(eye,hero)
+    }
+    let goal = obj(mut w,k.hoop,k.green_light,v(5.05,1.21,-1.56),v(0.84,3.8,0.84))
+    assert w.add_body(goal,half:v(0.62,0.48,0.62),sensor:true)
+    lab.goal = .Some(goal)
+    let _ = w.spawn_light(v(5.05,1.9,-1.56),light:v(0.23,2.7,2.1),range:2.1)
+}
+
+priv fn walk(mut w: vena.World, mut g: Lab, f: vena.Frame) {
+    let .Some(player) = g.player else { return }
+    let .Some(pose) = w.transforms.get(player) else { return }
+    let direction = vena.Vec3 {}
+    let keys = f.input
+    if keys.down(.D) || keys.down(.Right) { direction.x += 1.0 }
+    if keys.down(.A) || keys.down(.Left) { direction.x -= 1.0 }
+    if keys.down(.W) || keys.down(.Up) { direction.z -= 1.0 }
+    if keys.down(.S) || keys.down(.Down) { direction.z += 1.0 }
+    let jump = keys.just_pressed(.Space)
+    if g.demo && !g.reached {
+        if pose.translation.x < 0.54 { direction = v(1.0,0.0,0.0) }
+        else if pose.translation.z > -1.55 {
+            direction = v(0.0,0.0,-1.0)
+            jump = pose.translation.z < 1.45 && pose.translation.z > 0.80
+        } else { direction = v(1.0,0.0,0.0) }
+    }
+    if jump && g.on_floor { g.up_speed = 6.05 }
+    let dt = f.time.delta
+    g.up_speed -= dt*18.0
+    let move_dir = direction.unit()
+    let delta = v(move_dir.x*4.45,g.up_speed,move_dir.z*4.45).mul(dt)
+    let movement = w.move_character(player,delta,step_height:0.32,ground_snap:0.075)
+    g.on_floor = movement.grounded
+    if movement.grounded && g.up_speed < 0.0 { g.up_speed = 0.0 }
+    if movement.ceiling { g.up_speed = g.up_speed.min(0.0) }
+    if move_dir.length() > 0.5 {
+        let turn = vena.Quat.y_rotation(std.f32.atan2(move_dir.x,move_dir.z))
+        let _ = w.transforms.edit(player) { t => t.rotation = t.rotation.slerp(turn,0.17) }
+    }
+}
+
+priv fn trigger(mut w: vena.World, mut g: Lab, _frame: vena.Frame) {
+    if g.reached { return }
+    let .Some(target) = g.goal else { return }
+    let .Some(hero) = g.player else { return }
+    for hit in w.physics.contacts {
+        if hit.other(hero) == .Some(target) {
+            g.reached = true
+            let mat = g.kit.orange_light
+            let _ = w.renderables.edit(target) { r => r.material = mat }
+        }
+    }
+}

@@ -1,0 +1,140 @@
+namespace vena
+
+@derive(Copy)
+pub struct PhysicsDebug {
+    shapes: bool = true,
+    contacts: bool = true,
+    joints: bool = true,
+    max_lines: u64 = 12000,
+    normal_length: f32 = 0.34,
+}
+
+priv struct Gizmos {
+    clip: Mat4, width: f32, height: f32,
+    budget: u64,
+}
+
+priv fn screen_point(g: Gizmos, p: Vec3) -> Option<Vec3> {
+    let v = g.clip.transform(p.extend(1.0))
+    if v.w < 0.00001 || v.z < 0.0 || v.z > v.w { return .None }
+    .Some(v3((0.5+0.5*v.x/v.w)*g.width,(0.5-0.5*v.y/v.w)*g.height,v.z/v.w))
+}
+
+priv fn segment(mut hud: Hud, mut g: Gizmos, a: Vec3, b: Vec3, color: Vec4, width: f32 = 1.25) {
+    if g.budget == 0 { return }
+    let .Some(p) = screen_point(g,a) else { return }
+    let .Some(q) = screen_point(g,b) else { return }
+    hud.line(p.x,p.y,q.x,q.y,width,color)
+    g.budget -= 1
+}
+
+priv fn debug_circle(mut hud: Hud, mut g: Gizmos, origin: Vec3, x: Vec3, y: Vec3, color: Vec4, semicircle: bool) {
+    let n: u64 = if semicircle {10} else {20}
+    let last = origin.add(x)
+    for i in 1..=n {
+        let (s,c) = std.f32.sin_cos(std.f32.PI*i.to_f32()/10.0)
+        let next = origin.add(x.mul(c)).add(y.mul(s))
+        segment(mut hud,mut g,last,next,color)
+        last = next
+    }
+}
+
+priv fn debug_shape(mut hud: Hud, mut g: Gizmos, body: Geometry, color: Vec4) {
+    let axes = basis3(body.rotation)
+    match body.shape {
+        .Box | .Plane => {
+            let h = if body.shape is .Plane { v3(6.0,0.0,6.0) } else { body.half }
+            for i in 0..3 {
+                let j = (i+1)%3
+                let k = (i+2)%3
+                let spine = axes[i].mul(h.component(i))
+                for u in [-1.0f32,1.0] {
+                    for v in [-1.0f32,1.0] {
+                        let corner = body.center.add(axes[j].mul(u*h.component(j))).add(axes[k].mul(v*h.component(k)))
+                        segment(mut hud,mut g,corner.sub(spine),corner.add(spine),color)
+                    }
+                }
+            }
+        },
+        .Sphere(r) => {
+            for i in 0..3 {
+                debug_circle(mut hud,mut g,body.center,axes[i].mul(r),axes[(i+1)%3].mul(r),color,false)
+            }
+        },
+        .Capsule {radius,half_length} => {
+            let height = axes[1].mul(half_length)
+            for s in [-1.0f32,1.0] {
+                let center = body.center.add(height.mul(s))
+                debug_circle(mut hud,mut g,center,axes[0].mul(radius),axes[2].mul(radius),color,false)
+                for k in [0u64,2] {
+                    debug_circle(mut hud,mut g,center,axes[k].mul(radius),axes[1].mul(radius*s),color,true)
+                    let p = body.center.add(axes[k].mul(radius*s))
+                    segment(mut hud,mut g,p.sub(height),p.add(height),color)
+                }
+            }
+        },
+    }
+}
+
+/// Append projected collider outlines, current contacts and joint anchors to
+/// the HUD. Call after Hud.clear in PostUpdate. Lines intentionally show
+/// through geometry to make hidden contacts inspectable.
+pub fn World.debug_physics(mut w: World, aspect: f32, cfg: PhysicsDebug = PhysicsDebug {}) {
+    let g = Gizmos {clip:w.camera.clip(aspect),width:w.hud.height*aspect,height:w.hud.height,budget:cfg.max_lines}
+    let mint = srgb(0x20ffd6).extend(0.82)
+    let blue = srgb(0x649fff).extend(0.57)
+    let gray = srgb(0xc0cde2).extend(0.40)
+    let yellow = srgb(0xffcd48).extend(0.93)
+    let pink = srgb(0xff2163).extend(1.0)
+    if cfg.shapes {
+        for i in 0..w.physics.bodies.len() {
+            if g.budget == 0 { break }
+            let e = w.physics.bodies.owners[i]
+            let b: view Body = w.physics.bodies.values[i]
+            if !b.active { continue }
+            let .Some(t) = w.transforms.get(e) else { continue }
+            let data = body_geometry(b,t)
+            let color = if b.sensor {yellow} else if b.motion == .Static {gray} else if b.sleeping {blue} else {mint}
+            if w.physics.surfaces.get_view(e) is .Some(surface) {
+                for tri in surface.faces {
+                    if g.budget == 0 { break }
+                    let a = world_point(data,tri.a)
+                    let v = world_point(data,tri.b)
+                    let c = world_point(data,tri.c)
+                    segment(mut w.hud,mut g,a,v,color,0.75)
+                    segment(mut w.hud,mut g,v,c,color,0.75)
+                    segment(mut w.hud,mut g,c,a,color,0.75)
+                }
+            } else {
+                for j in 0..part_count(w.physics,e) {
+                    let piece = world_shape(w.physics,e,data,j)
+                    debug_shape(mut w.hud,mut g,piece,color)
+                }
+            }
+        }
+    }
+    if cfg.joints {
+        for binding in w.physics.joints {
+            let .Some(a) = w.transforms.get(binding.a) else { continue }
+            let .Some(b) = w.transforms.get(binding.b) else { continue }
+            let .Some(ba) = w.physics.bodies.get_view(binding.a) else { continue }
+            let .Some(bb) = w.physics.bodies.get_view(binding.b) else { continue }
+            let x = ba.center(a).add(a.rotation.rotate(binding.joint.anchor_a))
+            let y = bb.center(b).add(b.rotation.rotate(binding.joint.anchor_b))
+            segment(mut w.hud,mut g,x,y,yellow,2.1)
+            if binding.joint.kind is .Hinge | .Slider {
+                let dir = a.rotation.rotate(binding.joint.axis.unit()).mul(1.05)
+                segment(mut w.hud,mut g,x.sub(dir),x.add(dir),yellow,2.4)
+            }
+        }
+    }
+    if cfg.contacts {
+        for hit in w.physics.contacts {
+            if hit.sensor || g.budget == 0 { continue }
+            let .Some(pos) = screen_point(g,hit.point) else { continue }
+            let end = hit.point.add(hit.normal.mul(cfg.normal_length))
+            segment(mut w.hud,mut g,hit.point,end,pink,2.1)
+            w.hud.rect(pos.x-3.0,pos.y-3.0,6.0,6.0,color:pink.xyz(),radius:3.0)
+        }
+    }
+}

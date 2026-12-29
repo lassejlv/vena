@@ -1,0 +1,15 @@
+namespace vena
+
+test "SDL3 GPU and audio structures match 64-bit host ABI" {
+    assert std.mem.size_of<PipelineInfo>() == 168
+    assert std.mem.size_of<ShaderInfo>() == 56
+    assert std.mem.size_of<BufferInfo>() == 12
+    assert std.mem.size_of<TextureInfo>() == 36
+    assert std.mem.size_of<SamplerInfo>() == 52
+    assert std.mem.size_of<ColorTarget>() == 64
+    assert std.mem.size_of<DepthTarget>() == 32
+    assert std.mem.size_of<ColorDescription>() == 36
+    assert std.mem.size_of<TextureRegion>() == 40
+    assert std.mem.size_of<ImageTransfer>() == 24
+    assert std.mem.size_of<AudioSpec>() == 12
+}

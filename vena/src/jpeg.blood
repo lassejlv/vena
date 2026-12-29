@@ -2,33 +2,33 @@ namespace vena
 
 /// Use the system JPEG decoder through Blood's native bindings. The image
 /// arrives in top-down RGBA order and can be uploaded without another swizzle.
-pub fn decode_jpeg(bytes: [u8]) -> Texture needs { Metal } fails { EngineError } {
+priv fn imageio_jpeg(bytes: [u8]) -> Texture needs { Platform } fails { EngineError } {
     if bytes.len() < 4 || bytes[0] != 255 || bytes[1] != 216 {
         fail EngineError { message: "Expected JPEG data" }
     }
     let p = pool()
-    defer Metal.drain(p)
-    let data = Metal.data_copy(Metal.data_class(),bytes,bytes.len())
-    let .Some(src) = Metal.image_source(data,0) else { fail invalid("invalid JPEG source") }
-    defer Metal.release_cf(src)
-    let .Some(image) = Metal.image_at(src,0,0) else { fail invalid("could not decode JPEG") }
-    defer Metal.release_cf(image)
-    let width = Metal.image_width(image)
-    let height = Metal.image_height(image)
+    defer Platform.drain(p)
+    let data = Platform.data_copy(Platform.data_class(),bytes,bytes.len())
+    let .Some(src) = Platform.image_source(data,0) else { fail invalid("invalid JPEG source") }
+    defer Platform.release_cf(src)
+    let .Some(image) = Platform.image_at(src,0,0) else { fail invalid("could not decode JPEG") }
+    defer Platform.release_cf(image)
+    let width = Platform.image_width(image)
+    let height = Platform.image_height(image)
     if width == 0 || height == 0 || width > 8192 || height > 8192 { fail invalid("invalid JPEG dimensions") }
-    let space = Metal.rgb_space()
-    defer Metal.release_space(space)
+    let space = Platform.rgb_space()
+    defer Platform.release_space(space)
     // 32-bit big-endian channel order, premultiplied alpha last. JPEGs are opaque.
-    let .Some(ctx) = Metal.bitmap(0,width,height,8,width*4,space,0x4001) else {
+    let .Some(ctx) = Platform.bitmap(0,width,height,8,width*4,space,0x4001) else {
         fail invalid("could not allocate JPEG surface")
     }
-    defer Metal.release_context(ctx)
-    Metal.draw_image(ctx,Rect { width: width.to_f64(), height: height.to_f64() },image)
-    Metal.flush_context(ctx)
-    let src_pixels = Metal.bitmap_data(ctx)
+    defer Platform.release_context(ctx)
+    Platform.draw_image(ctx,Rect { width: width.to_f64(), height: height.to_f64() },image)
+    Platform.flush_context(ctx)
+    let src_pixels = Platform.bitmap_data(ctx)
     if src_pixels == 0 { fail invalid("missing JPEG pixels") }
     let n = width*height*4
     let rgba = Vec.zeroed_u8(n)
-    let _ = Metal.copy_pixels(mut rgba,src_pixels,n)
+    let _ = Platform.copy_pixels(mut rgba,src_pixels,n)
     Texture { width, height, rgba: move rgba }
 }

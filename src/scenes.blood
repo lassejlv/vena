@@ -94,7 +94,7 @@ priv fn wave_scene(mut w: vena.World, mut g: Game, count: u64) {
     g.orbit = vena.Orbit { distance: 18.0, yaw: 0.53, pitch: 0.68, center: vena.v3(0.0, 0.6, 0.0) }
 }
 
-priv fn make_app(cfg: Config) -> vena.App<Game> needs { std.sys.Fs, vena.Metal } fails { vena.EngineError } {
+priv fn make_app(cfg: Config) -> vena.App<Game> needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
     let app = vena.App.new(Game { spins: vena.Components.new(), waves: vena.Components.new() })
     match cfg.scene {
         .Model => model_scene(mut app.world,mut app.game,cfg)?,
@@ -113,7 +113,7 @@ priv fn make_app(cfg: Config) -> vena.App<Game> needs { std.sys.Fs, vena.Metal }
 
 priv struct Rig { model: vena.Prefab, instance: vena.ModelInstance, clip: u64 }
 
-priv fn model_scene(mut w: vena.World, mut g: Game, cfg: Config) needs { std.sys.Fs, vena.Metal } fails { vena.EngineError } {
+priv fn model_scene(mut w: vena.World, mut g: Game, cfg: Config) needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
     let builtin = cfg.model.is_empty()
     let path = if builtin { vena.asset_path("assets/beacon.glb") } else { cfg.model.clone() }
     let model = vena.load_glb(mut w.assets,path)?

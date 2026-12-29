@@ -1,0 +1,207 @@
+namespace vena
+
+// Only the solve phase touches this dense working set. ECS data is gathered
+// once per tick and written back once, keeping the iterative path independent
+// of entity-table lookups, renderer state, and allocations.
+priv struct Rigid {
+    entity: Entity, row: u64, geo: Geometry,
+    linear: Vec3, angular: Vec3,
+    im: f32, inv: Tensor, diagonal: Vec3,
+    shift: Vec3 = Vec3 {}, turn: Vec3 = Vec3 {},
+    awake: bool, dynamic: bool, active: bool,
+    root: u64, quiet: bool = true,
+}
+
+priv struct Constraint {
+    a: u64, b: u64, owner_a: Entity, owner_b: Entity, report: u64,
+    ra: Vec3, rb: Vec3, normal: Vec3, t1: Vec3, t2: Vec3,
+    mass: Vec3, depth: f32, bounce: f32, friction: f32,
+    lambda: f32 = 0.0, tx: f32 = 0.0, ty: f32 = 0.0, push: f32 = 0.0,
+}
+
+@inline(always)
+priv fn pair_key(a: Entity, b: Entity) -> u64 { (a.index() << 32) | b.index() }
+
+@inline(always)
+priv fn point_speed(a: Rigid, arm: Vec3) -> Vec3 { a.linear.add(a.angular.cross(arm)) }
+
+@inline(always)
+priv fn point_shift(a: Rigid, arm: Vec3) -> Vec3 { a.shift.add(a.turn.cross(arm)) }
+
+priv fn axis_mass(a: Rigid, b: Rigid, ra: Vec3, rb: Vec3, axis: Vec3) -> f32 {
+    let la = ra.cross(axis)
+    let lb = rb.cross(axis)
+    let k = a.im+b.im+la.dot(tensor_mul(a.inv,la))+lb.dot(tensor_mul(b.inv,lb))
+    if k > 1.0e-12 { 1.0/k } else { 0.0 }
+}
+
+@inline(always)
+priv fn kick(mut s: Rigid, arm: Vec3, impulse: Vec3) {
+    if !s.dynamic { return }
+    s.linear = s.linear.add(impulse.mul(s.im))
+    s.angular = s.angular.add(tensor_mul(s.inv,arm.cross(impulse)))
+}
+
+@inline(always)
+priv fn correct(mut s: Rigid, arm: Vec3, impulse: Vec3) {
+    if !s.dynamic { return }
+    s.shift = s.shift.add(impulse.mul(s.im))
+    s.turn = s.turn.add(tensor_mul(s.inv,arm.cross(impulse)))
+}
+
+priv fn root_of(states: Vec<Rigid>, i: u64) -> u64 {
+    let k = i
+    while k != states[k].root { k = states[k].root }
+    k
+}
+
+priv fn connect(mut states: Vec<Rigid>, a: u64, b: u64) {
+    if !states[a].dynamic && !states[b].dynamic { return }
+    let i = root_of(states,a)
+    let j = root_of(states,b)
+    if i == j { return }
+    if !states[a].dynamic {
+        if states[a].awake { states[j].awake = true }
+        return
+    }
+    if !states[b].dynamic {
+        if states[b].awake { states[i].awake = true }
+        return
+    }
+    let root = if i < j { i } else { j }
+    let other = if i < j { j } else { i }
+    let awake = states[root].awake || states[other].awake
+    states[other].root = root
+    states[root].awake = awake
+}
+
+priv fn resolve_islands(mut p: Physics) {
+    p.stats.islands = 0
+    for i in 0..p.states.len() {
+        if !p.states[i].dynamic || !p.states[i].active { continue }
+        let root = root_of(p.states,i)
+        p.states[i].root = root
+        if root == i { p.stats.islands += 1 }
+        let awake = p.states[root].awake
+        p.states[i].awake = awake
+        if awake && p.bodies.values[i].sleeping { p.bodies.values[i].wake() }
+    }
+}
+
+priv fn residual(v: Vec3, arm: Vec3, w: Vec3, n: Vec3) -> f32 {
+    v.dot(n)+arm.cross(n).dot(w)
+}
+
+priv fn emit_row(mut p: Physics, i: u64, j: u64, norm: Vec3, point: Vec4, report: u64, warm_start: u64) {
+    let a: view Rigid = p.states[i]
+    let b: view Rigid = p.states[j]
+    let ra = point.xyz().sub(a.geo.center)
+    let rb = point.xyz().sub(b.geo.center)
+    let t1 = perpendicular(norm)
+    let t2 = norm.cross(t1)
+    let speed = point_speed(a,ra).sub(point_speed(b,rb)).dot(norm)
+    let restitution = p.bodies.values[i].restitution.max(p.bodies.values[j].restitution).clamp(0.0,1.0)
+    let bounce = if speed < -p.bounce_threshold { -speed*restitution } else { 0.0 }
+    let friction = (p.bodies.values[i].friction.max(0.0)*p.bodies.values[j].friction.max(0.0)).sqrt()
+    let row = Constraint {
+        a: i, b: j, owner_a: a.entity, owner_b: b.entity, report,
+        ra, rb, normal: norm, t1, t2, bounce, depth: point.w, friction,
+        mass: v3(axis_mass(a,b,ra,rb,norm),axis_mass(a,b,ra,rb,t1),axis_mass(a,b,ra,rb,t2)),
+    }
+    // Warm impulses only from the same entity generations and nearby anchors.
+    let best: f32 = 0.0032
+    for k in warm_start..p.history.len() {
+        let old: view Constraint = p.history[k]
+        if old.owner_a != a.entity || old.owner_b != b.entity { break }
+        let da = old.ra.sub(ra)
+        let db = old.rb.sub(rb)
+        let distance = da.dot(da)+db.dot(db)
+        if distance >= best || old.normal.dot(norm) < 0.96 { continue }
+        best = distance
+        row.lambda = old.lambda*p.warm_factor
+        let tangent = old.t1.mul(old.tx).add(old.t2.mul(old.ty))
+        row.tx = tangent.dot(t1)*p.warm_factor
+        row.ty = tangent.dot(t2)*p.warm_factor
+    }
+    p.rows.push(move row)
+}
+
+priv fn warm_contacts(mut states: Vec<Rigid>, rows: Vec<Constraint>) {
+    for row in rows {
+        if (!states[row.a].awake && !states[row.b].awake) || row.lambda <= 0.0 { continue }
+        let j = row.normal.mul(row.lambda).add(row.t1.mul(row.tx)).add(row.t2.mul(row.ty))
+        kick(mut states[row.a],row.ra,j)
+        kick(mut states[row.b],row.rb,j.negated())
+    }
+}
+
+priv fn solve_contact(mut states: Vec<Rigid>, mut row: Constraint) {
+    let i = row.a
+    let j = row.b
+    if !states[i].awake && !states[j].awake { return }
+    let vn = residual(states[i].linear,row.ra,states[i].angular,row.normal)
+        - residual(states[j].linear,row.rb,states[j].angular,row.normal)
+    let old = row.lambda
+    row.lambda = (old + row.mass.x*(row.bounce-vn)).max(0.0)
+    let impulse = row.normal.mul(row.lambda-old)
+    kick(mut states[i],row.ra,impulse)
+    kick(mut states[j],row.rb,impulse.negated())
+
+    // Project the two-dimensional tangent impulse onto the Coulomb disk.
+    let v = point_speed(states[i],row.ra).sub(point_speed(states[j],row.rb))
+    let tx = row.tx - row.mass.y*v.dot(row.t1)
+    let ty = row.ty - row.mass.z*v.dot(row.t2)
+    let limit = row.friction*row.lambda
+    let len2 = tx*tx+ty*ty
+    if len2 > limit*limit {
+        let s = limit/len2.sqrt()
+        tx *= s
+        ty *= s
+    }
+    let friction = row.t1.mul(tx-row.tx).add(row.t2.mul(ty-row.ty))
+    row.tx = tx
+    row.ty = ty
+    kick(mut states[i],row.ra,friction)
+    kick(mut states[j],row.rb,friction.negated())
+}
+
+priv fn separate(mut states: Vec<Rigid>, mut row: Constraint, slop: f32) {
+    let i = row.a
+    let j = row.b
+    if !states[i].awake && !states[j].awake { return }
+    let offset = point_shift(states[i],row.ra).sub(point_shift(states[j],row.rb)).dot(row.normal)
+    let error = (row.depth-slop).min(0.25) - offset
+    let old = row.push
+    row.push = (old+row.mass.x*error*0.9).max(0.0)
+    let impulse = row.normal.mul(row.push-old)
+    correct(mut states[i],row.ra,impulse)
+    correct(mut states[j],row.rb,impulse.negated())
+}
+
+priv fn solve(mut p: Physics) {
+    p.joint_rows.clear()
+    for k in 0..p.joints.len() { prepare_joint(mut p,k,p.last_dt) }
+    resolve_islands(mut p)
+    warm_contacts(mut p.states,p.rows)
+    for it in 0..p.velocity_iterations {
+        for k in 0..p.joint_rows.len() { solve_joint(mut p.states,mut p.joint_rows[k],false) }
+        for k in 0..p.rows.len() {
+            let index = if it%2 == 0 { k } else { p.rows.len()-1-k }
+            solve_contact(mut p.states,mut p.rows[index])
+        }
+    }
+    for it in 0..p.position_iterations {
+        for k in 0..p.joint_rows.len() { solve_joint(mut p.states,mut p.joint_rows[k],true) }
+        for k in 0..p.rows.len() {
+            let index = if it%2 == 0 { k } else { p.rows.len()-1-k }
+            separate(mut p.states,mut p.rows[index],p.slop)
+        }
+    }
+    for row in p.rows { p.contacts[row.report].impulse += row.lambda }
+    for s in mut p.states {
+        if !s.dynamic || !s.awake { continue }
+        s.geo.center = s.geo.center.add(s.shift)
+        s.geo.rotation = advance_rotation(s.geo.rotation,s.turn,1.0)
+    }
+    std.mem.swap(mut p.history,mut p.rows)
+}

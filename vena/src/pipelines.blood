@@ -29,61 +29,61 @@ priv struct Pipelines {
     depth: Id,
 }
 
-priv fn open_device() -> Id needs { Metal } fails { EngineError } {
-    let .Some(device) = Metal.device() else {
+priv fn open_device() -> Id needs { Platform } fails { EngineError } {
+    let .Some(device) = Platform.device() else {
         fail EngineError { message: "No Metal device. Use a Metal-capable Mac with GPU access." }
     }
-    Metal.auto(device)
+    Platform.auto(device)
 }
 
 priv fn pipeline(device: Id, lib: Id, vertex: str, fragment: str, format: u64, depth: bool, samples: u64) -> Id
-    needs { Metal } fails { EngineError } {
-    let desc = Metal.auto(Metal.create(Metal.pipeline_class()))
-    let .Some(vs) = Metal.function(lib, ns(vertex)) else {
+    needs { Platform } fails { EngineError } {
+    let desc = Platform.auto(Platform.create(Platform.pipeline_class()))
+    let .Some(vs) = Platform.function(lib, ns(vertex)) else {
         fail EngineError { message: "Missing vertex shader $vertex" }
     }
-    Metal.vertex_function(desc, Metal.auto(vs))
+    Platform.vertex_function(desc, Platform.auto(vs))
     if !fragment.is_empty() {
-        let .Some(fs) = Metal.function(lib, ns(fragment)) else {
+        let .Some(fs) = Platform.function(lib, ns(fragment)) else {
             fail EngineError { message: "Missing fragment shader $fragment" }
         }
-        Metal.fragment_function(desc, Metal.auto(fs))
-        let color = Metal.item(Metal.colors(desc), 0)
-        if format != 0 { Metal.pixel_format(color, format) }
+        Platform.fragment_function(desc, Platform.auto(fs))
+        let color = Platform.item(Platform.colors(desc), 0)
+        if format != 0 { Platform.pixel_format(color, format) }
         if fragment == "hud_fs" {
-            Metal.blending(color, true)
-            Metal.source_rgb(color, 4)
-            Metal.destination_rgb(color, 5)
-            Metal.source_alpha(color, 1)
-            Metal.destination_alpha(color, 5)
+            Platform.blending(color, true)
+            Platform.source_rgb(color, 4)
+            Platform.destination_rgb(color, 5)
+            Platform.source_alpha(color, 1)
+            Platform.destination_alpha(color, 5)
         }
     }
-    if depth { Metal.depth_format(desc, DEPTH32) }
-    Metal.samples(desc, samples)
+    if depth { Platform.depth_format(desc, DEPTH32) }
+    Platform.samples(desc, samples)
     let err: u64 = 0
-    let .Some(state) = Metal.pipeline(device, desc, mut err) else {
+    let .Some(state) = Platform.pipeline(device, desc, mut err) else {
         fail EngineError { message: "Pipeline $vertex / $fragment failed: ${error_text(err)}" }
     }
-    Metal.auto(state)
+    Platform.auto(state)
 }
 
 // Pipeline objects live in the enclosing session pool, across all frame pools.
-priv fn compile_pipelines(device: Id, samples: u64) -> Pipelines needs { Metal } fails { EngineError } {
+priv fn compile_pipelines(device: Id, samples: u64) -> Pipelines needs { Platform } fails { EngineError } {
     if samples != 1 && samples != 4 {
         fail EngineError { message: "Choose 1 or 4 samples per pixel" }
     }
-    let .Some(queue) = Metal.queue(device) else { fail EngineError { message: "Could not create Metal command queue" } }
-    let q = Metal.auto(queue)
+    let .Some(queue) = Platform.queue(device) else { fail EngineError { message: "Could not create Metal command queue" } }
+    let q = Platform.auto(queue)
     let err: u64 = 0
-    let .Some(library) = Metal.library(device, ns(shader_source()), .None, mut err) else {
+    let .Some(library) = Platform.library(device, ns(shader_source()), .None, mut err) else {
         fail EngineError { message: "Shader compilation failed: ${error_text(err)}" }
     }
-    let lib = Metal.auto(library)
-    let desc = Metal.auto(Metal.create(Metal.depth_class()))
-    Metal.write_depth(desc, true)
-    Metal.compare(desc, 1)
-    let .Some(state) = Metal.depth_state(device, desc) else { fail EngineError { message: "Depth state failed" } }
-    let depth = Metal.auto(state)
+    let lib = Platform.auto(library)
+    let desc = Platform.auto(Platform.create(Platform.depth_class()))
+    Platform.write_depth(desc, true)
+    Platform.compare(desc, 1)
+    let .Some(state) = Platform.depth_state(device, desc) else { fail EngineError { message: "Depth state failed" } }
+    let depth = Platform.auto(state)
     Pipelines {
         queue: q, depth,
         // Keep discard_fragment and joint fetches out of opaque rigid draws.
@@ -117,27 +117,27 @@ priv struct TextureSpec {
     usage: u64 = 5, // render target + shader read
 }
 
-priv fn generate_mips(queue: Id, texture: Id) needs { Metal } {
-    let cmd = Metal.command(queue)
-    let enc = Metal.blit(cmd)
-    Metal.mipmaps(enc, texture)
-    Metal.end_encoding(enc)
-    Metal.commit(cmd)
+priv fn generate_mips(queue: Id, texture: Id) needs { Platform } {
+    let cmd = Platform.command(queue)
+    let enc = Platform.blit(cmd)
+    Platform.mipmaps(enc, texture)
+    Platform.end_encoding(enc)
+    Platform.commit(cmd)
 }
 
 /// Returned with +1 ownership. Release explicitly or transfer to a pool.
-priv fn new_texture(device: Id, s: TextureSpec) -> Id needs { Metal } fails { EngineError } {
+priv fn new_texture(device: Id, s: TextureSpec) -> Id needs { Platform } fails { EngineError } {
     if s.width == 0 || s.height == 0 || s.width > 16384 || s.height > 16384 {
         fail EngineError { message: "Invalid texture size ${s.width} x ${s.height}" }
     }
-    let desc = Metal.texture_desc(Metal.texture_class(), s.format, s.width, s.height, s.mipmapped)
-    Metal.storage(desc, if s.shared { 0 } else { 2 })
-    Metal.usage(desc, s.usage)
+    let desc = Platform.texture_desc(Platform.texture_class(), s.format, s.width, s.height, s.mipmapped)
+    Platform.storage(desc, if s.shared { 0 } else { 2 })
+    Platform.usage(desc, s.usage)
     if s.samples > 1 {
-        Metal.texture_type(desc, 4)
-        Metal.texture_samples(desc, s.samples)
+        Platform.texture_type(desc, 4)
+        Platform.texture_samples(desc, s.samples)
     }
-    let .Some(tex) = Metal.texture(device, desc) else {
+    let .Some(tex) = Platform.texture(device, desc) else {
         fail EngineError { message: "Metal texture allocation failed (${s.width} x ${s.height}, format ${s.format})" }
     }
     tex
@@ -150,30 +150,30 @@ priv struct Targets {
     glow: Id, scratch: Id,
 }
 
-priv fn release_optional(id: Option<Id>) needs { Metal } {
-    if id is .Some(obj) { Metal.release(obj) }
+priv fn release_optional(id: Option<Id>) needs { Platform } {
+    if id is .Some(obj) { Platform.release(obj) }
 }
 
-priv fn close_targets(t: Targets) needs { Metal } {
-    Metal.release(t.color)
+priv fn close_targets(t: Targets) needs { Platform } {
+    Platform.release(t.color)
     release_optional(t.msaa)
-    Metal.release(t.depth)
-    Metal.release(t.glow)
-    Metal.release(t.scratch)
+    Platform.release(t.depth)
+    Platform.release(t.glow)
+    Platform.release(t.scratch)
 }
 
-priv fn new_targets(device: Id, width: u64, height: u64, samples: u64) -> Targets needs { Metal } fails { EngineError } {
+priv fn new_targets(device: Id, width: u64, height: u64, samples: u64) -> Targets needs { Platform } fails { EngineError } {
     let color = new_texture(device, width: width, height: height, format: HDR_RGBA)?
-    errdefer Metal.release(color)
+    errdefer Platform.release(color)
     let depth = new_texture(device, width: width, height: height, samples: samples, format: DEPTH32, usage: 4)?
-    errdefer Metal.release(depth)
+    errdefer Platform.release(depth)
     let msaa: Option<Id> = if samples > 1 {
         .Some(new_texture(device, width: width, height: height, samples: samples, format: HDR_RGBA, usage: 4)?)
     } else { .None }
     errdefer release_optional(msaa)
     let small = TextureSpec { width: (width+3)/4, height: (height+3)/4, format: HDR_RGBA }
     let glow = new_texture(device, small)?
-    errdefer Metal.release(glow)
+    errdefer Platform.release(glow)
     let scratch = new_texture(device, small)?
     Targets { width, height, color, msaa, depth, glow, scratch }
 }

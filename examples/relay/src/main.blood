@@ -44,7 +44,7 @@ priv fn parse(args: [str]) -> Options fails { vena.EngineError } {
     cfg
 }
 
-priv fn run(args: [str]) -> str needs { vena.Metal, std.sys.Fs } fails { vena.EngineError, std.sys.IoError } {
+priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs } fails { vena.EngineError, std.sys.IoError } {
     let cfg = parse(args)?
     let app = game(cfg.autoplay)
     app.world.audio.muted = cfg.mute
@@ -56,8 +56,8 @@ priv fn run(args: [str]) -> str needs { vena.Metal, std.sys.Fs } fails { vena.En
         let timing = vena.benchmark(mut app, width: cfg.width, height: cfg.height,
             frames: if cfg.frames == 0 { 360 } else { cfg.frames })?
         let rate = std.text.fmt_f64_fixed(timing.throughput, 1)
-        let gpu = std.text.fmt_f64_fixed(timing.gpu_ms, 3)
-        return "Relay / ${timing.gpu} / ${cfg.width} x ${cfg.height} / $rate fps offscreen / $gpu ms GPU / ${timing.stats}"
+        let gpu = if timing.gpu_ms is .Some(ms) { "${std.text.fmt_f64_fixed(ms, 3)} ms GPU / " } else { "" }
+        return "Relay / ${timing.gpu} / ${cfg.width} x ${cfg.height} / $rate fps offscreen / ${gpu}${timing.stats}"
     }
     if !cfg.output.is_empty() {
         let png = vena.snapshot(mut app.world, cfg.width, cfg.height)?
@@ -74,7 +74,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
         std.sys.Stdio.eprintln("Relay | Space starts and boosts, A/D steer, S brakes, P pauses, M mutes, R restarts, Esc quits.\n--demo --mute --snapshot FILE --time SECONDS --bench --frames N --width W --height H")
         return 0
     }
-    provide { vena.Metal } {
+    provide { vena.Platform } {
         let result = run(args) catch {
             vena.EngineError { message } => {
                 std.sys.Stdio.eprintln("Relay: $message")

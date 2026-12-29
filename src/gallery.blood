@@ -107,7 +107,7 @@ priv fn stats(s: vena.Stats) -> str {
     "${s.visible} visible, ${s.culled} culled, ${s.triangles} triangles, ${s.draws} color draws, ${s.shadow_draws} shadow draws"
 }
 
-priv fn run(cfg: Config) -> str needs { vena.Metal, std.sys.Fs } fails { vena.EngineError, std.sys.IoError } {
+priv fn run(cfg: Config) -> str needs { vena.Platform, std.sys.Fs } fails { vena.EngineError, std.sys.IoError } {
     if cfg.mode == .Help { return help() }
     let app = make_app(cfg)?
     let samples = vena.Graphics { samples: cfg.samples }
@@ -135,7 +135,8 @@ priv fn run(cfg: Config) -> str needs { vena.Metal, std.sys.Fs } fails { vena.En
         },
         .Gpu => {
             let gpu = vena.benchmark(mut app, bench)?
-            "${gpu.gpu} | ${cfg.width} x ${cfg.height} | ${cfg.samples}x MSAA | ${bench.frames} frames after ${bench.warmup} warmup\n${stats(gpu.stats)}\n${fmt(gpu.throughput)} fps offscreen, ${fmt(gpu.gpu_ms)} ms GPU, ${fmt(gpu.p50_ms)}/${fmt(gpu.p95_ms)} ms submission p50/p95"
+            let gpu_time = if gpu.gpu_ms is .Some(ms) { "${fmt(ms)} ms GPU, " } else { "" }
+            "${gpu.gpu} | ${cfg.width} x ${cfg.height} | ${gpu.samples}x MSAA | ${bench.frames} frames after ${bench.warmup} warmup\n${stats(gpu.stats)}\n${fmt(gpu.throughput)} fps offscreen, ${gpu_time}${fmt(gpu.p50_ms)}/${fmt(gpu.p95_ms)} ms submission p50/p95"
         },
         .Help => help(),
     }
@@ -148,7 +149,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
             return 2
         },
     }
-    provide { vena.Metal } {
+    provide { vena.Platform } {
         let result = run(cfg) catch {
             vena.EngineError { message } => {
                 std.sys.Stdio.eprintln("Vena: $message")

@@ -1,6 +1,6 @@
 SHELL := /bin/sh
 
-.PHONY: all build run play starter new apps check test bench smoke
+.PHONY: all build run play lab starter new apps check test bench smoke
 
 all: build
 
@@ -8,6 +8,10 @@ build:
 	mkdir -p build
 	blood build gallery.main --release --opt 3 -o build/vena
 	blood build relay.main --release --opt 3 -o build/relay
+	blood build lab.main --release --opt 3 -o build/lab
+
+lab:
+	blood run lab.main --release
 
 run:
 	blood run gallery.main --release
@@ -28,6 +32,7 @@ check:
 	blood check --offline
 	blood lint vena
 	blood lint gallery
+	blood lint lab
 	blood lint relay
 	blood lint spin
 	blood lint game_starter
@@ -36,6 +41,7 @@ test: check
 	BLOOD_NO_VERDICT_CACHE=1 blood test --release --offline
 
 bench: build
+	./build/lab --bench 1000
 	./build/vena --scene wave --count 10000 --bench-cpu
 	./build/vena --scene wave --count 10000 --bench
 	./build/relay --bench

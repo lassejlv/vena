@@ -1,0 +1,142 @@
+namespace lab
+
+priv fn build(mut w: vena.World, scene: Scene, demo: bool) -> Lab {
+    let parts = kit(mut w)
+    studio(mut w,parts)
+    let lab = Lab {scene,kit:move parts,camera:vena.Orbit {},demo}
+    match scene {
+        .Impact => impact(mut w,mut lab),
+        .Cradle => cradle(mut w,mut lab),
+        .Motor => motor(mut w,mut lab),
+        .Traverse => traverse(mut w,mut lab),
+    }
+    lab.camera.apply(mut w.camera)
+    lab
+}
+
+priv fn fire(mut w: vena.World, mut g: Lab, ray: vena.Ray) {
+    if g.shots.len() >= 12 {
+        let e = g.shots.remove(0) catch {std.NotFound {} => return}
+        let _ = w.despawn(e)
+    }
+    let point = ray.origin.add(ray.direction.mul(1.2))
+    let sphere = obj(mut w,g.kit.ball,g.kit.mint,point,vena.splat(0.36))
+    assert w.add_body(sphere,shape:.Sphere(0.36),motion:.Dynamic,velocity:ray.direction.mul(31.5),
+        inverse_mass:0.30,friction:0.38,restitution:0.32,ccd:true)
+    g.shots.push(sphere)
+}
+
+priv fn activate(mut w: vena.World, mut g: Lab, ray: vena.Ray) {
+    match g.scene {
+        .Impact => fire(mut w,mut g,ray),
+        .Cradle => {
+            let e = g.bobs[if g.reverse {4} else {0}]
+            let _ = w.apply_impulse(e,v(if g.reverse {6.1} else {-6.1},0.0,0.0))
+            g.reverse = !g.reverse
+        },
+        .Motor => {
+            g.reverse = !g.reverse
+            if g.motor is .Some(id) {
+                let _ = w.physics.set_motor(id,speed:if g.reverse {-1.85} else {1.85},max_force:340.0)
+            }
+        },
+        .Traverse => {},
+    }
+}
+
+priv fn manipulate(mut w: vena.World, mut g: Lab, f: vena.Frame) {
+    let keys = f.input
+    let ray = w.camera.ray(keys.x,keys.y,keys.aspect)
+    if keys.just_pressed(.MouseLeft) && keys.down(.Shift) {
+        if w.cast(ray) is .Some(hit) && w.physics.bodies.get(hit.entity) is .Some(b)
+            && b.motion == .Dynamic && w.transforms.get(hit.entity) is .Some(t) {
+            g.grip = .Some(hit.entity)
+            g.reach = hit.distance
+            g.local_grab = t.rotation.inverse_rotate(hit.position.sub(t.translation))
+        }
+    }
+    if !keys.down(.MouseLeft) { g.grip = .None }
+    if g.grip is .Some(e) && w.physics.bodies.get(e) is .Some(b) && w.transforms.get(e) is .Some(t) {
+        let point = t.translation.add(t.rotation.rotate(g.local_grab))
+        let goal = ray.origin.add(ray.direction.mul(g.reach))
+        let delta = goal.sub(point)
+        let force = delta.mul(170.0).sub(b.velocity_at(t,point).mul(16.0)).sub(w.physics.gravity)
+        let scaled = force.mul(1.0/b.inverse_mass)
+        let _ = w.apply_force_at(e,scaled.mul((260.0/scaled.length().max(0.01)).min(1.0)),point)
+    }
+}
+
+priv fn update_lab(mut w: vena.World, mut g: Lab, f: vena.Frame) {
+    let input = f.input
+    let requested = g.scene
+    if input.just_pressed(.One) { requested = .Impact }
+    if input.just_pressed(.Two) { requested = .Cradle }
+    if input.just_pressed(.Three) { requested = .Motor }
+    if input.just_pressed(.Four) { requested = .Traverse }
+    let hud_height = (950.0/input.aspect.max(0.1)).max(720.0)
+    let menu = input.just_pressed(.MouseLeft) && input.y*hud_height >= hud_height-76.0
+    if menu {
+        let slot = (input.x-0.5)*input.aspect*hud_height+320.0
+        if slot>=0.0 && slot<640.0 {
+            let scenes = [Scene.Impact,.Cradle,.Motor,.Traverse]
+            requested = scenes[(slot/160.0).to_u64()]
+        }
+    }
+    if requested != g.scene || input.just_pressed(.R) {
+        w = vena.World.new()
+        g = build(mut w,requested,false)
+        return
+    }
+    if input.just_pressed(.P) { g.paused = !g.paused }
+    if input.just_pressed(.B) { g.debug = !g.debug }
+    w.physics.paused = g.paused && !input.just_pressed(.N)
+    if w.physics.paused { return }
+    g.clock += f.time.delta
+    if g.scene == .Traverse {
+        walk(mut w,mut g,f)
+        return
+    }
+    if !menu { manipulate(mut w,mut g,f) }
+    let fire_now = !menu && input.just_pressed(.MouseLeft) && !input.down(.Shift)
+    if input.just_pressed(.Space) || fire_now {
+        let x = if fire_now {input.x} else {0.5f32}
+        let y = if fire_now {input.y} else {0.5f32}
+        activate(mut w,mut g,w.camera.ray(x,y,input.aspect))
+    }
+    if g.demo && g.scene == .Impact && g.scripted < 3 && g.clock >= 0.72+g.scripted.to_f32()*1.64 {
+        let target = if g.scripted == 0 { v(-0.4,1.62,0.0) } else if g.scripted == 1 { v(2.86,1.1,0.0) } else { v(-2.8,1.0,0.0) }
+        let ray = vena.Ray { origin:w.camera.eye,direction:target.sub(w.camera.eye).unit() }
+        fire(mut w,mut g,ray)
+        g.scripted += 1
+    }
+}
+
+priv fn present_lab(mut w: vena.World, mut g: Lab, f: vena.Frame) {
+    let keys = f.input
+    if keys.down(.MouseRight) {
+        g.camera.yaw -= keys.dx*0.006
+        g.camera.pitch = (g.camera.pitch+keys.dy*0.006).clamp(0.04,1.49)
+    }
+    g.camera.distance = (g.camera.distance*std.f32.exp(-0.09*keys.scroll)).clamp(g.camera.min_distance,g.camera.max_distance)
+    g.camera.apply(mut w.camera)
+    for c in g.cords {
+        let .Some(pose) = w.transforms.get(c.bob) else { continue }
+        let link = rod_pose(c.anchor,pose.translation,0.013)
+        let _ = w.transforms.edit(c.line) { t => t = link }
+    }
+    if g.grip is .Some(e) && !w.alive(e) { g.grip = .None }
+}
+
+priv fn laboratory(scene: Scene, demo: bool) -> vena.App<Lab> {
+    let w = vena.World.new()
+    let g = build(mut w,scene,demo)
+    let app = vena.App.new(move g)
+    app.world = move w
+    app.fixed_dt = 1.0/120.0
+    app.max_steps = 16
+    app.add_system(.FixedUpdate,update_lab)
+    app.add_system(.AfterPhysics,trigger)
+    app.add_system(.Update,present_lab)
+    app.add_system(.PostUpdate,draw_lab)
+    app
+}

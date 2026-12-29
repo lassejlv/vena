@@ -1,0 +1,178 @@
+namespace lab
+
+priv struct Options {
+    scene: Scene = .Impact,
+    demo: bool = false,
+    verify: bool = false,
+    debug: bool = false,
+    bench: u64 = 0,
+    output: str = "",
+    seconds: f32 = 0.0,
+    frames: u64 = 0,
+    width: u64 = 1280, height: u64 = 720,
+}
+
+priv fn usage() -> str {
+    r#"Vena Physics Lab
+  --scene impact|cradle|motor|traverse    Open one station
+  --demo --time SECONDS --snapshot FILE   Capture deterministic gameplay
+  --frames N --width W --height H         Window or image options
+  --verify                                Check all scenes without graphics
+  --bench N                               Time N falling rigid bodies on CPU
+1-4 select, B debug overlay, R reset, P pause, N single step, right drag orbit, wheel zoom, Escape quit."#
+}
+
+priv fn parse(args: [str]) -> Options fails { vena.EngineError } {
+    let c = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let key: view str = args[i]
+        i += 1
+        if key == "--demo" { c.demo = true }
+        else if key == "--debug" { c.debug = true }
+        else if key == "--verify" { c.verify = true }
+        else {
+            if i == args.len() { fail vena.EngineError {message:"Expected a value after $key"} }
+            let value: view str = args[i]
+            i += 1
+            let n = std.num.parse_u64(value) ?? 0
+            if key == "--snapshot" { c.output = value.to_owned() }
+            else if key == "--scene" {
+                c.scene = match value {
+                    "impact" => .Impact,"cradle" => .Cradle,"motor" => .Motor,"traverse" => .Traverse,
+                    _ => fail vena.EngineError {message:"Unknown scene $value"},
+                }
+            } else if key == "--time" {
+                c.seconds = std.num.parse_f32(value) ?? -1.0
+                if c.seconds < 0.0 || c.seconds > 120.0 || !c.seconds.is_finite() {
+                    fail vena.EngineError {message:"Invalid simulation time"}
+                }
+            } else if key == "--frames" && n >= 1 && n <= 1000000 { c.frames = n }
+            else if key == "--width" && n >= 360 && n <= 8192 { c.width = n }
+            else if key == "--height" && n >= 240 && n <= 8192 { c.height = n }
+            else if key == "--bench" && n >= 1 && n <= 10000 { c.bench = n }
+            else { fail vena.EngineError {message:"Invalid option $key $value"} }
+        }
+    }
+    c
+}
+
+priv fn benchmark(count: u64) -> str {
+    let w = vena.World.new()
+    let ground = w.spawn()
+    assert w.add_body(ground,shape:.Plane)
+    let side = count.to_f32().sqrt().ceil().to_u64()
+    for i in 0..count {
+        let p = v((i%side).to_f32(),0.55+(i%13).to_f32()*0.13,(i/side).to_f32())
+        let e = w.spawn(vena.Transform {translation:p})
+        assert w.add_body(e,motion:.Dynamic,shape:.Sphere(0.42),restitution:0.64,can_sleep:false)
+    }
+    w.physics.reserve(count+1,count,count)
+    for _i in 0..20 { w.physics.step(mut w.transforms,1.0/120.0) }
+    let ns: Vec<u64> = Vec.with_capacity(360)
+    let before = std.perf.heap_allocs()
+    let rows: u64 = 0
+    for _i in 0..360 {
+        let t = std.perf.now_ns()
+        w.physics.step(mut w.transforms,1.0/120.0)
+        ns.push(std.perf.now_ns()-t)
+        rows += w.physics.stats.solver_contacts
+    }
+    let allocations = std.perf.heap_allocs()-before
+    ns.sort_by { a,b => a.cmp(b) }
+    let p50 = std.text.fmt_f64_fixed(ns[179].to_f64()*0.000001,3)
+    let p95 = std.text.fmt_f64_fixed(ns[341].to_f64()*0.000001,3)
+    "Vena CPU | $count dynamic spheres, 360 ticks at 120 Hz, $rows contact rows, $allocations allocations | p50 $p50 ms, p95 $p95 ms"
+}
+
+priv fn verify() -> str fails { vena.EngineError } {
+    let summary = ""
+    for s in [Scene.Impact,.Cradle,.Motor,.Traverse] {
+        let app = laboratory(s,true)
+        let input = vena.Input.new()
+        input.aspect = 16.0/9.0
+        let swing: f32 = 0.0
+        let hit = false
+        let spun = false
+        for _i in 0..300 {
+            app.step(1.0/60.0,input)
+            if s == .Cradle && app.world.transforms.get(app.game.bobs[4]) is .Some(bob) {
+                swing = swing.max(bob.translation.x-2.244)
+            }
+            if s == .Impact && !app.game.shots.is_empty() {
+                for contact in app.world.physics.contacts {
+                    if contact.other(app.game.shots[0]) is .Some(_) && contact.impulse > 1.0 { hit = true }
+                }
+            }
+            if app.game.motor is .Some(id) && app.world.physics.joint_coordinate(id) is .Some(a) && a.abs() > 0.75 { spun = true }
+        }
+        let passed = match s {
+            .Cradle => swing > 1.0 && swing < 3.5,
+            .Impact => hit && app.game.shots.len() == 3,
+            .Motor => spun,
+            .Traverse => app.game.reached,
+        }
+        if !passed { fail vena.EngineError {message:"Station replay failed: $s"} }
+        for i in 0..app.world.transforms.len() {
+            let pose = app.world.transforms.value(i)
+            let p = pose.translation
+            if !p.dot(p).is_finite() || !pose.rotation.w.is_finite() {
+                fail vena.EngineError {message:"Non-finite pose in $s"}
+            }
+        }
+        let stats = app.world.physics.stats
+        summary.push("$s: ${stats.dynamic_bodies} dynamic, ${stats.sleeping} asleep, ${app.world.physics.contacts.len()} pairs")
+        if s == .Traverse {
+            summary.push(", checkpoint ${app.game.reached}")
+            if app.game.player is .Some(hero) && app.world.transforms.get(hero) is .Some(t) { summary.push(" ${t.translation}") }
+        }
+        summary.push("\n")
+    }
+    summary
+}
+
+priv fn run(c: Options) -> str needs { vena.Platform,std.sys.Fs } fails { vena.EngineError,std.sys.IoError } {
+    if c.verify { return verify()? }
+    if c.bench != 0 { return benchmark(c.bench) }
+    let app = laboratory(c.scene,c.demo)
+    app.game.debug = c.debug
+    let input = vena.Input.new()
+    input.aspect = c.width.to_f32()/c.height.to_f32()
+    app.step(0.0,input)
+    for _i in 0..(c.seconds*60.0).to_u64() { app.step(1.0/60.0,input) }
+    if !c.output.is_empty() {
+        let image = vena.snapshot(mut app.world,c.width,c.height)?
+        std.sys.Fs.write_atomic(c.output,image)?
+        return "Saved ${c.output} | ${app.world.physics.stats}"
+    }
+    vena.run(mut app,title:"Vena Physics Lab",width:c.width,height:c.height,frame_limit:c.frames,show_stats:false)?
+    "Closed Vena Physics Lab"
+}
+
+pub fn main() -> u8 needs { std.sys.Env,std.sys.Stdio,std.sys.Fs } {
+    let args = std.os.args()
+    if args.contains("--help") {
+        std.sys.Stdio.eprintln(usage())
+        return 0
+    }
+    let opt = parse(args) catch {
+        vena.EngineError {message} => {
+            std.sys.Stdio.eprintln(message)
+            return 2
+        },
+    }
+    provide { vena.Platform } {
+        let output = run(opt) catch {
+            vena.EngineError {message} => {
+                std.sys.Stdio.eprintln("Vena: $message")
+                return 1
+            },
+            e => {
+                std.sys.Stdio.eprintln("File error: $e")
+                return 1
+            },
+        }
+        std.sys.Stdio.write_out("$output\n") catch { std.sys.IoError {..} => return 1 }
+    }
+    0
+}

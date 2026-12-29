@@ -1,0 +1,124 @@
+namespace vena
+
+priv fn simulate(mut w: World, frames: u64) {
+    for _i in 0..frames { w.physics.step(mut w.transforms,1.0/120.0) }
+}
+
+priv fn floor_at_zero(mut w: World) -> Entity {
+    let e = w.spawn(at(0.0,-0.5,0.0))
+    assert w.add_body(e, half: v3(20.0,0.5,20.0))
+    e
+}
+
+test "off-center impulse gives predicted linear and angular velocity" {
+    let w = World.new()
+    w.physics.gravity = Vec3 {}
+    let e = w.spawn()
+    assert w.add_body(e, motion: .Dynamic, shape: .Sphere(1.0), inverse_mass: 0.5, angular_damping: 0.0)
+    assert w.apply_impulse_at(e,v3(2.0,0.0,0.0),v3(0.0,1.0,0.0))
+    let body = w.physics.bodies.get(e)
+    assert body is .Some(b) && b.velocity.x == 1.0 && b.angular_velocity.z == -2.5
+    simulate(mut w,120)
+    assert w.transforms.get(e) is .Some(t) && (t.translation.x-1.0).abs() < 0.00001
+        && (t.rotation.w-std.f32.cos(1.25)).abs() < 0.00001
+}
+
+test "gravity, torque, locked axes, damping and one-tick forces" {
+    let w = World.new()
+    let a = w.spawn()
+    let b = w.spawn(at(4.0,0.0,0.0))
+    assert w.add_body(a, motion: .Dynamic, lock_rotation: true, gravity_scale: 0.0)
+    assert w.add_body(b, motion: .Dynamic, linear_damping: 1.0)
+    assert w.apply_force_at(a,v3(120.0,0.0,0.0),axis3(1))
+    assert w.apply_force_at(b,v3(120.0,0.0,0.0),v3(4.0,1.0,0.0))
+    simulate(mut w,60)
+    assert w.physics.bodies.get(a) is .Some(locked) && locked.angular_velocity.z == 0.0 && locked.velocity.x == 1.0
+    assert w.physics.bodies.get(b) is .Some(free) && free.velocity.x < 0.7 && free.velocity.y < -3.0 && free.angular_velocity.z < -5.0
+}
+
+test "CCD catches a thin solid wall and a crossed sensor within one tick" {
+    let w = World.new()
+    w.physics.gravity = Vec3 {}
+    let wall = w.spawn()
+    let trigger = w.spawn(at(-2.0,0.0,0.0))
+    let bullet = w.spawn(at(-4.0,0.0,0.0))
+    assert w.add_body(wall, half: v3(0.01,2.0,2.0),restitution: 1.0)
+    assert w.add_body(trigger, half: v3(0.005,1.0,1.0),sensor: true)
+    assert w.add_body(bullet, shape: .Sphere(0.05),motion: .Dynamic,ccd: true,velocity: v3(700.0,0.0,0.0))
+    w.physics.step(mut w.transforms,1.0/60.0)
+    assert w.physics.bodies.get(bullet) is .Some(b) && b.velocity.x < -699.0
+    assert w.transforms.get(bullet) is .Some(t) && t.translation.x < -7.0
+    assert w.physics.events.len() == 2 && w.physics.contacts.len() == 2
+    assert w.physics.stats.sweeps > 0 && w.physics.stats.ccd_clamps == 0
+    simulate(mut w,1)
+    assert w.physics.events.len() == 2 && w.physics.events[0].phase == .Stopped
+}
+
+test "a resting tower sleeps, wakes as one island and falls after the support is removed" {
+    let w = World.new()
+    let floor = floor_at_zero(mut w)
+    let blocks: Vec<Entity> = []
+    for i in 0..6 {
+        let e = w.spawn(at(0.0,i.to_f32()+0.5,0.0))
+        assert w.add_body(e,motion: .Dynamic)
+        blocks.push(e)
+    }
+    simulate(mut w,480)
+    let tip = w.transforms.get(blocks[5])
+    assert tip is .Some(t) && (t.translation.y-5.5).abs() < 0.065 && t.translation.x.abs() < 0.02
+    assert w.physics.stats.sleeping == 6 && w.physics.stats.islands == 1
+    let before = std.perf.heap_allocs()
+    simulate(mut w,10)
+    assert std.perf.heap_allocs() == before
+    assert w.apply_impulse(blocks[5],v3(2.0,0.0,0.0))
+    simulate(mut w,1)
+    assert w.physics.stats.sleeping == 0
+    assert w.despawn(floor)
+    simulate(mut w,80)
+    assert w.transforms.get(blocks[0]) is .Some(v) && v.translation.y < -1.0
+}
+
+test "oblique impacts rotate, while equal and opposite impulses conserve momentum" {
+    let w = World.new()
+    w.physics.gravity = Vec3 {}
+    let body = w.spawn()
+    let ball = w.spawn(at(-2.0,0.35,0.0))
+    assert w.add_body(body,motion: .Dynamic,angular_damping: 0.0, friction: 0.0)
+    assert w.add_body(ball,motion: .Dynamic,shape: .Sphere(0.2),velocity: v3(6.0,0.0,0.0),friction: 0.0,restitution: 0.5)
+    simulate(mut w,36)
+    let a = w.physics.bodies.get(body)
+    let b = w.physics.bodies.get(ball)
+    assert a is .Some(x) && b is .Some(y) && x.angular_velocity.z < -1.0 && (x.velocity.x+y.velocity.x-6.0).abs() < 0.0001
+}
+
+test "a round body rolls down a tilted box and a vertical capsule rests on a plane" {
+    let w = World.new()
+    let plane_body = w.spawn()
+    assert w.add_body(plane_body,shape: .Plane)
+    let capsule = w.spawn(at(4.0,3.0,0.0))
+    assert w.add_body(capsule,shape: .Capsule {radius: 0.4,half_length: 0.6}, motion: .Dynamic, lock_rotation:true)
+    let incline = w.spawn(Transform {translation: v3(-3.0,2.0,0.0),rotation: Quat.z_rotation(-0.25)})
+    assert w.add_body(incline,half: v3(3.0,0.1,1.5))
+    let ball = w.spawn(at(-4.0,2.8,0.0))
+    assert w.add_body(ball,shape: .Sphere(0.3),motion: .Dynamic)
+    simulate(mut w,120)
+    assert w.transforms.get(capsule) is .Some(t) && (t.translation.y-1.0).abs() < 0.0001
+    assert w.physics.bodies.get(ball) is .Some(b) && b.velocity.x > 0.95 && b.angular_velocity.z < -2.0
+}
+
+test "sensor starts, stays, stops and distinguishes a reused entity slot" {
+    let w = World.new()
+    let a = w.spawn()
+    let b = w.spawn()
+    assert w.add_body(a,shape: .Sphere(1.0),sensor:true)
+    assert w.add_body(b,shape: .Sphere(0.2),motion:.Kinematic)
+    simulate(mut w,1)
+    assert w.physics.events.len() == 1 && w.physics.events[0].phase == .Started
+    simulate(mut w,1)
+    assert w.physics.events.len() == 0 && w.physics.contacts.len() == 1
+    assert w.despawn(b)
+    let c = w.spawn()
+    assert w.add_body(c,shape: .Sphere(0.2),motion:.Kinematic)
+    simulate(mut w,1)
+    assert w.physics.events.len() == 2 && w.physics.events[0].b == b && w.physics.events[1].b == c
+}

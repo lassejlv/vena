@@ -1,0 +1,80 @@
+namespace vena
+
+@derive(Copy)
+priv struct Impact { time: f32, normal: Vec3, point: Vec3, depth: f32 }
+
+priv fn spin_bound(g: Geometry, w: Vec3) -> f32 {
+    if g.shape is .Sphere(_) { return 0.0 }
+    bounding_radius(g)*w.length()
+}
+
+/// Conservative advancement. The current separating plane bounds approach
+/// speed by projected translation plus the two angular speed bounds.
+priv fn sweep_pair(a: Geometry, va: Vec3, wa: Vec3, b: Geometry, vb: Vec3, wb: Vec3,
+                  span: f32, epsilon: f32, ignore_initial: bool, offset_a: Vec3 = Vec3 {}, offset_b: Vec3 = Vec3 {}) -> Option<Impact> {
+    let relative = va.sub(vb)
+    let angular = spin_bound(a,wa)+spin_bound(b,wb)+wa.length()*offset_a.length()+wb.length()*offset_b.length()
+    let time: f32 = 0.0
+    let x = a
+    let y = b
+    for _i in 0..48 {
+        let patch = collide(x,y,epsilon)
+        if patch.gap <= epsilon {
+            if time == 0.0 && ignore_initial { return .None }
+            let point = if patch.count != 0 { patch.points[0].xyz() } else { x.center }
+            return .Some(Impact { time,normal: patch.normal,point,depth: (-patch.gap).max(0.0) })
+        }
+        let speed = angular - relative.dot(patch.normal)
+        if speed <= 0.0000001 { return .None }
+        let step = (patch.gap - epsilon*0.25)/speed
+        if step > span-time + 1.0e-7 { return .None }
+        if time >= span { return .None }
+        time = (time+step).min(span)
+        let da = advance_rotation(Quat {},wa,time).rotate(offset_a).sub(offset_a)
+        let db = advance_rotation(Quat {},wb,time).rotate(offset_b).sub(offset_b)
+        x.center = a.center.add(va.mul(time)).add(da)
+        y.center = b.center.add(vb.mul(time)).add(db)
+        x.rotation = advance_rotation(a.rotation,wa,time)
+        y.rotation = advance_rotation(b.rotation,wb,time)
+    }
+    .None
+}
+
+priv fn next_impact(mut p: Physics, dt: f32) -> f32 {
+    if p.stats.continuous_bodies == 0 { return dt }
+    broad_phase(mut p,dt)
+    let duration = dt
+    for pair in p.pairs {
+        let a: view Rigid = p.states[pair.i]
+        let b: view Rigid = p.states[pair.j]
+        if !a.awake && !b.awake { continue }
+        for ia in 0..part_count(p,a.entity) {
+            let ga = world_shape(p,a.entity,a.geo,ia)
+            let offset_a = ga.center.sub(a.geo.center)
+            for ib in 0..part_count(p,b.entity) {
+                let gb = world_shape(p,b.entity,b.geo,ib)
+                let offset_b = gb.center.sub(b.geo.center)
+                p.stats.sweeps += 1
+                let sweep = if p.surfaces.get_view(a.entity) is .Some(tree) {
+                    mesh_sweep(tree,ga,gb,b.linear,b.angular,duration,p.margin*0.5,false,false,offset_b)
+                } else if p.surfaces.get_view(b.entity) is .Some(tree) {
+                    mesh_sweep(tree,gb,ga,a.linear,a.angular,duration,p.margin*0.5,false,false,offset_a)
+                } else {
+                    sweep_pair(ga,a.linear,a.angular,gb,b.linear,b.angular,duration,p.margin*0.5,false,offset_a,offset_b)
+                }
+                if sweep is .Some(hit) {
+                    if hit.time > 0.0 { duration = duration.min(hit.time) }
+                    else if !p.bodies.values[pair.i].sensor && !p.bodies.values[pair.j].sensor {
+                        // A projectile may start a tick touching a thin barrier.
+                        // Give the velocity solver a slice before it crosses.
+                        let va = point_speed(a,hit.point.sub(a.geo.center))
+                        let vb = point_speed(b,hit.point.sub(b.geo.center))
+                        let closing = -va.sub(vb).dot(hit.normal)
+                        if closing*dt > 0.02 { duration = duration.min(p.margin.max(0.00001)*0.1/closing) }
+                    }
+                }
+            }
+        }
+    }
+    duration
+}

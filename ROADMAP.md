@@ -1,0 +1,138 @@
+# Vena engine roadmap
+
+**Goal** — A small team can build, debug, package, and ship a polished 3D game on macOS, Windows, and Linux using Blood. A game built outside this repository is the final test.
+
+This is a proposed sequence. Each phase ends with something playable and a test that can fail. The order follows dependencies. There are no calendar promises.
+
+## What works today
+
+Vena is an early, code-first engine. The Blood workspace includes a reusable library, a generated game template, an interactive physics lab, a model viewer, and Relay, a hover racer with a complete win and loss loop.
+
+| Area | Working baseline | Current constraint |
+|---|---|---|
+| Runtime | Generational entities, dense component stores, typed game resources, plugins, queued changes and fixed ticks | Systems execute serially. Custom stores need explicit cleanup |
+| Physics | Rigid bodies, mesh and compound colliders, multi-point contacts, joints, motors, sensors, sleeping, sweeps and character movement | Finite iteration budgets. Large and complex levels still need stress testing |
+| Graphics | Metal on macOS, SDL3 GPU with Vulkan on Windows and Linux, instancing, shadows, HDR, bloom and GPU skinning | One camera, one directional shadow map and four point lights |
+| Content | Binary glTF meshes, skeletons, textures, animation clips and a Blender source asset | Levels are assembled in code. The loader implements a glTF subset |
+| Player experience | Keyboard, mouse, sound effects, a HUD and a playable race | No shared action map, gamepad layer, save system or accessibility menu |
+| Distribution | Native desktop executables, offline tests and a local game generator | Signed public releases, installer upgrades and physical device coverage are future work |
+
+## Start here — A level that survives an edit
+
+**First milestone** — Open a saved level, play it, move a platform in the level data, and play again without recompiling. A model change must preserve gameplay references.
+
+Relay's course, spawn rules, and visuals currently live in separate functions. The starter and the traversal station both assemble their geometry and rules in Blood. Stable authored levels would let designers iterate without editing systems and give physics, rendering, audio and tooling the same test case.
+
+**First three actions**
+
+1. Define a versioned `Scene` document in `vena/src/scene/`. Give authored objects stable IDs, local transforms, optional parents, mesh or prefab references and collider settings. Keep runtime entity slots out of the file.
+2. Build a two-pass loader that validates asset references and hierarchy before spawning. Add deterministic save/load, schema migration and failure tests that leave the running world untouched.
+3. Rebuild the starter level from a scene file. Include a moving platform, a ramp, a trigger, a door with a motorized hinge, a spawn point and a checkpoint. Preserve a small code-only example.
+
+**Acceptance** — A contributor can change the level, reload it and finish it on all three desktop targets. Two load/save cycles preserve IDs, poses and links. Bad files report the object and field, and a failed reload leaves the previous level playable.
+
+## Delivery sequence
+
+### 1 · Author and reload a level
+
+**Outcome** — A content pipeline shared by gameplay and tools. Start here because both current games embed level construction in source. It builds on the existing ECS, asset store and physics API.
+
+- [ ] Ship the versioned scene loader and the starter level above.
+- [ ] Resolve asset paths from the game root or package, keep GPU resources shared, and unload assets when a level closes.
+- [ ] Add change detection and staged prefab, texture and scene reload. Preserve live state for unchanged entities.
+
+**Exit test** — Meet the first milestone and cycle between two levels 100 times. Live GPU buffers, texture counts and resident memory must plateau. Run the same scene fixtures from a clean distribution folder.
+
+### 2 · Make movement and camera control feel good
+
+**Outcome** — A third-person traversal course with tight input, reliable grounding and a readable camera. This needs the repeatable level fixtures from phase 1. The racer alone cannot test stairs, ceilings, or moving contact surfaces.
+
+- [ ] Add named actions with keyboard, mouse and controller bindings, dead zones, remapping, focus handling and buffered edges.
+- [ ] Build a reference character motor with acceleration, braking, jump buffering, coyote time, moving-platform support, slope transitions and configurable step clearance.
+- [ ] Add collision-aware follow cameras, camera-relative movement, lock-on, adjustable FOV, aim sensitivity and reduced camera shake.
+- [ ] Harden collision handling for steep ramps, seams, fast movers, constrained stacks and crowded scenes. Record inputs and contact traces for failures.
+
+**Exit test** — Replay a recorded route at 30, 60 and 144 render fps with a fixed simulation tick. The player reaches the same checkpoints, stays out of walls, clears valid stairs and cannot step through a low ceiling. Repeat with a controller on physical hardware.
+
+### 3 · Build an expressive playable character
+
+**Outcome** — A small combat or exploration encounter that rewards movement and timing. It depends on phase 2 for predictable controls and on phase 1 for reusable encounters.
+
+- [ ] Add animation states, transition curves, additive layers, root motion, events, bone attachments and two-foot IK. Test with a rig more complex than Beacon.
+- [ ] Support authored hitboxes, hurtboxes, invulnerability windows, damage events, cooldowns and reusable interaction prompts.
+- [ ] Add a navigation mesh import path, path requests, local avoidance, perception queries and a minimal example opponent.
+- [ ] Keep gameplay authority in fixed ticks. Expose visual interpolation and event markers separately.
+
+**Exit test** — Walk, run, stop, jump, aim and interact in one scene. An opponent routes around a changing obstacle. Animation transitions do not duplicate damage events, and resuming a checkpoint restores the encounter.
+
+### 4 · Give artists control over the final frame and sound
+
+**Outcome** — One indoor and one outdoor area with a consistent look and clear feedback. The encounter in phase 3 supplies real camera movement, effects and audio loads for comparison.
+
+- [ ] Add tangent-space normal maps, metallic and roughness textures, emissive maps, decals, transparent sorting, particles and trails.
+- [ ] Introduce light culling, image-based lighting, cascaded directional shadows, local shadows and exposure controls. Add temporal anti-aliasing only with motion-vector and ghosting tests.
+- [ ] Add spatial sources, listener transforms, audio buses, voice priority, streaming, ducking, occlusion and independent volume settings.
+- [ ] Expand the HUD to scalable glyphs, Unicode shaping, safe areas, input prompts, navigation and subtitles. Test legibility at small resolutions.
+
+**Exit test** — Review the same camera path on Metal and Vulkan with image-difference tolerances. Bright effects preserve silhouettes, dialogue stays audible, and a player can finish with audio disabled. Record p50, p95 and p99 CPU and GPU timings at declared quality settings.
+
+### 5 · Make a complete, replayable game
+
+**Outcome** — A short original game with an introduction, a goal, a changing challenge, a final encounter and a satisfying ending. This is the first integrated test of the preceding systems.
+
+- [ ] Build a title screen, pause menu, settings, checkpoints, persistent progress, failure recovery and end credits. Add an atomic save format with migration and backup recovery.
+- [ ] Add a second level, asynchronous loading and a transition that preserves the player and inventory. Keep loading work off the frame-critical path.
+- [ ] Run external playtests. Track first-session completion, missed cues, difficulty spikes and time to retry. Fix recurring confusion before adding more content.
+
+**Exit test** — A new player can start, understand the controls, finish, quit and resume without a developer present. Interrupted saves and corrupt asset references recover gracefully. An automated replay covers both success and failure.
+
+### 6 · Build the tools and performance budget around real bottlenecks
+
+**Outcome** — A small team can iterate on a real game without hand-editing every file. Profile the phase 5 game before choosing scheduler, streaming and editor work.
+
+- [ ] Build an in-game inspector around the existing physics overlay and picking rays. Add component editing, profiling spans and an asset dependency view.
+- [ ] Add scene manipulation, snapping, undo/redo and play-in-editor using the phase 1 file format. Keep a working command-line workflow.
+- [ ] Declare system read/write access before introducing parallel scheduling. Parallelize independent animation jobs, visibility batches and physics islands behind deterministic replay tests.
+- [ ] Add LOD, instance grouping, texture residency and streaming budgets. Track frame time, transient allocations, active contacts, asset memory and expensive systems per scene.
+
+**Exit test** — On agreed baseline devices, target p95 frame time below 16.67 ms at 1080p for the shipped game and p99 below 33.3 ms after warmup. These are proposed budgets. Test 30 minutes of play and level changes for leaks and stalls. Require a trace for each performance regression.
+
+### 7 · Ship a desktop release and maintain it
+
+**Outcome** — A versioned engine and game that another developer can build and players can install. This depends on the integrated game and tools, but desktop build checks run from phase 1.
+
+- [ ] Add native CI runners and repeatable packaging, including signing and notarization for macOS, signing for Windows, Linux dependency checks and third-party notices.
+- [ ] Publish a compatibility matrix for OS, GPU, Vulkan driver and input devices. Test integrated and discrete GPUs, high DPI, resizing, display changes, sleep, audio device loss and clean uninstall.
+- [ ] Define public API stability, content migration, crash reports with player consent and a rollback process. Verify upgrades from the previous release.
+- [ ] Document how an independent game consumes Vena without copying the repository's examples.
+
+**Exit test** — Build from a clean checkout, install on each physical target without developer tools, verify offline play and save upgrades, then release a patch that preserves the original save.
+
+## Priorities outside the phases
+
+| Priority | Candidate | Reason |
+|---|---|---|
+| Now | Physical Windows and Linux test runs, deterministic physics fixtures, shader layout checks | A compatibility layer and a software GPU cannot establish hardware performance |
+| Next | Convex decomposition, per-part sensor filtering, faster world queries, animation retargeting | Prioritize the first feature that blocks an authored level or character |
+| Later | Multiplayer prediction and rollback, large-world streaming, vehicles and ragdolls | Each needs a specific game and workload before its cost is justified |
+| Later | Browser, iOS and Android hosts | Native desktop is the chosen first target. Reuse Blood gameplay and add platform-specific controls, packaging and rendering budgets when desktop play is stable |
+
+## Engineering decisions and risks
+
+- Keep physics in pure Blood. Restrict platform calls to the desktop host and renderer. A headless replay must run without a window or audio device.
+- Pin Blood in `workspace.blood`. Run the migration and replay suites before a compiler update. Do not promise bitwise determinism across architectures without a replay comparison.
+- Maintain reference scenes for depth, skinning, masks, shadows, HDR and the HUD. Distinguish frame presentation, CPU simulation and asynchronous GPU timing.
+- Keep stable asset and save IDs independent of ECS generations. Validate data before replacing a live scene.
+- Decide the minimum supported Windows and Linux GPUs and choose a second controller test device before committing quality tiers. Decide whether networking is a launch requirement before freezing save and replay protocols.
+
+## Evidence reviewed
+
+- `workspace.blood`, `package.lock`, `Makefile` and `scripts/` define the build, examples and validation entry points.
+- `vena/src/app.blood`, `vena/src/ecs.blood`, `vena/src/commands.blood` and `vena/src/world.blood` establish scheduling, resource lifetime and hierarchy.
+- `vena/src/physics.blood`, `vena/src/physics/` and `vena/src/ray.blood` contain the solver, collision queries, controller and their tests.
+- `vena/src/desktop.blood`, `vena/src/renderer.blood`, `vena/src/vulkan/`, `vena/src/render_plan.blood` and `vena/src/uniforms.blood` show the platform split, draw paths and light limits.
+- `vena/src/glb.blood`, `vena/src/animation.blood`, `vena/src/audio.blood` and `vena/src/hud.blood` show current content and presentation features.
+- `games/starter/src/main.blood`, `examples/relay/src/course.blood`, `examples/relay/src/race_tests.blood` and `src/gallery_tests.blood` provide gameplay and asset regression cases.
+
+- `examples/lab/src`, `docs/physics.md` and `docs/desktop.md` show the verified physics stations and the native test environments.
+- `make test` and `blood test --asan --release --offline` passed 71 tests. `Lab --verify` exercised all four stations in the macOS binary, the Windows binary under Wine and the Linux binary inside Debian. Hardware-specific validation remains open.

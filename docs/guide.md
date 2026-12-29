@@ -28,7 +28,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
     let app = vena.App.new(Game {})
     app.add_system(.Startup, setup)
     app.add_system(.Update, rotate)
-    provide { vena.Metal } {
+    provide { vena.Platform } {
         vena.run(mut app, title: "Spin") catch {
             vena.EngineError { message } => {
                 std.sys.Stdio.eprintln(message)
@@ -40,7 +40,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
 }
 ```
 
-The workspace package needs `Dep { name: "vena", allow_ffi: true }`. The generated game already includes it. Only the application entry point supplies `vena.Metal`. Game systems themselves have no host service requirement. Load files before calling `vena.run` if startup code needs filesystem access.
+See [desktop setup](desktop.md) for the platform libraries and build tools. The workspace package needs `Dep { name: "vena", allow_ffi: true }`. The generated game already includes it. Only the application entry point supplies `vena.Platform`. Game systems themselves have no host service requirement. Load files before calling `vena.run` if startup code needs filesystem access.
 
 ## Schedule
 
@@ -97,12 +97,10 @@ let ray = world.camera.ray(frame.input.x, frame.input.y, frame.input.aspect)
 let hit = world.cast(ray, distance: 25.0, ignore: .Some(player))
 ```
 
-A body uses half-extents in world units. Its collider stays axis-aligned as the visual mesh turns. Static bodies stay put. Kinematic bodies follow velocity and have infinite effective mass. Dynamic bodies use gravity, restitution, and friction. Two masks must accept the opposing layers. Sensors report contacts without impulse response. Contact normals point from B toward A. `contact.other(entity)` recovers the other participant.
-
-The discrete solver uses a one-axis sweep and one response pass. Treat it as a simple game solver. Fast projectiles can tunnel through thin colliders. Cast along the motion segment, setting `query.half` for a swept box, or increase the tick rate. There is no angular dynamics, continuous solver, or triangle-mesh collision. Trigger contacts repeat while overlapping, so disable a collected trigger or track contact state.
+Physics runs in pure Blood on the fixed clock. Rigid bodies rotate, so give a character or top-down pawn `lock_rotation: true` if it must remain upright. Box dimensions are half-extents. Gravity, inertia, friction and restitution apply to dynamic bodies. Read overlap and collision events in AfterPhysics. See [physics](physics.md) for sensors, joints, casts, swept movement and terrain. The [interactive lab](../examples/lab/src) contains working examples.
 
 ## HUD and sound
 
-Clear `world.hud` before rebuilding an overlay. `rect`, `fade`, and `text` use a top-left canvas with a default height of 720 and width `height * frame.input.aspect`. Text positions use a baseline. Core Text rasterizes printable ASCII from three local system fonts into a mipmapped atlas. See [Relay's HUD](../examples/relay/src/hud.blood).
+Clear `world.hud` before rebuilding an overlay. `rect`, `fade`, and `text` use a top-left canvas with a default height of 720 and width `height * frame.input.aspect`. Text positions use a baseline. On macOS, Core Text rasterizes printable ASCII from local system fonts. The SDL host supplies a pixel font with uppercase letters. See [Relay's HUD](../examples/relay/src/hud.blood).
 
-`world.audio.add` accepts encoded audio bytes and an optional voice count. `vena.wav` encodes mono or interleaved stereo PCM in Blood. Play with `audio.play(sound, volume: 0.3, looping: true)`, then use the returned voice handle with `adjust` or `stop`. The player pool reuses voices in order. A stale voice cannot stop its replacement. macOS handles playback in the window loop. Headless simulation and snapshots are silent. See [Relay's sound system](../examples/relay/src/sound.blood) for procedural effects.
+`world.audio.add` accepts encoded audio bytes and an optional voice count. `vena.wav` encodes mono or interleaved stereo PCM in Blood. Play with `audio.play(sound, volume: 0.3, looping: true)`, then use the returned voice handle with `adjust` or `stop`. The player pool reuses voices in order. A stale voice cannot stop its replacement. The window loop uses AVAudioPlayer on macOS and a Blood PCM mixer with SDL3 on Linux and Windows. Use 16-bit PCM WAV for portable sound. Headless simulation and snapshots are silent. See [Relay's sound system](../examples/relay/src/sound.blood) for procedural effects.

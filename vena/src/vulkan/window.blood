@@ -1,0 +1,136 @@
+namespace vena
+
+priv fn sdl_key(scancode: u32) -> Option<Key> {
+    let keys = [Key.A,.B,.C,.D,.E,.F,.G,.H,.I,.J,.K,.L,.M,.N,.O,.P,.Q,.R,.S,.T,.U,.V,.W,.X,.Y,.Z,
+        .One,.Two,.Three,.Four,.Five,.Six,.Seven,.Eight,.Nine,.Zero]
+    if scancode >= 4 && scancode < 40 { return .Some(keys[scancode.to_u64()-4]) }
+    match scancode {
+        40 => .Some(.Return), 41 => .Some(.Escape), 43 => .Some(.Tab),44 => .Some(.Space),
+        79 => .Some(.Right),80 => .Some(.Left),81 => .Some(.Down),82 => .Some(.Up),
+        225 | 229 => .Some(.Shift), _ => .None,
+    }
+}
+
+priv fn sdl_title(win: u64, title: str) needs { Platform } {
+    let bytes: Vec<u8> = Vec.with_capacity(title.len()+1)
+    bytes.push_str(title)
+    bytes.push(0)
+    let _ = Platform.sdl_title(win,bytes)
+}
+
+priv fn sdl_poll(win: u64, mut input: Input, options: Window) -> bool needs { Platform } {
+    input.clear_edges()
+    let event: [u8;128] = [0;128]
+    while Platform.sdl_event(mut event) {
+        let kind = std.bytes.load_u32_le(event,0)
+        match kind {
+            256 | 528 => return false,
+            526 => input.focused = true,
+            527 => {
+                input.focused = false
+                input.release_all()
+            },
+            768 | 769 => {
+                if sdl_key(std.bytes.load_u32_le(event,24)) is .Some(k) {
+                    if k == .Escape && kind == 768 && options.exit_on_escape { return false }
+                    input.set(k,kind == 768)
+                }
+            },
+            1024 => {
+                input.dx += std.f32.from_bits(std.bytes.load_u32_le(event,36))
+                input.dy += std.f32.from_bits(std.bytes.load_u32_le(event,40))
+            },
+            1025 | 1026 => {
+                let key: Key = match event[24] { 1 => .MouseLeft,3 => .MouseRight,_ => .MouseMiddle }
+                input.set(key,kind == 1025)
+            },
+            1027 => {
+                let gain: f32 = if std.bytes.load_u32_le(event,32) == 1 { -1.0 } else { 1.0 }
+                input.scroll += std.f32.from_bits(std.bytes.load_u32_le(event,28))*gain
+            },
+            _ => {},
+        }
+    }
+    let width: i32 = 0
+    let height: i32 = 0
+    if Platform.window_size(win,mut width,mut height) && width > 0 && height > 0 {
+        let x: f32 = 0.0
+        let y: f32 = 0.0
+        let _ = Platform.mouse_position(mut x,mut y)
+        input.x = x/width.to_f32()
+        input.y = y/height.to_f32()
+        input.aspect = width.to_f32()/height.to_f32()
+    }
+    true
+}
+
+priv fn vk_run<G: std.Storable>(mut app: App<G>, options: Window) needs { Platform } fails { EngineError } {
+    if !Platform.init_sdl(32) { fail sdl_failure("Initialize SDL3 video") }
+    defer Platform.quit_sdl()
+    let device = vk_need(Platform.create_gpu(2,false,c"vulkan"),"Open Vulkan")?
+    defer Platform.destroy_gpu(device)
+    let flags: u64 = 0x10000020
+    if options.retina { flags = flags | 8192 }
+    let win = vk_need(Platform.sdl_window(c"Vena",options.width.to_i32(),options.height.to_i32(),flags),"Open window")?
+    defer Platform.sdl_close(win)
+    let _ = Platform.set_minimum(win,360,240)
+    sdl_title(win,options.title)
+    if !Platform.claim(device,win) { fail sdl_failure("Acquire swapchain") }
+    defer Platform.unclaim(device,win)
+    if !options.vsync && Platform.gpu_supports_present(device,win,1) { let _ = Platform.swap_config(device,win,0,1) }
+    let renderer = open_vk(device,Platform.swap_format(device,win),options.graphics)?
+    defer close_vk(mut renderer)
+    let plan = RenderPlan.new()
+    let input = Input.new()
+    let stats = options.show_stats
+    let sound = PortableMixer {}
+    defer end_stream(sound)
+    app.start()
+    let start = std.perf.now_ns()
+    let last = start
+    let period = start
+    let frames: u64 = 0
+    let shown: u64 = 0
+    while !app.world.exit_requested && (options.frame_limit == 0 || shown < options.frame_limit) {
+        if !sdl_poll(win,mut input,options) { break }
+        if options.debug_keys && input.just_pressed(.F) { renderer.graphics.wireframe = !renderer.graphics.wireframe }
+        if options.debug_keys && input.just_pressed(.Tab) {
+            stats = !stats
+            if !stats { sdl_title(win,options.title) }
+        }
+        let cmd = vk_need(Platform.begin_gpu(device),"Acquire Vulkan command buffer")?
+        let target: u64 = 0
+        let width: u32 = 0
+        let height: u32 = 0
+        if !Platform.acquire(cmd,win,mut target,mut width,mut height) {
+            let _ = Platform.cancel(cmd)
+            fail sdl_failure("Acquire window image")
+        }
+        if target == 0 || width == 0 || height == 0 {
+            let _ = Platform.submit(cmd)
+            Platform.delay(12)
+            last = std.perf.now_ns()
+            continue
+        }
+        let now = std.perf.now_ns()
+        input.aspect = width.to_f32()/height.to_f32()
+        app.step((now-last).to_f64()*0.000000001,input)
+        last = now
+        stream_audio(mut sound,app.world.audio,input.focused)?
+        vk_frame(mut renderer,mut app.world,mut plan,cmd,target,width,height) catch {
+            e => {
+                let _ = Platform.submit(cmd)
+                fail e
+            },
+        }
+        if !Platform.submit(cmd) { fail sdl_failure("Submit Vulkan frame") }
+        frames += 1
+        shown += 1
+        if now-period >= 500000000 {
+            let rate = std.text.fmt_f64_fixed(frames.to_f64()*1000000000.0/(now-period).to_f64(),0)
+            if stats { sdl_title(win,"${options.title}   /   $rate fps   /   Vulkan   /   ${plan.stats.visible} visible   /   ${plan.stats.draws} draws") }
+            frames = 0
+            period = now
+        }
+    }
+}

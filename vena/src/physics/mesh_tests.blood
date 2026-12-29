@@ -1,0 +1,62 @@
+namespace vena
+
+priv fn floor_mesh(n: u64) -> Mesh {
+    let m = Mesh.new()
+    for z in 0..=n {
+        for x in 0..=n {
+            let p = v3(x.to_f32()-n.to_f32()*0.5,0.0,z.to_f32()-n.to_f32()*0.5)
+            m.vertices.push(Vertex { position:p,normal:axis3(1) })
+            if x<n && z<n {
+                let a = (x+z*(n+1)).to_u32()
+                let b = a+n.to_u32()+1
+                m.triangle(a,b,a+1)
+                m.triangle(a+1,b,b+1)
+            }
+        }
+    }
+    m
+}
+
+test "triangle BVH uses scaled local geometry, not the broad phase bounding volume" {
+    let w = World.new()
+    let floor = w.spawn(Transform {translation:v3(1.0,0.0,0.0),rotation:Quat.z_rotation(0.23),scale:v3(2.0,1.0,1.0)})
+    let mesh = w.assets.add_mesh(floor_mesh(16))
+    assert w.add_mesh_collider(floor,mesh)
+    assert w.physics.triangle_count(floor) == 512
+    let d = v3(0.0,-1.0,0.0)
+    let hit = w.cast(Ray { origin:v3(12.0,12.0,0.34),direction:d })
+    assert hit is .Some(h) && (h.position.y-11.0*std.f32.tan(0.23)).abs() < 0.0001
+    assert w.cast(Ray { origin:v3(1.0,3.0,8.2),direction:d }) is .None
+    assert w.sweep(Body {shape:.Sphere(0.2)},at(1.0,1.0,0.4),d.mul(2.0)) is .Some(s) && s.distance < 0.8
+    let ids: Vec<Entity> = []
+    w.overlaps(Body {shape:.Sphere(0.21)},at(1.0,0.1,0.4),mut ids)
+    assert ids.len() == 1
+    assert w.despawn(floor)
+    assert w.physics.triangle_count(floor) == 0
+}
+
+test "box and capsule settle on a tessellated floor" {
+    let w = World.new()
+    let floor = w.spawn()
+    let mesh = w.assets.add_mesh(floor_mesh(20))
+    assert w.add_mesh_collider(floor,mesh)
+    let cube = w.spawn(at(-1.35,1.5,0.07))
+    let pole = w.spawn(at(1.21,2.0,0.1))
+    assert w.add_body(cube,motion:.Dynamic)
+    assert w.add_body(pole,motion:.Dynamic,shape:.Capsule {radius:0.25,half_length:0.4},lock_rotation:true)
+    simulate(mut w,300)
+    assert w.transforms.get(cube) is .Some(a) && (a.translation.y-0.5).abs() < 0.002
+    assert w.transforms.get(pole) is .Some(b) && (b.translation.y-0.65).abs() < 0.002
+    assert w.physics.stats.sleeping == 2
+}
+
+test "fast sphere hits a double-sided triangle from below" {
+    let w = World.new()
+    let floor = w.spawn()
+    let mesh = w.assets.add_mesh(floor_mesh(8))
+    assert w.add_mesh_collider(floor,mesh)
+    let bullet = w.spawn(at(0.15,-3.0,1.2))
+    assert w.add_body(bullet,shape:.Sphere(0.05),motion:.Dynamic,ccd:true,velocity:v3(0.0,600.0,0.0),restitution:0.8)
+    simulate(mut w,1)
+    assert w.physics.bodies.get(bullet) is .Some(b) && b.velocity.y < -400.0
+}

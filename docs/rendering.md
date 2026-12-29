@@ -2,14 +2,18 @@
 
 ## Native path
 
-Vena uses AppKit and a CAMetalLayer through [Blood's native bindings](../vena/src/metal.blood). The [package manifest](../vena/package.blood) lists the exact foreign symbols and Apple frameworks. CPU code, geometry generation, glTF parsing, culling, frame scheduling, command encoding, and the window event loop are Blood. The [GPU programs](../vena/src/shaders.blood) are Metal Shading Language strings compiled at startup. No C, C++, Objective-C, Rust, or Swift source is compiled into a host shim.
+[Vena’s desktop entry point](../vena/src/desktop.blood) selects a renderer when compiling for a target. The game, ECS, asset cache, animation, visibility tests, render lists and draw scheduling are shared Blood code. [Native bindings](../vena/src/platform.blood) declare the exact APIs, and the [package manifest](../vena/package.blood) lists the platform libraries.
+
+- **macOS** uses AppKit, CAMetalLayer and [embedded Metal shaders](../vena/src/shaders.blood). The Metal device compiles MSL when opening the renderer.
+- **Windows and Linux** use [SDL3 GPU and Vulkan](../vena/src/vulkan) with [GLSL](../vena/shaders) compiled to embedded SPIR-V. Run `./scripts/shaders.sh` after changing those shader sources. SDL3 supplies the window, native events, audio stream and graphics API.
+- Blood calls these APIs directly. There is no project C, Objective-C or Swift bridge. The [platform guide](desktop.md) lists installation and driver requirements.
 
 - World space is right-handed and Y-up. Cameras look down local negative Z. Matrices are column-major. Clip depth is 0 to 1.
 - `world.camera` is perspective by default. Give `ortho_height` a positive value to use an orthographic view. `camera.project` and `camera.ray` use normalized top-left screen coordinates.
 - A local transform is translation, quaternion rotation and scale. Angles are in radians. Call `set_parent` to attach renderables, lights, and model nodes.
 - A [render plan](../vena/src/render_plan.blood) tests transformed bounding spheres against the camera and light separately. Nonuniform parent scale and rotated children can introduce shear. The bound accounts for this.
 - Meshes and images are uploaded once per asset store. Repeated instances share a draw when geometry, texture, winding, face mode and shader path agree. Per-instance color, roughness, metallic and emission can vary within a batch.
-- Three frame slots own shared Metal buffers for joint palettes, mesh instances and HUD quads. Each slot waits on its last command buffer before the CPU overwrites it. Static assets have separate buffers.
+- Three frame slots own shared Metal buffers for joint palettes, mesh instances and HUD quads. Each slot waits on its last command buffer before the CPU overwrites it. Static assets have separate buffers. Vulkan cycles upload and device buffers via SDL3 GPU and uses the same scene data layouts.
 - The directional depth pass uses a 2048-square map by default. Opaque meshes need no shadow fragment shader. The main pass renders into RGBA16Float with optional 4× MSAA. The final passes extract and blur bright pixels at quarter resolution, combine bloom, tone-map to sRGB and draw the HUD.
 
 ## Create geometry
@@ -36,9 +40,9 @@ Use the viewer to inspect a GLB before integrating it into a game.
 blood run gallery.main --release -- --model assets/beacon.glb --clip 0
 ```
 
-Export Blender scenes as glTF 2.0 binary, Y-up, with normals and UVs, no compression, and textures stored as noninterlaced 8-bit PNGs or JPEGs. For animated characters export the armature, at most four influences per vertex, and sampled animation. Start the clip at zero. [Beacon.blend](../assets/Beacon.blend) is the source for the included test asset.
+Export Blender scenes as glTF 2.0 binary, Y-up, with normals and UVs, no compression, and textures stored as noninterlaced 8-bit PNGs. The Mac file loader also accepts JPEGs. For animated characters export the armature, at most four influences per vertex, and sampled animation. Start the clip at zero. [Beacon.blend](../assets/Beacon.blend) is the source for the included test asset.
 
-Load into the same world in which the prefab will be used. Keep the prefab and instance in your game resource. The following lines belong in a function with `needs { std.sys.Fs, vena.Metal }` and `fails { vena.EngineError }`.
+Load into the same world in which the prefab will be used. Keep the prefab and instance in your game resource. The following lines belong in a function with `needs { std.sys.Fs, vena.Platform }` and `fails { vena.EngineError }`.
 
 ```blood
 let model = vena.load_glb(mut world.assets, "assets/beacon.glb")?
@@ -53,11 +57,11 @@ model.clips[0].apply(mut world, first.nodes, frame.time.elapsed)
 model.clips[0].apply(mut world, second.nodes, frame.time.elapsed + 0.4)
 ```
 
-If your game also ships as an app, use `vena.asset_path("assets/beacon.glb")` inside `provide { vena.Metal }` to find bundled resources. Run a CLI build from the folder containing the relative asset path. Model instances retain their own node handles. `vena.ModelInstance.despawn(move instance, mut world)` removes one hierarchy. Mesh, image, and material handles remain available in the asset store.
+If your game also ships as an app, use `vena.asset_path("assets/beacon.glb")` inside `provide { vena.Platform }` to find bundled resources. Run a CLI build from the folder containing the relative asset path. Model instances retain their own node handles. `vena.ModelInstance.despawn(move instance, mut world)` removes one hierarchy. Mesh, image, and material handles remain available in the asset store.
 
 ### Supported GLB features
 
-- One embedded binary buffer. Indexed or non-indexed triangles, strided attributes, normals, vertex colors, UV0 and embedded PNG or JPEG base color. The file loader uses ImageIO for JPEGs. The in-memory `import_glb` path is pure Blood and expects PNGs.
+- One embedded binary buffer. Indexed or non-indexed triangles, strided attributes, normals, vertex colors, UV0 and embedded PNG base color. The macOS file loader uses ImageIO for JPEGs. The in-memory `import_glb` path is pure Blood and expects PNGs.
 - Scene roots, local TRS and decomposable node matrices. Shared mesh references and multiple primitives per mesh.
 - Metallic and roughness factors, base-color factor, emission factor, double-sided materials, OPAQUE and MASK modes.
 - GPU linear blend skinning, inverse bind matrices, and translation, rotation, and scale channels. STEP, LINEAR and CUBICSPLINE interpolation. Pass `false` as the fourth argument of `Clip.apply` to clamp instead of looping. The fifth argument blends a clip into the current pose.
@@ -70,4 +74,4 @@ If your game also ships as an app, use `vena.asset_path("assets/beacon.glb")` in
 - One camera, one directional shadow map and up to four active point lights. Tune `shadow_center` and `shadow_extent` for the region that needs detail.
 - Reflections use a procedural environment. The renderer does not trace reflected geometry.
 - Meshes and textures are append-only for the lifetime of the asset store. Replace the world to release a level. The renderer detects a new asset store on the next frame.
-- The current renderer and window host target macOS on Apple silicon. The engine is source-first. Changing the shader source requires rebuilding the program.
+- The packaged targets are macOS arm64, Windows x64 and Linux x86-64. Shader changes require a rebuild. The Vulkan path requires the SDL3 Vulkan feature set.

@@ -1,0 +1,141 @@
+namespace vena
+
+/// A symmetric 3x3 matrix stored by rows. This is the inverse inertia tensor
+/// in world space. Building it once saves two quaternion rotates per impulse.
+@derive(Copy)
+priv struct Tensor {
+    x: Vec3 = Vec3 {}, y: Vec3 = Vec3 {}, z: Vec3 = Vec3 {},
+}
+
+@inline(always)
+priv fn tensor_mul(t: Tensor, v: Vec3) -> Vec3 { v3(t.x.dot(v),t.y.dot(v),t.z.dot(v)) }
+
+priv fn tensor_world(diagonal: Vec3, q: Quat) -> Tensor {
+    let a = basis3(q)
+    let x = a[0].mul(diagonal.x)
+    let y = a[1].mul(diagonal.y)
+    let z = a[2].mul(diagonal.z)
+    Tensor {
+        x: x.mul(a[0].x).add(y.mul(a[1].x)).add(z.mul(a[2].x)),
+        y: x.mul(a[0].y).add(y.mul(a[1].y)).add(z.mul(a[2].y)),
+        z: x.mul(a[0].z).add(y.mul(a[1].z)).add(z.mul(a[2].z)),
+    }
+}
+
+pub fn Body.volume(b: Body) -> f32 {
+    match b.shape {
+        .Box => 8.0*b.half.x*b.half.y*b.half.z,
+        .Sphere(r) => 4.0*std.f32.PI*r*r*r/3.0,
+        .Capsule { radius,half_length } => std.f32.PI*radius*radius*(2.0*half_length+4.0*radius/3.0),
+        .Plane => 0.0,
+    }
+}
+
+pub fn Body.set_density(mut b: Body, density: f32) {
+    let m = b.volume()*density
+    if m > 0.0 && m.is_finite() { b.inverse_mass = 1.0/m }
+}
+
+priv fn mass_weight(b: Body) -> f32 {
+    if b.motion == .Dynamic { b.inverse_mass.max(0.0) } else { 0.0 }
+}
+
+/// Principal moments divided by mass, for uniform-density shapes. The
+/// capsule combines a cylinder and two solid hemispheres about the midpoint.
+priv fn inertia_unit(b: Body) -> Vec3 {
+    match b.shape {
+        .Box => {
+            let d = b.half.hadamard(b.half)
+            v3(d.y+d.z,d.x+d.z,d.x+d.y).mul(1.0/3.0)
+        },
+        .Sphere(r) => splat(0.4*r*r),
+        .Capsule { radius,half_length } => {
+            let r = radius
+            let h = half_length
+            let cyl = (2.0*h)/(2.0*h+4.0*r/3.0)
+            let radial = cyl*(r*r*0.25+h*h/3.0)+(1.0-cyl)*(0.4*r*r+h*h+0.75*h*r)
+            let axial = cyl*0.5*r*r + (1.0-cyl)*0.4*r*r
+            v3(radial,axial,radial)
+        },
+        .Plane => Vec3 {},
+    }
+}
+
+pub fn Body.inverse_inertia(b: Body) -> Vec3 {
+    let im = mass_weight(b)
+    if im == 0.0 || b.lock_rotation { return Vec3 {} }
+    let i = inertia_unit(b)
+    v3(im/i.x.max(1.0e-12),im/i.y.max(1.0e-12),im/i.z.max(1.0e-12))
+}
+
+pub fn Body.wake(mut b: Body) {
+    b.sleeping = false
+    b.quiet_time = 0.0
+}
+
+pub fn Body.center(b: Body, pose: Transform) -> Vec3 { pose.translation.add(pose.rotation.rotate(b.offset)) }
+
+pub fn Body.velocity_at(b: Body, pose: Transform, point: Vec3) -> Vec3 {
+    b.velocity.add(b.angular_velocity.cross(point.sub(b.center(pose))))
+}
+
+pub fn Body.apply_force(mut b: Body, force: Vec3) {
+    if b.motion != .Dynamic || !finite3(force) { return }
+    b.wake()
+    b.force = b.force.add(force)
+}
+
+pub fn Body.apply_torque(mut b: Body, torque: Vec3) {
+    if b.motion != .Dynamic || b.lock_rotation || !finite3(torque) { return }
+    b.wake()
+    b.torque = b.torque.add(torque)
+}
+
+pub fn Body.apply_impulse(mut b: Body, impulse: Vec3) {
+    if b.motion != .Dynamic || !finite3(impulse) { return }
+    b.wake()
+    b.velocity = b.velocity.add(impulse.mul(b.inverse_mass))
+}
+
+pub fn World.apply_impulse(mut w: World, entity: Entity, impulse: Vec3) -> bool {
+    let .Some(i) = w.physics.bodies.row(entity) else { return false }
+    if w.physics.bodies.values[i].motion != .Dynamic || !finite3(impulse) { return false }
+    w.physics.bodies.values[i].apply_impulse(impulse)
+    true
+}
+
+pub fn World.apply_angular_impulse(mut w: World, entity: Entity, impulse: Vec3) -> bool {
+    let .Some(i) = w.physics.bodies.row(entity) else { return false }
+    let .Some(pose) = w.transforms.get(entity) else { return false }
+    let b = w.physics.bodies.values[i]
+    if b.motion != .Dynamic || b.lock_rotation || !finite3(impulse) { return false }
+    let dw = tensor_mul(inverse_mass_tensor(w.physics,entity,b,pose.rotation),impulse)
+    w.physics.bodies.values[i].wake()
+    w.physics.bodies.values[i].angular_velocity = b.angular_velocity.add(dw)
+    true
+}
+
+pub fn World.apply_impulse_at(mut w: World, entity: Entity, impulse: Vec3, point: Vec3) -> bool {
+    let .Some(b) = w.physics.bodies.get(entity) else { return false }
+    let .Some(pose) = w.transforms.get(entity) else { return false }
+    if !finite3(point) || !w.apply_impulse(entity,impulse) { return false }
+    let _ = w.apply_angular_impulse(entity,point.sub(b.center(pose)).cross(impulse))
+    true
+}
+
+pub fn World.apply_force_at(mut w: World, entity: Entity, force: Vec3, point: Vec3) -> bool {
+    let .Some(i) = w.physics.bodies.row(entity) else { return false }
+    let .Some(pose) = w.transforms.get(entity) else { return false }
+    let b = w.physics.bodies.values[i]
+    if b.motion != .Dynamic || !finite3(point) || !finite3(force) { return false }
+    w.physics.bodies.values[i].apply_force(force)
+    w.physics.bodies.values[i].apply_torque(point.sub(b.center(pose)).cross(force))
+    true
+}
+
+pub fn World.set_kinematic_target(mut w: World, entity: Entity, target: Transform) -> bool {
+    let .Some(i) = w.physics.bodies.row(entity) else { return false }
+    if w.physics.bodies.values[i].motion != .Kinematic || !finite3(target.translation) { return false }
+    put(mut w.physics.targets,entity,target)
+    true
+}

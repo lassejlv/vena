@@ -1,0 +1,71 @@
+namespace vena
+
+test "compound parts leave real gaps and queries return their owning entity once" {
+    let w = World.new()
+    let frame = w.spawn()
+    let parts = [
+        Collider {shape:.Sphere(0.5),offset:v3(-1.0,0.0,0.0)},
+        Collider {shape:.Sphere(0.5),offset:v3(1.0,0.0,0.0)},
+    ]
+    assert w.add_compound(frame,parts)
+    assert w.physics.collider_count(frame) == 2
+    let d = v3(0.0,0.0,-1.0)
+    assert w.cast(Ray {origin:v3(0.0,0.0,4.0),direction:d}) is .None
+    assert w.cast(Ray {origin:v3(1.0,0.0,4.0),direction:d}) is .Some(hit) && hit.entity == frame && hit.distance == 3.5
+    let hits: Vec<Entity> = []
+    w.overlaps(Body {shape:.Sphere(2.0)},Transform {},mut hits)
+    assert hits.len() == 1
+    assert w.sweep(Body {shape:.Sphere(0.1)},at(0.0,0.0,4.0),d.mul(8.0)) is .None
+}
+
+test "parallel axis inertia and density-weighted center of mass" {
+    let w = World.new()
+    let dumbbell = w.spawn()
+    let parts = [
+        Collider {shape:.Sphere(0.5),offset:v3(-1.0,0.0,0.0)},
+        Collider {shape:.Sphere(0.5),offset:v3(1.0,0.0,0.0),density:3.0},
+    ]
+    assert w.add_compound(dumbbell,parts,motion:.Dynamic,inverse_mass:0.5,angular_damping:0.0)
+    assert w.physics.bodies.get(dumbbell) is .Some(body) && (body.offset.x-0.5).abs() < 0.00001
+    assert w.apply_angular_impulse(dumbbell,v3(0.0,0.0,1.7))
+    assert w.physics.bodies.get(dumbbell) is .Some(b) && (b.angular_velocity.z-1.0).abs() < 0.0001
+    w.physics.gravity = Vec3 {}
+    simulate(mut w,240)
+    let pose = w.transforms.get(dumbbell)
+    assert pose is .Some(t) && t.translation.add(t.rotation.rotate(v3(0.5,0.0,0.0))).sub(v3(0.5,0.0,0.0)).length() < 0.0001
+}
+
+test "asymmetric torque-free rotation transports angular momentum" {
+    let w = World.new()
+    w.physics.gravity = Vec3 {}
+    let e = w.spawn()
+    assert w.add_body(e,motion:.Dynamic,half:v3(0.3,1.2,0.57),angular_damping:0.0)
+    let impulse = v3(0.55,0.32,0.70)
+    assert w.apply_angular_impulse(e,impulse)
+    simulate(mut w,1200)
+    assert w.angular_momentum(e) is .Some(l) && l.sub(impulse).length() < 0.002
+    assert w.transforms.get(e) is .Some(t) && (t.rotation.rotate(axis3(1)).length()-1.0).abs() < 0.00001
+}
+
+test "a spinning compound sweeps its off-center lobes" {
+    let w = World.new()
+    w.physics.gravity = Vec3 {}
+    let rotor = w.spawn()
+    let target = w.spawn(at(0.0,1.0,0.0))
+    let pieces = [Collider {shape:.Sphere(0.12),offset:axis3(0)},Collider {shape:.Sphere(0.12),offset:axis3(0).negated()}]
+    assert w.add_compound(rotor,pieces,motion:.Dynamic,angular_velocity:v3(0.0,0.0,30.0),angular_damping:0.0,ccd:true)
+    assert w.add_body(target,shape:.Sphere(0.16),sensor:true)
+    w.physics.step(mut w.transforms,0.1)
+    assert w.physics.contacts.len() == 1 && w.physics.contacts[0].sensor
+}
+
+test "continuous body starting on a wall cannot pass through on its first step" {
+    let w = World.new()
+    w.physics.gravity = Vec3 {}
+    let wall = w.spawn()
+    let ball = w.spawn(at(-0.15,0.0,0.0))
+    assert w.add_body(wall,half:v3(0.05,3.0,3.0))
+    assert w.add_body(ball,motion:.Dynamic,shape:.Sphere(0.1),velocity:v3(500.0,0.0,0.0),ccd:true)
+    simulate(mut w,1)
+    assert w.transforms.get(ball) is .Some(t) && t.translation.x < -0.1498
+}

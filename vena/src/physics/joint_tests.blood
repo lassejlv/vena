@@ -1,0 +1,80 @@
+namespace vena
+
+test "distance joint stays taut and is invalidated on despawn" {
+    let w = World.new()
+    let a = w.spawn()
+    let b = w.spawn(at(1.0,-1.0,0.0))
+    assert w.add_body(a,half:splat(0.1))
+    assert w.add_body(b,motion:.Dynamic,shape:.Sphere(0.2))
+    let joint = w.add_joint(a,b,kind:.Distance(1.41421356))
+    assert joint is .Some(_)
+    simulate(mut w,600)
+    assert w.transforms.get(b) is .Some(t) && (t.translation.length()-1.41421356).abs() < 0.003
+    assert w.despawn(b)
+    assert w.physics.joint_count() == 0
+}
+
+test "damped spring approaches rest length" {
+    let w = World.new()
+    w.physics.gravity = Vec3 {}
+    let a = w.spawn()
+    let b = w.spawn(at(3.0,0.0,0.0))
+    assert w.add_body(a,half:splat(0.1))
+    assert w.add_body(b,motion:.Dynamic,shape:.Sphere(0.2))
+    let id = w.add_joint(a,b,kind:.Spring {rest:1.0,stiffness:80.0,damping:13.0})
+    assert id is .Some(_)
+    simulate(mut w,360)
+    assert w.transforms.get(b) is .Some(t) && (t.translation.x-1.0).abs() < 0.008
+}
+
+test "slider motor drives within limits and reverses" {
+    let w = World.new()
+    let a = w.spawn()
+    let b = w.spawn()
+    assert w.add_body(a)
+    assert w.add_body(b,motion:.Dynamic)
+    let id = w.add_joint(a,b,kind:.Slider,axis:axis3(0),limits:.Some(Limits {min:-1.0,max:1.0}),
+        motor:Motor {speed:3.0,max_force:30.0})
+    assert id is .Some(_)
+    simulate(mut w,180)
+    assert w.transforms.get(b) is .Some(t) && (t.translation.x-1.0).abs() < 0.003 && t.translation.y.abs() < 0.002
+    if id is .Some(handle) {
+        assert w.physics.set_motor(handle,speed:-3.0,max_force:30.0)
+        simulate(mut w,150)
+        assert w.transforms.get(b) is .Some(u) && (u.translation.x+1.0).abs() < 0.003
+        assert w.physics.remove_joint(handle) && !w.physics.remove_joint(handle)
+    }
+}
+
+test "hinge motor spins around one axis and respects angular stops" {
+    let w = World.new()
+    let a = w.spawn()
+    let b = w.spawn(at(0.0,-1.0,0.0))
+    assert w.add_body(a,half:splat(0.15))
+    assert w.add_body(b,half:v3(0.1,1.0,0.1),motion:.Dynamic)
+    let id = w.add_joint(a,b,kind:.Hinge,axis:axis3(2),anchor_b:axis3(1),
+        motor:Motor {speed:2.5,max_force:30.0},limits:.Some(Limits {min:-0.8,max:0.8}))
+    assert id is .Some(_)
+    simulate(mut w,240)
+    if id is .Some(handle) {
+        assert w.physics.joint_coordinate(handle) is .Some(angle) && (angle-0.8).abs() < 0.012
+    }
+    assert w.transforms.get(b) is .Some(t) && t.translation.add(t.rotation.rotate(axis3(1))).length() < 0.005
+}
+
+test "ball anchors pivot, fixed joints preserve relative rotation" {
+    let w = World.new()
+    let a = w.spawn()
+    let b = w.spawn(at(1.0,0.0,0.0))
+    let c = w.spawn(at(-1.0,0.0,0.0))
+    assert w.add_body(a)
+    assert w.add_body(b,motion:.Dynamic)
+    assert w.add_body(c,motion:.Dynamic)
+    let ball = w.add_joint(a,b,kind:.Ball,anchor_b:v3(-1.0,0.0,0.0))
+    let fixed = w.add_joint(a,c,kind:.Fixed,anchor_a:v3(-1.0,0.0,0.0))
+    assert ball is .Some(_) && fixed is .Some(_)
+    assert w.apply_angular_impulse(c,axis3(2))
+    simulate(mut w,60)
+    assert w.transforms.get(b) is .Some(x) && x.translation.y < -0.5 && (x.translation.length()-1.0).abs() < 0.02
+    assert w.transforms.get(c) is .Some(y) && y.translation.y.abs() < 0.001 && y.rotation.w > 0.999
+}

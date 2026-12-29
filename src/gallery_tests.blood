@@ -1,7 +1,7 @@
 namespace gallery
 
 test "the bundled Blender GLB has an animated skin and a texture" {
-    provide { std.sys.Host, vena.Metal } {
+    provide { std.sys.Host, vena.Platform } {
         let w = vena.World.new()
         let p = vena.load_glb(mut w.assets,"assets/beacon.glb")?
         let model = p.spawn(mut w)

@@ -1,0 +1,103 @@
+namespace vena
+
+@derive(Copy)
+pub struct Character {
+    skin: f32 = 0.002,
+    step_height: f32 = 0.32,
+    ground_snap: f32 = 0.10,
+    max_slope: f32 = 0.7853982,
+    slides: u64 = 5,
+}
+
+@derive(Copy)
+pub struct Movement {
+    translation: Vec3 = Vec3 {},
+    grounded: bool = false,
+    ceiling: bool = false,
+    wall: bool = false,
+    stepped: bool = false,
+    ground_normal: Vec3 = Vec3 {},
+    ground: Option<Entity> = .None,
+}
+
+priv fn walk_cast(w: World, g: Geometry, motion: Vec3, query: Query) -> Option<Hit> {
+    sweep_world(w,g,motion.unit(),motion.length(),query,true)
+}
+
+priv fn try_step(w: World, g: Geometry, remaining: Vec3, cfg: Character, query: Query) -> Option<Vec3> {
+    let horizontal = v3(remaining.x,0.0,remaining.z)
+    if cfg.step_height <= 0.0 || horizontal.length() < 0.00001 { return .None }
+    let lift = v3(0.0,cfg.step_height+cfg.skin,0.0)
+    if walk_cast(w,g,lift,query) is .Some(_) { return .None }
+    let raised = g
+    raised.center = g.center.add(lift)
+    // A round foot moving one short tick would otherwise probe the steep
+    // corner, even when there is a flat, walkable tread just past it.
+    let reach = match g.shape {
+        .Capsule {radius,..} | .Sphere(radius) => radius+2.0*cfg.skin,
+        _ => 0.0,
+    }
+    let probe = horizontal.unit().mul(horizontal.length().max(reach))
+    if walk_cast(w,raised,probe,query) is .Some(_) { return .None }
+    raised.center = raised.center.add(probe)
+    let .Some(landing) = walk_cast(w,raised,lift.negated().sub(v3(0.0,cfg.skin,0.0)),query) else { return .None }
+    if landing.normal.y < std.f32.cos(cfg.max_slope) { return .None }
+    let target = landing.position.add(v3(0.0,cfg.skin,0.0))
+    if target.y <= g.center.y+cfg.skin || target.y > g.center.y+cfg.step_height+2.0*cfg.skin { return .None }
+    .Some(v3(g.center.x+horizontal.x,target.y,g.center.z+horizontal.z))
+}
+
+/// Move a kinematic body immediately with sweep-and-slide, step-up clearance
+/// and a downward grounding probe. Pass displacement for one fixed tick.
+pub fn World.move_character(mut w: World, entity: Entity, delta: Vec3, cfg: Character = Character {}) -> Movement {
+    let result = Movement {}
+    let .Some(body) = w.physics.bodies.get(entity) else { return result }
+    let .Some(row) = w.transforms.row(entity) else { return result }
+    if body.motion != .Kinematic || !body.active || !finite3(delta) { return result }
+    let query = Query { mask:body.mask,ignore:.Some(entity) }
+    let g = body_geometry(body,w.transforms.values[row])
+    let from = g.center
+    let floor_y = std.f32.cos(cfg.max_slope)
+    let skin = cfg.skin.max(0.00001)
+    let down = v3(0.0,-(skin*3.0+cfg.ground_snap.max(0.0)),0.0)
+    let supported = walk_cast(w,g,down,query) is .Some(contact) && contact.normal.y >= floor_y
+    let remaining = delta
+    for _i in 0..cfg.slides {
+        let dist = remaining.length()
+        if dist <= 0.000001 { break }
+        let .Some(hit) = walk_cast(w,g,remaining,query) else {
+            g.center = g.center.add(remaining)
+            break
+        }
+        let move_by = remaining.mul((hit.distance-skin).max(0.0)/dist)
+        g.center = g.center.add(move_by)
+        remaining = remaining.sub(move_by)
+        let n = hit.normal
+        if n.y >= floor_y {
+            result.grounded = true
+            result.ground_normal = n
+            result.ground = .Some(hit.entity)
+        } else if n.y < -0.5 { result.ceiling = true }
+        else {
+            result.wall = true
+            if supported && delta.y <= 0.0 && try_step(w,g,remaining,cfg,query) is .Some(target) {
+                g.center = target
+                result.stepped = true
+                result.grounded = true
+                break
+            }
+            if n.y > 0.0 { n = v3(n.x,0.0,n.z).unit() }
+        }
+        remaining = remaining.sub(n.mul(remaining.dot(n).min(0.0)))
+    }
+    if delta.y <= 0.0 && walk_cast(w,g,down,query) is .Some(ground) && ground.normal.y >= floor_y {
+        g.center = g.center.add(v3(0.0,skin-ground.distance,0.0))
+        result.grounded = true
+        result.ground = .Some(ground.entity)
+        result.ground_normal = ground.normal
+    }
+    result.translation = g.center.sub(from)
+    let start = w.transforms.values[row].translation
+    w.transforms.values[row].translation = start.add(result.translation)
+    result
+}

@@ -10,7 +10,18 @@ make build
 ./build/relay --bench --frames 600
 ```
 
-## Local measurements
+## Physics on CPU
+
+```sh
+./build/lab --verify
+./build/lab --bench 1000
+```
+
+The benchmark runs 1,000 awake dynamic spheres bouncing at staggered heights on a plane. Vena reserves contact storage, warms up for 20 ticks, then measures 360 fixed 1/120 s ticks. On the M4, three release runs had p50 values of 0.296, 0.369 and 0.296 ms and p95 values of 0.449, 1.247 and 0.411 ms. Each processed 191,706 contact rows and reported zero Blood heap allocations in the timed loop.
+
+This tests a sparse distribution and ground contacts. Dense stacks, complex geometry, joints and continuous motion can cost more. The lab's replay checks a projectile, a swinging cradle, a powered hinge and a character crossing a checkpoint. Those checks also run without a display.
+
+## Rendering measurements
 
 Observed on an Apple M4 with 24 GB of unified memory. Results vary with display load, thermal state, and resolution. These measurements use the built-in wave scene. The camera sees every cube. Both color and shadow rendering are enabled.
 
@@ -29,9 +40,9 @@ Specializing the rigid opaque pipelines removed joint reads and fragment discard
 
 - `--bench-cpu` runs the application schedule, transform propagation, frustum tests, and draw list construction. Allocation counters come from Blood and exclude graphics-driver allocations.
 - `--bench` also uploads any new resources, encodes the render passes, submits work and drains the command queue at the end. Shaders are compiled before warmup. There is no display presentation or audio playback. Each simulation step uses 1/60 s.
-- GPU time is the mean of `GPUEndTime - GPUStartTime` from completed Metal command buffers. Work can overlap across the three in-flight slots. Its reciprocal is not the measured frame rate.
+- On Metal, GPU time is the mean of `GPUEndTime - GPUStartTime` from completed Metal command buffers. Work can overlap across the three in-flight slots. Measure throughput separately from GPU duration. The SDL backend reports CPU submission and total throughput only.
 - Submission p50 and p95 include queue backpressure. Offscreen throughput divides completed frames by total wall time. Neither number is a promise of displayed fps.
-- Tab in a live window shows recent frame rate, mean GPU time, visible instances and color geometry draws. The window uses the display's backing scale and vsync by default.
+- Tab in a live window shows frame rate, visible instances and color geometry draws. Metal includes command time. The window uses the display's backing scale and vsync by default.
 
 ## Checks
 
@@ -41,4 +52,4 @@ blood test --release --asan
 make smoke
 ```
 
-The smoke test writes PNGs from real Metal rendering with API validation enabled. It compares two animated poses, checks the winning state of the automated race and confirms that a missing GLB fails. Examine the images in `build/review/` after any visual change.
+The smoke test renders real GPU frames. On a Mac it enables Metal API validation. It compares two animated poses, checks the winning state of the automated race and confirms that a missing GLB fails. Examine the images in `build/review/` after any visual change.

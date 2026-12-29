@@ -1,0 +1,181 @@
+namespace vena
+
+@derive(Copy)
+priv struct VkBuffer { gpu: u64 = 0, staging: u64 = 0, capacity: u64 = 0 }
+@derive(Copy)
+priv struct VkMesh { vertices: u64, indices: u64, weights: u64, count: u32 }
+
+priv struct VkRenderer {
+    device: u64, pipes: VkPipes, graphics: Graphics, samples: u32, shadow: u64, white: u64,
+    images: VkImages = VkImages {},
+    meshes: Vec<VkMesh> = [], textures: Vec<u64> = [], identity: u64 = 0,
+    instances: VkBuffer = VkBuffer {}, palette: VkBuffer = VkBuffer {}, hud: VkBuffer = VkBuffer {},
+    quads: Vec<HudQuad> = [], advances: Vec<f32> = [], atlas: u64 = 0,
+}
+
+priv fn vk_free_buffer(device: u64, buffer: VkBuffer) needs { Platform } {
+    if buffer.staging != 0 { Platform.free_transfer(device,buffer.staging) }
+    if buffer.gpu != 0 { Platform.free_buffer(device,buffer.gpu) }
+}
+
+priv fn clear_vk_assets(mut r: VkRenderer) needs { Platform } {
+    for mesh in r.meshes {
+        Platform.free_buffer(r.device,mesh.vertices)
+        Platform.free_buffer(r.device,mesh.indices)
+        if mesh.weights != 0 { Platform.free_buffer(r.device,mesh.weights) }
+    }
+    for tex in r.textures { Platform.free_texture(r.device,tex) }
+    r.meshes.clear()
+    r.textures.clear()
+}
+
+priv fn close_vk(mut r: VkRenderer) needs { Platform } {
+    let _ = Platform.wait_idle(r.device)
+    clear_vk_assets(mut r)
+    vk_free_buffer(r.device,r.instances)
+    vk_free_buffer(r.device,r.palette)
+    vk_free_buffer(r.device,r.hud)
+    if r.atlas != 0 { Platform.free_texture(r.device,r.atlas) }
+    Platform.free_texture(r.device,r.white)
+    Platform.free_texture(r.device,r.shadow)
+    free_images(r.device,r.images)
+    free_pipes(r.device,r.pipes)
+}
+
+priv fn open_vk(device: u64, format: u32, graphics: Graphics) -> VkRenderer needs { Platform } fails { EngineError } {
+    if graphics.samples != 1 && graphics.samples != 4 { fail EngineError {message:"Choose 1 or 4 samples"} }
+    let use_msaa = graphics.samples == 4 && Platform.gpu_supports_samples(device,VK_FLOAT,2)
+        && Platform.gpu_supports_samples(device,VK_DEPTH,2)
+    let samples: u32 = if use_msaa { 2 } else { 0 }
+    let pipes = make_pipes(device,format,samples,graphics.backface_culling)?
+    errdefer free_pipes(device,pipes)
+    let edge = graphics.shadow_size.to_u32()
+    let shadow = vk_texture(device,width:edge,height:edge,format:VK_DEPTH,usage:5)?
+    errdefer Platform.free_texture(device,shadow)
+    let cmd = vk_need(Platform.begin_gpu(device),"Begin texture upload")?
+    let white = vk_upload_image(device,cmd,[255,255,255,255],1,1,VK_SRGB) catch {
+        e => {
+            let _ = Platform.cancel(cmd)
+            fail e
+        },
+    }
+    errdefer Platform.free_texture(device,white)
+    if !Platform.submit(cmd) { fail sdl_failure("Submit white texture") }
+    VkRenderer {device,pipes:move pipes,graphics,samples,shadow,white}
+}
+
+priv fn vk_reserve(device: u64, mut buffer: VkBuffer, size: u64, usage: u32) needs { Platform } fails { EngineError } {
+    if size <= buffer.capacity && buffer.gpu != 0 { return }
+    if size > 1073741824 { fail EngineError {message:"Vulkan buffer exceeds 1 GiB"} }
+    let bytes: u64 = 256
+    while bytes < size { bytes *= 2 }
+    let gpu = vk_need(Platform.gpu_buffer(device,BufferInfo {usage,size:bytes.to_u32()}),"Create GPU buffer")?
+    errdefer Platform.free_buffer(device,gpu)
+    let staging = vk_need(Platform.transfer_buffer(device,BufferInfo {usage:0,size:bytes.to_u32()}),"Allocate upload buffer")?
+    vk_free_buffer(device,buffer)
+    buffer = VkBuffer {gpu,staging,capacity:bytes}
+}
+
+priv fn vk_send(device: u64, pass: u64, buffer: VkBuffer, size: u64) needs { Platform } {
+    assert size <= buffer.capacity
+    Platform.unmap_transfer(device,buffer.staging)
+    Platform.upload_buffer(pass,BufferAddress {buffer:buffer.staging},BufferRegion {buffer:buffer.gpu,size:size.to_u32()},true)
+}
+
+priv fn vk_static_buffer(device: u64, cmd: u64, m: Mesh, which: u32) -> u64 needs { Platform } fails { EngineError } {
+    let count = if which == 0 { m.vertices.len()*std.mem.size_of<Vertex>() }
+        else if which == 1 { m.indices.len()*4 } else { m.influences.len()*std.mem.size_of<Influence>() }
+    if count == 0 { return 0 }
+    let buffer = VkBuffer {}
+    vk_reserve(device,mut buffer,count,if which == 1 { 2 } else { 8 })?
+    errdefer Platform.free_buffer(device,buffer.gpu)
+    defer Platform.free_transfer(device,buffer.staging)
+    let ptr = vk_need(Platform.map_transfer(device,buffer.staging,false),"Map static geometry")?
+    if which == 0 { let _ = Platform.copy_vertices(ptr,m.vertices,count) }
+    else if which == 1 { let _ = Platform.copy_indices(ptr,m.indices,count) }
+    else { let _ = Platform.copy_weights(ptr,m.influences,count) }
+    let pass = Platform.begin_copy(cmd)
+    vk_send(device,pass,buffer,count)
+    Platform.end_copy(pass)
+    buffer.gpu
+}
+
+priv fn vk_upload_image(device: u64, cmd: u64, pixels: [u8], width: u32, height: u32, format: u32)
+    -> u64 needs { Platform } fails { EngineError } {
+    let bytes = pixels.len()
+    let channels: u64 = if format == VK_GRAY { 1 } else { 4 }
+    assert bytes == width.to_u64()*height.to_u64()*channels && bytes <= std.u32.MAX_U64
+    let levels: u32 = 1
+    let edge = if width > height { width } else { height }
+    while edge > 1 { edge = edge/2; levels += 1 }
+    let tex = vk_texture(device,TextureInfo {format,width,height,usage:1,levels})?
+    errdefer Platform.free_texture(device,tex)
+    let buffer = vk_need(Platform.transfer_buffer(device,BufferInfo {usage:0,size:bytes.to_u32()}),"Allocate image upload")?
+    defer Platform.free_transfer(device,buffer)
+    let ptr = vk_need(Platform.map_transfer(device,buffer,false),"Map image memory")?
+    let _ = Platform.copy_bytes(ptr,pixels,bytes)
+    Platform.unmap_transfer(device,buffer)
+    let pass = Platform.begin_copy(cmd)
+    Platform.upload_texture(pass,ImageTransfer {buffer,pitch:width,rows:height},TextureRegion {texture:tex,width,height},false)
+    Platform.end_copy(pass)
+    if levels > 1 { Platform.generate_levels(cmd,tex) }
+    tex
+}
+
+priv fn vk_new_assets(mut r: VkRenderer, cmd: u64, assets: Assets) needs { Platform } fails { EngineError } {
+    if r.identity != assets.identity {
+        clear_vk_assets(mut r)
+        r.identity = assets.identity
+    }
+    for i in r.meshes.len()..assets.meshes.len() {
+        let m: view Mesh = assets.meshes[i]
+        let vertices = vk_static_buffer(r.device,cmd,m,0)?
+        errdefer Platform.free_buffer(r.device,vertices)
+        let indices = vk_static_buffer(r.device,cmd,m,1)?
+        errdefer Platform.free_buffer(r.device,indices)
+        let weights = vk_static_buffer(r.device,cmd,m,2)?
+        r.meshes.push(VkMesh {vertices,indices,weights,count:m.indices.len().to_u32()})
+    }
+    for i in r.textures.len()..assets.textures.len() {
+        let t: view Texture = assets.textures[i]
+        r.textures.push(vk_upload_image(r.device,cmd,t.rgba,t.width.to_u32(),t.height.to_u32(),VK_SRGB)?)
+    }
+}
+
+priv fn copy_batches(list: DrawList, dst: u64, capacity: u64, start: u64) -> u64 needs { Platform } {
+    let at = start
+    for b in list.batches {
+        let bytes = b.instances.len()*std.mem.size_of<Instance>()
+        if bytes == 0 { continue }
+        assert at <= capacity && bytes <= capacity-at
+        let _ = Platform.copy_instances(dst+at,b.instances,bytes)
+        at += bytes
+    }
+    at
+}
+
+priv fn vk_frame_data(mut r: VkRenderer, cmd: u64, plan: RenderPlan) needs { Platform } fails { EngineError } {
+    let size = (plan.shadow.count+plan.color.count)*std.mem.size_of<Instance>()
+    let palette = plan.palette.len()*std.mem.size_of<Mat4>()
+    let hud = r.quads.len()*std.mem.size_of<HudQuad>()
+    vk_reserve(r.device,mut r.instances,size,8)?
+    vk_reserve(r.device,mut r.palette,palette,8)?
+    if hud > 0 { vk_reserve(r.device,mut r.hud,hud,8)? }
+    let pass = Platform.begin_copy(cmd)
+    defer Platform.end_copy(pass)
+    if size > 0 {
+        let dst = vk_need(Platform.map_transfer(r.device,r.instances.staging,true),"Map instances")?
+        let offset = copy_batches(plan.shadow,dst,size,0)
+        let end = copy_batches(plan.color,dst,size,offset)
+        assert end == size
+        vk_send(r.device,pass,r.instances,size)
+    }
+    let ptr = vk_need(Platform.map_transfer(r.device,r.palette.staging,true),"Map joint matrices")?
+    let _ = Platform.copy_matrices(ptr,plan.palette,palette)
+    vk_send(r.device,pass,r.palette,palette)
+    if hud > 0 {
+        let address = vk_need(Platform.map_transfer(r.device,r.hud.staging,true),"Map overlay")?
+        let _ = Platform.copy_quads(address,r.quads,hud)
+        vk_send(r.device,pass,r.hud,hud)
+    }
+}

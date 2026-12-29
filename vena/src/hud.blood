@@ -30,6 +30,7 @@ pub struct Fade {
 }
 
 priv enum HudOp {
+    Line { ends: Vec4, color: Vec4, width: f32 },
     Gradient { rect: Vec4, fade: Fade },
     Rect { rect: Vec4, fill: Fill },
     Text { x: f32, y: f32, text: str, style: Label },
@@ -47,6 +48,10 @@ pub fn Hud.clear(mut hud: Hud) { hud.ops.clear() }
 pub fn Hud.rect(mut hud: Hud, x: f32, y: f32, width: f32, height: f32, fill: Fill) {
     if width <= 0.0 || height <= 0.0 || fill.opacity <= 0.0 { return }
     hud.ops.push(.Rect { rect: v4(x, y, width, height), fill })
+}
+pub fn Hud.line(mut hud: Hud, ax: f32, ay: f32, bx: f32, by: f32, width: f32, color: Vec4) {
+    if width <= 0.0 || color.w <= 0.0 { return }
+    hud.ops.push(.Line {ends:v4(ax,ay,bx,by),color,width})
 }
 pub fn Hud.fade(mut hud: Hud, x: f32, y: f32, width: f32, height: f32, fade: Fade) {
     hud.ops.push(.Gradient { rect: v4(x, y, width, height), fade })
@@ -66,25 +71,25 @@ priv const ATLAS_HEIGHT: u64 = 2880
 
 // Rasterize printable ASCII from three local system faces once per session.
 // CoreText owns the bitmap until replaceRegion copies it into the texture.
-priv fn make_atlas(device: Id, queue: Id) -> Atlas needs { Metal } fails { EngineError } {
-    let gray = Metal.gray_space()
-    defer Metal.release_space(gray)
-    let .Some(ctx) = Metal.bitmap(0, ATLAS_WIDTH, ATLAS_HEIGHT, 8, ATLAS_WIDTH, gray, 0) else {
+priv fn make_atlas(device: Id, queue: Id) -> Atlas needs { Platform } fails { EngineError } {
+    let gray = Platform.gray_space()
+    defer Platform.release_space(gray)
+    let .Some(ctx) = Platform.bitmap(0, ATLAS_WIDTH, ATLAS_HEIGHT, 8, ATLAS_WIDTH, gray, 0) else {
         fail EngineError { message: "Failed to allocate HUD bitmap" }
     }
-    defer Metal.release_context(ctx)
-    Metal.gray_fill(ctx, 1.0, 1.0)
-    Metal.smoothing(ctx, false)
+    defer Platform.release_context(ctx)
+    Platform.gray_fill(ctx, 1.0, 1.0)
+    Platform.smoothing(ctx, false)
     let chars: Vec<u16> = []
     for i in 0..96 { chars.push(if i == 95 { 63 } else { (i+32).to_u16() }) }
     let glyphs: Vec<u16> = Vec.filled(96, 0)
     let sizes = Vec.filled(96, Size { width: 0.0, height: 0.0 })
     let advances: Vec<f32> = []
     for name in ["HelveticaNeue-Bold", "Menlo-Bold", "AvenirNext-HeavyItalic"] {
-        let font = Metal.font(ns(name), 104.0, 0)
-        defer Metal.release_cf(font)
-        let _ = Metal.glyphs(font, chars, mut glyphs, 96)
-        let _ = Metal.advances(font, 1, glyphs, mut sizes, 96)
+        let font = Platform.font(ns(name), 104.0, 0)
+        defer Platform.release_cf(font)
+        let _ = Platform.glyphs(font, chars, mut glyphs, 96)
+        let _ = Platform.advances(font, 1, glyphs, mut sizes, 96)
         let points: Vec<Point> = []
         for i in 0..96 {
             let k = advances.len()
@@ -93,12 +98,12 @@ priv fn make_atlas(device: Id, queue: Id) -> Atlas needs { Metal } fails { Engin
             points.push(Point { x: x.to_f64(), y: y.to_f64() })
             advances.push(sizes[i].width.to_f32())
         }
-        Metal.draw_glyphs(font, glyphs, points, 96, ctx)
+        Platform.draw_glyphs(font, glyphs, points, 96, ctx)
     }
-    let data = Metal.bitmap_data(ctx)
+    let data = Platform.bitmap_data(ctx)
     if data == 0 { fail EngineError { message: "No HUD bitmap data" } }
     let texture = new_texture(device, width: ATLAS_WIDTH, height: ATLAS_HEIGHT, format: 10, shared: true, usage: 1, mipmapped: true)?
-    Metal.write_bitmap(texture, Region { width: ATLAS_WIDTH, height: ATLAS_HEIGHT }, 0, data, ATLAS_WIDTH)
+    Platform.write_bitmap(texture, Region { width: ATLAS_WIDTH, height: ATLAS_HEIGHT }, 0, data, ATLAS_WIDTH)
     generate_mips(queue, texture)
     Atlas { texture, advances: move advances }
 }
@@ -108,14 +113,14 @@ priv fn glyph(font: Font, byte: u8) -> u64 {
     start + (if byte >= 32 && byte < 127 { byte.to_u64()-32 } else { 95 })
 }
 
-priv fn lay_out(mut quads: Vec<HudQuad>, atlas: Atlas, x: f32, y: f32, text: str, style: Label) {
+priv fn lay_out(mut quads: Vec<HudQuad>, advances: [f32], x: f32, y: f32, text: str, style: Label) {
     let scale = style.size / 104.0
     let size = CELL.to_f32()*scale
     let mut_x = x
     let bytes: [u8] = text
     if style.align != .Left {
         let total = -style.tracking
-        for b in bytes { total += atlas.advances[glyph(style.font, b)]*scale + style.tracking }
+        for b in bytes { total += advances[glyph(style.font, b)]*scale + style.tracking }
         mut_x -= if style.align == .Center { total * 0.5 } else { total }
     }
     for b in bytes {
@@ -130,43 +135,50 @@ priv fn lay_out(mut quads: Vec<HudQuad>, atlas: Atlas, x: f32, y: f32, text: str
                 shape: v4(0.0, 0.0, 1.0, 0.0),
             })
         }
-        mut_x += atlas.advances[g]*scale + style.tracking
+        mut_x += advances[g]*scale + style.tracking
     }
 }
 
-priv fn prepare_hud(mut r: Renderer, hud: Hud) needs { Metal } fails { EngineError } {
+priv fn prepare_hud(mut r: Renderer, hud: Hud) needs { Platform } fails { EngineError } {
     r.quads.clear()
     if hud.ops.is_empty() { return }
     if r.atlases.is_empty() { r.atlases.push(make_atlas(r.device, r.pipelines.queue)?) }
+    layout_overlay(mut r.quads,r.atlases[0].advances,hud)
+}
+
+priv fn layout_overlay(mut quads: Vec<HudQuad>, advances: [f32], hud: Hud) {
     for op in hud.ops {
         match op {
+            .Line {ends,color,width} => quads.push(HudQuad {
+                rect:ends,uv:Vec4 {},color,shape:v4(0.0,width,4.0,0.0),
+            }),
             .Gradient { rect, fade } => {
                 let mode: f32 = if fade.vertical { 2.0 } else { 3.0 }
-                r.quads.push(HudQuad {
+                quads.push(HudQuad {
                     rect, uv: Vec4 {}, color: fade.color.extend(fade.start), shape: v4(0.0, 0.0, mode, fade.end),
                 })
             },
             .Rect { rect, fill } => {
                 let radius = fill.radius.clamp(0.0, 0.5 * rect.z.min(rect.w))
-                r.quads.push(HudQuad {
+                quads.push(HudQuad {
                     rect, uv: Vec4 {}, color: fill.color.extend(fill.opacity),
                     shape: v4(radius, fill.slant, 0.0, 0.0),
                 })
             },
-            .Text { x, y, text, style } => lay_out(mut r.quads, r.atlases[0], x, y, text, style),
+            .Text { x, y, text, style } => lay_out(mut quads, advances, x, y, text, style),
         }
     }
 }
 
-priv fn encode_hud(r: Renderer, enc: Id, instances: Id, offset: u64, canvas: Vec4) needs { Metal } {
+priv fn encode_hud(r: Renderer, enc: Id, instances: Id, offset: u64, canvas: Vec4) needs { Platform } {
     if r.quads.is_empty() { return }
     let bytes = r.quads.len() * std.mem.size_of<HudQuad>()
-    let capacity = Metal.length(instances)
+    let capacity = Platform.length(instances)
     assert offset <= capacity && bytes <= capacity - offset
-    let _ = Metal.copy_quads(Metal.contents(instances) + offset, r.quads, bytes)
-    Metal.set_pipeline(enc, r.pipelines.hud)
-    Metal.vertex_buffer(enc, instances, offset, 0)
-    Metal.canvas_size(enc, canvas, 16, 1)
-    Metal.fragment_texture(enc, r.atlases[0].texture, 0)
-    Metal.overlay_draw(enc, 3, 0, 6, r.quads.len())
+    let _ = Platform.copy_quads(Platform.contents(instances) + offset, r.quads, bytes)
+    Platform.set_pipeline(enc, r.pipelines.hud)
+    Platform.vertex_buffer(enc, instances, offset, 0)
+    Platform.canvas_size(enc, canvas, 16, 1)
+    Platform.fragment_texture(enc, r.atlases[0].texture, 0)
+    Platform.overlay_draw(enc, 3, 0, 6, r.quads.len())
 }

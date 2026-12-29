@@ -1,0 +1,33 @@
+namespace vena
+
+/// A single game entry point. The target check is constant at compile time,
+/// so no SDL calls are linked on macOS and no Apple calls on Linux or Windows.
+pub fn run<G: std.Storable>(mut app: App<G>, options: Window) needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs { metal_run(mut app,options)? }
+    else { vk_run(mut app,options)? }
+}
+
+pub fn snapshot(mut w: World, width: u64, height: u64, graphics: Graphics = Graphics {}) -> Vec<u8>
+    needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs { metal_snapshot(mut w,width,height,graphics)? }
+    else { vk_snapshot(mut w,width,height,graphics)? }
+}
+
+pub fn benchmark<G: std.Storable>(mut app: App<G>, cfg: Benchmark) -> Timing needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs { metal_benchmark(mut app,cfg)? }
+    else { vk_benchmark(mut app,cfg)? }
+}
+
+pub fn asset_path(path: str) -> str needs { Platform, std.sys.Fs } {
+    if std.os.target() is .MacOs { mac_asset_path(path) }
+    else {
+        let base = read_c_string(Platform.sdl_base())
+        let bundled = std.path.join(base,path)
+        if !base.is_empty() && (std.sys.Fs.exists(bundled) ?? false) { bundled } else { path.clone() }
+    }
+}
+
+pub fn decode_jpeg(bytes: [u8]) -> Texture needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs { imageio_jpeg(bytes)? }
+    else { fail invalid("use PNG textures on the Vulkan backend") }
+}

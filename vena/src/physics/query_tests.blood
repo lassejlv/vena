@@ -1,0 +1,61 @@
+namespace vena
+
+test "closest ray hit respects rotated box faces, round caps, sensors and misses" {
+    let w = World.new()
+    let wall = w.spawn(Transform { rotation: Quat.y_rotation(0.5) })
+    let sphere_body = w.spawn(at(0.0,0.0,3.0))
+    let pole = w.spawn(at(4.0,0.0,0.0))
+    assert w.add_body(wall,half:v3(2.0,2.0,0.15))
+    assert w.add_body(sphere_body,shape:.Sphere(0.5),sensor:true)
+    assert w.add_body(pole,shape:.Capsule {radius: 0.4,half_length: 1.0})
+    let ray = Ray { origin: v3(0.0,0.0,5.0),direction: v3(0.0,0.0,-2.0) }
+    assert w.cast(ray) is .Some(a) && a.entity == wall && (a.normal.x-std.f32.sin(0.5)).abs() < 0.00001
+    assert w.cast(ray,sensors:true) is .Some(b) && b.entity == sphere_body && b.distance == 1.5
+    assert w.cast(Ray {origin:v3(4.0,5.0,0.0),direction:v3(0.0,-1.0,0.0)}) is .Some(c)
+        && c.entity == pole && (c.distance-3.6).abs() < 0.0001
+    assert w.cast(Ray {origin:v3(4.0,0.9,5.0),direction:ray.direction}) is .Some(d) && (d.distance-4.6).abs() < 0.0001
+    assert w.cast(Ray {origin:v3(4.0,1.42,5.0),direction:ray.direction}) is .None
+}
+
+test "shape sweeps, overlap queries and exclusion" {
+    let w = World.new()
+    let floor = floor_at_zero(mut w)
+    let ball = Body {shape:.Sphere(0.4)}
+    let start = at(0.0,2.0,0.0)
+    let delta = v3(0.0,-3.0,0.0)
+    assert w.sweep(ball,start,delta) is .Some(a) && a.entity == floor && (a.distance-1.6).abs() < 0.00001
+    assert w.sweep(ball,start,delta,ignore:.Some(floor)) is .None
+    let ids: Vec<Entity> = []
+    w.overlaps(ball,at(2.0,0.2,0.0),mut ids)
+    assert ids.len() == 1 && ids[0] == floor
+    w.overlaps(ball,start,mut ids)
+    assert ids.is_empty()
+}
+
+test "character slides alongside a wall and snaps to a floor" {
+    let w = World.new()
+    let floor = floor_at_zero(mut w)
+    let wall = w.spawn(at(2.0,1.5,0.0))
+    let player = w.spawn(at(0.0,1.02,0.0))
+    assert w.add_body(wall,half:v3(0.2,1.5,6.0))
+    assert w.add_body(player,shape:.Capsule {radius:0.4,half_length:0.6},motion:.Kinematic)
+    let m = w.move_character(player,v3(3.0,0.0,2.0))
+    assert m.wall && m.grounded && m.ground == .Some(floor)
+    assert m.translation.x < 1.4 && m.translation.x > 1.35 && m.translation.z > 1.99
+}
+
+test "autostep needs a walkable landing and clear headroom" {
+    let w = World.new()
+    let _ = floor_at_zero(mut w)
+    let step = w.spawn(at(1.0,0.125,0.0))
+    let player = w.spawn(at(0.0,1.002,0.0))
+    assert w.add_body(step,half:v3(0.5,0.125,2.0))
+    assert w.add_body(player,half:v3(0.32,1.0,0.32),motion:.Kinematic)
+    let m = w.move_character(player,v3(1.0,0.0,0.0))
+    assert m.stepped && m.grounded && (m.translation.y-0.25).abs() < 0.001
+    assert w.transforms.edit(player,{ t => t.translation = v3(0.0,1.002,0.0) })
+    let roof = w.spawn(at(0.0,2.2,0.0))
+    assert w.add_body(roof,half:v3(2.0,0.15,2.0))
+    let blocked = w.move_character(player,v3(1.0,0.0,0.0))
+    assert !blocked.stepped && blocked.translation.x < 0.19
+}

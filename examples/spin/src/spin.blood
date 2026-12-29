@@ -21,7 +21,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
     let app = vena.App.new(Game {})
     app.add_system(.Startup, setup)
     app.add_system(.Update, rotate)
-    provide { vena.Metal } {
+    provide { vena.Platform } {
         vena.run(mut app, title: "Spin") catch {
             vena.EngineError { message } => {
                 std.sys.Stdio.eprintln(message)

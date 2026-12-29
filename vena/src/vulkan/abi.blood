@@ -1,0 +1,107 @@
+namespace vena
+
+// SDL3's 64-bit, little-endian graphics ABI. Flags are one byte. Spell out
+// reserved bytes so initialized memory, including optional pointer fields,
+// always reaches the driver. Layout tests mirror the public SDL3 headers.
+@repr(C) @derive(Copy)
+priv struct ShaderInfo {
+    size: u64, code: u64, entry: u64, format: u32 = 2,
+    stage: u32, samplers: u32, textures: u32 = 0, buffers: u32, uniforms: u32, props: u32 = 0,
+}
+
+@repr(C) @derive(Copy)
+priv struct ColorDescription {
+    format: u32, source: u32 = 7, destination: u32 = 8, op: u32 = 1,
+    source_alpha: u32 = 2, destination_alpha: u32 = 8, alpha_op: u32 = 1,
+    mask: u8 = 0, blend: bool = false, write_mask: bool = false, pad: u8 = 0, reserved: u32 = 0,
+}
+
+@repr(C) @derive(Copy)
+priv struct VkRaster {
+    fill: u32 = 0, cull: u32 = 0, winding: u32 = 0,
+    bias: f32 = 0.0, clamp: f32 = 0.0, slope: f32 = 0.0,
+    bias_enabled: bool = false, clip: bool = true, padding: u16 = 0,
+}
+
+@repr(C) @derive(Copy)
+priv struct VkDepth {
+    compare: u32 = 0, stencil: [u32;8] = [0;8],
+    read_mask: u8 = 0, write_mask: u8 = 0, enabled: bool = false, write: bool = false, padding: u32 = 0,
+}
+
+@repr(C) @derive(Copy)
+priv struct VkTargets {
+    colors: u64, count: u32, depth_format: u32, depth: bool, pad: u8 = 0, reserved: u16 = 0,
+}
+
+@repr(C)
+priv struct PipelineInfo {
+    vertex: u64, fragment: u64,
+    vertex_layout: [u64;4] = [0;4], primitive: u32 = 0, raster: VkRaster,
+    samples: u32 = 0, sample_mask: u32 = 0, sample_flags: u32 = 0,
+    depth: VkDepth, targets: VkTargets, props: u32 = 0,
+}
+
+@repr(C) @derive(Copy)
+priv struct SamplerInfo {
+    minify: u32 = 1, magnify: u32 = 1, mip: u32 = 1,
+    u: u32 = 2, v: u32 = 2, w: u32 = 2,
+    bias: f32 = 0.0, anisotropy: f32 = 1.0, compare: u32 = 0,
+    min_lod: f32 = 0.0, max_lod: f32 = 16.0,
+    anisotropic: bool = false, comparison: bool = false, padding: u16 = 0, props: u32 = 0,
+}
+
+@repr(C) @derive(Copy)
+priv struct TextureInfo {
+    kind: u32 = 0, format: u32, usage: u32, width: u32, height: u32, depth: u32 = 1,
+    levels: u32 = 1, samples: u32 = 0, props: u32 = 0,
+}
+
+@repr(C) @derive(Copy)
+priv struct BufferInfo { usage: u32, size: u32, props: u32 = 0 }
+
+@repr(C) @derive(Copy)
+priv struct BufferAddress { buffer: u64, offset: u32 = 0 }
+
+@repr(C) @derive(Copy)
+priv struct BufferRegion { buffer: u64, offset: u32 = 0, size: u32 }
+
+@repr(C) @derive(Copy)
+priv struct ImageTransfer { buffer: u64, offset: u32 = 0, pitch: u32 = 0, rows: u32 = 0 }
+
+@repr(C) @derive(Copy)
+priv struct TextureRegion {
+    texture: u64, mip: u32 = 0, layer: u32 = 0, x: u32 = 0, y: u32 = 0, z: u32 = 0,
+    width: u32, height: u32, depth: u32 = 1,
+}
+
+@repr(C) @derive(Copy)
+priv struct ColorTarget {
+    texture: u64, mip: u32 = 0, layer: u32 = 0, clear: Vec4 = Vec4 { w: 1.0 },
+    load: u32 = 2, store: u32 = 0, resolve: u64 = 0, resolve_mip: u32 = 0,
+    resolve_layer: u32 = 0, cycle: bool = false, resolve_cycle: bool = false, pad: u16 = 0,
+}
+
+@repr(C) @derive(Copy)
+priv struct DepthTarget {
+    texture: u64, clear: f32 = 1.0, load: u32 = 1, store: u32 = 0,
+    stencil_load: u32 = 2, stencil_store: u32 = 1, cycle: bool = false,
+    clear_stencil: u8 = 0, pad: u16 = 0,
+}
+
+@repr(C) @derive(Copy)
+priv struct SamplerBinding { texture: u64, sampler: u64 }
+@repr(C) @derive(Copy)
+priv struct AudioSpec { format: u32 = 0x8120, channels: i32 = 2, rate: i32 = 48000 }
+
+priv fn read_c_string(addr: u64) -> str needs { Platform } {
+    if addr == 0 { return "" }
+    let size = Platform.c_length(addr)
+    if size == 0 || size > 65536 { return "" }
+    let data = Vec.zeroed_u8(size)
+    let _ = Platform.copy_pixels(mut data,addr,size)
+    data.into_str_lossy()
+}
+priv fn sdl_failure(action: str) -> EngineError needs { Platform } {
+    EngineError { message: "$action: ${read_c_string(Platform.sdl_error())}" }
+}

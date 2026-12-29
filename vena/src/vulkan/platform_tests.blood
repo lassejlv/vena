@@ -1,0 +1,36 @@
+namespace vena
+
+test "SDL physical letters, number, arrow, tab and escape scan codes" {
+    assert sdl_key(4) == .Some(.A) && sdl_key(26) == .Some(.W)
+    assert sdl_key(30) == .Some(.One) && sdl_key(39) == .Some(.Zero)
+    assert sdl_key(82) == .Some(.Up) && sdl_key(41) == .Some(.Escape) && sdl_key(43) == .Some(.Tab)
+    assert sdl_key(0) is .None
+}
+
+test "portable audio rate conversion, stereo pan, voice loop and mute" {
+    let mixer = PortableMixer {}
+    let audio = Audio.new()
+    let clip = audio.add(wav([0.6,0.6],24000))
+    let _ = audio.play(clip,looping:true,pan:1.0)
+    mix_frames(mut mixer,audio,480,true)?
+    assert mixer.scratch.len() == 960 && mixer.scratch[958] == 0.0
+    assert (mixer.scratch[959]-0.6).abs() < 0.001
+    audio.muted = true
+    let before = std.perf.heap_allocs()
+    mix_frames(mut mixer,audio,480,true)?
+    assert std.perf.heap_allocs() == before && mixer.scratch[959] == 0.0
+    assert (try read_pcm([0,1,2])) is .Err(_)
+}
+
+test "one-frame audio loop, malformed WAV and gain limit" {
+    let mixer = PortableMixer {}
+    let a = Audio.new()
+    let s = a.add(wav([1.0,-1.0],48000,2),2)
+    let _ = a.play(s,looping:true,rate:1.9)
+    let _ = a.play(s,looping:true)
+    mix_frames(mut mixer,a,100,true)?
+    assert mixer.scratch[198] == 1.0 && mixer.scratch[199] == -1.0
+    let bytes = wav([0.0])
+    bytes.put_u32_le(40,0xffffffff)
+    assert (try read_pcm(bytes)) is .Err(_)
+}
