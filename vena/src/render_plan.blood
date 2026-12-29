@@ -108,6 +108,7 @@ pub struct Stats {
 
 pub struct RenderPlan {
     priv identity: u64 = 0,
+    priv generation: u64 = 0,
     priv palette: Vec<Mat4>,
     priv color: DrawList,
     priv shadow: DrawList,
@@ -138,7 +139,8 @@ priv fn append_skin(mut palette: Vec<Mat4>, w: World, skin: Skin, bounds: Bounds
 
 /// Camera and light visibility are independent. Off-camera objects can cast shadows.
 pub fn RenderPlan.extract(mut plan: RenderPlan, w: World, aspect: f32) {
-    if plan.identity != w.assets.identity {
+    if plan.identity != w.assets.identity || plan.generation != w.assets.bank.generation {
+        plan.generation = w.assets.bank.generation
         plan.color = DrawList.new()
         plan.shadow = DrawList.new()
         plan.identity = w.assets.identity
@@ -156,13 +158,14 @@ pub fn RenderPlan.extract(mut plan: RenderPlan, w: World, aspect: f32) {
         let r = w.renderables.values[i]
         if !r.visible || (!w.hidden_tree.is_empty() && !w.visible(w.renderables.owners[i])) { continue }
         let .Some(model) = w.global(w.renderables.owners[i]) else { continue }
-        let mesh = r.mesh.index
-        let sphere = w.assets.bounds[mesh].transformed(model)
+        if !w.assets.has_mesh(r.mesh) || !w.assets.has_material(r.material) { continue }
+        let mesh = mesh_slot(w.assets,r.mesh)
+        let sphere = bounds_at(w.assets,mesh).transformed(model)
         let start = plan.palette.len()
         let joint: f32 = 0.0
         if w.skins.len() > 0 && w.skins.get_view(w.renderables.owners[i]) is .Some(bound) {
             if bound.mesh != r.mesh { continue }
-            let .Some(b) = append_skin(mut plan.palette, w, bound.skin, w.assets.bounds[mesh]) else {
+            let .Some(b) = append_skin(mut plan.palette, w, bound.skin, bounds_at(w.assets,mesh)) else {
                 plan.palette.truncate(start)
                 continue
             }
@@ -176,14 +179,14 @@ pub fn RenderPlan.extract(mut plan: RenderPlan, w: World, aspect: f32) {
             if joint > 0.0 { plan.palette.truncate(start) }
             continue
         }
-        let m = w.assets.materials[r.material.index]
-        let tris = w.assets.meshes[mesh].indices.len() / 3
+        let m = w.assets.material(r.material)
+        let tris = mesh_at(w.assets,mesh).indices.len() / 3
         let color = m.color.hadamard(r.tint).extend(m.roughness)
         let emission = m.emission.hadamard(r.tint).extend(m.metallic)
         let flipped = model.x.xyz().cross(model.y.xyz()).dot(model.z.xyz()) < 0.0
         let faces: u64 = if m.double_sided { 2 } else if flipped { 1 } else { 0 }
         let params = v4(joint, m.alpha_cutoff, if flipped { -1.0 } else { 1.0 }, m.opacity)
-        let tex = if m.texture is .Some(t) { t.index + 1 } else { 0u64 }
+        let tex = if m.texture is .Some(t) && w.assets.has_texture(t) { texture_slot(w.assets,t) + 1 } else { 0u64 }
         if visible {
             plan.color.push(mesh, tex, faces, tris, Instance { model, base_roughness: color, emission_metallic: emission, params })
         }

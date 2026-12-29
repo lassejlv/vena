@@ -1,7 +1,7 @@
 namespace vena
 
-// Right handed, +Y up, camera looks down -Z. Column-major matrices match Platform.
-@repr(C) @derive(Copy, Show)
+// Right handed, +Y up, camera looks down -Z. Column-major matrices match the shader ABI.
+@repr(C) @derive(Copy, Show, Eq, std.Json) @std.Json(deny_unknown_fields)
 pub struct Vec3 { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0 }
 
 @repr(C) @derive(Copy, Show)
@@ -33,7 +33,7 @@ pub fn Vec4.xyz(a: Vec4) -> Vec3 { v3(a.x, a.y, a.z) }
 pub fn Vec4.add(a: Vec4, b: Vec4) -> Vec4 { v4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w) }
 pub fn Vec4.mul(a: Vec4, s: f32) -> Vec4 { v4(a.x * s, a.y * s, a.z * s, a.w * s) }
 
-@derive(Copy, Show)
+@derive(Copy, Show, Eq, std.Json) @std.Json(deny_unknown_fields)
 pub struct Quat { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0, w: f32 = 1.0 }
 
 pub fn Quat.axis(axis: Vec3, radians: f32) -> Quat {

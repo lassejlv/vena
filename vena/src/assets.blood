@@ -30,11 +30,11 @@ pub fn Mesh.valid(m: Mesh) -> bool {
 }
 
 @derive(Copy, Eq, Show)
-pub struct MeshId { priv index: u64 }
+pub struct MeshId { priv index: u64, priv generation: u64 = 0 }
 @derive(Copy, Eq, Show)
-pub struct MaterialId { priv index: u64 }
+pub struct MaterialId { priv index: u64, priv generation: u64 = 0 }
 @derive(Copy, Eq, Show)
-pub struct TextureId { priv index: u64 }
+pub struct TextureId { priv index: u64, priv generation: u64 = 0 }
 
 /// Linear RGB. Emission may exceed one. Texture data is RGBA8 sRGB.
 @derive(Copy)
@@ -83,6 +83,7 @@ pub fn Mesh.bounds(m: Mesh) -> Bounds {
 /// Append-only handles. New mesh and texture data upload on the next rendered frame.
 pub struct Assets {
     priv identity: u64,
+    priv bank: SceneBank = SceneBank {},
     priv meshes: Vec<Mesh>,
     priv bounds: Vec<Bounds>,
     priv materials: Vec<Material>,
@@ -109,9 +110,18 @@ pub fn Assets.add_material(mut a: Assets, material: Material) -> MaterialId {
     a.materials.push(material)
     h
 }
-pub fn Assets.mesh(a: Assets, id: MeshId) -> view Mesh { a.meshes[id.index] }
-pub fn Assets.material(a: Assets, id: MaterialId) -> Material { a.materials[id.index] }
-pub fn Assets.set_material(mut a: Assets, id: MaterialId, value: Material) { a.materials[id.index] = value }
-pub fn Assets.mesh_count(a: Assets) -> u64 { a.meshes.len() }
-pub fn Assets.texture_count(a: Assets) -> u64 { a.textures.len() }
-pub fn Assets.material_count(a: Assets) -> u64 { a.materials.len() }
+pub fn Assets.mesh(a: Assets, id: MeshId) -> view Mesh {
+    assert a.has_mesh(id)
+    mesh_at(a,mesh_slot(a,id))
+}
+pub fn Assets.material(a: Assets, id: MaterialId) -> Material {
+    assert a.has_material(id)
+    if id.generation == 0 { a.materials[id.index] } else { a.bank.materials[id.index] }
+}
+pub fn Assets.set_material(mut a: Assets, id: MaterialId, value: Material) {
+    assert a.has_material(id)
+    if id.generation == 0 { a.materials[id.index] = value } else { a.bank.materials[id.index] = value }
+}
+pub fn Assets.mesh_count(a: Assets) -> u64 { a.meshes.len()+a.bank.meshes.len() }
+pub fn Assets.texture_count(a: Assets) -> u64 { a.textures.len()+a.bank.textures.len() }
+pub fn Assets.material_count(a: Assets) -> u64 { a.materials.len()+a.bank.materials.len() }

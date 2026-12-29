@@ -1,0 +1,50 @@
+namespace vena
+
+// Permanent handles stay in the original store. A level publishes one
+// generation of assets as a unit. The renderer lays that bank after the
+// permanent resources, so unloading never changes a permanent MeshId.
+priv struct SceneBank {
+    generation: u64 = 0,
+    meshes: Vec<Mesh> = [],
+    bounds: Vec<Bounds> = [],
+    materials: Vec<Material> = [],
+    textures: Vec<Texture> = [],
+}
+
+priv fn adopt_bank(move staging: Assets) -> SceneBank {
+    let Assets {identity,meshes,bounds,materials,textures,..} = move staging
+    for m in mut materials {
+        if m.texture is .Some(t) { m.texture = .Some(TextureId {index:t.index, generation:identity}) }
+    }
+    SceneBank {generation:identity, meshes:move meshes,bounds:move bounds,materials:move materials,textures:move textures}
+}
+
+pub fn Assets.has_mesh(a: Assets, id: MeshId) -> bool {
+    if id.generation == 0 { id.index < a.meshes.len() }
+    else { id.generation == a.bank.generation && id.index < a.bank.meshes.len() }
+}
+pub fn Assets.has_material(a: Assets, id: MaterialId) -> bool {
+    if id.generation == 0 { id.index < a.materials.len() }
+    else { id.generation == a.bank.generation && id.index < a.bank.materials.len() }
+}
+pub fn Assets.has_texture(a: Assets, id: TextureId) -> bool {
+    if id.generation == 0 { id.index < a.textures.len() }
+    else { id.generation == a.bank.generation && id.index < a.bank.textures.len() }
+}
+pub fn Assets.scene_generation(a: Assets) -> u64 { a.bank.generation }
+
+priv fn mesh_slot(a: Assets, id: MeshId) -> u64 {
+    if id.generation == 0 { id.index } else { a.meshes.len()+id.index }
+}
+priv fn texture_slot(a: Assets, id: TextureId) -> u64 {
+    if id.generation == 0 { id.index } else { a.textures.len()+id.index }
+}
+priv fn mesh_at(a: Assets, index: u64) -> view Mesh {
+    if index < a.meshes.len() { a.meshes[index] } else { a.bank.meshes[index-a.meshes.len()] }
+}
+priv fn texture_at(a: Assets, index: u64) -> view Texture {
+    if index < a.textures.len() { a.textures[index] } else { a.bank.textures[index-a.textures.len()] }
+}
+priv fn bounds_at(a: Assets, index: u64) -> Bounds {
+    if index < a.bounds.len() { a.bounds[index] } else { a.bank.bounds[index-a.bounds.len()] }
+}

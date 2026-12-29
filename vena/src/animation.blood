@@ -81,7 +81,8 @@ priv struct BoundSkin { mesh: MeshId, skin: Skin }
 pub fn World.bind_skin(mut w: World, entity: Entity, move skin: Skin) -> bool {
     if skin.joints.is_empty() || skin.joints.len() != skin.inverse_bind.len() { return false }
     let .Some(draw) = w.renderables.get(entity) else { return false }
-    let mesh: view Mesh = w.assets.meshes[draw.mesh.index]
+    if !w.assets.has_mesh(draw.mesh) { return false }
+    let mesh: view Mesh = w.assets.mesh(draw.mesh)
     if mesh.influences.len() != mesh.vertices.len() { return false }
     for joint in skin.joints { if !w.alive(joint) { return false } }
     for v in mesh.influences {

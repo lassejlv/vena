@@ -8,6 +8,7 @@ priv struct VkMesh { vertices: u64, indices: u64, weights: u64, count: u32 }
 priv struct VkRenderer {
     device: u64, pipes: VkPipes, graphics: Graphics, samples: u32, shadow: u64, white: u64,
     images: VkImages = VkImages {},
+    generation: u64 = 0, base_meshes: u64 = 0, base_images: u64 = 0,
     meshes: Vec<VkMesh> = [], textures: Vec<u64> = [], identity: u64 = 0,
     instances: VkBuffer = VkBuffer {}, palette: VkBuffer = VkBuffer {}, hud: VkBuffer = VkBuffer {},
     quads: Vec<HudQuad> = [], advances: Vec<f32> = [], atlas: u64 = 0,
@@ -123,12 +124,27 @@ priv fn vk_upload_image(device: u64, cmd: u64, pixels: [u8], width: u32, height:
 }
 
 priv fn vk_new_assets(mut r: VkRenderer, cmd: u64, assets: Assets) needs { Platform } fails { EngineError } {
-    if r.identity != assets.identity {
-        clear_vk_assets(mut r)
+    let replace_all = r.identity != assets.identity
+    let shifted = r.generation != 0 && (r.base_meshes != assets.meshes.len() || r.base_images != assets.textures.len())
+    if replace_all || shifted || r.generation != assets.bank.generation {
+        let keep_meshes = if replace_all { 0u64 } else { r.base_meshes }
+        let keep_images = if replace_all { 0u64 } else { r.base_images }
+        for i in keep_meshes..r.meshes.len() {
+            let mesh = r.meshes[i]
+            Platform.free_buffer(r.device,mesh.vertices)
+            Platform.free_buffer(r.device,mesh.indices)
+            if mesh.weights != 0 { Platform.free_buffer(r.device,mesh.weights) }
+        }
+        for i in keep_images..r.textures.len() { Platform.free_texture(r.device,r.textures[i]) }
+        r.meshes.truncate(keep_meshes)
+        r.textures.truncate(keep_images)
         r.identity = assets.identity
+        r.generation = assets.bank.generation
     }
-    for i in r.meshes.len()..assets.meshes.len() {
-        let m: view Mesh = assets.meshes[i]
+    r.base_meshes = assets.meshes.len()
+    r.base_images = assets.textures.len()
+    for i in r.meshes.len()..assets.mesh_count() {
+        let m: view Mesh = mesh_at(assets,i)
         let vertices = vk_static_buffer(r.device,cmd,m,0)?
         errdefer Platform.free_buffer(r.device,vertices)
         let indices = vk_static_buffer(r.device,cmd,m,1)?
@@ -136,8 +152,8 @@ priv fn vk_new_assets(mut r: VkRenderer, cmd: u64, assets: Assets) needs { Platf
         let weights = vk_static_buffer(r.device,cmd,m,2)?
         r.meshes.push(VkMesh {vertices,indices,weights,count:m.indices.len().to_u32()})
     }
-    for i in r.textures.len()..assets.textures.len() {
-        let t: view Texture = assets.textures[i]
+    for i in r.textures.len()..assets.texture_count() {
+        let t: view Texture = texture_at(assets,i)
         r.textures.push(vk_upload_image(r.device,cmd,t.rgba,t.width.to_u32(),t.height.to_u32(),VK_SRGB)?)
     }
 }

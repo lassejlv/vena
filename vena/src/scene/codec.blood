@@ -1,0 +1,125 @@
+namespace vena
+
+@derive(std.Json)
+priv struct FileVersion { version: u64 }
+
+/// The first scene format called its object list nodes and had no game settings.
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct SceneV1 {
+    version: u64, id: str, name: str, nodes: Vec<SceneObject>,
+    meshes: Vec<SceneMesh> = [], materials: Vec<SceneMaterial> = [], prefabs: Vec<ScenePrefab> = [],
+}
+
+priv fn file_problem(path: str, bad: std.json.Bad) -> EngineError {
+    let field = if bad.field is .Some(key) { key.clone() } else { "JSON" }
+    scene_error(path,field,"expected ${bad.expected} at byte ${bad.at}")
+}
+
+// The derive reports a field and byte offset. On malformed typed records,
+// recover the offending stable ID without doing a second parse on valid files.
+priv fn decode_problem(text: str, bad: std.json.Bad) -> EngineError {
+    let value = std.json.Value.parse(text) catch { _parse_error => return file_problem("scene",bad) }
+    for section in ["objects","nodes","meshes","materials","prefabs","settings"] {
+        let .Some(list) = value.get_view(section) else { continue }
+        if !list.is_array() { continue }
+        for i in 0..list.len() {
+            let .Some(item) = list.at_view(i) else { continue }
+            let id = "$section[$i]"
+            if item.get_view("id") is .Some(name) && name.as_str() is .Some(key) { id = key.clone() }
+            let raw = item.encode()
+            if section == "objects" || section == "nodes" {
+                let _ = std.json.decode<SceneObject>(raw) catch { e => return file_problem(id,e) }
+            } else if section == "meshes" {
+                let _ = std.json.decode<SceneMesh>(raw) catch { e => return file_problem(id,e) }
+            } else if section == "materials" {
+                let _ = std.json.decode<SceneMaterial>(raw) catch { e => return file_problem(id,e) }
+            } else if section == "prefabs" {
+                let _ = std.json.decode<ScenePrefab>(raw) catch { e => return file_problem(id,e) }
+            } else {
+                let _ = std.json.decode<SceneSetting>(raw) catch { e => return file_problem(id,e) }
+            }
+        }
+    }
+    file_problem("scene",bad)
+}
+
+pub fn Scene.decode(text: str) -> Scene fails { EngineError } {
+    let header = std.json.decode<FileVersion>(text) catch { e => fail file_problem("scene",e) }
+    let doc = match header.version {
+        1 => {
+            let old = std.json.decode<SceneV1>(text) catch { e => fail decode_problem(text,e) }
+            let SceneV1 {id,name,nodes,meshes,materials,prefabs,..} = move old
+            Scene {id:move id,name:move name,meshes:move meshes,materials:move materials,prefabs:move prefabs,objects:move nodes}
+        },
+        2 => std.json.decode<Scene>(text) catch { e => fail decode_problem(text,e) },
+        _ => fail scene_error("scene","version","unsupported schema ${header.version}"),
+    }
+    doc.validate()?
+    doc
+}
+
+priv fn scene_bytes(path: str, limit: u64) -> Vec<u8> needs { std.sys.Fs } fails { EngineError } {
+    let data = std.sys.Fs.read_regular_bounded(path,limit) catch { e => fail EngineError {message:"Cannot read $path: $e"} }
+    data.into_vec()
+}
+
+pub fn Scene.load(path: str) -> Scene needs { std.sys.Fs } fails { EngineError } {
+    let bytes = scene_bytes(path,16777216)?
+    let text = bytes.into_str() catch { std.Malformed {at} => fail scene_error(path,"UTF-8","invalid byte $at") }
+    Scene.decode(text) catch { EngineError {message} => fail EngineError {message:"$path: $message"} }
+}
+
+priv fn compact_object(item: std.json.Value, defaults: std.json.Value, body_defaults: std.json.Value) -> str {
+    let .Object {keys,values} = item else { return item.encode() }
+    let result = "{"
+    let count: u64 = 0
+    for j in 0..keys.len() {
+        let key = keys.get(j)
+        let v = values.get(j)
+        if key != "id" && defaults.get_view(key) is .Some(other) && v == other { continue }
+        if count > 0 { result.push(", ") }
+        result.push(std.json.encode(key))
+        result.push(": ")
+        if key == "body" { result.push(compact_object(v,body_defaults,.Null)) }
+        else { result.push(v.encode()) }
+        count += 1
+    }
+    result.push("}")
+    result
+}
+
+priv fn encoded_value<T: std.Json>(value: T) -> std.json.Value fails { EngineError } {
+    std.json.Value.parse(std.json.encode(value)) catch { e => fail file_problem("scene",e) }
+}
+
+priv fn records<T: std.Json>(mut out: str, section: str, rows: [T], defaults: std.json.Value,
+                             body_defaults: std.json.Value) fails { EngineError } {
+    out.push(",\n  \"$section\": [")
+    for i in 0..rows.len() {
+        if i > 0 { out.push(",") }
+        out.push("\n    ")
+        out.push(compact_object(encoded_value(rows[i])?,defaults,body_defaults))
+    }
+    if rows.len() != 0 { out.push("\n  ") }
+    out.push("]")
+}
+
+/// Stable key order and one record per line keep file edits and diffs local.
+/// Preserve author order and emit the current version even for migrated files.
+pub fn Scene.encode(doc: Scene) -> str fails { EngineError } {
+    doc.validate()?
+    let out = "{\n  \"version\": $SCENE_VERSION,\n  \"id\": ${std.json.encode(doc.id)},\n  \"name\": ${std.json.encode(doc.name)}"
+    records(mut out,"settings",doc.settings,.Null,.Null)?
+    records(mut out,"meshes",doc.meshes,encoded_value(SceneMesh {id:"",primitive:""})?,.Null)?
+    records(mut out,"materials",doc.materials,encoded_value(SceneMaterial {id:""})?,.Null)?
+    records(mut out,"prefabs",doc.prefabs,.Null,.Null)?
+    records(mut out,"objects",doc.objects,.Null,encoded_value(SceneBody {})?)?
+    out.push("\n}\n")
+    out
+}
+
+pub fn Scene.save(doc: Scene, path: str) needs { std.sys.Fs } fails { EngineError } {
+    let text = doc.encode()?
+    if text.len() > 16777216 { fail scene_error(doc.id,"size","scene exceeds 16 MiB") }
+    std.sys.Fs.write_atomic(path,text) catch { e => fail EngineError {message:"Cannot save $path: $e"} }
+}

@@ -1,0 +1,53 @@
+namespace vena
+
+priv fn require_runner(doc: Scene) -> Option<EngineError> {
+    if doc.find("runner") is .None { return .Some(EngineError {message:"runner · id: required"}) }
+    .None
+}
+
+test "a level edit keeps the runner and only reconciles authored changes" {
+    provide { std.sys.MemFs } {
+        let w = World.new()
+        let permanent = w.spawn()
+        let doc = Scene {id:"track",name:"Track",
+            meshes:[SceneMesh {id:"cube",primitive:"box"}],
+            materials:[SceneMaterial {id:"paint"}],
+            objects:[
+                SceneObject {id:"flag",parent:"box",position:v3(1.0,2.0,0.0)},
+                SceneObject {id:"runner",body:.Some(SceneBody {motion:"dynamic"})},
+                SceneObject {id:"box",position:v3(3.0,0.0,0.0),mesh:"cube",material:"paint"},
+            ]}
+        doc.save("level.json")?
+        w.load_scene("level.json",require_runner)?
+        let .Some(runner) = w.scene_entity("runner") else { assert false; return }
+        let .Some(flag) = w.scene_entity("flag") else { assert false; return }
+        let .Some(box) = w.scene_entity("box") else { assert false; return }
+        assert w.parent(flag) == .Some(box)
+        assert w.global(flag) is .Some(m) && m.w.x == 4.0
+        let generation = w.assets.scene_generation()
+        assert generation != 0
+        assert w.transforms.edit(runner) { pose => pose.translation.y = 8.0 }
+        assert w.physics.bodies.edit(runner) { body => body.velocity.x = 4.0 }
+        w.set_visible(runner,false)
+        doc.objects[2].position.x = 5.0
+        doc.objects[0].parent = "runner"
+        doc.objects.push(SceneObject {id:"new",parent:"box"})
+        doc.save("level.json")?
+        w.reload_scene()?
+        assert w.scene_entity("runner") == .Some(runner)
+        assert w.transforms.get(runner) is .Some(t) && t.translation.y == 8.0
+        assert w.physics.bodies.get(runner) is .Some(b) && b.velocity.x == 4.0
+        assert !w.visible(runner) && !w.visible(flag)
+        assert w.parent(flag) == .Some(runner)
+        assert w.scene_entity("new") is .Some(e) && w.parent(e) == .Some(box)
+        assert w.global(box) is .Some(m) && m.w.x == 5.0
+        assert w.assets.scene_generation() == generation
+        let _ = doc.objects.remove(0)?
+        doc.save("level.json")?
+        w.reload_scene()?
+        assert !w.alive(flag) && w.scene_entity("flag") is .None
+        w.close_scene()
+        assert w.len() == 1 && w.alive(permanent) && !w.alive(runner)
+        assert w.assets.mesh_count() == 0 && w.assets.scene_generation() == 0
+    }
+}

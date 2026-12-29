@@ -44,6 +44,7 @@ priv struct Renderer {
     atlases: Vec<Atlas>,
     quads: Vec<HudQuad>,
     asset_identity: u64 = 0,
+    generation: u64 = 0, base_meshes: u64 = 0, base_images: u64 = 0,
     meshes: Vec<Buffers>,
     textures: Vec<Id>,
     targets: Vec<Targets>,
@@ -81,20 +82,27 @@ priv fn close_renderer(mut r: Renderer) needs { Platform } {
 }
 
 priv fn Renderer.upload(mut r: Renderer, assets: Assets) needs { Platform } fails { EngineError } {
-    if r.asset_identity != assets.identity {
-        // A game may replace the whole world when loading a level.
-        for mesh in r.meshes {
+    let replace_all = r.asset_identity != assets.identity
+    let shifted = r.generation != 0 && (r.base_meshes != assets.meshes.len() || r.base_images != assets.textures.len())
+    if replace_all || shifted || r.generation != assets.bank.generation {
+        let keep_meshes = if replace_all { 0u64 } else { r.base_meshes }
+        let keep_images = if replace_all { 0u64 } else { r.base_images }
+        for i in keep_meshes..r.meshes.len() {
+            let mesh = r.meshes[i]
             release_optional(mesh.skin)
             Platform.release(mesh.vertices)
             Platform.release(mesh.indices)
         }
-        for i in 1..r.textures.len() { Platform.release(r.textures[i]) }
-        r.meshes.clear()
-        r.textures.truncate(1)
+        for i in (keep_images+1)..r.textures.len() { Platform.release(r.textures[i]) }
+        r.meshes.truncate(keep_meshes)
+        r.textures.truncate(keep_images+1)
         r.asset_identity = assets.identity
+        r.generation = assets.bank.generation
     }
-    for i in r.meshes.len()..assets.meshes.len() {
-        let m: view Mesh = assets.meshes[i]
+    r.base_meshes = assets.meshes.len()
+    r.base_images = assets.textures.len()
+    for i in r.meshes.len()..assets.mesh_count() {
+        let m: view Mesh = mesh_at(assets,i)
         let bytes = m.vertices.len() * std.mem.size_of<Vertex>()
         let .Some(vertices) = Platform.vertices(r.device, m.vertices, bytes, 0) else {
             fail EngineError { message: "Could not upload vertices for mesh $i" }
@@ -115,8 +123,8 @@ priv fn Renderer.upload(mut r: Renderer, assets: Assets) needs { Platform } fail
         }
         r.meshes.push(Buffers { vertices, indices, count, skin })
     }
-    for i in (r.textures.len()-1)..assets.textures.len() {
-        let t: view Texture = assets.textures[i]
+    for i in (r.textures.len()-1)..assets.texture_count() {
+        let t: view Texture = texture_at(assets,i)
         let spec = TextureSpec { width: t.width, height: t.height, format: SRGB_RGBA, shared: true, usage: 1, mipmapped: true }
         let id = new_texture(r.device, spec)?
         Platform.write_pixels(id, Region { width: t.width, height: t.height }, 0, t.rgba, t.width*4)

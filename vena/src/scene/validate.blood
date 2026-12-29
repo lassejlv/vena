@@ -1,0 +1,195 @@
+namespace vena
+
+priv fn scene_error(id: str, field: str, message: str) -> EngineError {
+    EngineError {message:"$id · $field: $message"}
+}
+
+priv fn valid_scene_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 96 { return false }
+    let bytes: [u8] = id
+    for b in bytes {
+        let digit = b >= '0' && b <= '9'
+        let letter = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+        if !letter && !digit && b != '.' && b != '_' && b != '-' { return false }
+    }
+    id != "." && id != ".."
+}
+
+priv fn register_name(mut names: Map<str,u64>, id: str, section: str, number: u64) fails { EngineError } {
+    if !valid_scene_id(id) { fail scene_error("$section[$number]","id","expected 1–96 letters, digits, dot, dash or underscore") }
+    if names.contains(id) { fail scene_error(id,"id","duplicate in $section") }
+    names.insert(id.clone(),number)
+}
+
+priv fn scene_path(id: str, field: str, path: str) fails { EngineError } {
+    if path.is_empty() || path.len() > 512 { fail scene_error(id,field,"invalid asset path length") }
+    let bytes: [u8] = path
+    for b in bytes {
+        if b < 32 || b == 92 || b == 58 { fail scene_error(id,field,"use relative paths with forward slashes") }
+    }
+    for part in path.split("/") {
+        if part == ".." || part == "." || part.is_empty() { fail scene_error(id,field,"asset must be inside the level directory") }
+    }
+}
+
+priv fn valid_position(p: Vec3) -> bool { finite3(p) && p.x.abs() <= 1000000.0 && p.y.abs() <= 1000000.0 && p.z.abs() <= 1000000.0 }
+priv fn positive(v: f32) -> bool { v.is_finite() && v > 0.000001 && v <= 1000000.0 }
+priv fn unit_range(v: f32) -> bool { v.is_finite() && v >= 0.0 && v <= 1.0 }
+
+priv fn validate_pose(id: str, pos: Vec3, rotation: Option<Quat>, scale: Option<Vec3>) fails { EngineError } {
+    if !valid_position(pos) { fail scene_error(id,"position","expected finite coordinates within one million units") }
+    if rotation is .Some(q) {
+        let len = q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w
+        if !positive(len) { fail scene_error(id,"rotation","expected a nonzero finite quaternion") }
+    }
+    if scale is .Some(v) && (!positive(v.x.abs()) || !positive(v.y.abs()) || !positive(v.z.abs())) {
+        fail scene_error(id,"scale","expected three finite nonzero factors")
+    }
+}
+
+priv fn scene_color(m: SceneMaterial) -> Vec3 fails { EngineError } {
+    let invalid_color = scene_error(m.id,"color","use #RRGGBB")
+    if m.color.len() != 7 || m.color.byte(0) != '#' { fail invalid_color }
+    let value = std.num.parse_u64_radix(m.color[1..],16) catch {
+        std.Malformed {..} | std.Overflow {} => fail invalid_color,
+    }
+    if value > 16777215 { fail invalid_color }
+    srgb(value.to_u32())
+}
+
+priv fn scene_body(id: str, b: SceneBody) -> Body fails { EngineError } {
+    let shape: Shape = match b.shape {
+        "box" => .Box, "sphere" => .Sphere(b.radius),
+        "capsule" => .Capsule {radius:b.radius,half_length:b.half_length}, "plane" => .Plane,
+        _ => fail scene_error(id,"body.shape","choose box, sphere, capsule or plane"),
+    }
+    let motion: Motion = match b.motion {
+        "static" => .Static,"dynamic" => .Dynamic,"kinematic" => .Kinematic,
+        _ => fail scene_error(id,"body.motion","choose static, kinematic or dynamic"),
+    }
+    if !valid_shape(shape,b.half) || !valid_position(b.half) {
+        fail scene_error(id,"body.dimensions","invalid collider size")
+    }
+    if motion != .Static && shape is .Plane { fail scene_error(id,"body.motion","planes must be static") }
+    if !positive(b.mass) { fail scene_error(id,"body.mass","expected a positive mass") }
+    if !valid_position(b.offset) { fail scene_error(id,"body.offset","invalid center") }
+    if !unit_range(b.restitution) { fail scene_error(id,"body.restitution","expected 0 to 1") }
+    if !b.friction.is_finite() || b.friction < 0.0 || b.friction > 100.0 { fail scene_error(id,"body.friction","expected 0 to 100") }
+    if !b.gravity_scale.is_finite() || b.gravity_scale.abs() > 100.0 { fail scene_error(id,"body.gravity_scale","expected -100 to 100") }
+    Body {
+        shape,motion,half:b.half,offset:b.offset,gravity_scale:b.gravity_scale,inverse_mass:1.0/b.mass,
+        friction:b.friction,restitution:b.restitution,lock_rotation:b.lock_rotation,ccd:b.ccd,
+        layer:b.layer,mask:b.mask,sensor:b.sensor,
+    }
+}
+
+priv struct SceneNames {
+    objects: Map<str,u64>, meshes: Map<str,u64>, materials: Map<str,u64>, prefabs: Map<str,u64>,
+}
+
+priv fn visual_refs(names: SceneNames, id: str, mesh: str, material: str) fails { EngineError } {
+    if !names.meshes.contains(mesh) { fail scene_error(id,"mesh","unknown mesh '$mesh'") }
+    if !names.materials.contains(material) { fail scene_error(id,"material","unknown material '$material'") }
+}
+
+priv fn validate_object(doc: Scene, names: SceneNames, o: SceneObject) fails { EngineError } {
+    validate_pose(o.id,o.position,o.rotation,o.scale)?
+    if !o.parent.is_empty() {
+        if !names.objects.contains(o.parent) { fail scene_error(o.id,"parent","missing object '${o.parent}'") }
+        if o.body is .Some(_) { fail scene_error(o.id,"parent","colliders require a root object") }
+    }
+    if !o.target.is_empty() && !names.objects.contains(o.target) { fail scene_error(o.id,"target","missing object '${o.target}'") }
+    if !o.prefab.is_empty() {
+        if !names.prefabs.contains(o.prefab) { fail scene_error(o.id,"prefab","unknown prefab '${o.prefab}'") }
+        if !o.mesh.is_empty() || !o.material.is_empty() { fail scene_error(o.id,"prefab","choose a prefab or a mesh with material") }
+    } else if !o.mesh.is_empty() || !o.material.is_empty() { visual_refs(names,o.id,o.mesh,o.material)? }
+    if o.body is .Some(b) { let _ = scene_body(o.id,b)? }
+    if o.travel is .Some(path) {
+        if !(o.body is .Some(k) && k.motion == "kinematic") { fail scene_error(o.id,"travel","requires a kinematic body") }
+        if !positive(path.period) || path.period < 0.05 || !path.phase.is_finite() || !valid_position(path.delta) {
+            fail scene_error(o.id,"travel","provide a finite delta, phase and period of at least 0.05 s")
+        }
+    }
+    if o.hinge is .Some(h) {
+        let anchor = names.objects.get(h.anchor) catch {
+            std.NotFound {} => fail scene_error(o.id,"hinge.anchor","missing object '${h.anchor}'"),
+        }
+        if h.anchor == o.id || doc.objects[anchor].body is .None { fail scene_error(o.id,"hinge.anchor","expected a different body") }
+        if !(o.body is .Some(b) && b.motion == "dynamic" && !b.lock_rotation) {
+            fail scene_error(o.id,"hinge","door needs a rotating dynamic body")
+        }
+        if !valid_position(h.axis) || h.axis.length() < 0.00001 || !valid_position(h.anchor_a) || !valid_position(h.anchor_b) {
+            fail scene_error(o.id,"hinge.axis","invalid axis or anchor offsets")
+        }
+        if h.min > h.max || !h.min.is_finite() || !h.max.is_finite() || !h.speed.is_finite() || !h.force.is_finite() || h.force < 0.0 {
+            fail scene_error(o.id,"hinge","check limits, speed and force")
+        }
+    }
+}
+
+// Build the complete ID index first. This also permits forward references,
+// validates links without spawning, and rejects cycles without recursion.
+priv fn index_scene(doc: Scene) -> SceneNames fails { EngineError } {
+    if doc.version != SCENE_VERSION { fail scene_error("scene","version","unsupported schema ${doc.version}") }
+    if !valid_scene_id(doc.id) { fail scene_error("scene","id","invalid scene ID") }
+    if doc.name.is_empty() || doc.name.len()>128 { fail scene_error(doc.id,"name","expected a short nonempty name") }
+    if doc.objects.len()>50000 || doc.meshes.len()+doc.prefabs.len()+doc.materials.len()>4096 {
+        fail scene_error(doc.id,"size","too many objects or resources")
+    }
+    let names = SceneNames {objects:Map.new(),meshes:Map.new(),materials:Map.new(),prefabs:Map.new()}
+    let keys: Map<str,u64> = Map.new()
+    for i in 0..doc.settings.len() {
+        register_name(mut keys,doc.settings[i].key,"settings",i)?
+        if !doc.settings[i].value.is_finite() { fail scene_error(doc.settings[i].key,"value","expected finite number") }
+    }
+    for i in 0..doc.meshes.len() {
+        let m: view SceneMesh = doc.meshes[i]
+        register_name(mut names.meshes,m.id,"meshes",i)?
+        if !positive(m.size.x) || !positive(m.size.y) || !positive(m.size.z) || !positive(m.height)
+            || !positive(m.radius) || !positive(m.minor) || !m.bevel.is_finite() || m.bevel < 0.0 {
+            fail scene_error(m.id,"size","invalid mesh dimensions")
+        }
+        match m.primitive {
+            "box" | "sphere" | "cylinder" => {},
+            "torus" => if m.minor >= m.radius { fail scene_error(m.id,"minor","minor radius must be smaller than radius") },
+            _ => fail scene_error(m.id,"primitive","choose box, sphere, cylinder or torus"),
+        }
+    }
+    for i in 0..doc.materials.len() {
+        let m: view SceneMaterial = doc.materials[i]
+        register_name(mut names.materials,m.id,"materials",i)?
+        let _ = scene_color(m)?
+        if !unit_range(m.roughness) || !unit_range(m.metallic) || !m.emission.is_finite() || m.emission < 0.0 || m.emission > 1000.0 {
+            fail scene_error(m.id,"material","invalid roughness, metallic or emission")
+        }
+        if !m.texture.is_empty() { scene_path(m.id,"texture",m.texture)? }
+    }
+    for i in 0..doc.prefabs.len() {
+        let p: view ScenePrefab = doc.prefabs[i]
+        register_name(mut names.prefabs,p.id,"prefabs",i)?
+        scene_path(p.id,"path",p.path)?
+        if !p.path.ends_with(".glb") && !p.path.ends_with(".prefab.json") {
+            fail scene_error(p.id,"path","expected .glb or .prefab.json")
+        }
+    }
+    for i in 0..doc.objects.len() { register_name(mut names.objects,doc.objects[i].id,"objects",i)? }
+    for o in doc.objects { validate_object(doc,names,o)? }
+    let marks: Vec<u8> = Vec.filled(doc.objects.len(),0)
+    let stack: Vec<u64> = []
+    for i in 0..doc.objects.len() {
+        if marks[i] == 2 { continue }
+        stack.clear()
+        let current = i
+        while marks[current] != 2 {
+            if marks[current] == 1 { fail scene_error(doc.objects[current].id,"parent","cycle in hierarchy") }
+            marks[current] = 1
+            stack.push(current)
+            if doc.objects[current].parent.is_empty() { break }
+            current = names.objects.get(doc.objects[current].parent) ?? current
+        }
+        for j in stack { marks[j] = 2 }
+    }
+    names
+}
+
+pub fn Scene.validate(doc: Scene) fails { EngineError } { let _ = index_scene(doc)? }

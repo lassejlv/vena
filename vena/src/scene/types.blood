@@ -1,0 +1,132 @@
+namespace vena
+
+/// A scene is authoring data. It never contains an ECS row, an Entity or a
+/// GPU handle. Vecs preserve author order, including for game-specific rules.
+pub const SCENE_VERSION: u64 = 2
+
+@derive(std.Json, Eq) @std.Json(deny_unknown_fields)
+pub struct Scene {
+    version: u64 = SCENE_VERSION,
+    id: str,
+    name: str,
+    settings: Vec<SceneSetting> = [],
+    meshes: Vec<SceneMesh> = [],
+    materials: Vec<SceneMaterial> = [],
+    prefabs: Vec<ScenePrefab> = [],
+    objects: Vec<SceneObject> = [],
+}
+
+@derive(std.Json, Eq) @std.Json(deny_unknown_fields)
+pub struct SceneSetting { key: str, value: f32 }
+
+@derive(std.Json, Eq) @std.Json(deny_unknown_fields)
+pub struct SceneMesh {
+    id: str,
+    primitive: str,
+    size: Vec3 = Vec3 {x:1.0,y:1.0,z:1.0},
+    bevel: f32 = 0.0,
+    radius: f32 = 0.5,
+    minor: f32 = 0.08,
+    height: f32 = 1.0,
+}
+
+@derive(std.Json, Eq) @std.Json(deny_unknown_fields)
+pub struct SceneMaterial {
+    id: str,
+    color: str = "#ffffff",
+    metallic: f32 = 0.0,
+    roughness: f32 = 0.5,
+    emission: f32 = 0.0,
+    @std.Json(omit_empty:true) texture: str = "",
+}
+
+@derive(std.Json, Eq) @std.Json(deny_unknown_fields)
+pub struct ScenePrefab { id: str, path: str }
+
+@derive(std.Json, Eq) @std.Json(deny_unknown_fields)
+pub struct SceneBody {
+    shape: str = "box",
+    motion: str = "static",
+    half: Vec3 = Vec3 {x:0.5,y:0.5,z:0.5},
+    radius: f32 = 0.5,
+    half_length: f32 = 0.5,
+    offset: Vec3 = Vec3 {},
+    sensor: bool = false,
+    layer: u32 = 1,
+    mask: u32 = std.u32.MAX,
+    mass: f32 = 1.0,
+    friction: f32 = 0.5,
+    restitution: f32 = 0.0,
+    gravity_scale: f32 = 1.0,
+    lock_rotation: bool = false,
+    ccd: bool = false,
+}
+
+@derive(std.Json, Eq) @std.Json(deny_unknown_fields)
+pub struct SceneTravel {
+    delta: Vec3,
+    period: f32,
+    phase: f32 = 0.0,
+}
+
+@derive(std.Json, Eq) @std.Json(deny_unknown_fields)
+pub struct SceneHinge {
+    anchor: str,
+    anchor_a: Vec3 = Vec3 {},
+    anchor_b: Vec3 = Vec3 {},
+    axis: Vec3 = Vec3 {y:1.0},
+    min: f32 = -1.57,
+    max: f32 = 1.57,
+    speed: f32 = 0.0,
+    force: f32 = 35.0,
+}
+
+@derive(std.Json, Eq) @std.Json(deny_unknown_fields)
+pub struct SceneObject {
+    id: str,
+    @std.Json(omit_empty:true) role: str = "",
+    @std.Json(omit_empty:true) parent: str = "",
+    @std.Json(omit_empty:true) target: str = "",
+    position: Vec3 = Vec3 {},
+    @std.Json(omit_empty:true) rotation: Option<Quat> = .None,
+    @std.Json(omit_empty:true) scale: Option<Vec3> = .None,
+    @std.Json(omit_empty:true) mesh: str = "",
+    @std.Json(omit_empty:true) material: str = "",
+    @std.Json(omit_empty:true) prefab: str = "",
+    @std.Json(omit_empty:true) body: Option<SceneBody> = .None,
+    @std.Json(omit_empty:true) travel: Option<SceneTravel> = .None,
+    @std.Json(omit_empty:true) hinge: Option<SceneHinge> = .None,
+}
+
+@derive(std.Json, Eq) @std.Json(deny_unknown_fields)
+pub struct ScenePart {
+    mesh: str, material: str,
+    position: Vec3 = Vec3 {},
+    @std.Json(omit_empty:true) rotation: Option<Quat> = .None,
+    @std.Json(omit_empty:true) scale: Option<Vec3> = .None,
+}
+@derive(std.Json, Eq) @std.Json(deny_unknown_fields)
+pub struct PartFile { version: u64, parts: Vec<ScenePart> }
+
+priv fn authored_pose(position: Vec3, rotation: Option<Quat>, scale: Option<Vec3>) -> Transform {
+    let q = if rotation is .Some(r) { r.unit() } else { Quat {} }
+    Transform {translation:position,rotation:q,scale:if scale is .Some(s) { s } else { splat(1.0) }}
+}
+
+pub fn SceneObject.pose(o: SceneObject) -> Transform { authored_pose(o.position,o.rotation,o.scale) }
+
+pub fn SceneObject.set_pose(mut o: SceneObject, pose: Transform) {
+    o.position = pose.translation
+    o.rotation = .Some(pose.rotation.unit())
+    o.scale = .Some(pose.scale)
+}
+
+pub fn Scene.find(doc: Scene, id: str) -> Option<u64> {
+    for i in 0..doc.objects.len() { if doc.objects[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Scene.setting(doc: Scene, key: str, fallback: f32) -> f32 {
+    for entry in doc.settings { if entry.key == key { return entry.value } }
+    fallback
+}

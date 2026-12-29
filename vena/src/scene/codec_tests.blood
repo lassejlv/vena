@@ -1,0 +1,50 @@
+namespace vena
+
+test "scene schema has typed positions and portable JSON" {
+    let doc = Scene {id:"test",name:"Test",objects:[SceneObject {id:"hero",position:v3(1.25,2.0,3.0)}]}
+    let encoded = std.json.encode(doc)
+    let copy = std.json.decode<Scene>(encoded)?
+    assert doc == copy
+}
+
+test "migrate v1 nodes and round-trip two deterministic atomic saves" {
+    let v1 = r#"{"version":1,"id":"course","name":"Relay","nodes":[{"id":"child","parent":"gate","target":"gate","position":{"x":1.25}},{"id":"gate","body":{"sensor":true},"scale":{"x":1,"y":1.5,"z":2}}]}"#
+    let scene = Scene.decode(v1)?
+    assert scene.version == SCENE_VERSION && scene.find("child") == .Some(0)
+    provide { std.sys.MemFs } {
+        scene.save("first.json")?
+        let reloaded = Scene.load("first.json")?
+        reloaded.save("second.json")?
+        assert reloaded == scene
+        assert Scene.load("second.json")? == scene
+        assert std.sys.Fs.read_text("first.json")? == std.sys.Fs.read_text("second.json")?
+    }
+}
+
+test "unknown properties and broken references identify the object and field" {
+    let bad = r#"{"version":2,"id":"a","name":"Bad","objects":[{"id":"piston","position":{"x":"oops"}}]}"#
+    let result = try Scene.decode(bad)
+    assert result is .Err(e) && e.message.contains("piston") && e.message.contains("x")
+    let typo = r#"{"version":2,"id":"a","name":"Bad","objects":[{"id":"piston","postion":{}}]}"#
+    assert (try Scene.decode(typo)) is .Err(e) && e.message.contains("piston") && e.message.contains("postion")
+    let doc = Scene {id:"a", name:"A", objects:[SceneObject {id:"anchor",target:"missing"}]}
+    assert (try doc.encode()) is .Err(e) && e.message.contains("anchor") && e.message.contains("target")
+    doc.objects[0].target = ""
+    doc.objects[0].parent = "post"
+    doc.objects.push(SceneObject {id:"post",parent:"anchor"})
+    assert (try doc.validate()) is .Err(e) && e.message.contains("cycle")
+    doc.objects[1].id = "anchor"
+    assert (try doc.validate()) is .Err(e) && e.message.contains("duplicate")
+    assert (try Scene.decode(r#"{"version":99}"#)) is .Err(_)
+    assert (try Scene.decode("{}")) is .Err(_)
+}
+
+test "saving an invalid document keeps the last good file" {
+    provide { std.sys.MemFs } {
+        let doc = Scene {id:"test",name:"Safety",objects:[SceneObject {id:"a"}]}
+        doc.save("level.json")?
+        doc.objects[0].position.x = std.f32.NAN
+        assert (try doc.save("level.json")) is .Err(_)
+        assert Scene.load("level.json")?.objects[0].position.x == 0.0
+    }
+}

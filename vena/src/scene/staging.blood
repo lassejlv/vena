@@ -1,0 +1,144 @@
+namespace vena
+
+@derive(Copy, Eq)
+priv struct FileMark {
+    size: u64,
+    crc: u32,
+}
+
+priv struct Dependency { file: str, owner: str, field: str, mark: FileMark }
+priv struct SourceSet {
+    dependencies: Vec<Dependency> = [],
+    content: Vec<Vec<u8>> = [],
+    slots: Map<str,u64>,
+}
+
+priv fn file_mark(bytes: [u8]) -> FileMark { FileMark { size:bytes.len(),crc:std.hash.crc32(bytes) } }
+
+priv fn read_asset(mut sources: SourceSet, base: str, relative: str, owner: str, field: str, limit: u64)
+    needs { std.sys.Fs } fails { EngineError } {
+    if sources.slots.contains(relative) { return }
+    let path = std.path.join(base,relative)
+    let bytes = scene_bytes(path,limit) catch { EngineError {message} => fail scene_error(owner,field,message) }
+    sources.slots.insert(relative.clone(),sources.dependencies.len())
+    sources.dependencies.push(Dependency {
+        file:relative.clone(),owner:owner.clone(),field:field.clone(),mark:file_mark(bytes),
+    })
+    sources.content.push(move bytes)
+}
+
+priv fn read_sources(doc: Scene, base: str) -> SourceSet needs { std.sys.Fs } fails { EngineError } {
+    let sources = SourceSet {slots:Map.new()}
+    for m in doc.materials {
+        if !m.texture.is_empty() { read_asset(mut sources,base,m.texture,m.id,"texture",67108864)? }
+    }
+    for p in doc.prefabs {
+        read_asset(mut sources,base,p.path,p.id,"path",if p.path.ends_with(".glb") {268435456} else {4194304})?
+    }
+    sources
+}
+
+priv struct SceneModels {
+    items: Vec<Prefab> = [],
+    slots: Vec<u64> = [],
+}
+
+priv struct Published { bank: SceneBank, models: SceneModels }
+
+priv fn make_scene_mesh(m: SceneMesh) -> Mesh {
+    match m.primitive {
+        "sphere" => sphere(m.radius),
+        "torus" => torus(m.radius,m.minor),
+        "cylinder" => cylinder(m.radius,m.height,40,m.bevel),
+        _ => cuboid(m.size,m.bevel),
+    }
+}
+
+priv fn make_parts(bytes: [u8], id: str, names: SceneNames) -> Prefab fails { EngineError } {
+    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed {..} => fail scene_error(id,"path","expected UTF-8 prefab") }
+    let parts = std.json.decode<PartFile>(text) catch { e => fail file_problem(id,e) }
+    if parts.version != 1 || parts.parts.is_empty() || parts.parts.len()>4096 {
+        fail scene_error(id,"parts","expected version 1 and 1 to 4096 mesh parts")
+    }
+    let model = Prefab {nodes:[],groups:[],skeletons:[],clips:[]}
+    for i in 0..parts.parts.len() {
+        let part: view ScenePart = parts.parts[i]
+        let label = "$id.parts[$i]"
+        visual_refs(names,label,part.mesh,part.material)?
+        validate_pose(label,part.position,part.rotation,part.scale)?
+        let mesh = MeshId {index:names.meshes.get(part.mesh) ?? 0}
+        let mat = MaterialId {index:names.materials.get(part.material) ?? 0}
+        model.groups.push([Primitive {mesh,material:mat}])
+        model.nodes.push(ModelNode {
+            name:label,transform:authored_pose(part.position,part.rotation,part.scale),
+            parent:.None,mesh:.Some(i),skin:.None,active:true,
+        })
+    }
+    model
+}
+
+/// All files and meshes are checked in an isolated store. Loading two aliases
+/// of the same relative path shares one decoded model or texture.
+priv fn prepare_bank(doc: Scene, names: SceneNames, files: SourceSet) -> Published fails { EngineError } {
+    let store = Assets.new()
+    let textures: Map<str,TextureId> = Map.new()
+    let slots: Map<str,u64> = Map.new()
+    let models = SceneModels {}
+    for m in doc.meshes { let _ = store.add_mesh(make_scene_mesh(m)) }
+    for m in doc.materials {
+        let color = scene_color(m)?
+        let material = Material {color,roughness:m.roughness,metallic:m.metallic,emission:color.mul(m.emission)}
+        if !m.texture.is_empty() {
+            if textures.get_view(m.texture) is .Some(t) { material.texture = .Some(t) }
+            else {
+                let index = files.slots.get(m.texture) catch { std.NotFound {} => fail scene_error(m.id,"texture","missing file") }
+                let image = decode_png(files.content[index]) catch { EngineError {message} => fail scene_error(m.id,"texture","${m.texture}: $message") }
+                let handle = store.add_texture(move image)
+                textures.insert(m.texture.clone(),handle)
+                material.texture = .Some(handle)
+            }
+        }
+        let _ = store.add_material(material)
+    }
+    for ref in doc.prefabs {
+        if slots.get_view(ref.path) is .Some(i) {
+            models.slots.push(i)
+            continue
+        }
+        let index = files.slots.get(ref.path) catch { std.NotFound {} => fail scene_error(ref.id,"path","missing file") }
+        let bytes: [u8] = files.content[index]
+        let model = if ref.path.ends_with(".glb") {
+            import_glb(mut store,bytes) catch { EngineError {message} => fail scene_error(ref.id,"path","${ref.path}: $message") }
+        } else { make_parts(bytes,ref.id,names)? }
+        for group in mut model.groups {
+            for part in mut group {
+                part.mesh.generation = store.identity
+                part.material.generation = store.identity
+            }
+        }
+        let slot = models.items.len()
+        slots.insert(ref.path.clone(),slot)
+        models.items.push(move model)
+        models.slots.push(slot)
+    }
+    let total: u64 = doc.objects.len()
+    for obj in doc.objects {
+        if obj.prefab.is_empty() { continue }
+        let idx = names.prefabs.get(obj.prefab) ?? 0
+        total += 1+models.items[models.slots[idx]].nodes.len()
+        if total > 250000 { fail scene_error(obj.id,"prefab","expanded scene exceeds 250,000 nodes") }
+    }
+    Published {bank:adopt_bank(move store),models:move models}
+}
+
+priv fn same_content(initial: [Dependency], other: [Dependency]) -> bool {
+    if initial.len() != other.len() { return false }
+    for i in 0..initial.len() {
+        if initial[i].file != other[i].file || initial[i].mark != other[i].mark { return false }
+    }
+    true
+}
+
+priv fn same_catalog(a: Scene, b: Scene) -> bool {
+    a.meshes == b.meshes && a.materials == b.materials && a.prefabs == b.prefabs
+}
