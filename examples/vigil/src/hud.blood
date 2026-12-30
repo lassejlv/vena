@@ -59,7 +59,8 @@ priv fn advice(w: vena.World, g: Vigil, pad: bool) -> (str,str) {
     let away = middle(w,g.now.guard.body).sub(at)
     // Only in an opening. From the front the guard stops everything else.
     if !did.swing && away.length() < 4.5 && g.now.foe.state is .Recover | .Stagger { return (key.attack.clone(),"Swing") }
-    if !did.cast && away.length() < 18.0 && in_view(w,g) {
+    // From a distance. Close by, there is no time to aim, and it blocks.
+    if !did.cast && away.length() > 6.0 && away.length() < 18.0 && in_view(w,g) {
         return if g.now.wish.aiming { (key.attack.clone(),"Cast") } else { (key.aim.clone(),"Hold to aim") }
     }
     ("","")
