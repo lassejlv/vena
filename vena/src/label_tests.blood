@@ -1,0 +1,45 @@
+namespace vena
+
+test "the shadow blur spreads evenly and keeps the total coverage" {
+    let mask: Vec<u8> = Vec.filled(121,0)
+    mask[60] = 255
+    let soft = blur(mask,11,11,1.5)
+    let total: u64 = 0
+    for v in soft { total += v.to_u64() }
+    assert total > 235 && total < 275
+    assert soft[60] > soft[61] && soft[61] == soft[59] && soft[61] == soft[49] && soft[61] == soft[71]
+}
+
+priv fn check_line(face: Typeface) needs { Platform } fails { EngineError } {
+    let plain = face.line("Wave 11",Lettering { size: 32.0 })?
+    let t: view Texture = plain.texture
+    assert plain.width > 40.0 && plain.width < 300.0 && t.rgba.len() == t.width*t.height*4
+    assert plain.baseline > 16.0 && plain.baseline < t.height.to_f64()
+    let ink: u8 = 0
+    for i in 0..t.width*t.height {
+        ink = std.num.max(ink,t.rgba[i*4])
+        assert t.rgba[i*4+1] == 0 && t.rgba[i*4+3] == 255
+    }
+    assert ink > 200
+    let wide = face.line("Wave 11",Lettering { size: 32.0, tracking: 4.0, shadow: 3.0 })?
+    assert wide.width > plain.width+20.0 && wide.left > plain.left
+    let shade: u8 = 0
+    for i in 0..wide.texture.width*wide.texture.height { shade = std.num.max(shade,wide.texture.rgba[i*4+1]) }
+    assert shade > 20
+    let ones = face.line("1111",Lettering { size: 32.0, tabular: true })?
+    let eights = face.line("8888",Lettering { size: 32.0, tabular: true })?
+    assert (ones.width-eights.width).abs() < 0.01
+}
+
+test "a system typeface shapes a line with tracking, tabular figures and a shadow" {
+    provide { Platform } {
+        if std.os.target() is .MacOs {
+            let scope = open_scope()
+            defer scope.close()
+            check_line(system_typeface("HelveticaNeue")?)?
+        } else {
+            assert (try system_typeface("HelveticaNeue")) is .Err(e) && e.message.contains("system_typeface is only available on macOS")
+            assert (try load_typeface([0])) is .Err(f) && f.message.contains("load_typeface is only available on macOS")
+        }
+    }
+}

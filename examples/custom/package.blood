@@ -1,0 +1,6 @@
+Package {
+    name: "custom"
+    entry: "custom.main"
+    caps: [.Stdio]
+    deps: [Dep { name: "vena", allow_ffi: true }]
+}

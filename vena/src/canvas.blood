@@ -1,0 +1,147 @@
+namespace vena
+
+/// A window, its input and a paced swap chain for games with their own renderer.
+/// The caller owns the loop: poll, step the simulation, draw, present.
+pub struct Canvas {
+    gpu: Gpu,
+    input: Input = Input {},
+    /// Seconds since the previous presented frame.
+    delta: f64 = 0.0,
+    open: bool = true,
+    /// Drawable size in pixels and the number of pixels per point.
+    width: u64 = 0,
+    height: u64 = 0,
+    scale: f64 = 1.0,
+    /// Index of the frame slot in use, 0 to 2. Dynamic buffers need one copy per slot.
+    slot: u64 = 0,
+    captured: bool = false,
+    priv options: Window,
+    priv desktop: Desktop,
+    priv ports: PadPorts = PadPorts {},
+    priv session: Id,
+    priv pool: Option<Id> = .None,
+    priv flights: Vec<Option<Id>>,
+    priv drawable: Option<Id> = .None,
+    priv last: u64,
+}
+
+pub fn open_canvas(move options: Window, source: str) -> Canvas needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs { mac_canvas(move options, source)? }
+    else { fail mac_only("open_canvas") }
+}
+
+priv fn mac_canvas(move options: Window, source: str) -> Canvas needs { Platform } fails { EngineError } {
+    // There is no statistics title here, so Tab and F belong to the game.
+    options.debug_keys = false
+    let session = pool()
+    errdefer Platform.drain(session)
+    let device = open_device()?
+    let gpu = gpu_on(device, source)?
+    let desktop = open_window(device, options)?
+    // Shaders write display-encoded color. Tag it, or wide-gamut screens oversaturate it.
+    Platform.pixel_format(desktop.layer_id, 80)
+    if Platform.color_space(ns("kCGColorSpaceSRGB")) is .Some(space) {
+        Platform.layer_space(desktop.layer_id, space)
+        Platform.release_space(space)
+    }
+    Canvas { gpu, options: move options, desktop, session, flights: [.None, .None, .None], last: std.perf.now_ns() }
+}
+
+/// Process events. Returns false while minimized or closing. Every call that
+/// returns true must be followed by present or skip.
+pub fn Canvas.poll(mut s: Canvas) -> bool needs { Platform } {
+    let p = pool()
+    let ready = poll_window(mut s.desktop, mut s.input, mut s.ports, s.options)
+    if s.desktop.quit { s.open = false }
+    if !ready {
+        Platform.drain(p)
+        s.last = std.perf.now_ns()
+        return false
+    }
+    s.pool = .Some(p)
+    s.width = s.desktop.last_width.to_u64()
+    s.height = s.desktop.last_height.to_u64()
+    s.scale = s.desktop.last_scale
+    let now = std.perf.now_ns()
+    s.delta = (now - s.last).to_f64() * 0.000000001
+    s.last = now
+    true
+}
+
+/// Wait for the slot's previous frame and acquire the next drawable. Write the
+/// slot's dynamic buffers after this call. With .None, call skip.
+pub fn Canvas.target(mut s: Canvas) -> Option<Image> needs { Platform } fails { EngineError } {
+    if s.flights[s.slot] is .Some(cmd) {
+        s.flights[s.slot] = .None
+        defer Platform.release(cmd)
+        Platform.wait(cmd)
+        if Platform.status(cmd) != 4 {
+            let detail = if Platform.error(cmd) is .Some(e) { text(Platform.describe(e)) } else { "unknown failure" }
+            fail EngineError { message: "GPU command failed: $detail" }
+        }
+    }
+    let .Some(drawable) = Platform.drawable(s.desktop.layer_id) else { return .None }
+    s.drawable = .Some(drawable)
+    let t = Platform.drawable_texture(drawable)
+    .Some(Image { id: t, width: Platform.width(t), height: Platform.height(t), format: .Bgra8 })
+}
+
+pub fn Canvas.present(mut s: Canvas, w: Work) needs { Platform } {
+    if s.drawable is .Some(d) { Platform.present(w.cmd, d) }
+    s.drawable = .None
+    s.flights[s.slot] = .Some(Platform.retain(w.cmd))
+    Platform.commit(w.cmd)
+    s.slot = (s.slot + 1) % s.flights.len()
+    s.skip()
+}
+
+/// End a polled frame without drawing it.
+pub fn Canvas.skip(mut s: Canvas) needs { Platform } {
+    if s.pool is .Some(p) { Platform.drain(p) }
+    s.pool = .None
+    // The pool owned the drawable.
+    s.drawable = .None
+    s.input.clear_edges()
+}
+
+/// Hide the pointer and lock it in place. Movement still arrives as input.dx and dy.
+pub fn Canvas.capture(mut s: Canvas, on: bool) needs { Platform } {
+    if on == s.captured { return }
+    if std.os.target() is .MacOs {
+        s.captured = on
+        let _ = Platform.associate_mouse(!on)
+        if on { Platform.hide_cursor(Platform.cursor_class()) } else { Platform.show_cursor(Platform.cursor_class()) }
+    }
+}
+
+pub fn Canvas.title(s: Canvas, title: str) needs { Platform } { Platform.title(s.desktop.window, ns(title)) }
+
+/// Wait until the GPU has finished with every presented frame.
+pub fn Canvas.idle(mut s: Canvas) needs { Platform } {
+    for i in 0..s.flights.len() {
+        if s.flights[i] is .Some(cmd) {
+            Platform.wait(cmd)
+            Platform.release(cmd)
+        }
+        s.flights[i] = .None
+    }
+}
+
+/// Also safe after a failure between poll and present. Close every Scope first,
+/// because the canvas drains the pool that encloses them.
+pub fn Canvas.close(mut s: Canvas) needs { Platform } {
+    s.capture(false)
+    s.idle()
+    // Draining the session also drains a frame pool that is still open.
+    s.pool = .None
+    s.drawable = .None
+    Platform.close(s.desktop.window)
+    Platform.drain(s.session)
+}
+
+/// Show a pointing hand over clickable areas, or the usual arrow.
+pub fn Canvas.pointer(s: Canvas, hand: bool) needs { Platform } {
+    if s.captured { return }
+    let cls = Platform.cursor_class()
+    Platform.set_cursor(if hand { Platform.hand_cursor(cls) } else { Platform.arrow_cursor(cls) })
+}

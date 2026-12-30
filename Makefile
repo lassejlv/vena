@@ -40,6 +40,7 @@ check:
 	blood lint relay
 	blood lint trail
 	blood lint spin
+	blood lint custom
 	blood lint game_starter
 
 test: check

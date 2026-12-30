@@ -58,3 +58,93 @@ test "mirrored TRS decomposes without changing the model matrix" {
     let v = v3(1.0,-2.0,3.0)
     assert pose.matrix().point(v).sub(m.point(v)).length() < 0.0001
 }
+
+/// Three vertices with positions, UV0 and UV1, then one PNG per color.
+priv fn mapped_file(material: str, colors: [[u8; 3]]) -> Vec<u8> {
+    let bin: Vec<u8> = []
+    for x in [0.0f32,0.0,0.0, 1.0,0.0,0.0, 0.0,1.0,0.0, 0.0,0.0, 1.0,0.0, 0.0,1.0, 0.25,0.5, 0.75,0.5, 0.25,1.0] {
+        bin.push_u32_le(x.to_bits())
+    }
+    let views = r#"{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":24},{"buffer":0,"byteOffset":60,"byteLength":24}"#
+    let images = ""
+    let textures = ""
+    for i in 0..colors.len() {
+        let c = colors[i]
+        let png = png_bgra(1,1,[c[2],c[1],c[0],255])
+        views.push(",{\"buffer\":0,\"byteOffset\":${bin.len()},\"byteLength\":${png.len()}}")
+        let comma = if i == 0 { "" } else { "," }
+        images.push("$comma{\"bufferView\":${i+3},\"mimeType\":\"image/png\"}")
+        textures.push("$comma{\"source\":$i}")
+        bin.push_bytes(png)
+        while bin.len()%4 != 0 { bin.push(0) }
+    }
+    let doc = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":${bin.len()}}],\"bufferViews\":[$views],\"images\":[$images],\"textures\":[$textures],"
+    doc.push(r#""accessors":[{"bufferView":0,"componentType":5126,"type":"VEC3","count":3},{"bufferView":1,"componentType":5126,"type":"VEC2","count":3},{"bufferView":2,"componentType":5126,"type":"VEC2","count":3}],"meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1,"TEXCOORD_1":2},"material":0}]}],"nodes":[{"mesh":0,"name":"Panel"}],"materials":["#)
+    doc.push(material)
+    doc.push("]}")
+    while doc.len()%4 != 0 { doc.push(" ") }
+    let out: Vec<u8> = []
+    out.push_u32_le(0x46546c67)
+    out.push_u32_le(2)
+    out.push_u32_le((28+doc.len()+bin.len()).to_u32())
+    out.push_u32_le(doc.len().to_u32())
+    out.push_u32_le(0x4e4f534a)
+    out.push_str(doc)
+    out.push_u32_le(bin.len().to_u32())
+    out.push_u32_le(0x004e4942)
+    out.push_bytes(bin)
+    out
+}
+
+priv const LACQUER: str = r#"{"name":"Lacquer","pbrMetallicRoughness":{"baseColorTexture":{"index":0},"metallicRoughnessTexture":{"index":2}},"normalTexture":{"index":1,"scale":0.5},"emissiveFactor":[1,0.5,0],"extensions":{"KHR_materials_clearcoat":{"clearcoatFactor":0.75,"clearcoatRoughnessFactor":0.25},"KHR_materials_emissive_strength":{"emissiveStrength":4},"KHR_materials_ior":{"ior":1.4}}},{"name":"Spare"}"#
+
+test "GLB import reads normal and surface maps, clearcoat, emissive strength, UV1 and material names" {
+    let a = Assets.new()
+    let model = import_glb(mut a,mapped_file(LACQUER,[[10,20,30],[128,127,255],[0,200,90]]))?
+    assert model.material_names == ["Lacquer","Spare"]
+    let part = model.node_parts(0)[0]
+    let m = a.material(part.material)
+    assert part.material.slot() == 0 && part.mesh.slot() == 0
+    assert m.texture is .Some(base) && a.texture(base).rgba == [10,20,30,255]
+    assert m.normal_texture is .Some(normal) && a.texture(normal).rgba == [128,127,255,255]
+    assert m.surface_texture is .Some(surface) && a.texture(surface).rgba == [0,200,90,255]
+    assert m.normal_scale == 0.5 && m.clearcoat == 0.75 && m.clearcoat_roughness == 0.25
+    assert m.emission == v3(4.0,2.0,0.0)
+    assert a.mesh(part.mesh).uv1 == [0.25,0.5, 0.75,0.5, 0.25,1.0]
+    assert a.mesh(part.mesh).vertices[1].u == 1.0
+    assert model.node_name(0) == "Panel" && model.node_parent(0) is .None && !model.node_skinned(0)
+}
+
+test "a GLB without the new properties imports with neutral values" {
+    let a = Assets.new()
+    let model = import_glb(mut a,triangle_file(2,false))?
+    assert model.material_names == [""]
+    let part = model.node_parts(0)[0]
+    let m = a.material(part.material)
+    assert m.color == v3(1.0,0.5,0.0) && m.metallic == 1.0 && m.roughness == 1.0 && m.emission == Vec3 {}
+    assert m.texture is .None && m.normal_texture is .None && m.surface_texture is .None
+    assert m.normal_scale == 1.0 && m.clearcoat == 0.0 && m.clearcoat_roughness == 0.0
+    assert a.mesh(part.mesh).uv1.is_empty()
+    assert a.mesh_count() == 1 && a.material_count() == 2 && a.texture_count() == 0
+}
+
+test "maps on the second UV set are left out instead of rejecting the file" {
+    let a = Assets.new()
+    let material = r#"{"pbrMetallicRoughness":{"metallicRoughnessTexture":{"index":0,"texCoord":1}},"normalTexture":{"index":0,"texCoord":1}}"#
+    let model = import_glb(mut a,mapped_file(material,[[1,2,3]]))?
+    let m = a.material(model.node_parts(0)[0].material)
+    assert m.normal_texture is .None && m.surface_texture is .None
+    let base = r#"{"pbrMetallicRoughness":{"baseColorTexture":{"index":0,"texCoord":1}}}"#
+    assert (try import_glb(mut a,mapped_file(base,[[1,2,3]]))) is .Err(_)
+}
+
+test "maps of a level model refer to the level's own textures" {
+    let store = Assets.new()
+    let _ = import_glb(mut store,mapped_file(LACQUER,[[10,20,30],[128,127,255],[0,200,90]]))?
+    let a = Assets.new()
+    let _ = a.add_texture(Texture { width: 1, height: 1, rgba: [9,9,9,9] })
+    a.bank = adopt_bank(move store)
+    let m = a.bank.materials[0]
+    assert m.normal_texture is .Some(normal) && a.texture(normal).rgba == [128,127,255,255]
+    assert m.surface_texture is .Some(surface) && a.texture(surface).rgba == [0,200,90,255]
+}

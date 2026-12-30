@@ -1,0 +1,47 @@
+namespace custom
+
+/// Metal source, compiled when the window opens. Color leaves each fragment
+/// function display-encoded, because Vena shows it as it is.
+fn shaders() -> str {
+    r#"
+#include <metal_stdlib>
+using namespace metal;
+
+struct Vertex { packed_float3 position, normal; float2 uv; float4 color; };
+struct Frame { float4x4 clip; };
+
+struct Block { float4 position [[position]]; float3 normal; float lift; };
+
+vertex Block block_vs(uint vid [[vertex_id]], uint iid [[instance_id]],
+    device const Vertex* vertices [[buffer(0)]],
+    device const float4* blocks [[buffer(1)]],
+    constant Frame& frame [[buffer(2)]]) {
+    Vertex v = vertices[vid];
+    float4 b = blocks[iid];
+    return {frame.clip * float4(float3(v.position) + b.xyz, 1), float3(v.normal), b.w};
+}
+
+fragment float4 block_fs(Block in [[stage_in]]) {
+    float light = 0.1 + 0.8 * saturate(dot(normalize(in.normal), normalize(float3(0.4, 0.9, 0.5))));
+    float3 color = light * mix(float3(0.8), float3(1.0, 0.25, 0.05), saturate(in.lift));
+    return float4(pow(color, 1 / 2.2), 1);
+}
+
+struct Letter { float4 position [[position]]; float2 uv; };
+
+// The rectangle holds left, top, width and height in clip space.
+vertex Letter text_vs(uint vid [[vertex_id]], constant float4& rect [[buffer(0)]]) {
+    float2 corner = float2(vid & 1, vid >> 1);
+    if (vid > 2) corner = float2(vid != 4, vid != 3);
+    return {float4(rect.x + corner.x * rect.z, rect.y - corner.y * rect.w, 0, 1), corner};
+}
+
+fragment float4 text_fs(Letter in [[stage_in]], texture2d<float> line [[texture(0)]]) {
+    constexpr sampler soft(filter::linear);
+    float2 coverage = line.sample(soft, in.uv).rg;
+    float shadow = coverage.g * 0.8 * (1 - coverage.r);
+    float alpha = coverage.r + shadow;
+    return float4(float3(0.94 * coverage.r / max(alpha, 0.001)), alpha);
+}
+"#
+}

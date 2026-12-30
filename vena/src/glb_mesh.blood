@@ -6,24 +6,39 @@ priv fn file_vec(values: [f32], fallback: Vec3) -> Vec3 fails { EngineError } {
     v3(values[0],values[1],values[2])
 }
 
+priv fn file_texture(ref: Option<FileTextureRef>, doc: Glb, images: [TextureId]) -> Option<TextureId> fails { EngineError } {
+    let .Some(t) = ref else { return .None }
+    if t.uv != 0 || t.index >= doc.textures.len() { fail invalid("invalid texture or nonzero UV set") }
+    let source = doc.textures[t.index].source
+    if source >= images.len() { fail invalid("texture refers to a missing image") }
+    .Some(images[source])
+}
+
+/// Material has no field for a texture's UV set. A map on another set is left out,
+/// so files that loaded before these maps were read keep loading.
+priv fn file_map(ref: Option<FileTextureRef>, doc: Glb, images: [TextureId]) -> Option<TextureId> fails { EngineError } {
+    if ref is .Some(t) && t.uv != 0 { return .None }
+    file_texture(ref,doc,images)?
+}
+
 priv fn file_material(m: FileMaterial, doc: Glb, images: [TextureId]) -> Material fails { EngineError } {
     let c: view Vec<f32> = m.pbr.base
     if !c.is_empty() && c.len() != 4 { fail invalid("baseColorFactor must have four components") }
-    let tex: Option<TextureId> = .None
-    if m.pbr.texture is .Some(ref) {
-        if ref.uv != 0 || ref.index >= doc.textures.len() { fail invalid("invalid texture or nonzero UV set") }
-        let source = doc.textures[ref.index].source
-        if source >= images.len() { fail invalid("texture refers to a missing image") }
-        tex = .Some(images[source])
-    }
+    let tex = file_texture(m.pbr.texture,doc,images)?
+    let coat = m.extensions.clearcoat ?? FileClearcoat {}
+    let glow = m.extensions.emissive ?? FileEmissive {}
     if m.alpha_mode != "OPAQUE" && m.alpha_mode != "MASK" { fail invalid("expected OPAQUE or MASK material") }
     Material {
         color: if c.is_empty() { splat(1.0) } else { v3(c[0],c[1],c[2]) },
         metallic: m.pbr.metal, roughness: m.pbr.roughness, texture: tex,
-        emission: file_vec(m.emission,Vec3 {})?,
+        emission: file_vec(m.emission,Vec3 {})?.mul(glow.strength),
         double_sided: m.double_sided,
         alpha_cutoff: if m.alpha_mode == "MASK" { m.cutoff } else { 0.0 },
         opacity: if c.is_empty() { 1.0 } else { c[3] },
+        normal_texture: file_map(m.normal,doc,images)?,
+        normal_scale: if m.normal is .Some(n) { n.scale } else { 1.0 },
+        surface_texture: file_map(m.pbr.surface,doc,images)?,
+        clearcoat: coat.factor, clearcoat_roughness: coat.roughness,
     }
 }
 
@@ -53,6 +68,7 @@ priv fn file_mesh(doc: Glb, data: [u8], p: FilePrimitive) -> Mesh fails { Engine
     if pos.component != 5126 || n > 4000000 { fail invalid("expected at most four million FLOAT positions") }
     let normals = optional_access(doc,p.attributes.normal,3,n)?
     let uv = optional_access(doc,p.attributes.uv,2,n)?
+    let uv1 = optional_access(doc,p.attributes.uv1,2,n)?
     let colors = optional_access(doc,p.attributes.color,0,n)?
     if colors is .Some(col) && col.lanes != 3 && col.lanes != 4 { fail invalid("expected VEC3 or VEC4 colors") }
     let joints = optional_access(doc,p.attributes.joints,4,n)?
@@ -84,6 +100,10 @@ priv fn file_mesh(doc: Glb, data: [u8], p: FilePrimitive) -> Mesh fails { Engine
                 c: unsigned_value(bones,data,i,2).to_u16(), d: unsigned_value(bones,data,i,3).to_u16(),
                 weights: w.mul(1.0 / sum),
             })
+        }
+        if uv1 is .Some(t) {
+            mesh.uv1.push(component(t,data,i,0)?)
+            mesh.uv1.push(component(t,data,i,1)?)
         }
         mesh.vertices.push(vertex)
     }
@@ -137,4 +157,4 @@ priv fn load_primitives(mut a: Assets, doc: Glb, data: [u8], move decoded: Vec<T
 }
 
 @derive(Copy)
-priv struct Primitive { mesh: MeshId, material: MaterialId }
+pub struct Primitive { mesh: MeshId, material: MaterialId }

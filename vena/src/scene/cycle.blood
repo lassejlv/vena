@@ -94,8 +94,11 @@ priv fn metal_offscreen<G: std.Storable>(mut app: App<G>, frames: u64, cfg: Benc
         defer Platform.drain(p)
         hook(mut app,i,.None)
         app.step(1.0/60.0,input)
-        render_frame(mut r,mut app.world,mut plan,dst,.None)?
-        flush_renderer(mut r)?
+        // Fill every frame slot, so that the first load already holds all of them.
+        for _slot in 0..r.flights.len() {
+            render_frame(mut r,mut app.world,mut plan,dst,.None)?
+            flush_renderer(mut r)?
+        }
         hook(mut app,i,.Some(metal_usage(r)))
     }
 }

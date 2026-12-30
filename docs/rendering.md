@@ -63,11 +63,93 @@ If your game also ships as an app, use `vena.asset_path("assets/beacon.glb")` in
 
 - One embedded binary buffer. Indexed or non-indexed triangles, strided attributes, normals, vertex colors, UV0 and embedded PNG base color. The macOS file loader uses ImageIO for JPEGs. The in-memory `import_glb` path is pure Blood and expects PNGs.
 - Scene roots, local TRS and decomposable node matrices. Shared mesh references and multiple primitives per mesh.
-- Metallic and roughness factors, base-color factor, emission factor, double-sided materials, OPAQUE and MASK modes.
+- Metallic and roughness factors, base-color factor, emission factor and strength (`KHR_materials_emissive_strength`), double-sided materials, OPAQUE and MASK modes.
+- For [custom renderers](#bring-your-own-renderer) only: normal and metallic-roughness maps on UV0, clearcoat factors, a second UV set in `Mesh.uv1` and material names in `Prefab.material_names`. The built-in renderer ignores them.
 - GPU linear blend skinning, inverse bind matrices, and translation, rotation, and scale channels. STEP, LINEAR and CUBICSPLINE interpolation. Pass `false` as the fourth argument of `Clip.apply` to clamp instead of looping. The fifth argument blends a clip into the current pose.
 - Invalid references and truncated chunks return an error. Rejected geometry is rolled back from the destination assets.
 
-[The glTF 2.0 specification](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html) defines the format. This importer does not implement external resources, KTX images, sparse accessors, Draco or meshopt compression, required extensions, morph weights, alpha blending or texture maps for normals and metallic roughness. Unsupported optional properties may be ignored. Use trusted development assets.
+[The glTF 2.0 specification](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html) defines the format. This importer does not implement external resources, KTX images, sparse accessors, Draco or meshopt compression, required extensions, morph weights or alpha blending. A normal or metallic-roughness map on another UV set is left out. Unsupported optional properties may be ignored. Use trusted development assets.
+
+## Bring your own renderer
+
+**macOS only.** Vena can hand a game the window, the GPU, text and sound, and leave the drawing to the game. The [custom example](../examples/custom/src/main.blood) uses all four in one short file.
+
+```sh
+blood run custom.main --release
+```
+
+Stay with `vena.run` when the built-in materials, shadows, bloom and HUD are enough. It runs on all three desktop platforms and draws the ECS world for you. Use `open_canvas` when a game needs its own shaders or passes and can live without Windows and Linux for now. The built-in renderer does not run there: you get no world drawing, HUD, `world.audio` or level panel. The ECS, physics and importer still work, but you call them yourself.
+
+On other platforms `open_gpu`, `open_canvas`, `load_typeface`, `system_typeface`, `open_studio` and `load_recording` return an `EngineError` that names the feature and the platform. The rest of the program still builds and links, so a game can catch the error and fall back to `vena.run`.
+
+### The frame loop
+
+The game owns the loop. In a function with `needs { vena.Platform }` and `fails { vena.EngineError }`:
+
+```blood
+let canvas = vena.open_canvas(vena.Window { title: "My game" }, shader_source)?
+defer canvas.close()
+while canvas.open {
+    if !canvas.poll() { continue }
+    simulate(canvas.input, canvas.delta)
+    let .Some(screen) = canvas.target()? else {
+        canvas.skip()
+        continue
+    }
+    let work = canvas.gpu.work()
+    let pass = work.pass(vena.PassSpec { color: .Some(screen) })
+    // Set a pipeline, bind buffers and draw.
+    pass.end()
+    canvas.present(work)
+}
+```
+
+- **Every `poll` that returns true needs one `present` or `skip`.** Each frame has its own autorelease pool, and those two calls drain it. Without them the pool leaks.
+- `delta` is the unclamped time since the last frame. Limit it before you step a simulation.
+- **Use one dynamic buffer per frame slot.** Up to three frames are in flight, so the GPU can still be reading the last two. Make three buffers, use the one at `canvas.slot`, and write to it after `target`, which waits until that slot is free. Data that never changes needs only one buffer.
+- `capture(true)` hides and locks the pointer for mouse look. Movement still arrives in `input.dx` and `input.dy`. Release it when `input.focused` turns false.
+
+### Who frees what
+
+| Object | Released by |
+|---|---|
+| `Image`, `Buffer` | You. Call `free` exactly once on each. The GPU finishes using it first |
+| `Pipeline`, `DepthState`, `Work`, `Pass` | The enclosing `Scope`, or `canvas.close` |
+| `Typeface` | Nothing. It stays loaded until the app quits, so load each one once |
+| `Studio` | `close` |
+
+A command buffer keeps every texture it used alive. **Give each level a scope,** or those textures stay in memory until the game quits.
+
+```blood
+let level = vena.open_scope()
+// Make pipelines, load images and play the level.
+level.close()
+```
+
+Open and close scopes between frames, after `present` or `skip` and before the next `poll`. Close them all before `canvas.close`. `vena.open_gpu` gives the same `Gpu` without a window, for tools and tests. Open a scope around that too, and use `work.finish()` to wait for the result.
+
+### Color, passes and images
+
+- The window is an sRGB-tagged BGRA8 layer that shows values as they are written. Shaders do their own tone mapping and display encoding, and `Blend` works on the encoded values. For linear blending, draw to a `.Half4` image first and encode in a last pass.
+- Metal shaders read `vena.Vertex` as `packed_float3 position, normal; float2 uv; float4 color;`. Clip depth is 0 to 1 and front faces wind counterclockwise.
+- `clear: false` keeps the color image. Depth is always cleared, and multisampled values are not kept between passes, so finish everything that shares them in one pass. Set `keep_depth` to sample a depth image later.
+- Only an image made with `shared: true` can use `write`, `read` and `png`. `png` expects `.Bgra8`.
+- `vena.decode_image` reads PNG, JPEG and WebP on macOS and keeps the color under transparent pixels, so mipmaps of cutouts get no dark edges. On other platforms it reads PNG. PNGs with 16 bits per channel are refused.
+- `gpu.texture(image, linear, flip)` uploads with mipmaps. Pass `true` as the second argument for normal and roughness maps.
+
+### Text
+
+`Typeface.line` shapes one line into a texture with letters in red and a soft shadow in green. Sizes are in pixels, so multiply by `canvas.scale`. It works on the CPU: keep the texture and call it again only when the words change.
+
+### Sound
+
+`open_studio(voices)` plays buffers with low latency through a limiter. `play` starts one now, `follow` queues a gapless loop behind it, and both take 48 kHz samples for the left and right channel.
+
+- `start` returns false when there is no output device. `play` then returns `.None` and the game continues in silence.
+- `pause` keeps every sound where it is, and `start` carries on from there. About 20 ms repeat.
+- macOS stops the engine when the output device changes. `studio.running` turns false at the next call, and `start` turns sound back on. **Sounds that were playing are gone,** so start your loops again.
+- `load_recording` does not resample. Check `Recording.rate`, because `Studio` plays everything at 48 kHz.
+- `load_recording` does not trim either. Apple's decoder leaves 576 extra samples at the start of mono MP3s. Drop them yourself if a loop or a cue must be exact, or use WAV.
 
 ## Other limits
 

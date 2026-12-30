@@ -1,6 +1,6 @@
 namespace vena
 
-priv struct Skeleton { joints: Vec<u64>, inverse: Vec<Mat4> }
+pub struct Skeleton { joints: Vec<u64>, inverse: Vec<Mat4> }
 
 priv fn read_skeleton(doc: Glb, bytes: [u8], rig: FileSkin) -> Skeleton fails { EngineError } {
     let count = rig.joints.len()
