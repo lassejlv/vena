@@ -1,9 +1,9 @@
 namespace trail
 
 // Stand-ins for the engine's Walker and Follow, with the names and calls of
-// the Phase 2 contract. To swap: delete this file, write vena.Walker,
-// vena.WalkIntent and vena.Follow, and keep the three helpers at the end of
-// game.blood as the only places that touch them.
+// the Phase 2 contract. To swap: delete this file, name the types
+// vena.Walker, vena.WalkIntent and vena.Follow, and adjust the four helpers
+// at the end of game.blood. The tests stay as they are.
 
 @derive(Copy)
 pub struct WalkIntent { direction: vena.Vec3 = vena.Vec3 {}, jump_pressed: bool = false, jump_held: bool = false }

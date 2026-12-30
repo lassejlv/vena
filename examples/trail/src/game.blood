@@ -49,8 +49,7 @@ priv fn follow_level(mut w: vena.World, mut g: Hike) {
     g.revision = w.scene_revision()
     let changed = next.id != g.course.id
     g.course = move next
-    g.walker.speed = g.course.speed
-    g.walker.jump_height = g.course.jump_height
+    tune(mut g.walker,g.course)
     if changed { begin(mut w,mut g) }
     else if g.home.id == g.course.start.id { g.home = g.course.start.clone() }
     else { for c in g.course.checkpoints { if c.id == g.home.id { g.home = c.clone() } } }
@@ -176,9 +175,16 @@ priv fn simulation(level: str, demo: bool = false) -> vena.App<Hike> needs { std
     app
 }
 
-// The seams. Movement and camera are reached through these alone, beside
-// Follow.look and Follow.heading.
-priv fn fresh_walker(c: Course) -> Walker { Walker { speed: c.speed, jump_height: c.jump_height } }
+// The seams. Besides these, only Follow.look, heading and update are called.
+priv fn tune(mut walker: Walker, c: Course) {
+    walker.speed = c.speed
+    walker.jump_height = c.jump_height
+}
+priv fn fresh_walker(c: Course) -> Walker {
+    let walker = Walker {}
+    tune(mut walker,c)
+    walker
+}
 priv fn fresh_follow(yaw: f32) -> Follow { Follow { yaw } }
 priv fn step(mut w: vena.World, mut g: Hike, intent: WalkIntent, dt: f32) -> vena.Movement {
     walk(mut w,g.player,mut g.walker,intent,dt)
