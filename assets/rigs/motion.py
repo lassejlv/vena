@@ -67,8 +67,20 @@ class Curve:
                      for p, m, q, n in zip(self.v[i], self.m[i], self.v[i + 1], self.m[i + 1]))
 
 
-def keyed(base, length, keys, back=True):
-    """keys: [(time, {control: value})]. A control starts at base and returns to it at the end unless back is False."""
+class Arc(Curve):
+    """Directions from (time, azimuth, elevation) keys, so a swing keeps an even speed. Azimuth 0 is forward and grows to the right."""
+
+    def __init__(self, keys):
+        super().__init__([(t, (a, e)) for t, a, e in keys])
+
+    def at(self, t):
+        a, e = (math.radians(v) for v in super().at(t))
+        return math.sin(a) * math.cos(e), math.cos(a) * math.cos(e), math.sin(e)
+
+
+def keyed(base, length, keys, back=True, **own):
+    """keys: [(time, {control: value})]. A control starts at base and returns to it at the end unless back is False.
+    own: controls that follow a curve of their own."""
     tracks = {}
     for t, values in keys:
         for name, v in values.items():
@@ -82,6 +94,7 @@ def keyed(base, length, keys, back=True):
         if back and ks[-1][0] < length:
             ks.append((length, rest))
         curves[name] = Curve(ks)
+    curves.update(own)
 
     def pose(t):
         p = dict(base)
@@ -92,12 +105,22 @@ def keyed(base, length, keys, back=True):
     return pose
 
 
+def sole(foot, pitch, bend):
+    """Ankle height that puts the lowest of heel, ball and toe on the ground."""
+    heel, ball, toe, knuckle, ankle = foot
+    a, b = math.radians(pitch), math.radians(pitch + bend)
+    joint = ankle * math.cos(a) - ball * math.sin(a) - knuckle * math.cos(a)
+    under = joint + knuckle * math.cos(b)
+    return max(heel * math.sin(a) + ankle * math.cos(a), under, under - (toe - ball) * math.sin(b))
+
+
 class Gait:
     """One foot of a walk or run. The part on the ground moves back at exactly the stated speed."""
 
-    def __init__(self, speed, period, duty, heel, ball, ankle, lift, strike, push, flat=0.14, rise=0.55, centre=0.0, tuck=0.0):
+    def __init__(self, speed, period, duty, foot, lift, strike, push, flat=0.14, rise=0.55, centre=0.0, tuck=0.0):
         self.v, self.T, self.d = speed, period, duty
-        self.heel, self.ball, self.ankle = heel, ball, ankle
+        self.foot = foot
+        self.heel, self.ball, _toe, self.knuckle, self.ankle = foot
         self.lift, self.strike, self.push = lift, strike, push
         self.flat, self.rise, self.centre, self.tuck = flat, rise, centre, tuck
 
@@ -115,10 +138,11 @@ class Gait:
         """Ankle (forward, up) and foot pitch while the foot is down. heel and ball are measured from the ankle's plumb line."""
         th = self.pitch(p)
         ground = self.centre + self.v * self.T * (self.d / 2 - p)
-        pivot = -self.heel if th > 0 else self.ball
+        # Up on the heel first, then over the toe joint while the toes stay flat.
+        pivot, up = (-self.heel, 0.0) if th > 0 else (self.ball, self.knuckle)
         r = math.radians(th)
-        y, z = -pivot, self.ankle
-        return ground + pivot + y * math.cos(r) - z * math.sin(r), y * math.sin(r) + z * math.cos(r), th
+        y, z = -pivot, self.ankle - up
+        return ground + pivot + y * math.cos(r) - z * math.sin(r), up + y * math.sin(r) + z * math.cos(r), th
 
     def at(self, phase):
         """(forward, up, pitch, toe bend, planted)"""
@@ -137,16 +161,14 @@ class Gait:
             va, vb = (a[k] - a0[k]) / e * span, (b1[k] - b[k]) / e * span
             if k == 0:
                 vb *= 0.12
-            if k == 1:
-                va, vb = min(va, 1.2), max(vb, -0.5)
             if k == 2:
                 va, vb = va * 0.35, 0.0
             out.append(h[0] * a[k] + h[1] * va + h[2] * b[k] + h[3] * vb)
-        arc = math.sin(math.pi * s) ** 2
-        out[1] += self.lift * arc
         out[2] -= self.tuck * math.sin(math.pi * min(1, s * 1.35)) ** 2 if s < 0.74 else 0
         bend = self.push * (1 - ease(s * 2.6))
-        return out[0], out[1], out[2], bend, False
+        # Height is measured from the sole, so the toes always clear the ground.
+        clear = self.lift * math.sin(math.pi * s ** 0.85) ** 1.5
+        return out[0], sole(self.foot, out[2], bend) + clear, out[2], bend, False
 
 
 class Rig:
@@ -219,6 +241,7 @@ class Rig:
         x, y, z = c["foot." + s]
         pitch, yaw, bend = c["foot_turn." + s]
         world = rot(-pitch, c["foot_roll." + s], yaw)
+        z = max(z, sole(self.foot, pitch, bend))
         start = pose["hips"][1] + turn["hips"] @ (self.head[up] - self.head["hips"])
         knee = c["knee." + s]
         pole = rot(0, 0, yaw * 0.6 + c["hips_turn"][2] * 0.4) @ Vector((knee, 1, 0))
@@ -256,6 +279,10 @@ class Rig:
         pole = chest @ Vector(c["elbow." + s])
         # The hand turns about its own grip, so aim the wrist, not the palm.
         palm = self.palm[s]
+        if s == "R":
+            level = math.sqrt(max(0.0, 1 - grip.z * grip.z))
+            under = min(goal.z + grip.z * (t + c["slide"]) - level * across - r for t, across, r in self.reach_down)
+            goal = goal - UP * min(0.0, under)
         wrist = goal
         for _ in range(4):
             joint, end = self.limb(start, wrist, self.length[up], self.length[low], pole, "arm")
@@ -295,8 +322,10 @@ class Rig:
     curl_axis = "Z"
     thumb_axis = "Y"
 
-    def prepare(self, grips):
-        """grips: hand.L and hand.R points where a shaft passes through the fist, at rest."""
+    def prepare(self, grips, foot, weapon):
+        """grips: hand.L and hand.R points where a shaft passes through the fist, at rest.
+        foot: heel, toe joint and toe tip measured along the foot from the ankle, then the heights of the toe joint and the ankle. weapon: (along, across, radius) of the points that may touch the ground."""
+        self.foot, self.reach_down = foot, weapon
         self.palm = {s: self.rest[f"hand.{s}"].transposed() @ (Vector(grips[s]) - self.head[f"hand.{s}"]) for s in "LR"}
         self.hand_rest = {s: self.rest[f"hand.{s}"] for s in "LR"}
 
@@ -327,12 +356,19 @@ class Rig:
         return held if hold >= 1 else self.between(free, held, ease(hold))
 
 
+def same(a, b):
+    return all((a[k][1] - b[k][1]).length < 1e-3 for k in ("hips", "head", "foot.L", "foot.R"))
+
+
 class Cloth:
     """Weighted points on two-part chains that hang from a bone and stay outside the legs."""
 
-    def __init__(self, rig, chains, spring=60.0, damping=5.0, wind=0.6, limbs=(), floor=0.03, gravity=9.8, bend=0.3, sheet=False):
+    def __init__(self, rig, chains, spring=60.0, damping=5.0, wind=0.6, limbs=(), floor=0.03, gravity=9.8, bend=0.3, sheet=False, hung=None):
         self.rig, self.chains, self.limbs = rig, chains, limbs
         self.bend, self.sheet = bend, sheet
+        # The bone the chains hang from here, when their parent in the file is another one.
+        self.hung = hung
+        self.homes = []
         self.spring, self.damping, self.wind, self.floor, self.gravity = spring, damping, wind, floor, gravity
 
     def push(self, p, pose, out):
@@ -372,7 +408,7 @@ class Cloth:
         def frame_of(pose):
             tops, wants, outs = [], {}, []
             for c, chain in enumerate(self.chains):
-                parent = rig.bones[chain[0]][2]
+                parent = self.hung or rig.bones[chain[0]][2]
                 pw, pa = pose[parent]
                 turn = pw @ rig.rest[parent].transposed()
                 tops.append(pa + turn @ (rig.head[chain[0]] - rig.head[parent]))
@@ -435,16 +471,29 @@ class Cloth:
             if step >= len(order) - n:
                 for c, chain in enumerate(self.chains):
                     found[chain[0]].append([pos[c, j].copy() for j in range(len(chain))])
+        # A one-shot hands over to a loop, so its cloth settles into that loop's first frame.
+        if loop:
+            self.homes.append((poses[0], {k: [p.copy() for p in v[0]] for k, v in found.items()}))
+        home = None if loop else next((h for p, h in self.homes if same(p, poses[-1])), None)
         for chain in self.chains:
             track = found[chain[0]]
+            for _ in range(2):
+                m = n - 1
+                at = (lambda i: i % m) if loop else (lambda i: min(max(i, 0), m))
+                track = [[(track[at(i - 2)][j] + track[at(i + 2)][j]) * 0.0625 + (track[at(i - 1)][j] + track[at(i + 1)][j]) * 0.25 + track[at(i)][j] * 0.375
+                          for j in range(len(chain))] for i in range(n)]
             if loop:
                 # Close what little is left between the last frame and the first.
                 gap = [track[-1][j] - track[0][j] for j in range(len(chain))]
                 for i, pts in enumerate(track):
                     for j in range(len(chain)):
                         pts[j] -= gap[j] * (i / (n - 1))
+            if home:
+                for i in range(max(0, n - 13), n):
+                    k = ease((i - n + 13) / 12)
+                    track[i] = [p.lerp(q, k) for p, q in zip(track[i], home[chain[0]])]
             for i, pose in enumerate(poses):
-                parent = rig.bones[chain[0]][2]
+                parent = self.hung or rig.bones[chain[0]][2]
                 pw, pa = pose[parent]
                 turn = pw @ rig.rest[parent].transposed()
                 at = pa + turn @ (rig.head[chain[0]] - rig.head[parent])
@@ -490,7 +539,8 @@ def sample(pose, length):
 def play(rig, timeline, cloths):
     """{clip: (pose at a time, seconds, loops, speed the feet are made for)} to {clip: (frames, loops)}."""
     out = {}
-    for name, (pose, length, loop, speed) in timeline.items():
+    # Loops first: their cloth is where the one-shots end.
+    for name, (pose, length, loop, speed) in sorted(timeline.items(), key=lambda kv: not kv[1][2]):
         rig.stretch, rig.worst_wrist, rig.along = {"leg": 0, "arm": 0}, 0, 0
         frames = [rig.solve(c) for c in sample(pose, length)]
         print(f"{name:9} leg {rig.stretch['leg']:.3f}  arm {rig.stretch['arm']:.3f}  wrist {rig.worst_wrist:.0f}  along {rig.along:.2f}", flush=True)
@@ -499,4 +549,4 @@ def play(rig, timeline, cloths):
         for cloth in cloths:
             cloth.run(frames, loop, speed)
         out[name] = (frames, loop)
-    return out
+    return {name: out[name] for name in timeline}

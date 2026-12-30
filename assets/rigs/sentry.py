@@ -5,7 +5,7 @@ import random
 
 from mathutils import Matrix, Vector
 
-from motion import Cloth, Gait, Rig, keyed, play, rot, wave
+from motion import Arc, Cloth, Gait, Rig, keyed, play, rot, wave
 from shapes import Body, basis, ellipse, smooth
 
 STONE, PALE, DARK, SEAM = "#878d8d", "#a2a7a4", "#676e70", "#33373a"
@@ -202,6 +202,8 @@ def maul(b, rock, iron, copper, core):
 # Motion
 
 ANKLE = 0.11
+FOOT = (0.090, 0.150, 0.245, 0.035, ANKLE)
+TOUCH = [(-0.46, 0.0, 0.03), (TIP + 0.045, 0.155, 0.004), (TIP - 0.150, 0.155, 0.004)]
 IDLE = {
     "hips": (0.012, -0.010, -0.030), "hips_turn": (1, 0, 4), "spine": (3, 0, 2), "chest": (5, 0, 3), "look": (4, 0, 0),
     "shrug.L": (0, 0, 0), "shrug.R": (0, 0, 0),
@@ -214,7 +216,7 @@ IDLE = {
 GUARD = {
     "hips": (0.0, -0.030, -0.075), "hips_turn": (3, 0, -26), "spine": (4, 0, -6), "chest": (6, 0, -8), "look": (4, 0, 0),
     "foot.L": (-0.180, 0.210, ANKLE), "foot_turn.L": (0, -2, 0), "foot.R": (0.215, -0.200, ANKLE), "foot_turn.R": (0, -46, 0),
-    "hand.R": (0.200, 0.110, 1.090), "hand_space.R": 0.0, "staff": (-0.10, 1.0, 0.05), "elbow.R": (1.0, -0.35, 0.0),
+    "hand.R": (0.200, 0.110, 1.090), "hand_space.R": 0.0, "staff": (-0.10, 1.0, 0.05), "elbow.R": (1.0, -0.10, 0.45),
     "hold.L": 1.0, "reach": 0.24, "elbow.L": (-0.8, 0.0, -0.7), "curl.L": 74.0,
 }
 
@@ -241,8 +243,8 @@ def step(p, s, gait, phase, width, yaw):
     p[f"foot_turn.{s}"] = (pitch, -k * yaw, bend)
 
 
-WALKING = dict(speed=WALK, period=1.10, duty=0.62, heel=0.090, ball=0.150, ankle=ANKLE, lift=0.050, strike=13, push=34, flat=0.16, rise=0.56, centre=0.0, tuck=6)
-RUNNING = dict(speed=RUN, period=0.65, duty=0.33, heel=0.090, ball=0.150, ankle=ANKLE, lift=0.150, strike=5, push=44, flat=0.20, rise=0.46, centre=-0.050, tuck=26)
+WALKING = dict(speed=WALK, period=66 / 60, duty=41 / 66, foot=FOOT, lift=0.050, strike=13, push=34, flat=0.16, rise=0.56, centre=0.0, tuck=6)
+RUNNING = dict(speed=RUN, period=38 / 60, duty=12 / 38, foot=FOOT, lift=0.150, strike=5, push=44, flat=0.20, rise=0.46, centre=-0.062, tuck=26)
 
 
 def walk(t):
@@ -292,31 +294,33 @@ def run(t):
 def swing():
     """Overhead, two hands. The long raise is the warning."""
     T = 1.90
+    staff = Arc([(0, -6.8, -27.5), (0.12, -12, -12), (0.42, -7, 65), (0.62, 2, 128), (0.80, 2, 141), (0.865, 0, 100), (0.915, 0, 30), (0.95, 0, -37), (0.99, 0, -34), (1.06, 0, -37),
+                 (1.24, 0, -37), (1.46, -8, -20), (T, -6.8, -27.5)])
     keys = [
-        (0.12, {"hips": (0.0, 0.010, -0.075), "hips_turn": (7, 0, 2), "chest": (11, 0, 2), "look": (6, 0, 0), "hand.R": (0.400, 0.270, 0.820), "hand_space.R": 0.0, "staff": (-0.20, 0.93, -0.20), "hold.L": 0.0}),
+        (0.12, {"hips": (0.0, 0.010, -0.075), "hips_turn": (7, 0, 2), "chest": (11, 0, 2), "look": (6, 0, 0), "hand.R": (0.400, 0.270, 0.820), "hand_space.R": 0.0, "hold.L": 0.0}),
         (0.30, {"hold.L": 1.0, "reach": -0.26, "slide": 0.10, "curl.L": 74.0}),
-        (0.42, {"hips": (0.02, -0.050, -0.050), "hips_turn": (-2, 1, -8), "spine": (-2, 0, -3), "chest": (-4, 0, -6), "look": (4, 0, 0), "hand.R": (0.200, 0.330, 1.420), "staff": (-0.05, 0.42, 0.90),
-                "foot.L": (-0.195, 0.100, ANKLE + 0.055), "foot_turn.L": (8, 6, 0), "elbow.R": (0.8, 0.2, -0.6), "elbow.L": (-0.8, 0.2, -0.6), "hold.L": 1.0}),
+        (0.42, {"hips": (0.02, -0.050, -0.050), "hips_turn": (-2, 1, -8), "spine": (-2, 0, -3), "chest": (-4, 0, -6), "look": (4, 0, 0), "hand.R": (0.200, 0.330, 1.420),
+                "foot.L": (-0.195, 0.100, ANKLE + 0.055), "foot_turn.L": (8, 6, 0), "elbow.R": (1.0, 0.0, -0.35), "elbow.L": (-1.0, 0.0, -0.35), "hold.L": 1.0}),
         # Weight on the back foot, maul past the head, and a beat to read it.
-        (0.62, {"hips": (0.025, -0.105, -0.055), "hips_turn": (-9, 1, -10), "spine": (-7, 0, -4), "chest": (-11, 0, -7), "look": (2, 0, 0), "hand.R": (0.120, 0.115, 1.700), "staff": (0.02, -0.62, 0.78),
+        (0.62, {"hips": (0.025, -0.105, -0.055), "hips_turn": (-9, 1, -10), "spine": (-7, 0, -4), "chest": (-11, 0, -7), "look": (2, 0, 0), "hand.R": (0.120, 0.115, 1.700),
                 "foot.L": (-0.190, 0.160, ANKLE + 0.075), "foot_turn.L": (10, 4, 0), "foot_turn.R": (0, -30, 0)}),
-        (0.78, {"hips": (0.025, -0.118, -0.068), "hips_turn": (-11, 1, -11), "chest": (-13, 0, -8), "hand.R": (0.115, 0.075, 1.705), "staff": (0.03, -0.76, 0.64), "foot.L": (-0.190, 0.190, ANKLE + 0.080)}),
-        (0.86, {"foot.L": (-0.190, 0.330, ANKLE), "foot_turn.L": (0, 4, 0), "hips": (0.010, 0.020, -0.105), "hips_turn": (6, 0, -4), "spine": (6, 0, 0), "chest": (6, 0, -2), "hand.R": (0.100, 0.330, 1.640), "staff": (0.0, 0.10, 1.0)}),
-        (0.91, {"hips": (0.0, 0.085, -0.165), "hips_turn": (15, 0, 0), "spine": (12, 0, 0), "chest": (14, 0, 0), "look": (12, 0, 0), "hand.R": (0.080, 0.560, 1.180), "staff": (0.0, 0.92, 0.36), "foot_turn.R": (-14, -26, 14),
+        (0.78, {"hips": (0.025, -0.118, -0.068), "hips_turn": (-11, 1, -11), "chest": (-13, 0, -8), "hand.R": (0.115, 0.075, 1.705), "foot.L": (-0.190, 0.190, ANKLE + 0.080)}),
+        (0.865, {"foot.L": (-0.190, 0.330, ANKLE), "foot_turn.L": (0, 4, 0), "hips": (0.010, 0.020, -0.105), "hips_turn": (6, 0, -4), "spine": (6, 0, 0), "chest": (6, 0, -2), "hand.R": (0.100, 0.330, 1.640)}),
+        (0.915, {"hips": (0.0, 0.085, -0.165), "hips_turn": (15, 0, 0), "spine": (12, 0, 0), "chest": (14, 0, 0), "look": (12, 0, 0), "hand.R": (0.080, 0.560, 1.180), "foot_turn.R": (-14, -26, 14),
                 "foot.R": (0.210, -0.040, ANKLE + 0.030)}),
         # Head of the maul meets the ground.
-        (0.95, {"hips": (0.0, 0.095, -0.215), "hips_turn": (21, 0, 2), "spine": (15, 0, 0), "chest": (18, 0, 0), "look": (18, 0, 0), "hand.R": (0.070, 0.560, 0.690), "staff": (0.0, 0.80, -0.60)}),
-        (0.995, {"hand.R": (0.070, 0.550, 0.740), "staff": (0.0, 0.81, -0.55), "hips": (0.0, 0.090, -0.200), "chest": (15, 0, 0)}),
-        (1.06, {"hand.R": (0.070, 0.555, 0.688), "staff": (0.0, 0.80, -0.60), "hips": (0.0, 0.090, -0.225), "hips_turn": (22, 0, 2), "chest": (19, 0, 0)}),
-        (1.24, {"hand.R": (0.075, 0.545, 0.690), "staff": (0.0, 0.80, -0.60), "hips": (0.0, 0.070, -0.205), "hips_turn": (20, 0, 2), "spine": (14, 0, 0), "chest": (17, 0, 0), "look": (12, 0, 0),
-                "foot.L": (-0.190, 0.330, ANKLE), "foot.R": (0.210, -0.040, ANKLE + 0.030), "foot_turn.R": (-14, -26, 14), "hold.L": 1.0, "slide": 0.10, "reach": -0.26}),
+        (0.95, {"hips": (0.0, 0.095, -0.215), "hips_turn": (21, 0, 2), "spine": (15, 0, 0), "chest": (18, 0, 0), "look": (18, 0, 0), "hand.R": (0.070, 0.560, 0.640)}),
+        (0.995, {"hand.R": (0.070, 0.550, 0.740), "hips": (0.0, 0.090, -0.200), "chest": (15, 0, 0)}),
+        (1.06, {"hand.R": (0.070, 0.555, 0.640), "hips": (0.0, 0.090, -0.225), "hips_turn": (22, 0, 2), "chest": (19, 0, 0)}),
+        (1.24, {"hand.R": (0.075, 0.545, 0.642), "hips": (0.0, 0.070, -0.205), "hips_turn": (20, 0, 2), "spine": (14, 0, 0), "chest": (17, 0, 0), "look": (12, 0, 0),
+                "foot.L": (-0.190, 0.330, ANKLE), "foot.R": (0.210, -0.040, ANKLE + 0.030), "foot_turn.R": (-14, -26, 14), "hold.L": 1.0, "slide": 0.10, "reach": -0.26, "elbow.R": (1.0, 0.0, -0.35), "elbow.L": (-1.0, 0.0, -0.35)}),
         # Drag it back out
-        (1.46, {"hips": (0.012, -0.010, -0.110), "hips_turn": (10, 0, 3), "spine": (7, 0, 0), "chest": (9, 0, 0), "look": (6, 0, 0), "hand.R": (0.270, 0.330, 0.790), "staff": (-0.12, 0.88, -0.32),
+        (1.46, {"hips": (0.012, -0.010, -0.110), "hips_turn": (10, 0, 3), "spine": (7, 0, 0), "chest": (9, 0, 0), "look": (6, 0, 0), "hand.R": (0.270, 0.330, 0.790),
                 "foot.R": (0.210, -0.060, ANKLE), "foot_turn.R": (0, -16, 0), "foot.L": (-0.195, 0.290, ANKLE + 0.02), "foot_turn.L": (2, 6, 0), "hold.L": 0.6, "hand.L": (-0.40, 0.26, 0.86)}),
         (1.60, {"hold.L": 0.0, "slide": 0.04, "foot.L": (-0.205, 0.140, ANKLE + 0.045), "foot_turn.L": (4, 10, 0), "hand.L": (-0.470, 0.150, 0.840)}),
         (1.70, {"foot.L": (-0.205, 0.045, ANKLE), "foot_turn.L": (0, 12, 0), "hips": (0.012, -0.014, -0.058), "chest": (7, 0, 3), "hand_space.R": 0.7}),
     ]
-    return keyed(idle(0), T, keys), T
+    return keyed(idle(0), T, keys, staff=staff), T
 
 
 def aim(t, T=4.0):
@@ -455,9 +459,9 @@ def defeat():
         (1.00, {"hips": (0.0, -0.010, -0.425), "hips_turn": (17, 0, 0), "spine": (13, 0, 0), "chest": (19, 0, 0), "look": (46, 1, 2), "foot.L": (-0.210, -0.225, back), "foot_turn.L": (-52, 8, 46), "hand.L": (-0.560, 0.300, 0.420), "hand.R": (0.480, 0.330, 0.330),
                 "staff": (-0.14, 0.95, -0.24)}),
         (1.10, {"hips": (0.0, -0.012, -0.405), "chest": (15, 0, 0), "look": (38, 1, 2), "hand.R": (0.480, 0.330, 0.300), "staff": (-0.14, 0.97, -0.16)}),
-        (1.55, {"hips": (0.0, -0.030, -0.440), "hips_turn": (20, 0, 0), "spine": (16, 0, 0), "chest": (22, 0, 0), "look": (56, 0, 0), "hand.L": (-0.540, 0.360, 0.190), "hand.R": (0.480, 0.370, 0.170), "staff": (-0.14, 0.99, 0.01), "curl.L": 40.0, "elbow.L": (-0.9, -0.4, 0), "elbow.R": (0.9, -0.4, 0)}),
-        (1.72, {"hand.L": (-0.540, 0.365, 0.140), "hand.R": (0.480, 0.375, 0.150), "staff": (-0.14, 0.99, -0.005), "hips": (0.0, -0.034, -0.446)}),
-        (2.30, {"hips": (0.0, -0.040, -0.455), "hips_turn": (24, 0, 0), "spine": (20, 0, 0), "chest": (27, 0, 0), "look": (76, 0, 0), "hand.L": (-0.540, 0.370, 0.130), "hand.R": (0.480, 0.375, 0.145), "curl.L": 50.0, "curl.R": 58.0}),
+        (1.55, {"hips": (0.0, -0.030, -0.440), "hips_turn": (20, 0, 0), "spine": (16, 0, 0), "chest": (22, 0, 0), "look": (56, 0, 0), "hand.L": (-0.540, 0.360, 0.190), "hand.R": (0.480, 0.370, 0.205), "staff": (-0.14, 0.99, 0.01), "curl.L": 40.0, "elbow.L": (-0.9, -0.4, 0), "elbow.R": (0.9, -0.4, 0)}),
+        (1.72, {"hand.L": (-0.540, 0.365, 0.140), "hand.R": (0.480, 0.375, 0.182), "staff": (-0.14, 0.99, -0.005), "hips": (0.0, -0.034, -0.446)}),
+        (2.30, {"hips": (0.0, -0.040, -0.455), "hips_turn": (24, 0, 0), "spine": (20, 0, 0), "chest": (27, 0, 0), "look": (76, 0, 0), "hand.L": (-0.540, 0.370, 0.130), "hand.R": (0.480, 0.375, 0.180), "curl.L": 50.0, "curl.R": 58.0}),
         (2.42, {"look": (73, 0, 0), "chest": (26.4, 0, 0)}),
     ]
     return keyed(idle(0), T, keys, back=False), T

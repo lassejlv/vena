@@ -177,8 +177,16 @@ class Body:
         bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
         rot = turn or Matrix.Identity(3)
         bm.verts.index_update()
-        points = [rot @ v.co + Vector(centre) for v in bm.verts]
-        faces = [[v.index for v in f.verts] for f in bm.faces]
+        # Blender's cuts return their pieces in no fixed order. Sort them so every build gives the same file.
+        order = sorted(bm.verts, key=lambda v: tuple(round(c, 5) for c in v.co))
+        place = {v.index: i for i, v in enumerate(order)}
+        points = [rot @ v.co + Vector(centre) for v in order]
+        faces = []
+        for f in bm.faces:
+            ids = [place[v.index] for v in f.verts]
+            k = ids.index(min(ids))
+            faces.append(ids[k:] + ids[:k])
+        faces.sort()
         bm.free()
         self.add(points, faces, color, weight, slot, loose)
 

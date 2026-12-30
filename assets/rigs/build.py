@@ -69,7 +69,7 @@ def main():
     title = name.capitalize()
     rig = character.rig()
     obj = armature(title, rig)
-    rig.prepare(character.GRIPS)
+    rig.prepare(character.GRIPS, character.FOOT, character.TOUCH)
     mesh = character.body(obj)
     facts = {}
     clips = character.clips(rig)

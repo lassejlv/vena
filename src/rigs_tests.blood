@@ -1,0 +1,186 @@
+namespace gallery
+
+// Warden and Sentry share these names, so one set of game code drives both.
+priv const RIG_CLIPS: [str; 13] = ["idle","walk","run","stop","jump","fall","land","swing","aim","cast","interact","hurt","defeat"]
+priv const RIG_CHAIN: [(str, str); 19] = [("spine","hips"),("chest","spine"),("neck","chest"),("head","neck"),
+    ("upper_leg.L","hips"),("lower_leg.L","upper_leg.L"),("foot.L","lower_leg.L"),("toe.L","foot.L"),
+    ("upper_leg.R","hips"),("lower_leg.R","upper_leg.R"),("foot.R","lower_leg.R"),("toe.R","foot.R"),
+    ("lower_arm.L","upper_arm.L"),("hand.L","lower_arm.L"),("lower_arm.R","upper_arm.R"),("hand.R","lower_arm.R"),
+    ("shoulder.L","chest"),("weapon","hand.R"),("weapon_tip","weapon")]
+
+priv struct RigFacts {
+    path: str, joints: u64, walk: f32, run: f32,
+    /// First and last tick of the swing that can hit, and the tick a cast lets go.
+    hit: (u64, u64), release: u64,
+}
+priv struct RigStage { world: vena.World, model: vena.Prefab, body: vena.ModelInstance }
+
+priv fn rig_cast() -> [RigFacts; 2] {
+    [RigFacts { path: "assets/warden.glb", joints: 46, walk: 1.5, run: 5.0, hit: (21,28), release: 17 },
+     RigFacts { path: "assets/sentry.glb", joints: 31, walk: 1.1, run: 3.4, hit: (53,57), release: 39 }]
+}
+
+priv fn rig_stage(path: str) -> RigStage needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let world = vena.World.new()
+    let model = vena.load_glb(mut world.assets,path)?
+    let body = model.spawn(mut world)
+    RigStage { world: move world, model: move model, body: move body }
+}
+
+priv fn rig_clip(s: RigStage, name: str) -> view vena.Clip {
+    for i in 0..s.model.clips.len() { if s.model.clips[i].name == name { return s.model.clips[i] } }
+    s.model.clips[0]
+}
+
+priv fn rig_pose(mut s: RigStage, name: str, seconds: f32) {
+    for i in 0..s.model.clips.len() {
+        if s.model.clips[i].name == name { s.model.clips[i].apply(mut s.world,s.body.nodes,seconds,false) }
+    }
+    s.world.propagate()
+}
+
+priv fn rig_at(s: RigStage, name: str) -> vena.Vec3 {
+    let node = s.model.find(name) ?? 0
+    (s.world.global(s.body.nodes[node]) ?? vena.Mat4 {}).w.xyz()
+}
+
+/// Largest difference between two poses over every node, in metres or quaternion units.
+priv fn rig_gap(mut s: RigStage, a: str, at_a: f32, b: str, at_b: f32) -> f32 {
+    rig_pose(mut s,a,at_a)
+    let first: Vec<vena.Transform> = []
+    for e in s.body.nodes { first.push(s.world.transforms.get(e) ?? vena.Transform {}) }
+    rig_pose(mut s,b,at_b)
+    let gap: f32 = 0.0
+    for i in 0..first.len() {
+        let t = s.world.transforms.get(s.body.nodes[i]) ?? vena.Transform {}
+        let dot = t.rotation.x*first[i].rotation.x+t.rotation.y*first[i].rotation.y+t.rotation.z*first[i].rotation.z+t.rotation.w*first[i].rotation.w
+        gap = gap.max(1.0-dot.abs()).max(t.translation.sub(first[i].translation).length())
+    }
+    gap
+}
+
+/// Lowest and highest skinned vertex, computed the way the vertex shader does.
+priv fn rig_height(s: RigStage) -> (f32, f32) {
+    let lo: f32 = 100.0
+    let hi: f32 = -100.0
+    let rig: view vena.Skeleton = s.model.skeleton(0)
+    let bones: Vec<vena.Mat4> = []
+    for i in 0..rig.joints.len() { bones.push((s.world.global(s.body.nodes[rig.joints[i]]) ?? vena.Mat4 {}).mul(rig.inverse[i])) }
+    let weapon = s.model.find("weapon") ?? 0
+    for e in s.body.primitives {
+        let .Some(draw) = s.world.renderables.get(e) else { continue }
+        let m: view vena.Mesh = s.world.assets.mesh(draw.mesh)
+        for i in 0..m.vertices.len() {
+            let p = m.vertices[i].position
+            let f = m.influences[i]
+            if rig.joints[f.a.to_u64()] == weapon { continue }
+            let y = bones[f.a.to_u64()].point(p).y*f.weights.x+bones[f.b.to_u64()].point(p).y*f.weights.y
+                +bones[f.c.to_u64()].point(p).y*f.weights.z+bones[f.d.to_u64()].point(p).y*f.weights.w
+            lo = lo.min(y)
+            hi = hi.max(y)
+        }
+    }
+    (lo,hi)
+}
+
+test "both rigs import as one skinned model with the shared bones and clips" {
+    provide { std.sys.Host, vena.Platform } {
+        for facts in rig_cast() {
+            let s = rig_stage(facts.path)?
+            assert s.model.skin_count() == 1 && s.model.skeleton(0).joints.len() == facts.joints
+            assert s.body.primitives.len() == 4 && s.world.assets.texture_count() == 0
+            assert s.model.clips.len() == RIG_CLIPS.len()
+            for i in 0..RIG_CLIPS.len() { assert s.model.clips[i].name == RIG_CLIPS[i] && s.model.clips[i].duration > 0.3 }
+            for (child, parent) in RIG_CHAIN {
+                assert s.model.find(child) is .Some(c) && s.model.find(parent) is .Some(p) && s.model.node_parent(c) == .Some(p)
+            }
+            let _ = std.sys.Fs.read_regular_bounded(facts.path,3000000)?
+        }
+    }
+}
+
+test "both rigs stand on the ground in metres and face -z" {
+    provide { std.sys.Host, vena.Platform } {
+        for facts in rig_cast() {
+            let s = rig_stage(facts.path)?
+            rig_pose(mut s,"idle",0.0)
+            let (lo, hi) = rig_height(s)
+            assert lo.abs() < 0.004 && hi > 1.65 && hi < 1.85
+            assert rig_at(s,"toe.L").z < rig_at(s,"foot.L").z-0.1 && rig_at(s,"toe.R").z < rig_at(s,"foot.R").z-0.1
+            assert rig_at(s,"hand.L").x < -0.2 && rig_at(s,"hand.R").x > 0.2
+            rig_pose(mut s,"aim",0.0)
+            let along = rig_at(s,"weapon_tip").sub(rig_at(s,"weapon")).unit()
+            assert along.z < -0.98
+        }
+    }
+}
+
+test "loops close and one-shots end where the next state starts" {
+    provide { std.sys.Host, vena.Platform } {
+        for facts in rig_cast() {
+            let s = rig_stage(facts.path)?
+            for name in ["idle","walk","run","fall","aim"] {
+                let end = rig_clip(s,name).duration
+                assert rig_gap(mut s,name,0.0,name,end) < 0.0001
+            }
+            for name in ["stop","land","swing","interact","hurt"] {
+                let end = rig_clip(s,name).duration
+                assert rig_gap(mut s,name,end,"idle",0.0) < 0.02
+            }
+            let end = rig_clip(s,"cast").duration
+            assert rig_gap(mut s,"cast",end,"aim",0.0) < 0.02 && rig_gap(mut s,"cast",0.0,"aim",0.0) < 0.02
+        }
+    }
+}
+
+test "planted feet move back at the stated speed and nothing sinks into the ground" {
+    provide { std.sys.Host, vena.Platform } {
+        for facts in rig_cast() {
+            let s = rig_stage(facts.path)?
+            for (name, speed, down) in [("walk",facts.walk,0.60f32),("run",facts.run,0.30f32)] {
+                let length = rig_clip(s,name).duration
+                for (toe, start) in [("toe.L",0.0f32),("toe.R",0.5f32)] {
+                    let first = vena.Vec3 {}
+                    // From flat foot to just before the toes leave.
+                    for i in 0..21 {
+                        let t = length*(start+down*(0.25+0.68*i.to_f32()/20.0))
+                        rig_pose(mut s,name,t.rem_euclid(length))
+                        let p = rig_at(s,toe).sub(vena.v3(0.0,0.0,speed*t))
+                        if i == 0 { first = p }
+                        assert p.sub(first).length() < 0.006
+                    }
+                }
+                for i in 0..12 {
+                    rig_pose(mut s,name,length*i.to_f32()/12.0)
+                    let (lo, _) = rig_height(s)
+                    assert lo > -0.006
+                }
+            }
+        }
+    }
+}
+
+test "the weapon is fast inside the hit window, slow before it, and furthest forward at the release" {
+    provide { std.sys.Host, vena.Platform } {
+        for facts in rig_cast() {
+            let s = rig_stage(facts.path)?
+            let speed: Vec<f32> = []
+            rig_pose(mut s,"swing",0.0)
+            let last = rig_at(s,"weapon_tip")
+            for tick in 1..60u64 {
+                rig_pose(mut s,"swing",tick.to_f32()/60.0)
+                let p = rig_at(s,"weapon_tip")
+                speed.push(p.sub(last).length()*60.0)
+                last = p
+                if tick >= facts.hit.0 && tick <= facts.hit.1 { assert speed[tick-1] > 18.0 && p.z < -0.5 }
+            }
+            for tick in facts.hit.0-7..facts.hit.0-3 { assert speed[tick-1] < 8.0 }
+            rig_pose(mut s,"cast",facts.release.to_f32()/60.0)
+            let release = rig_at(s,"weapon_tip").z
+            for tick in 0..facts.release-3 {
+                rig_pose(mut s,"cast",tick.to_f32()/60.0)
+                assert rig_at(s,"weapon_tip").z > release
+            }
+        }
+    }
+}

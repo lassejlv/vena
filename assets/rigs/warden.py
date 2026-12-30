@@ -4,7 +4,7 @@ import math
 
 from mathutils import Matrix, Vector
 
-from motion import Cloth, Gait, Rig, keyed, mix, play, rot, wave
+from motion import Arc, Cloth, Gait, Rig, keyed, mix, play, rot, wave
 from shapes import Body, basis, ellipse, smooth
 
 ROBE, MANTLE, TRIM = "#c58530", "#7d4423", "#efdfc0"
@@ -12,7 +12,8 @@ LINING, LEATHER, BOOT, TROUSER = "#57301c", "#4a3123", "#5b3d29", "#4d443b"
 MASK, INK, WOOD, BRASS, EMBER = "#f1e4cb", "#1d1916", "#5f3d25", "#d9a441", "#ff8a2b"
 
 BUTT, TIP = 1.02, 0.72
-MOVING = {"hips", "weapon"}
+OVER_LEG = ("front", "hip")
+MOVING = {"hips", "weapon"} | {f"{part}_{name}.{s}" for part in ("robe", "hem") for name in OVER_LEG for s in "LR"}
 WALK, RUN = 1.5, 5.0
 
 ARM = Vector((0.5, 0.0, -0.866)).normalized()
@@ -75,8 +76,10 @@ def rig():
         for name, angle in CHAINS.items():
             p = [waist(k * angle, z) for z in (0.97, 0.66, 0.37)]
             hinge = (math.cos(math.radians(k * angle)), -math.sin(math.radians(k * angle)), 0)
-            b[f"robe_{name}.{s}"] = (tuple(p[0]), tuple(p[1]), "hips", hinge)
-            b[f"hem_{name}.{s}"] = (tuple(p[1]), tuple(p[2]), f"robe_{name}.{s}", hinge)
+            # The panels over a leg belong to its bones, so they also follow a leg that the game corrects.
+            over = name in OVER_LEG
+            b[f"robe_{name}.{s}"] = (tuple(p[0]), tuple(p[1]), f"upper_leg.{s}" if over else "hips", hinge)
+            b[f"hem_{name}.{s}"] = (tuple(p[1]), tuple(p[2]), f"lower_leg.{s}" if over else f"robe_{name}.{s}", hinge)
     return Rig(b)
 
 
@@ -287,10 +290,10 @@ def face(x, z):
 def arm(b, s, cloth, hide, brass):
     a, e, c = (side(v, s) for v in (SHOULDER, ELBOW, WRIST))
     up, low = (e - a), (c - e)
-    path = [a + up * 0.02, a + up * 0.14, a + up * 0.34, a + up * 0.56, a + up * 0.76, a + up * 0.90, e, e + low * 0.12, e + low * 0.28, e + low * 0.44, e + low * 0.58]
-    rows = [ellipse(p, basis(low if i > 6 else up, (0, 1, 0)), (r, r), 20) for i, (p, r) in enumerate(zip(path, (0.050, 0.056, 0.057, 0.056, 0.055, 0.055, 0.056, 0.058, 0.064, 0.072, 0.082)))]
+    path = [a + up * 0.10, a + up * 0.20, a + up * 0.34, a + up * 0.56, a + up * 0.76, a + up * 0.90, e, e + low * 0.12, e + low * 0.28, e + low * 0.44, e + low * 0.58]
+    rows = [ellipse(p, basis(low if i > 6 else up, (0, 1, 0)), (r, r), 20) for i, (p, r) in enumerate(zip(path, (0.036, 0.043, 0.050, 0.054, 0.055, 0.055, 0.056, 0.058, 0.064, 0.072, 0.082)))]
     weight = sleeve(s)
-    b.ball(a + up * 0.03, 0.053, MANTLE, f"upper_arm.{s}", cloth, sides=14, rows=7)
+    b.ball(a + up * 0.10, 0.036, MANTLE, f"upper_arm.{s}", cloth, sides=14, rows=7)
     edge = e + low * 0.52
 
     def color(p):
@@ -370,19 +373,21 @@ def staff(b, hide, brass, ember):
 # Motion
 
 ANKLE = 0.085
+FOOT = (0.056, 0.125, 0.205, 0.022, ANKLE)
+TOUCH = [(-BUTT, 0.0, 0.004), (TIP + 0.09, 0.0, 0.012)]
 IDLE = {
     "hips": (-0.012, -0.012, -0.022), "hips_turn": (0, 1.5, -6), "spine": (1, -1, -2), "chest": (1, -1.5, -4), "look": (2, 0, 0),
     "shrug.L": (0, 0, 0), "shrug.R": (0, 0, 0),
     "foot.L": (-0.115, 0.045, ANKLE), "foot_turn.L": (0, 14, 0), "foot_roll.L": 0.0, "knee.L": -0.15,
     "foot.R": (0.115, -0.065, ANKLE), "foot_turn.R": (0, -20, 0), "foot_roll.R": 0.0, "knee.R": 0.15,
-    "hand.L": (-0.275, 0.045, 0.915), "hand_space.L": 1.0, "hold.L": 0.0, "elbow.L": (-0.45, -0.8, -0.2), "wrist.L": (8, 0, 0), "curl.L": 30.0,
+    "hand.L": (-0.255, 0.060, 0.858), "hand_space.L": 1.0, "hold.L": 0.0, "elbow.L": (-0.22, -1.0, -0.1), "wrist.L": (8, 0, 0), "curl.L": 30.0,
     "hand.R": (0.305, 0.225, 1.025), "hand_space.R": 0.0, "hold.R": 1.0, "elbow.R": (0.55, -0.6, -0.5), "wrist.R": (0, 0, 0), "curl.R": 78.0,
     "staff": (0.0, 0.02, 1.0), "slide": 0.0, "reach": 0.3,
 }
 GUARD = {
     "hips": (0.0, -0.035, -0.070), "hips_turn": (3, 0, -28), "spine": (3, 0, -6), "chest": (4, 0, -8), "look": (3, 0, 0),
     "foot.L": (-0.105, 0.190, ANKLE), "foot_turn.L": (0, -4, 0), "foot.R": (0.125, -0.215, ANKLE), "foot_turn.R": (0, -52, 0),
-    "hand.R": (0.175, 0.060, 1.165), "staff": (-0.06, 1.0, 0.035), "slide": 0.10, "elbow.R": (1.0, -0.30, 0.15),
+    "hand.R": (0.175, 0.060, 1.165), "staff": (-0.06, 1.0, 0.035), "slide": 0.10, "elbow.R": (1.0, -0.10, 0.35),
     "hold.L": 1.0, "reach": 0.20, "elbow.L": (-0.55, -0.1, -0.85), "curl.L": 78.0,
 }
 
@@ -409,8 +414,8 @@ def step(p, s, gait, phase, width, yaw):
     p[f"foot_turn.{s}"] = (pitch, -k * yaw, bend)
 
 
-WALKING = dict(speed=WALK, period=0.95, duty=0.60, heel=0.056, ball=0.125, ankle=ANKLE, lift=0.035, strike=20, push=46, flat=0.20, rise=0.52, centre=0.02, tuck=10)
-RUNNING = dict(speed=RUN, period=0.60, duty=0.29, heel=0.056, ball=0.125, ankle=ANKLE, lift=0.215, strike=7, push=58, flat=0.22, rise=0.42, centre=-0.075, tuck=42)
+WALKING = dict(speed=WALK, period=56 / 60, duty=34 / 56, foot=FOOT, lift=0.035, strike=20, push=46, flat=0.20, rise=0.52, centre=-0.012, tuck=10)
+RUNNING = dict(speed=RUN, period=36 / 60, duty=11 / 36, foot=FOOT, lift=0.215, strike=7, push=58, flat=0.22, rise=0.42, centre=-0.105, tuck=42)
 
 
 def walk(t):
@@ -422,14 +427,14 @@ def walk(t):
     step(p, "L", g, u, 0.075, 5)
     step(p, "R", g, u + 0.5, 0.075, 5)
     p["knee.L"], p["knee.R"] = -0.04, 0.04
-    p["hips"] = (-0.022 * c(1, 0.32), 0.008 * c(2, 0.1), -0.050 + 0.016 * c(2, 0.66))
+    p["hips"] = (-0.022 * c(1, 0.32), 0.008 * c(2, 0.1), -0.068 + 0.015 * c(2, 0.66))
     p["hips_turn"] = (3.0, -2.6 * c(1, 0.17), -7.5 * c(1, 0.0))
     p["spine"] = (2.5, 1.4 * c(1, 0.17), 4.0 * c(1, 0.02))
     p["chest"] = (2.0 + 1.0 * c(2, 0.2), 1.6 * c(1, 0.17), 9.5 * c(1, 0.05))
     p["look"] = (3 + 0.9 * c(2, 0.24), 0.5 * c(1, 0.2), 1.2 * c(1, 0.05))
-    p["hand.L"] = (-0.265 + 0.02 * c(1, 0.5), 0.075 - 0.215 * c(1, 0.045), 0.930 + 0.035 * c(2, 0.09) - 0.03 * c(1, 0.045))
+    p["hand.L"] = (-0.245 + 0.02 * c(1, 0.5), 0.070 - 0.215 * c(1, 0.045), 0.885 + 0.035 * c(2, 0.09) - 0.03 * c(1, 0.045))
     p["hand_space.L"] = 0.35
-    p["elbow.L"] = (-0.35, -0.9, -0.1)
+    p["elbow.L"] = (-0.2, -1.0, -0.1)
     p["wrist.L"] = (10, -8 * c(1, 0.12), 0)
     # The staff walks too: down with the left foot, up and forward with the right.
     q = (u - 0.03) % 1.0
@@ -457,7 +462,7 @@ def run(t):
     step(p, "L", g, u, 0.060, 3)
     step(p, "R", g, u + 0.5, 0.060, 3)
     p["knee.L"], p["knee.R"] = -0.03, 0.03
-    p["hips"] = (-0.014 * c(1, 0.15), 0.012 * c(2, 0.45), -0.070 - 0.036 * c(2, 0.32))
+    p["hips"] = (-0.014 * c(1, 0.15), 0.012 * c(2, 0.45), -0.088 - 0.033 * c(2, 0.32))
     p["hips_turn"] = (11.0 + 1.5 * c(2, 0.6), 3.0 * c(1, 0.15), -13.0 * c(1, 0.97))
     p["spine"] = (5.0, -2.0 * c(1, 0.15), 8.0 * c(1, 0.0))
     p["chest"] = (5.0 + 1.6 * c(2, 0.42), -2.0 * c(1, 0.17), 17.0 * c(1, 0.01))
@@ -478,35 +483,33 @@ def run(t):
 
 def swing():
     """Two hands, right to left at chest height, off a step with the left foot."""
-    T = 0.95
+    T = 1.0
+    staff = Arc([(0, 0, 88.85), (0.04, 139, 88), (0.24, 141, 27), (0.285, 146, 21), (0.355, 66, 5), (0.41, -20, -3), (0.49, -92, -2), (0.585, -119, 15), (0.67, -116, 38),
+                 (0.82, -40, 70), (T, 0, 88.85)])
     keys = [
         (0.06, {"hips": (0.0, 0.0, -0.045), "hold.L": 0.0}),
+        (0.12, {"elbow.L": (-1.0, 0.0, -0.5)}),
         (0.21, {"hold.L": 1.0, "reach": -0.66, "slide": 0.36, "curl.L": 78.0}),
         # Coil: weight on the right foot, staff far behind.
         (0.25, {"hips": (0.045, -0.085, -0.085), "hips_turn": (2, 3, -38), "spine": (3, 0, -14), "chest": (3, -3, -30), "look": (3, 0, -4),
-                "hand.R": (0.335, -0.110, 1.205), "staff": (0.62, -0.72, 0.42), "foot.L": (-0.095, 0.120, ANKLE + 0.055), "foot_turn.L": (14, 6, 0),
-                "foot_turn.R": (0, -44, 0), "elbow.R": (0.9, -0.4, -0.1), "elbow.L": (-0.4, 0.1, -0.9)}),
-        (0.285, {"hips": (0.040, -0.075, -0.090), "hips_turn": (3, 2, -34), "chest": (3, -3, -33), "staff": (0.55, -0.80, 0.36)}),
+                "hand.R": (0.335, -0.110, 1.205), "foot.L": (-0.095, 0.120, ANKLE + 0.055), "foot_turn.L": (14, 6, 0),
+                "foot_turn.R": (0, -44, 0), "elbow.R": (0.9, -0.4, -0.1)}),
+        (0.285, {"hips": (0.040, -0.075, -0.090), "hips_turn": (3, 2, -34), "chest": (3, -3, -33)}),
         # Step lands, hips lead, staff comes late.
-        (0.325, {"foot.L": (-0.110, 0.300, ANKLE), "foot_turn.L": (0, 4, 0), "hips_turn": (7, 0, -6), "spine": (5, 0, -8), "chest": (5, 0, -22),
-                 "hand.R": (0.290, 0.170, 1.170), "staff": (0.93, 0.05, 0.12)}),
-        (0.365, {"hips": (0.0, 0.085, -0.120), "hips_turn": (9, 0, 16), "spine": (6, 0, 6), "chest": (6, 0, 8), "look": (5, 0, 2),
-                 "hand.R": (0.110, 0.400, 1.120), "staff": (0.42, 0.90, -0.02), "foot_turn.R": (-16, -34, 16)}),
-        (0.405, {"hips": (-0.015, 0.105, -0.118), "hips_turn": (8, 0, 28), "spine": (5, 0, 13), "chest": (5, 1, 26),
-                 "hand.R": (-0.085, 0.395, 1.075), "staff": (-0.62, 0.78, -0.08), "foot.R": (0.115, -0.040, ANKLE + 0.045)}),
-        (0.455, {"hand.R": (-0.200, 0.255, 1.055), "staff": (-0.98, 0.10, -0.10), "chest": (4, 2, 38), "spine": (4, 1, 16)}),
+        (0.335, {"foot.L": (-0.110, 0.300, ANKLE), "foot_turn.L": (0, 4, 0), "hips_turn": (7, 0, -8), "spine": (5, 0, -8), "chest": (5, 0, -22), "hand.R": (0.290, 0.150, 1.170)}),
+        (0.39, {"hips": (0.0, 0.085, -0.120), "hips_turn": (9, 0, 16), "spine": (6, 0, 6), "chest": (6, 0, 8), "look": (5, 0, 2), "hand.R": (0.110, 0.390, 1.120), "foot_turn.R": (-16, -34, 16)}),
+        (0.435, {"hips": (-0.015, 0.105, -0.118), "hips_turn": (8, 0, 28), "spine": (5, 0, 13), "chest": (5, 1, 26), "hand.R": (-0.070, 0.390, 1.080), "foot.R": (0.115, -0.040, ANKLE + 0.045)}),
+        (0.49, {"hand.R": (-0.200, 0.255, 1.060), "chest": (4, 2, 38), "spine": (4, 1, 16)}),
         # The staff pulls the shoulders round, then the weight comes back.
-        (0.56, {"hips": (-0.030, 0.095, -0.095), "hips_turn": (5, -1, 34), "chest": (3, 3, 44), "look": (4, 0, 5),
-                "hand.R": (-0.245, 0.125, 1.090), "staff": (-0.80, -0.58, -0.04), "foot_turn.R": (-26, -30, 26), "hold.L": 1.0, "slide": 0.36, "reach": -0.66}),
-        (0.64, {"hips_turn": (3, 0, 30), "chest": (2, 2, 38), "hand.R": (-0.215, 0.150, 1.110), "staff": (-0.84, -0.46, 0.16), "foot.L": (-0.110, 0.300, ANKLE),
-                "foot.R": (0.115, -0.040, ANKLE + 0.045), "elbow.R": (0.6, -0.3, -0.6)}),
-        (0.70, {"hold.L": 0.9}),
-        (0.79, {"hold.L": 0.0, "hand.L": (-0.275, 0.12, 0.94), "slide": 0.10, "hips": (-0.010, 0.030, -0.050), "hips_turn": (2, 1, 8), "chest": (2, 0, 8), "spine": (2, 0, 2),
-                "hand.R": (0.190, 0.300, 1.090), "staff": (-0.20, 0.30, 0.92), "foot.L": (-0.115, 0.150, ANKLE + 0.03), "foot_turn.L": (4, 10, 0),
-                "foot.R": (0.115, -0.065, ANKLE), "foot_turn.R": (0, -20, 0)}),
-        (0.88, {"foot.L": (-0.115, 0.045, ANKLE), "foot_turn.L": (0, 14, 0), "hips": (-0.012, -0.018, -0.036), "chest": (3, -1, -6)}),
+        (0.59, {"hips": (-0.030, 0.095, -0.095), "hips_turn": (5, -1, 34), "chest": (3, 3, 44), "look": (4, 0, 5), "hand.R": (-0.245, 0.125, 1.090), "foot_turn.R": (-26, -30, 26),
+                "hold.L": 1.0, "slide": 0.36, "reach": -0.66}),
+        (0.67, {"hips_turn": (3, 0, 30), "chest": (2, 2, 38), "hand.R": (-0.215, 0.150, 1.110), "foot.L": (-0.110, 0.300, ANKLE), "foot.R": (0.115, -0.040, ANKLE + 0.045), "elbow.R": (0.6, -0.3, -0.6)}),
+        (0.73, {"hold.L": 0.9, "elbow.L": (-1.0, 0.0, -0.5)}),
+        (0.83, {"hold.L": 0.0, "hand.L": (-0.265, 0.11, 0.89), "slide": 0.10, "hips": (-0.010, 0.030, -0.050), "hips_turn": (2, 1, 8), "chest": (2, 0, 8), "spine": (2, 0, 2),
+                "hand.R": (0.190, 0.300, 1.090), "foot.L": (-0.115, 0.150, ANKLE + 0.03), "foot_turn.L": (4, 10, 0), "foot.R": (0.115, -0.065, ANKLE), "foot_turn.R": (0, -20, 0)}),
+        (0.92, {"foot.L": (-0.115, 0.045, ANKLE), "foot_turn.L": (0, 14, 0), "hips": (-0.012, -0.018, -0.036), "chest": (3, -1, -6)}),
     ]
-    return keyed(idle(0), T, keys), T
+    return keyed(idle(0), T, keys, staff=staff), T
 
 
 def aim(t, T=3.0):
@@ -553,7 +556,7 @@ def interact():
         (0.86, {"hand.L": (-0.120, 0.420, 0.840), "hips": (0.005, -0.020, -0.115), "hips_turn": (12, 1, -4), "spine": (8, 0, 0), "chest": (8, 2, 6), "look": (14, 0, 3), "wrist.L": (0, 10, 70)}),
         (0.94, {"hand.L": (-0.120, 0.415, 0.830), "hips": (0.005, -0.022, -0.118), "curl.L": 76.0, "look": (14, 0, 3), "wrist.L": (0, 10, 70), "elbow.L": (-0.6, -0.3, -0.7)}),
         (1.04, {"curl.L": 20.0, "hand.L": (-0.150, 0.370, 0.880), "foot.L": (-0.115, 0.240, ANKLE), "hips_turn": (8, 1, -5), "hand_space.L": 0.0}),
-        (1.20, {"hips": (-0.005, 0.010, -0.045), "chest": (2, -1, -4), "look": (3, 0, 0), "foot.L": (-0.115, 0.130, ANKLE + 0.035), "foot_turn.L": (5, 11, 0), "hand.L": (-0.262, 0.120, 0.920)}),
+        (1.20, {"hips": (-0.005, 0.010, -0.045), "chest": (2, -1, -4), "look": (3, 0, 0), "foot.L": (-0.115, 0.130, ANKLE + 0.035), "foot_turn.L": (5, 11, 0), "hand.L": (-0.258, 0.110, 0.880)}),
         (1.32, {"foot.L": (-0.115, 0.045, ANKLE), "foot_turn.L": (0, 14, 0), "hand_space.L": 1.0}),
     ]
     return keyed(idle(0), T, keys), T
@@ -601,7 +604,7 @@ def land():
         (0.09, {"hips": (0, -0.055, -0.215), "hips_turn": (20, 0, -7), "spine": (12, 0, 0), "chest": (10, 0, 0), "look": (10, 0, 0), "hand.L": (-0.400, 0.170, 0.950), "hand.R": (0.375, 0.250, 0.985),
                 "staff": (0.06, 0.18, 0.98)}),
         (0.14, {"hips": (0, -0.052, -0.205), "hand.L": (-0.380, 0.150, 0.930), "hand.R": (0.360, 0.255, 0.990), "hips_turn": (20, 0, -7), "staff": (0.04, 0.10, 0.99)}),
-        (0.32, {"hips": (-0.010, -0.018, -0.035), "hips_turn": (3, 1, -6), "spine": (1, 0, -2), "chest": (0, -1, -3), "look": (2, 0, 0), "hand.L": (-0.290, 0.070, 0.915), "hand.R": (0.315, 0.232, 1.045),
+        (0.32, {"hips": (-0.010, -0.018, -0.035), "hips_turn": (3, 1, -6), "spine": (1, 0, -2), "chest": (0, -1, -3), "look": (2, 0, 0), "hand.L": (-0.265, 0.070, 0.870), "hand.R": (0.315, 0.232, 1.045),
                 "foot.L": (-0.120, 0.075, ANKLE), "foot.R": (0.125, -0.080, ANKLE), "staff": (0.0, 0.03, 1.0)}),
         (0.38, {"foot.L": (-0.118, 0.062, ANKLE + 0.010), "foot.R": (0.125, -0.080, ANKLE)}),
         (0.44, {"foot.L": (-0.115, 0.045, ANKLE), "foot.R": (0.120, -0.073, ANKLE + 0.008)}),
@@ -618,7 +621,7 @@ def stop():
                "foot.R": (0.110, -0.185, ANKLE + 0.050), "foot_turn.R": (-32, -14, 32), "hand.L": (-0.300, -0.070, 1.000), "hand.R": (0.310, 0.250, 1.020), "staff": (-0.02, 0.45, 0.89), "elbow.L": (-0.5, -0.8, 0)}),
         (0.06, {"foot.L": (-0.100, 0.280, ANKLE), "foot_turn.L": (0, 4, 0), "hips": (0, -0.030, -0.130), "hand.L": (-0.330, 0.060, 0.950)}),
         (0.14, {"hips": (0, 0.045, -0.125), "hips_turn": (11, 0, -10), "spine": (7, 0, 0), "chest": (9, 0, 2), "look": (6, 0, 0), "hand.L": (-0.330, 0.250, 1.010), "hand.R": (0.310, 0.330, 1.000), "staff": (0.0, -0.05, 1.0)}),
-        (0.28, {"hips": (-0.005, 0.010, -0.050), "hips_turn": (1, 1, -8), "spine": (0, 0, -1), "chest": (-1, -1, -2), "look": (1, 0, 0), "hand.L": (-0.295, 0.080, 0.930), "foot.L": (-0.100, 0.280, ANKLE),
+        (0.28, {"hips": (-0.005, 0.010, -0.050), "hips_turn": (1, 1, -8), "spine": (0, 0, -1), "chest": (-1, -1, -2), "look": (1, 0, 0), "hand.L": (-0.270, 0.080, 0.875), "foot.L": (-0.100, 0.280, ANKLE),
                 "foot.R": (0.110, -0.185, ANKLE + 0.045), "foot_turn.R": (-28, -16, 28)}),
         (0.37, {"foot.R": (0.115, -0.065, ANKLE), "foot_turn.R": (0, -20, 0), "foot.L": (-0.105, 0.220, ANKLE + 0.030), "foot_turn.L": (3, 8, 0), "hips": (-0.008, -0.004, -0.036)}),
         (0.46, {"foot.L": (-0.115, 0.045, ANKLE), "foot_turn.L": (0, 14, 0)}),
@@ -634,7 +637,7 @@ def hurt():
                 "curl.L": 8.0, "staff": (0.05, 0.12, 0.99), "foot_turn.L": (9, 14, 0)}),
         (0.14, {"hips": (0.015, -0.110, -0.095), "hips_turn": (2, 2, 6), "spine": (6, 1, 4), "chest": (8, 3, 10), "look": (9, 4, 10), "hand.L": (-0.300, 0.230, 1.120), "foot_turn.L": (4, 14, 0),
                 "hand.R": (0.335, 0.190, 1.005), "staff": (0.07, 0.10, 0.99)}),
-        (0.24, {"hips": (0.008, -0.075, -0.085), "hips_turn": (5, 2, 0), "spine": (6, 0, 0), "chest": (8, 1, 2), "look": (7, 1, 2), "hand.L": (-0.270, 0.170, 1.060), "foot_turn.L": (0, 14, 0)}),
+        (0.24, {"hips": (0.008, -0.075, -0.085), "hips_turn": (5, 2, 0), "spine": (6, 0, 0), "chest": (8, 1, 2), "look": (7, 1, 2), "hand.L": (-0.262, 0.150, 1.000), "foot_turn.L": (0, 14, 0)}),
         (0.42, {"hips": (-0.010, -0.012, -0.030), "chest": (1.5, -1.5, -4), "look": (2, 0, 0)}),
     ]
     return keyed(idle(0), T, keys), T
@@ -649,18 +652,18 @@ def defeat():
         (0.34, {"hips": (0.005, 0.000, -0.260), "hips_turn": (12, 1, -4), "spine": (8, 0, 0), "chest": (10, 0, 2), "look": (16, 0, 4), "hand.L": (-0.290, 0.250, 0.800), "hand_space.L": 0.0, "hand.R": (0.300, 0.300, 0.985),
                 "foot.L": (-0.115, 0.045, ANKLE), "foot_turn.L": (0, 14, 0), "foot.R": (0.120, -0.120, ANKLE + 0.04), "foot_turn.R": (-26, -14, 26), "staff": (0.04, -0.04, 1.0)}),
         # Right knee, then left
-        (0.56, {"hips": (0.0, -0.020, -0.445), "hips_turn": (8, 2, -4), "foot.R": (0.120, -0.330, back), "foot_turn.R": (-62, -6, 56), "foot.L": (-0.118, -0.080, 0.150), "foot_turn.L": (-38, 10, 34),
-                "hand.R": (0.310, 0.310, 0.900), "staff": (0.06, 0.06, 1.0), "look": (10, 0, 2), "chest": (2, 0, 2)}),
-        (0.72, {"hips": (0.0, -0.020, -0.470), "hips_turn": (13, 0, 0), "spine": (9, 0, 0), "chest": (11, 0, 0), "look": (24, 0, 0), "foot.L": (-0.120, -0.345, back), "foot_turn.L": (-62, 6, 56), "hand.R": (0.310, 0.320, 0.830),
+        (0.56, {"hips": (0.0, -0.020, -0.445), "hips_turn": (8, 2, -4), "foot.R": (0.120, -0.255, back), "foot_turn.R": (-62, -6, 56), "foot.L": (-0.118, -0.080, 0.150), "foot_turn.L": (-38, 10, 34),
+                "hand.R": (0.310, 0.310, 0.900), "slide": 0.12, "staff": (0.06, 0.06, 1.0), "look": (10, 0, 2), "chest": (2, 0, 2)}),
+        (0.72, {"hips": (0.0, -0.020, -0.470), "hips_turn": (13, 0, 0), "spine": (9, 0, 0), "chest": (11, 0, 0), "look": (24, 0, 0), "foot.L": (-0.120, -0.265, back), "foot_turn.L": (-62, 6, 56), "hand.R": (0.310, 0.320, 0.830), "slide": 0.19,
                 "hand.L": (-0.300, 0.180, 0.560), "staff": (0.09, 0.12, 0.99)}),
-        (1.00, {"hips": (0.0, -0.075, -0.500), "hips_turn": (8, 0, 0), "spine": (7, 0, 0), "chest": (6, 0, 0), "look": (16, 0, 0), "hand.R": (0.315, 0.330, 0.720), "hand.L": (-0.270, 0.165, 0.500), "staff": (0.16, 0.24, 0.96)}),
+        (1.00, {"hips": (0.0, -0.075, -0.500), "hips_turn": (8, 0, 0), "spine": (7, 0, 0), "chest": (6, 0, 0), "look": (16, 0, 0), "hand.R": (0.315, 0.330, 0.720), "slide": 0.27, "hand.L": (-0.270, 0.165, 0.500), "staff": (0.16, 0.24, 0.96)}),
         (1.18, {"hips": (0.0, -0.090, -0.505), "hand.R": (0.320, 0.330, 0.690), "staff": (0.22, 0.32, 0.92), "look": (15, 0, 0)}),
         # Breath goes out, staff tips over
-        (1.62, {"hips": (0.0, -0.150, -0.575), "hips_turn": (17, 0, 0), "spine": (15, 0, 0), "chest": (17, 0, 0), "look": (56, 0, -4), "hand.R": (0.330, 0.250, 0.150), "staff": (0.42, 0.90, 0.06), "curl.R": 74.0,
-                "hand.L": (-0.250, 0.230, 0.180), "elbow.L": (-0.8, -0.4, 0.0), "elbow.R": (0.8, -0.4, 0.0), "slide": 0.0, "wrist.L": (0, -30, 40), "curl.L": 24.0}),
-        (1.72, {"hand.R": (0.330, 0.250, 0.085), "staff": (0.42, 0.90, 0.030), "hand.L": (-0.250, 0.235, 0.120)}),
-        (1.80, {"hand.R": (0.330, 0.250, 0.090), "staff": (0.42, 0.90, 0.036), "hips": (0.0, -0.155, -0.590), "hips_turn": (19, 0, 0), "spine": (17, 0, 0), "chest": (20, 0, 0), "look": (63, 0, -5)}),
-        (2.0, {"hand.R": (0.325, 0.245, 0.085), "staff": (0.42, 0.90, 0.024), "hand.L": (-0.250, 0.235, 0.115), "hips": (0.0, -0.155, -0.588), "hips_turn": (18, 0, 0), "spine": (16, 0, 0), "chest": (19, 0, 0),
+        (1.62, {"hips": (0.0, -0.150, -0.575), "hips_turn": (17, 0, 0), "spine": (15, 0, 0), "chest": (17, 0, 0), "look": (56, 0, -4), "hand.R": (0.315, 0.240, 0.150), "staff": (0.42, 0.90, 0.06), "curl.R": 74.0,
+                "hand.L": (-0.250, 0.230, 0.180), "elbow.L": (-0.8, -0.4, 0.0), "elbow.R": (0.8, -0.4, 0.0), "slide": 0.27, "wrist.L": (0, -30, 40), "curl.L": 24.0}),
+        (1.72, {"hand.R": (0.310, 0.235, 0.085), "staff": (0.42, 0.90, 0.030), "hand.L": (-0.250, 0.235, 0.120)}),
+        (1.80, {"hand.R": (0.310, 0.235, 0.090), "staff": (0.42, 0.90, 0.036), "hips": (0.0, -0.155, -0.590), "hips_turn": (19, 0, 0), "spine": (17, 0, 0), "chest": (20, 0, 0), "look": (63, 0, -5)}),
+        (2.0, {"hand.R": (0.308, 0.232, 0.085), "staff": (0.42, 0.90, 0.024), "hand.L": (-0.250, 0.235, 0.115), "hips": (0.0, -0.155, -0.588), "hips_turn": (18, 0, 0), "spine": (16, 0, 0), "chest": (19, 0, 0),
                "look": (60, 0, -5), "curl.R": 48.0, "curl.L": 34.0}),
     ]
     return keyed(idle(0), T, keys, back=False), T
@@ -678,7 +681,7 @@ def timeline():
 
 def clips(rig):
     skirt_cloth = Cloth(rig, [[f"robe_{n}.{s}", f"hem_{n}.{s}"] for s, names in (("R", list(CHAINS)), ("L", list(CHAINS)[::-1])) for n in names],
-                        spring=75, damping=6.5, wind=1.1, sheet=True, bend=0.42,
+                        spring=75, damping=6.5, wind=1.1, sheet=True, bend=0.42, hung="hips",
                         limbs=[(f"upper_leg.{s}", 0.415, 0.100, 0.094) for s in "LR"] + [(f"lower_leg.{s}", 0.40, 0.094, 0.090) for s in "LR"], floor=0.04)
-    tail = Cloth(rig, [["hood"]], spring=260, damping=11, wind=2.2, gravity=6, bend=0.7)
+    tail = Cloth(rig, [["hood"]], spring=380, damping=26, wind=3.0, gravity=6, bend=0.8)
     return play(rig, timeline(), [skirt_cloth, tail])
