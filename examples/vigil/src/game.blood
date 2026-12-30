@@ -113,6 +113,7 @@ priv fn screens(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     else if g.actions.pressed(frame.input,"back") { w.exit_requested = true }
     w.physics.paused = g.menu.open
     g.pointer = !g.menu.open && g.now.phase == .Playing
+    w.capture_pointer = g.pointer
 }
 
 // Before physics: read the input, turn the camera, and let the guard decide.
@@ -151,7 +152,7 @@ priv fn decide(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
 priv fn rouse(w: vena.World, mut g: Vigil, dt: f32) {
     let me = g.now.guard.body
     let foe = g.now.player.body
-    if g.now.player.speed() > RUNS && g.now.player.walker.grounded { let reach = g.tuning.steps; g.now.noises.push(Noise { at: middle(w,foe), reach, source: .Some(foe) }) }
+    if g.now.player.speed() > RUNS && g.now.player.walker.grounded { let reach = g.tuning.steps; g.now.noises.push(vena.Noise { at: middle(w,foe), reach, source: .Some(foe) }) }
     let view = g.now.foe.look(w,me,if g.now.player.up() { .Some(foe) } else { .None },g.now.noises)
     view.hurt = g.now.hurt
     g.now.hurt = .None
@@ -267,7 +268,7 @@ priv fn play(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
 }
 
 /// Combat keeps the time of a swing, and the clip follows it.
-priv fn follow_swing(mut a: Actor, c: Combat) {
+priv fn follow_swing(mut a: Actor, c: vena.Combat) {
     if a.act == .Swing && c.state(a.body) is .Some(s) && s.swing is .Some(x) { let beats = a.beats; a.acting.place(a.heavy,x.age,beats) }
 }
 
@@ -313,7 +314,7 @@ priv fn player_turn(mut w: vena.World, mut g: Vigil, dt: f32) {
     g.now.player.travel(mut w,intent,wish.aiming,dt,mut g.cues)
     for i in was..g.cues.len() {
         if g.cues[i] is .Jump { g.now.learned.jump = true }
-        if g.cues[i] is .Land(_) { let reach = g.tuning.landing; g.now.noises.push(Noise { at, reach, source: .Some(me) }) }
+        if g.cues[i] is .Land(_) { let reach = g.tuning.landing; g.now.noises.push(vena.Noise { at, reach, source: .Some(me) }) }
     }
 }
 
@@ -364,7 +365,7 @@ priv fn operate(w: vena.World, mut g: Vigil) {
         // A calm guard thinks nothing of a gate. One that looks for someone knows
         // who stands at the lever.
         let reach = g.tuning.lever
-        if g.now.foe.state != .Patrol { g.now.noises.push(Noise { at, reach }) }
+        if g.now.foe.state != .Patrol { g.now.noises.push(vena.Noise { at, reach }) }
     } else {
         g.now.phase = .Won
         g.now.since = 0.0
@@ -426,7 +427,7 @@ priv fn exchange(w: vena.World, mut g: Vigil, dt: f32) {
             .Stopped { at, normal, entity, .. } => if entity is .Some(e) && e != me && e != him {
                 g.cues.push(.Clang { at, normal, bolt: true })
                 let reach = g.tuning.impact
-                g.now.noises.push(Noise { at, reach })
+                g.now.noises.push(vena.Noise { at, reach })
             },
             .Staggered { entity, on } => {
                 let act: Act = if on { .Hurt } else { .Free }

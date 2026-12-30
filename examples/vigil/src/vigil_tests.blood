@@ -155,7 +155,7 @@ test "a guard that hunts finds the other way round when the gate shuts in front 
         app.game.now.gates[0] = 0.0
         put_at(mut app,guard,v(-10.0,0.6,-3.0),std.f32.PI)
         put_at(mut app,player,v(0.0,0.2,5.0),0.0)
-        app.game.now.noises.push(Noise { at: v(0.0,0.2,5.0), reach: 50.0 })
+        app.game.now.noises.push(vena.Noise { at: v(0.0,0.2,5.0), reach: 50.0 })
         let through = false
         for _i in 0..1500 {
             // The player stays alive to be found.

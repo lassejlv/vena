@@ -11,7 +11,7 @@ pub enum Act { Free, Swing, Cast, Use, Hurt, Down }
 @derive(Copy)
 pub enum Cue {
     Swing { heavy: bool }, Windup, Jump, Land(f32), Cast(vena.Vec3),
-    Hit(CombatHit), Blocked { at: vena.Vec3, bolt: bool }, Dodged(vena.Vec3), Clang { at: vena.Vec3, normal: vena.Vec3, bolt: bool },
+    Hit(vena.CombatHit), Blocked { at: vena.Vec3, bolt: bool }, Dodged(vena.Vec3), Clang { at: vena.Vec3, normal: vena.Vec3, bolt: bool },
     NotReady(vena.Vec3), NotYet, Pull, Noticed, Saved, Defeated, Resumed, GuardDown, Lit,
 }
 
@@ -63,10 +63,10 @@ pub struct Encounter {
     intent: FoeIntent = FoeIntent {},
     way: NavAgent = NavAgent {},
     /// What there was to hear since the guard listened last, and where a hit on it came from.
-    noises: Vec<Noise> = [],
+    noises: Vec<vena.Noise> = [],
     hurt: Option<vena.Vec3> = .None,
     wish: Wish = Wish {},
-    combat: Combat,
+    combat: vena.Combat,
     follow: vena.Follow,
     /// How far up each gate is, 0 to 1, and which one the lever wants up.
     gates: Vec<f32>,
@@ -88,8 +88,8 @@ pub struct Encounter {
 pub struct Tuning {
     /// The guard stops hits from the front while it fights, so all of these are
     /// for its openings and for shots that it does not see coming.
-    swing: Swing = Swing { windup: 21, active: 8, recovery: 31, damage: 24.0, push: 3.0, stagger: 18 },
-    bolt: Bolt = Bolt { speed: 24.0, cooldown: 66, damage: 20.0, push: 1.5, stagger: 18 },
+    swing: vena.Swing = vena.Swing { windup: 21, active: 8, recovery: 31, damage: 24.0, push: 3.0, stagger: 18 },
+    bolt: vena.Bolt = vena.Bolt { speed: 24.0, cooldown: 66, damage: 20.0, push: 1.5, stagger: 18 },
     /// The guard walks and runs at the pace of its clips, and both of its attacks
     /// take as long as its swing. A lunge needs more time to cover its ground. It
     /// searches long enough to walk round to the other gate.
@@ -98,8 +98,8 @@ pub struct Tuning {
         sweep: FoeAttack { near: 0.0, far: 1.9, tell: 53, lock: 10, strike: 5, opening: 56, advance: 1.0 },
         lunge: FoeAttack { near: 2.2, far: 3.4, tell: 53, lock: 12, strike: 21, opening: 72, advance: 8.0 },
     },
-    sweep: Swing = Swing { damage: 28.0, push: 6.0, stagger: 22 },
-    lunge: Swing = Swing { damage: 34.0, push: 7.0, stagger: 26 },
+    sweep: vena.Swing = vena.Swing { damage: 28.0, push: 6.0, stagger: 22 },
+    lunge: vena.Swing = vena.Swing { damage: 34.0, push: 7.0, stagger: 26 },
     /// Ticks without damage after the player is hit.
     grace: u64 = 45,
     buffer: f32 = 0.18,
@@ -149,18 +149,18 @@ priv fn yaw_to(d: vena.Vec3) -> f32 { std.f32.atan2(-d.x,-d.z) }
 priv fn wrap(a: f32) -> f32 { a-std.f32.TAU*std.f32.floor((a+std.f32.PI)/std.f32.TAU) }
 
 // On the body until the rigs have bones for them.
-priv fn hurtbox(body: vena.Entity) -> HitVolume { HitVolume { node: body, shape: .Capsule { radius: RADIUS, half_length: HIP-RADIUS } } }
+priv fn hurtbox(body: vena.Entity) -> vena.HitVolume { vena.HitVolume { node: body, shape: .Capsule { radius: RADIUS, half_length: HIP-RADIUS } } }
 /// A box in front of the body: how far it reaches, and half its width.
-priv fn weapon(body: vena.Entity, reach: f32, wide: f32) -> HitVolume {
-    HitVolume { node: body, shape: .Box, half: v(wide,0.55,0.5*reach), offset: v(0.0,0.0,-0.5*reach) }
+priv fn weapon(body: vena.Entity, reach: f32, wide: f32) -> vena.HitVolume {
+    vena.HitVolume { node: body, shape: .Box, half: v(wide,0.55,0.5*reach), offset: v(0.0,0.0,-0.5*reach) }
 }
 
-priv fn enlist(mut c: Combat, w: vena.World, body: vena.Entity, health: f32, team: u32, grace: u64) {
+priv fn enlist(mut c: vena.Combat, w: vena.World, body: vena.Entity, health: f32, team: u32, grace: u64) {
     assert c.add(w,body,[hurtbox(body)],health: health,team: team,grace: grace)
 }
 
 priv fn new_encounter(w: vena.World, c: Course, t: Tuning, player: vena.Entity, guard: vena.Entity) -> Encounter {
-    let combat = Combat.new()
+    let combat = vena.Combat.new()
     enlist(mut combat,w,player,c.player_health,1,t.grace)
     enlist(mut combat,w,guard,c.guard_health,2,0)
     let walker = vena.Walker.new(coyote_time: 0.12,jump_buffer: 0.14,step_smoothing: 0.08)
@@ -184,7 +184,7 @@ pub fn Encounter.health(e: Encounter, who: vena.Entity) -> f32 {
 }
 
 /// Where the guard is in its blow, if there is one.
-pub fn Encounter.blow(e: Encounter) -> Option<SwingPhase> {
+pub fn Encounter.blow(e: Encounter) -> Option<vena.SwingPhase> {
     if e.combat.state(e.guard.body) is .Some(s) && s.swing is .Some(x) { .Some(x.phase) } else { .None }
 }
 
