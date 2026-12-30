@@ -347,3 +347,19 @@ test "a hop cannot squeeze a walker onto a step under a low ceiling" {
     }
     assert w.transforms.get(player) is .Some(t) && t.translation.x < 1.2
 }
+
+test "move_character on its own climbs stairs evenly under constant gravity" {
+    for (height,tread) in [(0.10f32,0.30f32),(0.20,0.30),(0.25,0.40),(0.30,0.50)] {
+        let t = walker_trial(-2.0,0.0,0.0)
+        walker_stairs(mut t,height,tread,8)
+        let fall: f32 = 0.0
+        for _i in 0..110 {
+            fall -= 20.0/60.0
+            let m = t.w.move_character(t.hero,v3(5.2/60.0,fall/60.0,0.0))
+            assert m.grounded
+            fall = 0.0
+        }
+        // 110 ticks at 5.2 m/s are 9.53 m, less the few millimetres of a blocked tick.
+        assert walker_near(walker_feet(t).x,7.533,0.01) && walker_near(walker_feet(t).y,8.0*height+0.002,0.0002)
+    }
+}
