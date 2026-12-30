@@ -1,12 +1,15 @@
 namespace vena
 
 /// Physical key positions. Mouse coordinates are normalized, origin top left.
-@derive(Copy, Eq)
+/// Shift, Control and Alt stand for either side of the keyboard.
+@derive(Copy, Eq, Show)
 pub enum Key {
     A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
     Zero, One, Two, Three, Four, Five, Six, Seven, Eight, Nine,
     Left, Right, Down, Up, Space, Escape, Return, Shift, Tab,
     MouseLeft, MouseRight, MouseMiddle,
+    Control, Alt, Backspace, Minus, Equals, LeftBracket, RightBracket, Backslash,
+    Semicolon, Quote, Backquote, Comma, Period, Slash,
 }
 
 priv fn key_bit(k: Key) -> u64 {
@@ -19,9 +22,126 @@ priv fn key_bit(k: Key) -> u64 {
         .Eight => 34, .Nine => 35, .Left => 36, .Right => 37, .Down => 38, .Up => 39,
         .Space => 40, .Escape => 41, .Return => 42, .Shift => 43, .Tab => 44,
         .MouseLeft => 45, .MouseRight => 46, .MouseMiddle => 47,
+        .Control => 48, .Alt => 49, .Backspace => 50, .Minus => 51, .Equals => 52,
+        .LeftBracket => 53, .RightBracket => 54, .Backslash => 55, .Semicolon => 56,
+        .Quote => 57, .Backquote => 58, .Comma => 59, .Period => 60, .Slash => 61,
     }
     1u64 << n
 }
+
+/// Buttons by position, so South is A on an Xbox pad and Cross on a PlayStation
+/// one. Triggers and stick directions count as buttons past half their travel.
+@derive(Copy, Eq, Show)
+pub enum PadButton {
+    South, East, West, North, Back, Start,
+    LeftShoulder, RightShoulder, LeftStickClick, RightStickClick,
+    DpadUp, DpadDown, DpadLeft, DpadRight, LeftTrigger, RightTrigger,
+    LeftStickUp, LeftStickDown, LeftStickLeft, LeftStickRight,
+    RightStickUp, RightStickDown, RightStickLeft, RightStickRight,
+}
+
+@derive(Copy, Eq, Show)
+pub enum PadAxis { LeftX, LeftY, RightX, RightY, LeftTrigger, RightTrigger }
+
+priv const PAD_PRESS: f32 = 0.5
+priv const PAD_RELEASE: f32 = 0.4
+
+priv fn pad_bit(b: PadButton) -> u32 {
+    let n: u32 = match b {
+        .South => 0, .East => 1, .West => 2, .North => 3, .Back => 4, .Start => 5,
+        .LeftShoulder => 6, .RightShoulder => 7, .LeftStickClick => 8, .RightStickClick => 9,
+        .DpadUp => 10, .DpadDown => 11, .DpadLeft => 12, .DpadRight => 13,
+        .LeftTrigger => 14, .RightTrigger => 15,
+        .LeftStickUp => 16, .LeftStickDown => 17, .LeftStickLeft => 18, .LeftStickRight => 19,
+        .RightStickUp => 20, .RightStickDown => 21, .RightStickLeft => 22, .RightStickRight => 23,
+    }
+    1u32 << n
+}
+
+/// Raw controller state. Sticks are -1..1 with right and up positive, triggers
+/// 0..1. The action map applies dead zones.
+@derive(Copy)
+pub struct Gamepad {
+    connected: bool = false,
+    left_x: f32 = 0.0,
+    left_y: f32 = 0.0,
+    right_x: f32 = 0.0,
+    right_y: f32 = 0.0,
+    left_trigger: f32 = 0.0,
+    right_trigger: f32 = 0.0,
+    priv held: u32 = 0,
+    priv pressed: u32 = 0,
+    priv released: u32 = 0,
+}
+
+pub fn Gamepad.down(pad: Gamepad, button: PadButton) -> bool { (pad.held & pad_bit(button)) != 0 }
+pub fn Gamepad.just_pressed(pad: Gamepad, button: PadButton) -> bool { (pad.pressed & pad_bit(button)) != 0 }
+pub fn Gamepad.just_released(pad: Gamepad, button: PadButton) -> bool { (pad.released & pad_bit(button)) != 0 }
+
+pub fn Gamepad.set(mut pad: Gamepad, button: PadButton, down: bool) {
+    let bit = pad_bit(button)
+    if down && (pad.held & bit) == 0 {
+        pad.pressed = pad.pressed | bit
+        pad.held = pad.held | bit
+    } else if !down && (pad.held & bit) != 0 {
+        pad.released = pad.released | bit
+        pad.held = pad.held ^ bit
+    }
+}
+
+priv fn pad_cross(mut pad: Gamepad, button: PadButton, value: f32) {
+    let limit = if pad.down(button) { PAD_RELEASE } else { PAD_PRESS }
+    pad.set(button, value >= limit)
+}
+
+/// Move a stick or trigger. Its button follows, with a gap between the press and
+/// release points so that a noisy stick cannot chatter.
+pub fn Gamepad.move_axis(mut pad: Gamepad, axis: PadAxis, value: f32) {
+    let v = if value.is_finite() { value.clamp(-1.0, 1.0) } else { 0.0 }
+    match axis {
+        .LeftX => {
+            pad.left_x = v
+            pad_cross(mut pad, .LeftStickRight, v)
+            pad_cross(mut pad, .LeftStickLeft, -v)
+        },
+        .LeftY => {
+            pad.left_y = v
+            pad_cross(mut pad, .LeftStickUp, v)
+            pad_cross(mut pad, .LeftStickDown, -v)
+        },
+        .RightX => {
+            pad.right_x = v
+            pad_cross(mut pad, .RightStickRight, v)
+            pad_cross(mut pad, .RightStickLeft, -v)
+        },
+        .RightY => {
+            pad.right_y = v
+            pad_cross(mut pad, .RightStickUp, v)
+            pad_cross(mut pad, .RightStickDown, -v)
+        },
+        .LeftTrigger => {
+            pad.left_trigger = v.max(0.0)
+            pad_cross(mut pad, .LeftTrigger, v)
+        },
+        .RightTrigger => {
+            pad.right_trigger = v.max(0.0)
+            pad_cross(mut pad, .RightTrigger, v)
+        },
+    }
+}
+
+/// Center everything and turn held buttons into release edges.
+pub fn Gamepad.release_all(mut pad: Gamepad) {
+    pad = Gamepad { connected: pad.connected, pressed: pad.pressed, released: pad.released | pad.held }
+}
+
+priv fn pad_accumulate(mut pad: Gamepad, next: Gamepad) {
+    pad = Gamepad { pressed: pad.pressed | next.pressed, released: pad.released | next.released, ..next }
+}
+
+/// The device behind the latest deliberate input, for on-screen prompts.
+@derive(Copy, Eq, Show)
+pub enum InputDevice { Keyboard, Mouse, Gamepad }
 
 @derive(Copy)
 pub struct Input {
@@ -35,6 +155,8 @@ pub struct Input {
     scroll: f32 = 0.0,
     aspect: f32 = 1.0,
     focused: bool = true,
+    pad: Gamepad = Gamepad {},
+    device: InputDevice = .Keyboard,
 }
 
 pub fn Input.down(input: Input, key: Key) -> bool { (input.held & key_bit(key)) != 0 }
@@ -45,6 +167,7 @@ pub fn Input.set(mut input: Input, key: Key, down: bool) {
     if down && (input.held & bit) == 0 {
         input.pressed = input.pressed | bit
         input.held = input.held | bit
+        input.device = if key is .MouseLeft | .MouseRight | .MouseMiddle { .Mouse } else { .Keyboard }
     } else if !down && (input.held & bit) != 0 {
         input.released = input.released | bit
         input.held = input.held ^ bit
@@ -57,11 +180,14 @@ pub fn Input.clear_edges(mut input: Input) {
     input.dx = 0.0
     input.dy = 0.0
     input.scroll = 0.0
+    input.pad.pressed = 0
+    input.pad.released = 0
 }
 
 pub fn Input.release_all(mut input: Input) {
     input.released = input.released | input.held
     input.held = 0
+    input.pad.release_all()
 }
 
 pub fn Input.accumulate(mut input: Input, next: Input) {
@@ -75,6 +201,84 @@ pub fn Input.accumulate(mut input: Input, next: Input) {
     input.scroll += next.scroll
     input.aspect = next.aspect
     input.focused = next.focused
+    input.device = next.device
+    pad_accumulate(mut input.pad, next.pad)
+}
+
+// More than two counts, so a nudged desk does not switch the prompts.
+priv fn input_drag(mut input: Input, dx: f32, dy: f32) {
+    input.dx += dx
+    input.dy += dy
+    if dx.abs()+dy.abs() > 2.0 { input.device = .Mouse }
+}
+
+priv fn input_wheel(mut input: Input, amount: f32) {
+    input.scroll += amount
+    if amount != 0.0 { input.device = .Mouse }
 }
 
 pub fn Input.new() -> Input { Input {} }
+
+@derive(Copy)
+priv struct PadPort { id: u64, handle: u64, pad: Gamepad = Gamepad { connected: true } }
+
+/// Host side. Each connected controller keeps its own state, and Input.pad
+/// follows the one used last. While the window is unfocused only the ports move,
+/// so whatever is still held on return shows as held, without a new press.
+priv struct PadPorts { ports: Vec<PadPort> = [], active: u64 = 0 }
+
+priv fn port_index(p: PadPorts, id: u64) -> Option<u64> {
+    for i in 0..p.ports.len() { if p.ports[i].id == id { return .Some(i) } }
+    .None
+}
+
+// Edges already reported this frame stay, and the previous controller lets go.
+priv fn pads_adopt(mut p: PadPorts, mut input: Input, id: u64) {
+    input.pad.release_all()
+    p.active = id
+    let .Some(i) = port_index(p, id) else {
+        input.pad.connected = false
+        return
+    }
+    input.pad.connected = true
+    if input.focused {
+        input.pad = Gamepad { pressed: input.pad.pressed, released: input.pad.released, ..p.ports[i].pad }
+    }
+}
+
+priv fn pads_add(mut p: PadPorts, mut input: Input, id: u64, handle: u64) {
+    p.ports.push(PadPort { id, handle })
+    if p.ports.len() == 1 { pads_adopt(mut p, mut input, id) }
+}
+
+/// Returns the host handle to close.
+priv fn pads_remove(mut p: PadPorts, mut input: Input, id: u64) -> Option<u64> {
+    let .Some(i) = port_index(p, id) else { return .None }
+    let port = p.ports.remove(i) catch { std.NotFound {} => return .None }
+    if p.active == id { pads_adopt(mut p, mut input, if p.ports.is_empty() { 0 } else { p.ports[0].id }) }
+    .Some(port.handle)
+}
+
+priv fn pads_change(mut p: PadPorts, mut input: Input, id: u64, change: (mut Gamepad) -> ()) {
+    let .Some(i) = port_index(p, id) else { return }
+    let before = p.ports[i].pad.held
+    if input.focused && p.active != id {
+        let next = p.ports[i].pad
+        change(mut next)
+        if (next.held & (next.held ^ before)) != 0 { pads_adopt(mut p, mut input, id) }
+    }
+    change(mut p.ports[i].pad)
+    let held = p.ports[i].pad.held
+    let fresh = (held & (held ^ before)) != 0
+    p.ports[i].pad.pressed = 0
+    p.ports[i].pad.released = 0
+    if !input.focused || p.active != id { return }
+    change(mut input.pad)
+    if fresh { input.device = .Gamepad }
+}
+
+priv fn pads_focus(mut p: PadPorts, mut input: Input, focused: bool) {
+    if focused == input.focused { return }
+    input.focused = focused
+    if focused { pads_adopt(mut p, mut input, p.active) } else { input.release_all() }
+}

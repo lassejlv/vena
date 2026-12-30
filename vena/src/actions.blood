@@ -1,0 +1,261 @@
+namespace vena
+
+/// Movement since the last tick. It has no resting value, so it feeds the
+/// motion of an axis or a stick and never a button.
+@derive(Copy, Eq, Show)
+pub enum MouseMotion { MouseMoveLeft, MouseMoveRight, MouseMoveDown, MouseMoveUp, WheelUp, WheelDown }
+
+@derive(Copy, Eq, Show)
+pub enum Control { Key(Key), Pad(PadButton), Motion(MouseMotion) }
+
+/// Travel below inner reads as zero and travel beyond outer as full. The range
+/// between them is rescaled, so movement starts at zero instead of jumping.
+@derive(Copy, Eq, Show)
+pub struct DeadZone { inner: f32 = 0.2, outer: f32 = 0.95 }
+
+/// Right and up are positive. Never longer than 1, except for motion.
+@derive(Copy, Eq, Show)
+pub struct Stick { x: f32 = 0.0, y: f32 = 0.0 }
+
+@derive(Copy, Eq)
+priv enum ActionKind { Button, Axis, Stick }
+
+priv struct Action { name: str, kind: ActionKind, first: u64 }
+priv struct ActionSlot { name: str, group: str, button: bool, controls: Vec<Control> }
+
+/// Named actions and what is bound to them. A button action has one slot with
+/// the action's name. An axis has NAME.negative and NAME.positive, a stick has
+/// NAME.left, NAME.right, NAME.down and NAME.up. Everything here reads an Input
+/// and keeps no state of its own, so a replayed Input gives the same answers.
+pub struct Actions {
+    priv actions: Vec<Action> = [],
+    priv slots: Vec<ActionSlot> = [],
+    left_stick: DeadZone = DeadZone {},
+    right_stick: DeadZone = DeadZone {},
+    triggers: DeadZone = DeadZone { inner: 0.1 },
+}
+
+pub fn Actions.new() -> Actions { Actions {} }
+
+priv fn action_name_ok(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') { return false }
+    }
+    true
+}
+
+priv fn action_add(mut a: Actions, name: str, kind: ActionKind) {
+    assert action_name_ok(name)
+    for old in a.actions { assert old.name != name }
+    a.actions.push(Action { name: name.clone(), kind, first: a.slots.len() })
+}
+
+priv fn action_slot(mut a: Actions, name: str, group: str, button: bool, controls: [Control]) {
+    a.slots.push(ActionSlot { name: name.clone(), group: group.clone(), button, controls: action_controls(button, controls) })
+}
+
+priv fn action_controls(button: bool, controls: [Control]) -> Vec<Control> {
+    let out: Vec<Control> = []
+    for c in controls {
+        assert !(button && c is .Motion(_))
+        if !out.contains(c) { out.push(c) }
+    }
+    out
+}
+
+/// Actions in the same group must not share a control. The empty group is always
+/// active, so it clashes with every other one.
+pub struct ActionGroup { group: str = "" }
+
+pub struct AxisControls { negative: Vec<Control> = [], positive: Vec<Control> = [], group: str = "" }
+
+pub struct StickControls {
+    left: Vec<Control> = [],
+    right: Vec<Control> = [],
+    down: Vec<Control> = [],
+    up: Vec<Control> = [],
+    group: str = "",
+}
+
+/// Names use a-z, 0-9 and _, and each is defined once. Anything else traps.
+pub fn Actions.button(mut a: Actions, name: str, controls: [Control], opt: ActionGroup = ActionGroup {}) {
+    action_add(mut a, name, .Button)
+    action_slot(mut a, name, opt.group, true, controls)
+}
+
+pub fn Actions.axis(mut a: Actions, name: str, c: AxisControls) {
+    action_add(mut a, name, .Axis)
+    action_slot(mut a, "$name.negative", c.group, false, c.negative)
+    action_slot(mut a, "$name.positive", c.group, false, c.positive)
+}
+
+pub fn Actions.stick(mut a: Actions, name: str, c: StickControls) {
+    action_add(mut a, name, .Stick)
+    action_slot(mut a, "$name.left", c.group, false, c.left)
+    action_slot(mut a, "$name.right", c.group, false, c.right)
+    action_slot(mut a, "$name.down", c.group, false, c.down)
+    action_slot(mut a, "$name.up", c.group, false, c.up)
+}
+
+priv fn find_slot(a: Actions, name: str) -> Option<u64> {
+    for i in 0..a.slots.len() { if a.slots[i].name == name { return .Some(i) } }
+    .None
+}
+
+// A name the game never defined is a typo, so it traps like a bad index.
+priv fn known_slot(a: Actions, name: str) -> u64 {
+    let slot = find_slot(a, name)
+    assert slot is .Some(_)
+    slot ?? 0
+}
+
+priv fn action_first(a: Actions, name: str, kind: ActionKind) -> u64 {
+    let first: Option<u64> = .None
+    for action in a.actions { if action.kind == kind && action.name == name { first = .Some(action.first) } }
+    assert first is .Some(_)
+    first ?? 0
+}
+
+pub fn Control.down(c: Control, input: Input) -> bool {
+    match c {
+        .Key(k) => input.down(k),
+        .Pad(b) => input.pad.down(b),
+        .Motion(_) => false,
+    }
+}
+
+pub fn Control.just_pressed(c: Control, input: Input) -> bool {
+    match c {
+        .Key(k) => input.just_pressed(k),
+        .Pad(b) => input.pad.just_pressed(b),
+        .Motion(_) => false,
+    }
+}
+
+pub fn Control.just_released(c: Control, input: Input) -> bool {
+    match c {
+        .Key(k) => input.just_released(k),
+        .Pad(b) => input.pad.just_released(b),
+        .Motion(_) => false,
+    }
+}
+
+priv fn slot_steady(a: Actions, i: u64, input: Input) -> bool {
+    for c in a.slots[i].controls { if c.down(input) && !c.just_pressed(input) { return true } }
+    false
+}
+
+/// True on the tick the slot goes down. A second control pressed while another
+/// one already holds the slot does not count again.
+pub fn Actions.pressed(a: Actions, input: Input, slot: str) -> bool {
+    let i = known_slot(a, slot)
+    let edge = false
+    for c in a.slots[i].controls { if c.just_pressed(input) { edge = true } }
+    edge && !slot_steady(a, i, input)
+}
+
+/// True on the tick the last control holding the slot lets go.
+pub fn Actions.released(a: Actions, input: Input, slot: str) -> bool {
+    let i = known_slot(a, slot)
+    let edge = false
+    for c in a.slots[i].controls {
+        if c.down(input) { return false }
+        if c.just_released(input) { edge = true }
+    }
+    edge
+}
+
+/// A tap shorter than a tick reads as down for that one tick, unlike Input.down.
+pub fn Actions.down(a: Actions, input: Input, slot: str) -> bool {
+    let i = known_slot(a, slot)
+    for c in a.slots[i].controls { if c.down(input) || c.just_pressed(input) { return true } }
+    false
+}
+
+/// Radial, so a stick keeps its direction and diagonals are not cut off.
+pub fn DeadZone.shape(zone: DeadZone, x: f32, y: f32) -> Stick {
+    let length = std.f32.sqrt(x*x + y*y)
+    if !length.is_finite() || length <= zone.inner || length <= 0.0 { return Stick {} }
+    let travel = ((length-zone.inner)/(zone.outer-zone.inner).max(0.0001)).clamp(0.0, 1.0)
+    Stick { x: x/length*travel, y: y/length*travel }
+}
+
+priv fn control_value(a: Actions, input: Input, c: Control) -> f32 {
+    let button = match c {
+        .Pad(b) => b,
+        .Key(_) => return if c.down(input) || c.just_pressed(input) { 1.0 } else { 0.0 },
+        .Motion(_) => return 0.0,
+    }
+    let pad = input.pad
+    let value = match button {
+        .LeftTrigger => a.triggers.shape(pad.left_trigger, 0.0).x,
+        .RightTrigger => a.triggers.shape(pad.right_trigger, 0.0).x,
+        .LeftStickUp => a.left_stick.shape(pad.left_x, pad.left_y).y,
+        .LeftStickDown => -a.left_stick.shape(pad.left_x, pad.left_y).y,
+        .LeftStickRight => a.left_stick.shape(pad.left_x, pad.left_y).x,
+        .LeftStickLeft => -a.left_stick.shape(pad.left_x, pad.left_y).x,
+        .RightStickUp => a.right_stick.shape(pad.right_x, pad.right_y).y,
+        .RightStickDown => -a.right_stick.shape(pad.right_x, pad.right_y).y,
+        .RightStickRight => a.right_stick.shape(pad.right_x, pad.right_y).x,
+        .RightStickLeft => -a.right_stick.shape(pad.right_x, pad.right_y).x,
+        .South | .East | .West | .North | .Back | .Start | .LeftShoulder | .RightShoulder
+            | .LeftStickClick | .RightStickClick | .DpadUp | .DpadDown | .DpadLeft | .DpadRight =>
+            if c.down(input) || c.just_pressed(input) { 1.0 } else { 0.0 },
+    }
+    value.max(0.0)
+}
+
+priv fn control_motion(input: Input, c: Control) -> f32 {
+    let .Motion(m) = c else { return 0.0 }
+    let value = match m {
+        .MouseMoveLeft => -input.dx,
+        .MouseMoveRight => input.dx,
+        .MouseMoveDown => input.dy,
+        .MouseMoveUp => -input.dy,
+        .WheelUp => input.scroll,
+        .WheelDown => -input.scroll,
+    }
+    value.max(0.0)
+}
+
+// The strongest control in each slot counts, and opposite slots cancel.
+priv fn slot_pair(a: Actions, input: Input, negative: u64) -> f32 {
+    let low: f32 = 0.0
+    let high: f32 = 0.0
+    for c in a.slots[negative].controls { low = low.max(control_value(a, input, c)) }
+    for c in a.slots[negative+1].controls { high = high.max(control_value(a, input, c)) }
+    high-low
+}
+
+priv fn slot_motion(a: Actions, input: Input, negative: u64) -> f32 {
+    let total: f32 = 0.0
+    for c in a.slots[negative].controls { total -= control_motion(input, c) }
+    for c in a.slots[negative+1].controls { total += control_motion(input, c) }
+    total
+}
+
+/// Held position from -1 to 1. Multiply by dt to turn it into movement.
+pub fn Actions.axis_value(a: Actions, input: Input, name: str) -> f32 {
+    slot_pair(a, input, action_first(a, name, .Axis))
+}
+
+/// Held position with length 0..1, y forward.
+pub fn Actions.stick_value(a: Actions, input: Input, name: str) -> Stick {
+    let first = action_first(a, name, .Stick)
+    let x = slot_pair(a, input, first)
+    let y = slot_pair(a, input, first+2)
+    let length = std.f32.sqrt(x*x + y*y)
+    if length > 1.0 { Stick { x: x/length, y: y/length } } else { Stick { x, y } }
+}
+
+/// Mouse or wheel movement since the last tick. Do not multiply it by dt.
+pub fn Actions.axis_motion(a: Actions, input: Input, name: str) -> f32 {
+    slot_motion(a, input, action_first(a, name, .Axis))
+}
+
+pub fn Actions.stick_motion(a: Actions, input: Input, name: str) -> Stick {
+    let first = action_first(a, name, .Stick)
+    Stick { x: slot_motion(a, input, first), y: slot_motion(a, input, first+2) }
+}
