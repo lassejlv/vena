@@ -210,6 +210,7 @@ priv fn narrow_phase(mut p: Physics) {
                 }
                 while !p.patches.is_empty() {
                     let result = p.patches.pop() catch { std.NotFound {} => break }
+                    thin_patch(mut result)
                     if level && result.rim.dot(result.rim) > 0.5 {
                         if !p.near_ready { list_neighbours(mut p) }
                         let n = if first_moves { result.normal } else { result.normal.negated() }

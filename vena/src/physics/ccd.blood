@@ -67,6 +67,7 @@ priv fn closing_speed(hit: Patch, va: Vec3, wa: Vec3, center_a: Vec3, vb: Vec3, 
     let fastest: f32 = 0.0
     let at = hit.points[0].xyz()
     for i in 0..hit.count {
+        if hit.points[i].w < -0.0002 { continue }
         let x = hit.points[i].xyz()
         let a = va.add(wa.cross(x.sub(center_a)))
         let b = vb.add(wb.cross(x.sub(center_b)))

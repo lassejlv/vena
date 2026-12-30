@@ -315,15 +315,22 @@ priv fn box_triangle(g: Geometry, tree: SurfaceTree, face: u64, margin: f32, gua
     add_corner(mut poly,b)
     add_corner(mut poly,c)
     for k in 0..3 {
-        let h = g.half.component(k)+margin
+        let h = g.half.component(k)+margin.min(0.0001)
         clip_side(poly,mut temp,axis3(k),h)
         clip_side(temp,mut poly,axis3(k).negated(),h)
     }
     let projection_radius = g.half.dot(n.abs())
+    let reach = if margin > 0.0 { HOVER } else { 0.0 }
+    // Against a flat side, measure each point to that side. A box that leans a
+    // little then presses on its low corners and not evenly on all of them.
+    let side: u64 = 0
+    for k in 1..3 { if n.component(k).abs() > n.component(side).abs() { side = k } }
+    let slope = n.component(side)
     for i in 0..poly.count {
         let v = poly.points[i]
-        let depth = projection_radius+v.dot(n)
-        if depth >= -margin {
+        let depth = if slope.abs() > 0.9 { (v.component(side)*direction(slope)+g.half.component(side))/slope.abs() }
+            else { projection_radius+v.dot(n) }
+        if depth >= -reach {
             witness(mut result,world_point(g,v.sub(n.mul(0.5*depth))),depth)
         }
     }
@@ -371,7 +378,7 @@ priv fn spread_witness(mut patch: Patch, p: Vec3, depth: f32) {
     if !kept[8] { return }
     for k in 0..8 {
         if !kept[k] {
-            patch.points[k] = p.extend(depth.max(0.0))
+            patch.points[k] = p.extend(depth)
             return
         }
     }
@@ -380,7 +387,9 @@ priv fn spread_witness(mut patch: Patch, p: Vec3, depth: f32) {
 priv fn mesh_contacts(tree: SurfaceTree, base: Geometry, other: Geometry, reverse: bool,
                       margin: f32, mut patches: Vec<Patch>) {
     let local = to_local_geometry(other,base)
-    let bounds = expand_bounds(geometry_bounds(local),margin)
+    // A box corner may hover over one face while another face is touched.
+    let reach = if other.shape is .Box { HOVER } else { margin }
+    let bounds = expand_bounds(geometry_bounds(local),reach)
     let i: u64 = 0
     while i < tree.nodes.len() {
         let node = tree.nodes[i]
@@ -391,7 +400,7 @@ priv fn mesh_contacts(tree: SurfaceTree, base: Geometry, other: Geometry, revers
         i += 1
         for k in node.start..(node.start+node.count) {
             if !overlaps_box(bounds,face_bounds(tree.faces[k])) { continue }
-            let hit = against_triangle(local,tree,k,margin,true)
+            let hit = against_triangle(local,tree,k,reach,true)
             if hit.count == 0 { continue }
             let rim = Vec3 {}
             if hit.normal.dot(triangle_normal(tree.faces[k])).abs() < 0.9999 {
@@ -409,6 +418,7 @@ priv fn mesh_contacts(tree: SurfaceTree, base: Geometry, other: Geometry, revers
             }
         }
     }
+    patches.retain { patch => patch.gap <= margin }
 }
 
 priv fn mesh_ray(tree: SurfaceTree, base: Geometry, origin: Vec3, dir: Vec3, limit: f32) -> Option<Impact> {
@@ -484,6 +494,7 @@ priv fn mesh_sweep(tree: SurfaceTree, base: Geometry, other: Geometry, velocity:
                     let hub = g.center.sub(offset).add(v.mul(time))
                     fastest = 0
                     for q in 0..hit.count {
+                        if hit.points[q].w < -0.0002 { continue }
                         let closing = -v.add(w.cross(hit.points[q].xyz().sub(hub))).dot(hit.normal)
                         if closing > speed {
                             speed = closing

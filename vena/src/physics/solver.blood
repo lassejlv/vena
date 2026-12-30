@@ -16,8 +16,11 @@ priv struct Constraint {
     a: u64, b: u64, owner_a: Entity, owner_b: Entity, report: u64,
     ra: Vec3, rb: Vec3, normal: Vec3, t1: Vec3, t2: Vec3,
     mass: Vec3, depth: f32, bounce: f32, friction: f32,
-    lambda: f32 = 0.0, tx: f32 = 0.0, ty: f32 = 0.0, push: f32 = 0.0,
+    lambda: f32 = 0.0, tx: f32 = 0.0, ty: f32 = 0.0, push: f32 = 0.0, claimed: bool = false,
 }
+
+@derive(Copy)
+priv struct Lift { row: u64, height: f32 }
 
 @inline(always)
 priv fn pair_key(a: Entity, b: Entity) -> u64 { (a.index() << 32) | b.index() }
@@ -112,7 +115,9 @@ priv fn emit_row(mut p: Physics, i: u64, j: u64, norm: Vec3, point: Vec4, report
     let t2 = norm.cross(t1)
     let speed = point_speed(a,ra).sub(point_speed(b,rb)).dot(norm)
     let restitution = p.bodies.values[i].restitution.max(p.bodies.values[j].restitution).clamp(0.0,1.0)
-    let bounce = if speed < -p.bounce_threshold { -speed*restitution } else { 0.0 }
+    // A corner still above the surface may come down exactly to it.
+    let bounce = if point.w < -p.margin { point.w/p.last_dt.max(0.0001) }
+        else if speed < -p.bounce_threshold { -speed*restitution } else { 0.0 }
     let friction = (p.bodies.values[i].friction.max(0.0)*p.bodies.values[j].friction.max(0.0)).sqrt()
     let row = Constraint {
         a: i, b: j, owner_a: a.entity, owner_b: b.entity, report,
@@ -120,20 +125,24 @@ priv fn emit_row(mut p: Physics, i: u64, j: u64, norm: Vec3, point: Vec4, report
         mass: v3(axis_mass(a,b,ra,rb,norm),axis_mass(a,b,ra,rb,t1),axis_mass(a,b,ra,rb,t2)),
     }
     // Warm impulses only from the same entity generations and nearby anchors.
+    // Each old point serves one new point, or two would inherit its full push.
     let best: f32 = 0.0032
+    let source = p.history.len()
     for k in warm_start..p.history.len() {
         let old: view Constraint = p.history[k]
         if old.owner_a != a.entity || old.owner_b != b.entity { break }
         let da = old.ra.sub(ra)
         let db = old.rb.sub(rb)
         let distance = da.dot(da)+db.dot(db)
-        if distance >= best || old.normal.dot(norm) < 0.96 { continue }
+        if old.claimed || distance >= best || old.normal.dot(norm) < 0.96 { continue }
         best = distance
+        source = k
         row.lambda = old.lambda*p.warm_factor
         let tangent = old.t1.mul(old.tx).add(old.t2.mul(old.ty))
         row.tx = tangent.dot(t1)*p.warm_factor
         row.ty = tangent.dot(t2)*p.warm_factor
     }
+    if source < p.history.len() { p.history[source].claimed = true }
     p.rows.push(move row)
 }
 
@@ -187,6 +196,37 @@ priv fn separate(mut states: Vec<Rigid>, mut row: Constraint, slop: f32) {
     let impulse = row.normal.mul(row.push-old)
     correct(mut states[i],row.ra,impulse)
     correct(mut states[j],row.rb,impulse.negated())
+}
+
+/// The iterations share each correction between both bodies, so a tall pile never
+/// quite recovers what gravity took this tick. Finish from the bottom up, moving
+/// only the upper body of each pair onto the one that already found its place.
+priv fn settle_stacks(mut p: Physics) {
+    if p.gravity.dot(p.gravity) < 1.0e-6 { return }
+    let up = p.gravity.unit().negated()
+    p.lifts.clear()
+    for k in 0..p.rows.len() {
+        let row: view Constraint = p.rows[k]
+        if !p.states[row.a].dynamic || !p.states[row.b].dynamic || !p.states[row.a].awake { continue }
+        if row.normal.dot(up).abs() < 0.5 { continue }
+        p.lifts.push(Lift {row:k,height:p.states[row.a].geo.center.add(row.ra).dot(up)})
+    }
+    if p.lifts.is_empty() { return }
+    p.lifts.sort_unstable_by { x,y => if x.height < y.height { .Less } else if x.height > y.height { .Greater } else { x.row.cmp(y.row) } }
+    for k in 0..p.lifts.len() {
+        let row: view Constraint = p.rows[p.lifts[k].row]
+        let i = row.a
+        let j = row.b
+        let upper = if row.normal.dot(up) > 0.0 { i } else { j }
+        let arm = if upper == i { row.ra } else { row.rb }
+        let n = if upper == i { row.normal } else { row.normal.negated() }
+        let offset = point_shift(p.states[i],row.ra).sub(point_shift(p.states[j],row.rb)).dot(row.normal)
+        let error = (row.depth-p.slop).min(0.25)-offset
+        if error <= 0.0 { continue }
+        let lever = arm.cross(n)
+        let mass = p.states[upper].im+lever.dot(tensor_mul(p.states[upper].inv,lever))
+        correct(mut p.states[upper],arm,n.mul(error/mass))
+    }
 }
 
 priv fn solve(mut p: Physics) {

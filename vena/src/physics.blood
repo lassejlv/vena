@@ -77,6 +77,7 @@ pub struct Physics {
     priv compounds: Components<Compound>,
     priv surfaces: Components<SurfaceTree>, priv patches: Vec<Patch>,
     priv near: Vec<Near>, priv near_head: Vec<u64>, priv near_ready: bool = false,
+    priv lifts: Vec<Lift>,
     priv targets: Components<Transform>,
     priv states: Vec<Rigid>, priv intervals: Vec<Interval>, priv pairs: Vec<Candidate>,
     priv previous: Vec<Contact>, priv rows: Vec<Constraint>, priv history: Vec<Constraint>,
@@ -85,7 +86,7 @@ pub struct Physics {
 
 pub fn Physics.new() -> Physics {
     Physics {
-        compounds:Components.new(), surfaces:Components.new(), patches:[], near:[], near_head:[], bodies: Components.new(), targets: Components.new(), contacts: [], events: [],
+        compounds:Components.new(), surfaces:Components.new(), patches:[], near:[], near_head:[], lifts:[], bodies: Components.new(), targets: Components.new(), contacts: [], events: [],
         joints: [], joint_rows: [], intervals: [], states: [], pairs: [], previous: [], rows: [], history: [],
     }
 }
@@ -195,7 +196,7 @@ pub fn Physics.step(mut p: Physics, mut poses: Components<Transform>, dt: f32) {
             let duration = next_impact(mut p,remaining)
             drift(mut p,duration)
             broad_phase(mut p,0.0)
-            p.warm_factor = if p.last_dt > 0.0 { (duration/p.last_dt).min(1.0)*0.92 } else { 0.0 }
+            p.warm_factor = if p.last_dt > 0.0 { (duration/p.last_dt).min(1.0) } else { 0.0 }
             p.last_dt = duration
             narrow_phase(mut p)
             solve(mut p)
