@@ -117,19 +117,16 @@ priv fn behind_seam(tree: SurfaceTree, k: u64, p: Vec3, n: Vec3) -> bool {
     false
 }
 
-/// The outward direction of an open border under p, or zero away from borders.
-priv fn open_border(tree: SurfaceTree, k: u64, p: Vec3) -> Vec3 {
-    let out = Vec3 {}
+/// Does p lie on an open border of the surface?
+priv fn on_border(tree: SurfaceTree, k: u64, p: Vec3) -> bool {
     for e in 0..3 {
         if tree.rims[3*k+e].count != 0 { continue }
         let a = triangle_corner(tree.faces[k],e)
         let u = triangle_corner(tree.faces[k],(e+1)%3).sub(a).unit()
         let off = p.sub(a)
-        if off.sub(u.mul(off.dot(u))).length() > 0.0002 { continue }
-        let inward = triangle_corner(tree.faces[k],(e+2)%3).sub(a)
-        out = out.sub(inward.sub(u.mul(inward.dot(u))).unit())
+        if off.sub(u.mul(off.dot(u))).length() < 0.0002 { return true }
     }
-    out.unit()
+    false
 }
 
 priv fn face_bounds(t: Triangle) -> Aabb {
@@ -252,7 +249,16 @@ priv fn round_triangle(g: Geometry, tri: Triangle, margin: f32) -> Patch {
         gap = s.a.sub(tri.a).dot(normal).min(s.b.sub(tri.a).dot(normal))-s.radius
     }
     let result = Patch {normal,gap}
-    if gap <= margin { witness(mut result,b.add(normal.mul(0.5*gap)),-gap) }
+    if gap > margin { return result }
+    witness(mut result,b.add(normal.mul(0.5*gap)),-gap)
+    if g.shape is .Capsule {..} && normal.dot(n).abs() > 0.9999 {
+        // A capsule lying on the face rests on both ends, whichever is nearer.
+        for end in [s.a,s.b] {
+            let sep = end.sub(tri.a).dot(normal)-s.radius
+            let foot = end.sub(normal.mul(sep+s.radius))
+            if sep <= HOVER && in_triangle(foot,tri,n) { witness(mut result,foot.add(normal.mul(0.5*sep)),-sep) }
+        }
+    }
     result
 }
 
@@ -403,15 +409,29 @@ priv fn mesh_contacts(tree: SurfaceTree, base: Geometry, other: Geometry, revers
             let hit = against_triangle(local,tree,k,reach,true)
             if hit.count == 0 { continue }
             let rim = Vec3 {}
-            if hit.normal.dot(triangle_normal(tree.faces[k])).abs() < 0.9999 {
-                rim = open_border(tree,k,hit.points[0].xyz().add(hit.normal.mul(-0.5*hit.gap)))
+            let edge = Vec3 {}
+            let plane = triangle_normal(tree.faces[k])
+            if hit.normal.dot(plane).abs() < 0.9999 {
+                let high = -std.f32.MAX
+                for v in 0..hit.count {
+                    let p = hit.points[v].xyz().add(hit.normal.mul(0.5*hit.points[v].w))
+                    if p.dot(hit.normal) > high {
+                        high = p.dot(hit.normal)
+                        edge = p
+                    }
+                }
+                if on_border(tree,k,edge) { rim = hit.normal.sub(plane.mul(plane.dot(hit.normal))).unit() }
             }
             let n = base.rotation.rotate(hit.normal)
             if reverse { n = n.negated() }
-            let index: u64 = 0
-            while index < patches.len() && patches[index].normal.dot(n) < 0.999 { index += 1 }
-            if index == patches.len() { patches.push(Patch {normal:n,gap:hit.gap,rim:base.rotation.rotate(rim)}) }
-            else if rim.dot(rim) == 0.0 { patches[index].rim = Vec3 {} }
+            // A border contact stays apart until its neighbours have been checked.
+            let border = rim.dot(rim) > 0.5
+            let index: u64 = if border { patches.len() } else { 0 }
+            while index < patches.len() && (patches[index].normal.dot(n) < 0.999 || patches[index].rim.dot(patches[index].rim) > 0.5) { index += 1 }
+            if index == patches.len() {
+                let side = plane.mul(direction(local.center.sub(tree.faces[k].a).dot(plane)))
+                patches.push(Patch {normal:n,gap:hit.gap,rim:base.rotation.rotate(rim),side:base.rotation.rotate(side),edge:world_point(base,edge)})
+            }
             patches[index].gap = patches[index].gap.min(hit.gap)
             for v in 0..hit.count {
                 spread_witness(mut patches[index],world_point(base,hit.points[v].xyz()),hit.points[v].w)

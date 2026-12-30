@@ -6,12 +6,15 @@ priv struct Patch {
     normal: Vec3 = Vec3 {},
     gap: f32 = std.f32.MAX,
     count: u64 = 0,
-    /// Set by meshes: where the surface ends beside an edge contact.
-    rim: Vec3 = Vec3 {},
+    /// Set by meshes when an edge contact sits on the open border of the surface:
+    /// the level way out across the border, the side of the face that was touched, and
+    /// the point on the border.
+    rim: Vec3 = Vec3 {}, side: Vec3 = Vec3 {}, edge: Vec3 = Vec3 {},
     points: [Vec4; 8] = [Vec4 {},Vec4 {},Vec4 {},Vec4 {},Vec4 {},Vec4 {},Vec4 {},Vec4 {}],
 }
 
 /// Directions a contact may not use, because the level continues behind them.
+@derive(Copy)
 priv struct Bans { normals: [Vec3; 4] = [Vec3 {},Vec3 {},Vec3 {},Vec3 {}], count: u64 = 0 }
 
 priv fn banned(bans: Bans, n: Vec3) -> bool {

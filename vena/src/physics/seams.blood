@@ -57,10 +57,17 @@ priv fn level_covers(p: Physics, mover: u64, base: u64, part: u64, x: Vec3, towa
 
 /// A contact that leans past the edge of its piece belongs to the neighbour if
 /// the neighbour rises through the touching plane just beyond that edge.
-priv fn edge_hidden(p: Physics, mover: u64, base: u64, part: u64, at: Vec3, n: Vec3, outward: Vec3) -> bool {
+priv fn edge_hidden(p: Physics, mover: u64, base: u64, part: u64, at: Vec3, n: Vec3, outward: Vec3, toward: Vec3, reach: f32) -> bool {
     let along = outward.sub(n.mul(n.dot(outward))).unit()
     if along.dot(along) < 0.5 { return false }
-    level_covers(p,mover,base,part,at.add(along.mul(0.04)).add(n.mul(0.0002)),n,0.04)
+    level_covers(p,mover,base,part,at.add(along.mul(0.04)).add(n.mul(0.0002)),toward,reach)
+}
+
+/// The same question at the open border of a mesh, for a normal toward the mover.
+priv fn border_hidden(p: Physics, mover: u64, base: u64, part: u64, n: Vec3, hit: Patch) -> bool {
+    if n.dot(hit.rim) < 0.99 { return edge_hidden(p,mover,base,part,hit.edge,n,hit.rim,n,0.04) }
+    // Straight out across the border, which a neighbour at the same level closes.
+    level_covers(p,mover,base,part,hit.edge.add(hit.rim.mul(0.002)).sub(hit.side.mul(0.002)),hit.side,0.004)
 }
 
 /// The normal points from the box to the mover.
@@ -88,12 +95,32 @@ priv fn contact_hidden(p: Physics, mover: u64, base: u64, part: u64, g: Geometry
     for i in 1..hit.count { if hit.points[i].w > hit.points[deepest].w { deepest = i } }
     let at = hit.points[deepest].xyz().add(hit.normal.mul(0.5*hit.points[deepest].w))
     let v = box.rotation.inverse_rotate(at.sub(box.center))
+    // A contact along a face looks a little inside it, where a neighbouring box is
+    // solid and a neighbouring surface passes just above.
+    let toward = hit.normal
+    let reach: f32 = 0.04
+    let main: u64 = 0
+    for k in 0..3 {
+        if n.component(k).abs() > n.component(main).abs() { main = k }
+        if n.component(k).abs() >= 0.003 { continue }
+        let h = (box.half.component(k)-0.002).max(0.0)
+        if v.component(k).abs() <= h { continue }
+        at = at.add(axes[k].mul(v.component(k).clamp(-h,h)-v.component(k)))
+        toward = axes[k].mul(direction(v.component(k)))
+        reach = 0.004
+    }
     for k in 0..3 {
         let side = direction(n.component(k))
         if n.component(k).abs() < 0.003 || side*v.component(k) < box.half.component(k)-0.001 { continue }
-        if edge_hidden(p,mover,base,part,at,hit.normal,axes[k].mul(side)) { return true }
+        if edge_hidden(p,mover,base,part,at,hit.normal,axes[k].mul(side),toward,reach) { return true }
     }
-    false
+    // Four pieces can meet at one corner, so also look across it.
+    let across = hit.normal.sub(axes[main].mul(n.component(main))).unit()
+    for k in 0..3 {
+        let side = direction(n.component(k))
+        if n.component(k).abs() >= 0.003 && side*v.component(k) < box.half.component(k)-0.001 { return false }
+    }
+    edge_hidden(p,mover,base,part,at,hit.normal,across,toward,reach)
 }
 
 /// Replace a contact on a hidden side of a fixed box with one on an exposed

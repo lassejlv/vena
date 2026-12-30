@@ -214,8 +214,7 @@ priv fn narrow_phase(mut p: Physics) {
                     if level && result.rim.dot(result.rim) > 0.5 {
                         if !p.near_ready { list_neighbours(mut p) }
                         let n = if first_moves { result.normal } else { result.normal.negated() }
-                        let at = result.points[0].xyz().add(n.mul(0.5*result.points[0].w))
-                        if (if first_moves { edge_hidden(p,i,j,ib,at,n,result.rim) } else { edge_hidden(p,j,i,ia,at,n,result.rim) }) { continue }
+                        if (if first_moves { border_hidden(p,i,j,ib,n,result) } else { border_hidden(p,j,i,ia,n,result) }) { continue }
                     }
                     report_patch(mut p,i,j,result,cursor)
                 }
