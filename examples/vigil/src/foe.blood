@@ -13,20 +13,21 @@ pub enum FoeWhy {
     Rounds, WayBlocked, GaveUp, Saw, Heard, Glimpse, Sure, WasHit, ToLastSeen, NoWay, Waiting, InRange, Swung, Opening, LostSight, NewSpot,
 }
 
-/// One attack. Seconds, metres and metres per second.
+/// One attack. Times are fixed ticks, as in combat: tell, strike and opening are
+/// the wind-up, active and recovery ticks of one swing.
 @derive(Copy)
 pub struct FoeAttack {
     /// Distance to the target, center to center, at which it may start.
     near: f32,
     far: f32,
     /// Warning before the swing. The guard stands still for all of it.
-    tell: f32,
+    tell: u64,
     /// The last part of the warning, in which the guard no longer turns.
-    lock: f32,
-    strike: f32,
+    lock: u64,
+    strike: u64,
     /// How long the guard stands open afterwards.
-    opening: f32,
-    /// Speed forward during the strike.
+    opening: u64,
+    /// Metres per second forward during the strike.
     advance: f32,
 }
 
@@ -59,11 +60,10 @@ pub struct FoeSettings {
     rest_max: f32 = 1.1,
     /// Chasing a runner this long at lunging distance, it stops hoping for a sweep.
     patience: f32 = 1.5,
-    /// A hit stops the guard this long, but only once per poise seconds.
-    stagger: f32 = 0.45,
-    poise: f32 = 2.0,
-    sweep: FoeAttack = FoeAttack { near: 0.0,far: 1.9,tell: 0.6,lock: 0.12,strike: 0.25,opening: 0.9,advance: 1.0 },
-    lunge: FoeAttack = FoeAttack { near: 2.2,far: 3.4,tell: 0.8,lock: 0.2,strike: 0.35,opening: 1.2,advance: 8.0 },
+    /// Ticks that a hit stops the guard. Keep it longer than the stagger in combat.
+    stagger: u64 = 27,
+    sweep: FoeAttack = FoeAttack { near: 0.0,far: 1.9,tell: 36,lock: 7,strike: 15,opening: 54,advance: 1.0 },
+    lunge: FoeAttack = FoeAttack { near: 2.2,far: 3.4,tell: 48,lock: 12,strike: 21,opening: 72,advance: 8.0 },
 }
 
 /// What the guard knows in one tick. Foe.look fills in all but hurt.
@@ -74,7 +74,7 @@ pub struct FoeView {
     target: Option<vena.Vec3> = .None,
     /// Where the loudest noise came from.
     noise: Option<vena.Vec3> = .None,
-    /// Where a hit came from that was not blocked.
+    /// Where a hit came from that did damage.
     hurt: Option<vena.Vec3> = .None,
 }
 
@@ -90,7 +90,7 @@ pub struct FoeIntent {
     yaw: f32 = 0.0,
     /// Set through the whole warning. Show it.
     tell: Option<FoeMove> = .None,
-    /// Set for the one tick in which the swing starts.
+    /// Start this attack. Set for one tick, the first of the warning.
     swing: Option<FoeMove> = .None,
 }
 
@@ -101,8 +101,9 @@ pub struct Foe {
     posts: Vec<vena.Vec3> = [],
     state: FoeState = .Patrol,
     why: FoeWhy = .Rounds,
-    /// Seconds in this state.
+    /// Seconds and ticks in this state.
     time: f32 = 0.0,
+    age: u64 = 0,
     tick: u64 = 0,
     yaw: f32 = 0.0,
     /// 0 calm, 1 sure. Good for a mark above the head.
@@ -121,9 +122,8 @@ pub struct Foe {
     priv pause: f32 = 2.4,
     priv base: f32 = 0.0,
     priv side: f32 = 1.0,
-    /// Seconds until it may attack, and until a hit staggers it again.
+    /// Seconds until it may attack.
     priv rest: f32 = 0.0,
-    priv guard: f32 = 0.0,
     // How it moved last tick, and how long it has been getting nowhere.
     priv was: vena.Vec3 = vena.Vec3 {},
     priv motion: vena.Vec3 = vena.Vec3 {},
@@ -172,8 +172,8 @@ pub fn Foe.attack(f: Foe, move_: FoeMove) -> FoeAttack {
     match move_ { .Sweep => f.settings.sweep, .Lunge => f.settings.lunge }
 }
 
-/// True when a hit from there glances off. The guard covers its front while it
-/// fights. Not after a swing, while staggered, or before it is sure of anyone.
+/// True when a hit from there should glance off. The guard covers its front while
+/// it fights, not after a swing, while staggered, or before it is sure of anyone.
 pub fn Foe.blocks(f: Foe, from: vena.Vec3) -> bool {
     if !(f.state is .Chase | .Windup | .Strike) { return false }
     foe_flat(from.sub(f.was)).unit().dot(f.forward()) > 0.35
@@ -204,6 +204,7 @@ priv fn foe_enter(mut f: Foe, state: FoeState, why: FoeWhy) {
     f.state = state
     f.why = why
     f.time = 0.0
+    f.age = 0
     f.dwell = 0.0
     f.idle = 0.0
     f.going = false
@@ -337,6 +338,7 @@ priv fn on_chase(mut f: Foe, mut i: FoeIntent, at: vena.Vec3, dt: f32) {
     if f.rest <= 0.0 && level && gap >= a.near && gap <= a.far && foe_wrap(foe_yaw(way)-f.yaw).abs() < 0.3 {
         foe_enter(mut f,.Windup,.InRange)
         i.tell = .Some(f.plan)
+        i.swing = .Some(f.plan)
         return
     }
     if f.rest > 0.0 && level && gap < f.settings.standoff+0.5 {
@@ -355,13 +357,12 @@ priv fn on_chase(mut f: Foe, mut i: FoeIntent, at: vena.Vec3, dt: f32) {
 
 priv fn on_windup(mut f: Foe, mut i: FoeIntent, at: vena.Vec3, dt: f32) {
     let a = f.attack(f.plan)
-    if f.time < a.tell {
-        if f.time < a.tell-a.lock { foe_face(mut f,at,f.memory.at ?? at,f.settings.aim_turn,dt) }
+    if f.age < a.tell {
+        if f.age+a.lock < a.tell { foe_face(mut f,at,f.memory.at ?? at,f.settings.aim_turn,dt) }
         i.tell = .Some(f.plan)
         return
     }
     foe_enter(mut f,.Strike,.Swung)
-    i.swing = .Some(f.plan)
     i.step = f.forward().mul(a.advance)
 }
 
@@ -388,8 +389,8 @@ pub fn Foe.decide(mut f: Foe, v: FoeView, dt: f32) -> FoeIntent {
     f.was = at
     f.tick += 1
     f.time += dt
+    f.age += 1
     f.rest = (f.rest-dt).max(0.0)
-    f.guard = (f.guard-dt).max(0.0)
     // It got nowhere if it wanted to walk and is still close to the last mark.
     if !f.going || foe_flat(at.sub(f.mark)).length() > 0.25 {
         f.mark = at
@@ -401,12 +402,7 @@ pub fn Foe.decide(mut f: Foe, v: FoeView, dt: f32) -> FoeIntent {
 
     if v.hurt is .Some(from) {
         f.memory.hint(from)
-        let a = f.attack(f.plan)
-        let committed = f.state == .Strike || (f.state == .Windup && f.time >= a.tell-a.lock)
-        if f.guard <= 0.0 && !committed {
-            f.guard = f.settings.poise
-            foe_enter(mut f,.Stagger,.WasHit)
-        } else if f.state is .Patrol | .Notice | .Investigate | .Search { foe_chase(mut f,.WasHit) }
+        foe_enter(mut f,.Stagger,.WasHit)
         f.alert = 1.0
     }
     if f.state is .Patrol | .Investigate | .Search {
@@ -433,11 +429,11 @@ pub fn Foe.decide(mut f: Foe, v: FoeView, dt: f32) -> FoeIntent {
         .Windup => on_windup(mut f,mut i,at,dt),
         .Strike => {
             let a = f.attack(f.plan)
-            if f.time < a.strike { i.step = f.forward().mul(a.advance) } else { foe_enter(mut f,.Recover,.Opening) }
+            if f.age < a.strike { i.step = f.forward().mul(a.advance) } else { foe_enter(mut f,.Recover,.Opening) }
         },
-        .Recover => if f.time >= f.attack(f.plan).opening { foe_regroup(mut f,.Sure) },
+        .Recover => if f.age >= f.attack(f.plan).opening { foe_regroup(mut f,.Sure) },
         .Search => on_search(mut f,mut i,at,dt),
-        .Stagger => if f.time >= f.settings.stagger { foe_regroup(mut f,.WasHit) },
+        .Stagger => if f.age >= f.settings.stagger { foe_regroup(mut f,.WasHit) },
     }
     f.going = i.go is .Some(_)
     i.yaw = f.yaw

@@ -1,7 +1,7 @@
 namespace vigil
 
-// A small yard to fight in. YardMesh, YardAgent and YardSwing stand in for
-// vena.NavMesh, vena.NavAgent and vena.Combat until those are joined.
+// A small yard to fight in. YardMesh, YardAgent and YardCombat stand in
+// for vena.NavMesh, vena.NavAgent and vena.Combat until those are joined.
 
 priv const YARD_DT: f32 = 1.0/60.0
 priv const YARD_CELL: f32 = 0.5
@@ -112,16 +112,75 @@ priv fn yard_line(n: YardMesh, from: vena.Vec3, to: vena.Vec3) -> bool {
     true
 }
 
-/// A swing that can hit once while it lasts.
+/// Like vena.Swing, with a cone in place of the volumes on a weapon.
 @derive(Copy)
-priv struct YardSwing { left: f32 = 0.0, reach: f32 = 0.0, wide: f32 = 0.0, spent: bool = false }
-priv fn YardSwing.lands(mut s: YardSwing, at: vena.Vec3, forward: vena.Vec3, victim: vena.Vec3, dt: f32) -> bool {
-    if s.left <= 0.0 { return false }
-    s.left -= dt
-    let way = foe_flat(victim.sub(at))
-    if s.spent || way.length() > s.reach || way.unit().dot(forward) < std.f32.cos(s.wide) { return false }
-    s.spent = true
-    true
+priv struct YardSwing { reach: f32, wide: f32, windup: u64 = 14, active: u64 = 8, recovery: u64 = 16, push: f32 = 4.0, stagger: u64 = 18 }
+@derive(Copy)
+priv struct YardHit { attacker: vena.Entity, victim: vena.Entity, swing: u64, direction: vena.Vec3, push: f32 }
+priv struct YardFighter {
+    entity: vena.Entity,
+    plan: Option<YardSwing> = .None,
+    id: u64 = 0,
+    age: u64 = 0,
+    struck: bool = false,
+    stagger_until: u64 = 0,
+    protected_until: u64 = 0,
+    evaded: u64 = 0,
+}
+/// The rules of vena.Combat that matter here, for exactly two fighters.
+priv struct YardCombat { a: YardFighter, b: YardFighter, now: u64 = 0, made: u64 = 0 }
+
+priv fn YardCombat.can_act(c: YardCombat, e: vena.Entity) -> bool {
+    if e == c.a.entity { c.a.plan is .None && c.a.stagger_until <= c.now } else { c.b.plan is .None && c.b.stagger_until <= c.now }
+}
+priv fn yard_begin(mut f: YardFighter, plan: YardSwing, id: u64) {
+    f.plan = .Some(plan)
+    f.id = id
+    f.age = 0
+    f.struck = false
+}
+priv fn YardCombat.swing(mut c: YardCombat, e: vena.Entity, plan: YardSwing) -> Option<u64> {
+    if !c.can_act(e) { return .None }
+    c.made += 1
+    if e == c.a.entity { yard_begin(mut c.a,plan,c.made) } else { yard_begin(mut c.b,plan,c.made) }
+    .Some(c.made)
+}
+priv fn YardCombat.cancel(mut c: YardCombat, e: vena.Entity) { if e == c.a.entity { c.a.plan = .None } else { c.b.plan = .None } }
+priv fn YardCombat.protect(mut c: YardCombat, e: vena.Entity, ticks: u64) {
+    if e == c.a.entity { c.a.protected_until = c.now+ticks } else { c.b.protected_until = c.now+ticks }
+}
+priv fn yard_strike(mut from: YardFighter, mut to: YardFighter, w: vena.World, now: u64, mut blows: Vec<YardHit>) {
+    let .Some(plan) = from.plan else { return }
+    if from.struck || from.age < plan.windup || from.age >= plan.windup+plan.active { return }
+    let .Some(pose) = w.transforms.get(from.entity) else { return }
+    let way = foe_flat(yard_at(w,to.entity).sub(pose.translation))
+    if way.length() > plan.reach || way.unit().dot(pose.rotation.rotate(vena.v3(0.0,0.0,-1.0))) < std.f32.cos(plan.wide) { return }
+    if to.protected_until >= now {
+        to.evaded = from.id
+        return
+    }
+    from.struck = true
+    blows.push(YardHit { attacker: from.entity,victim: to.entity,swing: from.id,direction: way.unit(),push: plan.push })
+}
+priv fn yard_land(mut f: YardFighter, stagger: u64, now: u64) {
+    f.stagger_until = now+stagger
+    f.plan = .None
+}
+priv fn yard_age(mut f: YardFighter) {
+    f.age += 1
+    if f.plan is .Some(p) && f.age >= p.windup+p.active+p.recovery { f.plan = .None }
+}
+priv fn YardCombat.tick(mut c: YardCombat, w: vena.World) -> Vec<YardHit> {
+    c.now += 1
+    let blows: Vec<YardHit> = []
+    let stagger = if c.a.plan is .Some(p) { p.stagger } else { 0 }
+    let other = if c.b.plan is .Some(p) { p.stagger } else { 0 }
+    yard_strike(mut c.a,mut c.b,w,c.now,mut blows)
+    yard_strike(mut c.b,mut c.a,w,c.now,mut blows)
+    for hit in blows { if hit.victim == c.a.entity { yard_land(mut c.a,other,c.now) } else { yard_land(mut c.b,stagger,c.now) } }
+    yard_age(mut c.a)
+    yard_age(mut c.b)
+    blows
 }
 
 /// How the player behaves. They see the guard's warnings a quarter second late.
@@ -136,10 +195,9 @@ priv struct YardHero {
     delay: u64 = 15,
     seen: Vec<(Option<FoeMove>, FoeState)> = [],
     dodge: Option<vena.Vec3> = .None,
-    /// Seconds until its own swing lands, and until it may swing again.
-    wind: f32 = 0.0,
-    wait: f32 = 0.0,
-    step: f32 = 0.0,
+    /// Wants to swing now.
+    attack: bool = false,
+    direction: vena.Vec3 = vena.Vec3 {},
 }
 
 priv struct Yard {
@@ -150,12 +208,15 @@ priv struct Yard {
     agent: YardAgent = YardAgent {},
     walker: vena.Walker,
     player: YardHero,
-    swing: YardSwing = YardSwing {},
+    combat: YardCombat,
+    /// The tick in which the guard's current attack began.
+    began: u64 = 0,
     hurt: Option<vena.Vec3> = .None,
-    /// Hits taken by each.
+    /// Hits taken by each, and the player's swings that the guard blocked.
     foe_hits: u64 = 0,
     hero_hits: u64 = 0,
     blocked: u64 = 0,
+    last_blocked: u64 = 0,
     view_: FoeView = FoeView { at: vena.Vec3 {} },
     intent: FoeIntent = FoeIntent {},
     log: Vec<str> = [],
@@ -180,7 +241,8 @@ priv fn yard_open(mut w: vena.World, seed: u64, hero: vena.Vec3, play: YardPlay 
     let you = yard_body(mut w,hero)
     let foe = Foe.new(posts,seed)
     let mesh = YardMesh.build(w,[floor,me,you])
-    Yard { walker: foe.walker(),foe,me,hero: you,mesh,player: YardHero { play,walker: vena.Walker.new() } }
+    let combat = YardCombat { a: YardFighter { entity: me },b: YardFighter { entity: you } }
+    Yard { combat,walker: foe.walker(),foe,me,hero: you,mesh,player: YardHero { play,walker: vena.Walker.new() } }
 }
 priv fn yard_body(mut w: vena.World, at: vena.Vec3) -> vena.Entity {
     let e = w.spawn(vena.Transform { translation: at })
@@ -189,18 +251,18 @@ priv fn yard_body(mut w: vena.World, at: vena.Vec3) -> vena.Entity {
 }
 priv fn yard_at(w: vena.World, e: vena.Entity) -> vena.Vec3 { if w.transforms.get(e) is .Some(t) { t.translation } else { vena.Vec3 {} } }
 
-/// The first of these directions with two metres of floor ahead.
+/// The first of these directions with three metres of floor ahead.
 priv fn yard_room(n: YardMesh, at: vena.Vec3, ways: [vena.Vec3]) -> vena.Vec3 {
-    for way in ways { if yard_line(n,at,at.add(way.unit().mul(2.0))) { return way.unit() } }
+    for way in ways { if yard_line(n,at,at.add(way.unit().mul(3.0))) { return way.unit() } }
     ways[0].unit()
 }
 
-/// What the player does this tick: a direction, and whether a swing starts.
-priv fn yard_play(mut p: YardHero, n: YardMesh, at: vena.Vec3, guard: vena.Vec3, tell: Option<FoeMove>, state: FoeState, dt: f32) -> vena.Vec3 {
+/// Which way the player runs this tick. Sets attack to swing.
+priv fn yard_play(mut p: YardHero, n: YardMesh, at: vena.Vec3, guard: vena.Vec3, tell: Option<FoeMove>, state: FoeState) -> vena.Vec3 {
     p.seen.push((tell,state))
     let known: (Option<FoeMove>, FoeState) = (.None,.Patrol)
     if p.seen.len() > p.delay { known = p.seen.remove(0) catch { std.NotFound {} => known } }
-    p.wait = (p.wait-dt).max(0.0)
+    p.attack = false
     let way = foe_flat(guard.sub(at))
     let toward = way.unit()
     match p.play {
@@ -211,7 +273,7 @@ priv fn yard_play(mut p: YardHero, n: YardMesh, at: vena.Vec3, guard: vena.Vec3,
             leg.unit()
         },
         .Careless => {
-            if way.length() < 1.6 && p.wait <= 0.0 && p.wind <= 0.0 { p.wind = 0.3 }
+            p.attack = way.length() < 1.6
             if way.length() > 1.3 { toward } else { vena.Vec3 {} }
         },
         .Reader => {
@@ -227,7 +289,7 @@ priv fn yard_play(mut p: YardHero, n: YardMesh, at: vena.Vec3, guard: vena.Vec3,
             }
             p.dodge = .None
             if known.1 == .Recover {
-                if way.length() < 1.6 && p.wait <= 0.0 && p.wind <= 0.0 { p.wind = 0.3 }
+                p.attack = way.length() < 1.6
                 return if way.length() > 1.3 { toward } else { vena.Vec3 {} }
             }
             if way.length() < 2.4 { yard_room(n,at,[back,back.add(aside),back.add(other),aside,other]) } else if way.length() > 3.0 { toward } else { vena.Vec3 {} }
@@ -246,6 +308,21 @@ priv fn yard_think(mut w: vena.World, mut y: Yard, noises: [vena.Noise] = []) {
     y.view_.hurt = y.hurt
     y.hurt = .None
     y.intent = y.foe.decide(y.view_,YARD_DT)
+    let me = y.me
+    let hero = y.hero
+    let here = yard_at(w,me)
+    let there = yard_at(w,hero)
+    // The same calls as with vena.Combat.
+    if y.foe.state == .Stagger { y.combat.cancel(me) }
+    if y.intent.swing is .Some(m) {
+        let a = y.foe.attack(m)
+        let (reach,wide) = if m == .Sweep { (2.2f32,1.2f32) } else { (1.8f32,0.45f32) }
+        assert y.combat.swing(me,YardSwing { reach,wide,windup: a.tell,active: a.strike,recovery: a.opening }) is .Some(_)
+        y.began = y.foe.tick
+    }
+    if y.foe.blocks(there) { y.combat.protect(me,1) }
+    y.player.direction = yard_play(mut y.player,y.mesh,there,here,y.intent.tell,y.foe.state)
+    if y.player.attack { let _ = y.combat.swing(hero,YardSwing { reach: 1.9,wide: 0.8 }) }
 }
 priv fn yard_move(mut w: vena.World, mut y: Yard) {
     let here = yard_at(w,y.me)
@@ -257,28 +334,26 @@ priv fn yard_move(mut w: vena.World, mut y: Yard) {
     let yaw = y.intent.yaw
     let _ = w.transforms.edit(me) { t => t.rotation = vena.Quat.y_rotation(yaw) }
     let _ = w.walk(me,mut y.walker,y.intent.walk(heading,y.walker),YARD_DT)
-    let direction = yard_play(mut y.player,y.mesh,there,here,y.intent.tell,y.foe.state,YARD_DT)
-    let _ = w.walk(hero,mut y.player.walker,vena.WalkIntent { direction },YARD_DT)
+    let facing = foe_yaw(foe_flat(here.sub(there)))
+    let _ = w.transforms.edit(hero) { t => t.rotation = vena.Quat.y_rotation(facing) }
+    let _ = w.walk(hero,mut y.player.walker,vena.WalkIntent { direction: y.player.direction },YARD_DT)
 
-    here = yard_at(w,y.me)
-    there = yard_at(w,y.hero)
-    if y.intent.swing is .Some(m) {
-        let a = y.foe.attack(m)
-        y.swing = if m == .Sweep { YardSwing { left: a.strike,reach: 2.2,wide: 1.2 } } else { YardSwing { left: a.strike,reach: 1.8,wide: 0.45 } }
-    }
-    if y.foe.state == .Stagger { y.swing.left = 0.0 }
-    if y.swing.lands(here,y.foe.forward(),there,YARD_DT) { y.hero_hits += 1 }
-    if y.player.wind > 0.0 {
-        y.player.wind -= YARD_DT
-        if y.player.wind <= 0.0 {
-            y.player.wait = 0.5
-            if foe_flat(here.sub(there)).length() < 1.9 {
-                if y.foe.blocks(there) { y.blocked += 1 } else {
-                    y.foe_hits += 1
-                    y.hurt = .Some(there)
-                }
-            }
+    for hit in y.combat.tick(w) {
+        let shove = hit.direction.mul(hit.push)
+        if hit.victim == hero {
+            y.hero_hits += 1
+            // Nothing hits before its warning is over.
+            assert y.foe.tick-y.began >= y.foe.attack(y.foe.plan).tell && y.foe.state == .Strike
+            y.player.walker.velocity = y.player.walker.velocity.add(shove)
+        } else {
+            y.foe_hits += 1
+            y.hurt = .Some(yard_at(w,hero))
+            y.walker.velocity = y.walker.velocity.add(shove)
         }
+    }
+    if y.combat.a.evaded != y.last_blocked {
+        y.last_blocked = y.combat.a.evaded
+        y.blocked += 1
     }
 }
 priv fn yard_tick(mut w: vena.World, mut y: Yard, noises: [vena.Noise] = []) {
