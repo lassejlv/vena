@@ -100,6 +100,10 @@ let hit = world.cast(ray, distance: 25.0, ignore: .Some(player))
 
 Physics runs in pure Blood on the fixed clock. Rigid bodies rotate, so give a character or top-down pawn `lock_rotation: true` if it must remain upright. Box dimensions are half-extents. Gravity, inertia, friction and restitution apply to dynamic bodies. Read overlap and collision events in AfterPhysics. See [physics](physics.md) for sensors, joints, casts, swept movement and terrain. The [interactive lab](../examples/lab/src) contains working examples.
 
+## Your own renderer
+
+On macOS a game can replace the built-in renderer, HUD and sound with its own shaders, passes, text and mixing. It then owns the frame loop through `vena.open_canvas` instead of calling `vena.run`. Start with `vena.run` unless you need that, since it also works on Windows and Linux. See [bring your own renderer](rendering.md#bring-your-own-renderer) and the [custom example](../examples/custom/src/main.blood).
+
 ## HUD and sound
 
 Clear `world.hud` before rebuilding an overlay. `rect`, `fade`, and `text` use a top-left canvas with a default height of 720 and width `height * frame.input.aspect`. Text positions use a baseline. On macOS, Core Text rasterizes printable ASCII from local system fonts. The SDL host supplies a pixel font with uppercase letters. See [Relay's HUD](../examples/relay/src/hud.blood).

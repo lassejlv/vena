@@ -32,3 +32,65 @@ priv fn imageio_jpeg(bytes: [u8]) -> Texture needs { Platform } fails { EngineEr
     let _ = Platform.copy_pixels(mut rgba,src_pixels,n)
     Texture { width, height, rgba: move rgba }
 }
+
+/// Decode an image and keep the stored color under transparent pixels. Cutout
+/// textures need it for clean mipmaps. macOS reads PNG, JPEG and WebP. Other
+/// targets read the PNGs that decode_png supports.
+pub fn decode_image(bytes: [u8]) -> Texture needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs {
+        // ImageIO can return palette indices, and gray with alpha as two bytes. Vena's decoder expands both.
+        if bytes.len() > 25 && std.bytes.load_u64_be(bytes,0) == 0x89504e470d0a1a0a && (bytes[25] == 3 || bytes[25] == 4) { decode_png(bytes)? }
+        else { imageio_raw(bytes)? }
+    } else { decode_png(bytes)? }
+}
+
+priv fn imageio_raw(bytes: [u8]) -> Texture needs { Platform } fails { EngineError } {
+    let p = pool()
+    defer Platform.drain(p)
+    let data = Platform.data_copy(Platform.data_class(),bytes,bytes.len())
+    let .Some(src) = Platform.image_source(data,0) else { fail invalid("invalid image source") }
+    defer Platform.release_cf(src)
+    let .Some(image) = Platform.image_at(src,0,0) else { fail invalid("could not decode image") }
+    defer Platform.release_cf(image)
+    // Four CMYK bytes look like RGBA. That path lets the system convert them.
+    if Platform.space_model(Platform.image_space(image)) == 2 { return imageio_jpeg(bytes)? }
+    let width = Platform.image_width(image)
+    let height = Platform.image_height(image)
+    let depth = Platform.image_bits(image)/8
+    let stride = Platform.image_stride(image)
+    if width == 0 || height == 0 || width > 16384 || height > 16384 || stride < width*depth { fail invalid("invalid image dimensions") }
+    let .Some(provider) = Platform.image_provider(image) else { fail invalid("image has no pixels") }
+    let .Some(raw) = Platform.image_data(provider) else { fail invalid("image has no pixels") }
+    defer Platform.release_cf(raw)
+    let length = Platform.length(raw)
+    if length < stride*(height-1)+width*depth { fail invalid("truncated image pixels") }
+    let store = Vec.zeroed_u8(length)
+    Platform.read(raw,mut store,length)
+    let alpha = Platform.image_alpha(image)
+    let little = (Platform.image_flags(image) & 0x7000) == 0x2000
+    if (depth != 1 && depth != 3 && depth != 4) || alpha > 6 { fail invalid("unsupported pixel layout") }
+    let first = alpha == 2 || alpha == 4 || alpha == 6
+    let opaque = depth != 4 || alpha == 0 || alpha == 5 || alpha == 6
+    let premultiplied = alpha == 1 || alpha == 2
+    // Byte positions of red, green, blue and alpha within a stored pixel.
+    let order: [u64; 4] = if depth == 1 { [0u64,0,0,0] }
+        else if first { if little { [2u64,1,0,3] } else { [1u64,2,3,0] } }
+        else if little { [3u64,2,1,0] } else { [0u64,1,2,3] }
+    let rgba = Vec.zeroed_u8(width*height*4)
+    let at: u64 = 0
+    for y in 0..height {
+        let from = y*stride
+        for _x in 0..width {
+            let a: u32 = if opaque { 255 } else { store[from+order[3]].to_u32() }
+            for c in 0..3 {
+                let v = store[from+order[c]].to_u32()
+                if premultiplied && a > 0 && a < 255 { v = std.num.min((v*255+a/2)/a, 255u32) }
+                rgba[at+c] = v.to_u8()
+            }
+            rgba[at+3] = a.to_u8()
+            from += depth
+            at += 4
+        }
+    }
+    Texture { width, height, rgba: move rgba }
+}

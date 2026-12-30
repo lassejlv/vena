@@ -33,6 +33,12 @@ pub fn asset_path(path: str) -> str needs { Platform, std.sys.Fs } {
     }
 }
 
+/// The error every macOS-only entry point returns on other targets.
+priv fn mac_only(feature: str) -> EngineError {
+    let platform = match std.os.target() { .Linux => "Linux", .Windows => "Windows", .MacOs => "macOS", .Wasm => "WebAssembly" }
+    EngineError { message: "$feature is only available on macOS. This build targets $platform." }
+}
+
 pub fn decode_jpeg(bytes: [u8]) -> Texture needs { Platform } fails { EngineError } {
     if std.os.target() is .MacOs { imageio_jpeg(bytes)? }
     else { fail invalid("use PNG textures on the Vulkan backend") }

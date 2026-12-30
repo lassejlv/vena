@@ -35,6 +35,7 @@ check:
 	blood lint lab
 	blood lint relay
 	blood lint spin
+	blood lint custom
 	blood lint game_starter
 
 test: check

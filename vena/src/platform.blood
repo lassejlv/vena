@@ -9,6 +9,13 @@ pub struct Id { priv raw: u64 }
 priv struct Region { x: u64 = 0, y: u64 = 0, z: u64 = 0, width: u64, height: u64, depth: u64 = 1 }
 
 @repr(C) @derive(Copy)
+priv struct Viewport { x: f64 = 0.0, y: f64 = 0.0, width: f64, height: f64, near: f64 = 0.0, far: f64 = 1.0 }
+@repr(C) @derive(Copy)
+priv struct EffectKind { kind: u32, subtype: u32, maker: u32, flags: u32 = 0, mask: u32 = 0 }
+@repr(C) @derive(Copy)
+priv struct ClearColor { red: f64 = 0.0, green: f64 = 0.0, blue: f64 = 0.0, alpha: f64 = 1.0 }
+
+@repr(C) @derive(Copy)
 priv struct Point { x: f64, y: f64 }
 @repr(C) @derive(Copy)
 priv struct Size { width: f64, height: f64 }
@@ -204,6 +211,93 @@ pub extern service Platform {
     fn draw_image(context: Id, move rect: Rect, image: Id) = "CGContextDrawImage"
     fn flush_context(context: Id) = "CGContextFlush"
     fn copy_pixels(@ptr mut dst: [u8], src: u64, bytes: u64) -> u64 = "memcpy"
+
+    // Custom renderers: arrays, viewports, raw bindings and pointer capture.
+    @objc("setArrayLength:") fn array_length(desc: Id, count: u64)
+    @objc("replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:") fn write_slice(texture: Id, move area: Region, mip: u64, slice: u64, @ptr data: [u8], pitch: u64, size: u64)
+    @objc("setViewport:") fn viewport(enc: Id, move area: Viewport)
+    @objc("setClearColor:") fn clear_color(desc: Id, move color: ClearColor)
+    @objc("setFragmentBuffer:offset:atIndex:") fn fragment_buffer(enc: Id, buffer: Id, offset: u64, slot: u64)
+    @objc("setVertexBytes:length:atIndex:") fn vertex_floats(enc: Id, @ptr data: [f32], size: u64, slot: u64)
+    @objc("setFragmentBytes:length:atIndex:") fn fragment_floats(enc: Id, @ptr data: [f32], size: u64, slot: u64)
+    @objc("newBufferWithBytes:length:options:") fn floats(device: Id, @ptr data: [f32], size: u64, options: u64) -> Option<Id>
+    fn copy_floats(dst: u64, @ptr data: [f32], size: u64) -> u64 = "memcpy"
+    fn color_space(name: Id) -> Option<Id> = "CGColorSpaceCreateWithName"
+    @objc("setColorspace:") fn layer_space(layer: Id, space: Id)
+    fn associate_mouse(connected: bool) -> i32 = "CGAssociateMouseAndMouseCursorPosition"
+    @objc_class("NSCursor") fn cursor_class() -> Id
+    @objc("hide") fn hide_cursor(cls: Id)
+    @objc("unhide") fn show_cursor(cls: Id)
+
+    fn image_provider(image: Id) -> Option<Id> = "CGImageGetDataProvider"
+    fn image_data(provider: Id) -> Option<Id> = "CGDataProviderCopyData"
+    fn image_alpha(image: Id) -> u32 = "CGImageGetAlphaInfo"
+    fn image_flags(image: Id) -> u32 = "CGImageGetBitmapInfo"
+    fn image_space(image: Id) -> Id = "CGImageGetColorSpace"
+    fn space_model(space: Id) -> i32 = "CGColorSpaceGetModel"
+    fn image_bits(image: Id) -> u64 = "CGImageGetBitsPerPixel"
+    fn image_stride(image: Id) -> u64 = "CGImageGetBytesPerRow"
+    fn font_provider(data: Id) -> Option<Id> = "CGDataProviderCreateWithCFData"
+    fn font_graphics(provider: Id) -> Option<Id> = "CGFontCreateWithDataProvider"
+    fn font_text(font: Id, size: f64, matrix: u64, attributes: u64) -> Option<Id> = "CTFontCreateWithGraphicsFont"
+
+    // Shaped text and a mixing engine for custom renderers.
+    @objc_class("NSMutableDictionary") fn dictionary_class() -> Id
+    @objc("setObject:forKey:") fn put_object(dictionary: Id, value: Id, key: Id)
+    @objc_class("NSNumber") fn number_class() -> Id
+    @objc("numberWithDouble:") fn number(cls: Id, value: f64) -> Id
+    @objc("numberWithInt:") fn integer(cls: Id, value: i32) -> Id
+    @objc("pointingHandCursor") fn hand_cursor(cls: Id) -> Id
+    @objc("arrowCursor") fn arrow_cursor(cls: Id) -> Id
+    @objc("set") fn set_cursor(cursor: Id)
+    fn attributed(allocator: u64, text: Id, attributes: Id) -> Option<Id> = "CFAttributedStringCreate"
+    fn copy_graphics(font: Id, attributes: u64) -> Id = "CTFontCopyGraphicsFont"
+    fn text_line(text: Id) -> Option<Id> = "CTLineCreateWithAttributedString"
+    fn line_bounds(line: Id, mut ascent: f64, mut descent: f64, mut leading: f64) -> f64 = "CTLineGetTypographicBounds"
+    fn draw_line(line: Id, context: Id) = "CTLineDraw"
+    fn text_position(context: Id, x: f64, y: f64) = "CGContextSetTextPosition"
+    fn font_descriptor(font: Id) -> Id = "CTFontCopyFontDescriptor"
+    fn descriptor_feature(descriptor: Id, kind: Id, selector: Id) -> Id = "CTFontDescriptorCreateCopyWithFeature"
+    fn descriptor_font(descriptor: Id, size: f64, matrix: u64) -> Id = "CTFontCreateWithFontDescriptor"
+
+    @objc_class("AVAudioEngine") fn engine_class() -> Id
+    @objc_class("AVAudioPlayerNode") fn node_class() -> Id
+    @objc_class("AVAudioMixerNode") fn mixer_class() -> Id
+    @objc_class("AVAudioFormat") fn format_class() -> Id
+    @objc_class("AVAudioPCMBuffer") fn pcm_class() -> Id
+    @objc_class("AVAudioFile") fn file_class() -> Id
+    @objc_class("AVAudioUnitEffect") fn effect_class() -> Id
+    @objc_class("NSURL") fn url_class() -> Id
+    @objc("fileURLWithPath:") fn file_url(cls: Id, path: Id) -> Id
+    @objc("attachNode:") fn attach_node(engine: Id, node: Id)
+    @objc("connect:to:format:") fn connect_node(engine: Id, from: Id, to: Id, format: Option<Id>)
+    @objc("mainMixerNode") fn main_mixer(engine: Id) -> Id
+    @objc("isRunning") fn engine_running(engine: Id) -> bool
+    @objc("startAndReturnError:") fn start_engine(engine: Id, mut error: u64) -> bool
+    @objc("pause") fn pause_engine(engine: Id)
+    @objc("stop") fn stop_engine(engine: Id)
+    @objc("initStandardFormatWithSampleRate:channels:") fn init_format(obj: Id, rate: f64, channels: u32) -> Option<Id>
+    @objc("initWithPCMFormat:frameCapacity:") fn init_pcm(obj: Id, format: Id, frames: u32) -> Option<Id>
+    @objc("setFrameLength:") fn pcm_length(buffer: Id, frames: u32)
+    @objc("frameLength") fn pcm_frames(buffer: Id) -> u32
+    @objc("floatChannelData") fn pcm_channels(buffer: Id) -> u64
+    @objc("sampleRate") fn sample_rate(format: Id) -> f64
+    @objc("channelCount") fn channel_count(format: Id) -> u32
+    @objc("initForReading:error:") fn init_file(obj: Id, url: Id, mut error: u64) -> Option<Id>
+    @objc("processingFormat") fn file_format(file: Id) -> Id
+    @objc("length") fn file_frames(file: Id) -> i64
+    @objc("readIntoBuffer:error:") fn read_audio(file: Id, buffer: Id, mut error: u64) -> bool
+    @objc("scheduleBuffer:atTime:options:completionHandler:") fn schedule(node: Id, buffer: Id, time: Option<Id>, options: u64, done: Option<Id>)
+    @objc("play") fn play_node(node: Id)
+    @objc("pause") fn pause_node(node: Id)
+    @objc("stop") fn stop_node(node: Id)
+    @objc("setOutputVolume:") fn mixer_volume(node: Id, value: f32)
+    @objc("initWithAudioComponentDescription:") fn init_effect(obj: Id, move description: EffectKind) -> Option<Id>
+    @objc("audioUnit") fn audio_unit(node: Id) -> u64
+    fn set_parameter(unit: u64, id: u32, scope: u32, element: u32, value: f32, offset: u32) -> i32 = "AudioUnitSetParameter"
+    fn write_samples(dst: u64, @ptr data: [f32], size: u64) -> u64 = "memcpy"
+    fn read_samples(@ptr mut dst: [f32], src: u64, size: u64) -> u64 = "memcpy"
+    fn read_words(@ptr mut dst: [u64], src: u64, size: u64) -> u64 = "memcpy"
 
     // SDL3 video, input, and Vulkan. Calls are pruned from the Metal target.
     fn init_sdl(flags: u32) -> bool = "SDL_Init"

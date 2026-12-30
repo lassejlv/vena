@@ -2,8 +2,12 @@ Package {
     name: "vena"
     version: "0.2.0"
     caps: []
+    test_caps: [.Fs, .Env]
     ffi: Ffi {
         symbols: [
+            // Custom renderers
+            "setArrayLength:", "replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:", "setViewport:", "setClearColor:", "setFragmentBuffer:offset:atIndex:", "CGColorSpaceCreateWithName", "setColorspace:", "CGAssociateMouseAndMouseCursorPosition", "NSCursor", "hide", "unhide", "CGImageGetDataProvider", "CGDataProviderCopyData", "CGImageGetAlphaInfo", "CGImageGetBitmapInfo", "CGImageGetBitsPerPixel", "CGImageGetColorSpace", "CGColorSpaceGetModel", "CGImageGetBytesPerRow", "CGDataProviderCreateWithCFData", "CGFontCreateWithDataProvider", "CTFontCreateWithGraphicsFont", "CTFontCopyGraphicsFont",
+            "AVAudioEngine", "AVAudioFile", "AVAudioFormat", "AVAudioMixerNode", "AVAudioPCMBuffer", "AVAudioPlayerNode", "AVAudioUnitEffect", "AudioUnitSetParameter", "CFAttributedStringCreate", "CGContextSetTextPosition", "CTFontCopyFontDescriptor", "CTFontCreateWithFontDescriptor", "CTFontDescriptorCreateCopyWithFeature", "CTLineCreateWithAttributedString", "CTLineDraw", "CTLineGetTypographicBounds", "NSMutableDictionary", "NSNumber", "NSURL", "arrowCursor", "attachNode:", "audioUnit", "channelCount", "connect:to:format:", "fileURLWithPath:", "floatChannelData", "frameLength", "initForReading:error:", "initStandardFormatWithSampleRate:channels:", "initWithAudioComponentDescription:", "initWithPCMFormat:frameCapacity:", "isRunning", "mainMixerNode", "numberWithDouble:", "numberWithInt:", "pointingHandCursor", "processingFormat", "readIntoBuffer:error:", "sampleRate", "scheduleBuffer:atTime:options:completionHandler:", "set", "setFrameLength:", "setObject:forKey:", "setOutputVolume:", "startAndReturnError:",
             "AVAudioPlayer", "CAMetalLayer", "CFRelease", "CGBitmapContextCreate",
             "CGBitmapContextGetData", "CGColorSpaceCreateDeviceGray", "CGColorSpaceCreateDeviceRGB",
             "CGColorSpaceRelease", "CGContextDrawImage", "CGContextFlush", "CGContextRelease",
@@ -79,6 +83,6 @@ Package {
         ]
         linux: Link { libs: ["SDL3"] }
         windows: Link { libs: ["SDL3"] }
-        macos: Link { frameworks: ["AppKit", "Foundation", "QuartzCore", "Metal", "CoreText", "CoreGraphics", "AVFAudio", "ImageIO"] }
+        macos: Link { frameworks: ["AppKit", "Foundation", "QuartzCore", "Metal", "CoreText", "CoreGraphics", "AVFAudio", "AudioToolbox", "ImageIO"] }
     }
 }

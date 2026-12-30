@@ -1,0 +1,313 @@
+namespace vena
+
+/// Direct access to the GPU for games that bring their own shaders, passes and
+/// materials. The built-in renderer stays independent of this layer. Metal only.
+@derive(Copy)
+pub struct Gpu { priv device: Id, priv queue: Id, priv library: Id }
+
+@derive(Copy, Eq)
+pub enum Format { Bgra8, Rgba8, Srgb8, Half4, Half2, Red8, Depth }
+
+priv fn format_code(f: Format) -> u64 {
+    match f {
+        .Bgra8 => 80, .Rgba8 => 70, .Srgb8 => 71, .Half4 => 115, .Half2 => 65, .Red8 => 10, .Depth => DEPTH32,
+    }
+}
+priv fn format_bytes(f: Format) -> u64 {
+    match f { .Half4 => 8, .Red8 => 1, .Bgra8 | .Rgba8 | .Srgb8 | .Half2 | .Depth => 4 }
+}
+
+@derive(Copy)
+pub struct ImageSpec {
+    width: u64,
+    height: u64,
+    format: Format = .Srgb8,
+    /// More than one makes a 2D array texture.
+    layers: u64 = 1,
+    samples: u64 = 1,
+    mipmapped: bool = false,
+    /// Readable and writable from the CPU.
+    shared: bool = false,
+}
+
+@derive(Copy)
+pub struct Image { priv id: Id, width: u64, height: u64, format: Format }
+@derive(Copy)
+pub struct Buffer { priv id: Id, size: u64 }
+@derive(Copy)
+pub struct Pipeline { priv id: Id }
+
+@derive(Copy, Eq)
+pub enum Blend { Opaque, Alpha, Additive }
+
+pub struct PipelineSpec {
+    vertex: str,
+    /// Leave empty for a depth-only pass.
+    fragment: str = "",
+    color: Option<Format> = .Some(.Bgra8),
+    depth: bool = true,
+    samples: u64 = 1,
+    blend: Blend = .Opaque,
+}
+
+/// Compile Metal source and open the system GPU without a window.
+pub fn open_gpu(source: str) -> Gpu needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs { gpu_on(open_device()?, source)? }
+    else { fail mac_only("open_gpu") }
+}
+
+priv fn gpu_on(device: Id, source: str) -> Gpu needs { Platform } fails { EngineError } {
+    let .Some(queue) = Platform.queue(device) else { fail EngineError { message: "Could not create a Metal queue" } }
+    let q = Platform.auto(queue)
+    let err: u64 = 0
+    let .Some(library) = Platform.library(device, ns(source), .None, mut err) else {
+        fail EngineError { message: "Shader compilation failed: ${error_text(err)}" }
+    }
+    Gpu { device, queue: q, library: Platform.auto(library) }
+}
+
+pub fn Gpu.pipeline(g: Gpu, spec: PipelineSpec) -> Pipeline needs { Platform } fails { EngineError } {
+    let desc = Platform.auto(Platform.create(Platform.pipeline_class()))
+    let .Some(vs) = Platform.function(g.library, ns(spec.vertex)) else {
+        fail EngineError { message: "Missing vertex shader ${spec.vertex}" }
+    }
+    Platform.vertex_function(desc, Platform.auto(vs))
+    if !spec.fragment.is_empty() {
+        let .Some(fs) = Platform.function(g.library, ns(spec.fragment)) else {
+            fail EngineError { message: "Missing fragment shader ${spec.fragment}" }
+        }
+        Platform.fragment_function(desc, Platform.auto(fs))
+    }
+    if spec.color is .Some(format) {
+        let color = Platform.item(Platform.colors(desc), 0)
+        Platform.pixel_format(color, format_code(format))
+        if spec.blend != .Opaque {
+            let dst: u64 = if spec.blend == .Alpha { 5 } else { 1 }
+            Platform.blending(color, true)
+            Platform.source_rgb(color, 4)
+            Platform.destination_rgb(color, dst)
+            Platform.source_alpha(color, 1)
+            Platform.destination_alpha(color, dst)
+        }
+    }
+    if spec.depth { Platform.depth_format(desc, DEPTH32) }
+    Platform.samples(desc, spec.samples)
+    let err: u64 = 0
+    let .Some(state) = Platform.pipeline(g.device, desc, mut err) else {
+        fail EngineError { message: "Pipeline ${spec.vertex} / ${spec.fragment} failed: ${error_text(err)}" }
+    }
+    Pipeline { id: Platform.auto(state) }
+}
+
+@derive(Copy)
+pub struct DepthState { priv id: Id }
+
+/// Less-or-equal testing, matching the usual WebGL default.
+pub fn Gpu.depth_state(g: Gpu, compare: bool = true, write: bool = true) -> DepthState needs { Platform } fails { EngineError } {
+    let desc = Platform.auto(Platform.create(Platform.depth_class()))
+    Platform.write_depth(desc, write)
+    Platform.compare(desc, if compare { 3 } else { 7 })
+    let .Some(state) = Platform.depth_state(g.device, desc) else { fail EngineError { message: "Depth state failed" } }
+    DepthState { id: Platform.auto(state) }
+}
+
+pub fn Gpu.image(g: Gpu, s: ImageSpec) -> Image needs { Platform } fails { EngineError } {
+    if s.width == 0 || s.height == 0 || s.width > 16384 || s.height > 16384 || s.layers == 0 {
+        fail EngineError { message: "Invalid image size ${s.width} x ${s.height}" }
+    }
+    if s.samples > 1 && (s.layers > 1 || s.mipmapped) {
+        fail EngineError { message: "A multisampled image cannot have layers or mipmaps" }
+    }
+    let desc = Platform.texture_desc(Platform.texture_class(), format_code(s.format), s.width, s.height, s.mipmapped)
+    Platform.storage(desc, if s.shared { 0 } else { 2 })
+    Platform.usage(desc, 5)
+    if s.samples > 1 {
+        Platform.texture_type(desc, 4)
+        Platform.texture_samples(desc, s.samples)
+    } else if s.layers > 1 {
+        Platform.texture_type(desc, 3)
+        Platform.array_length(desc, s.layers)
+    }
+    let .Some(id) = Platform.texture(g.device, desc) else {
+        fail EngineError { message: "Metal image allocation failed (${s.width} x ${s.height})" }
+    }
+    Image { id, width: s.width, height: s.height, format: s.format }
+}
+
+/// Two handles to one texture.
+pub fn Image.same(a: Image, b: Image) -> bool { a.id.raw == b.id.raw }
+/// Release the texture. Call it exactly once per image.
+pub fn Image.free(t: Image) needs { Platform } { Platform.release(t.id) }
+
+/// Fill one layer of a shared image from tightly packed rows, top row first.
+pub fn Image.write(t: Image, pixels: [u8], layer: u64 = 0) needs { Platform } {
+    let pitch = t.width * format_bytes(t.format)
+    assert pixels.len() == pitch * t.height
+    Platform.write_slice(t.id, Region { width: t.width, height: t.height }, 0, layer, pixels, pitch, pixels.len())
+}
+
+/// Copy a shared image back to the CPU. Finish its frame first.
+pub fn Image.read(t: Image) -> Vec<u8> needs { Platform } {
+    let pitch = t.width * format_bytes(t.format)
+    let pixels = Vec.zeroed_u8(pitch * t.height)
+    Platform.read_pixels(t.id, mut pixels, pitch, Region { width: t.width, height: t.height }, 0)
+    pixels
+}
+
+pub fn Gpu.mipmaps(g: Gpu, t: Image) needs { Platform } { generate_mips(g.queue, t.id) }
+
+/// Upload decoded pixels as a mipmapped texture. `flip` puts the first row at
+/// v = 1, the convention WebGL uses for ordinary image files.
+pub fn Gpu.texture(g: Gpu, t: Texture, linear: bool = false, flip: bool = false) -> Image needs { Platform } fails { EngineError } {
+    let image = g.image(ImageSpec {
+        width: t.width, height: t.height, format: if linear { .Rgba8 } else { .Srgb8 }, mipmapped: true, shared: true,
+    })?
+    if flip { image.write(flip_rows(t)) } else { image.write(t.rgba) }
+    g.mipmaps(image)
+    image
+}
+
+pub fn flip_rows(t: Texture) -> Vec<u8> {
+    let pitch = t.width * 4
+    let out: Vec<u8> = Vec.with_capacity(t.rgba.len())
+    for y in 0..t.height {
+        let row = (t.height - 1 - y) * pitch
+        out.push_bytes(t.rgba[row..row + pitch])
+    }
+    out
+}
+
+priv fn some_buffer(id: Option<Id>, size: u64) -> Buffer fails { EngineError } {
+    let .Some(raw) = id else { fail EngineError { message: "Insufficient Metal memory for $size bytes" } }
+    Buffer { id: raw, size }
+}
+pub fn Gpu.buffer(g: Gpu, size: u64) -> Buffer needs { Platform } fails { EngineError } {
+    some_buffer(Platform.buffer(g.device, size, 0), size)?
+}
+pub fn Gpu.floats(g: Gpu, data: [f32]) -> Buffer needs { Platform } fails { EngineError } {
+    let size = data.len() * 4
+    some_buffer(Platform.floats(g.device, data, size, 0), size)?
+}
+pub fn Gpu.vertices(g: Gpu, data: [Vertex]) -> Buffer needs { Platform } fails { EngineError } {
+    let size = data.len() * std.mem.size_of<Vertex>()
+    some_buffer(Platform.vertices(g.device, data, size, 0), size)?
+}
+pub fn Gpu.indices(g: Gpu, data: [u32]) -> Buffer needs { Platform } fails { EngineError } {
+    let size = data.len() * 4
+    some_buffer(Platform.indices(g.device, data, size, 0), size)?
+}
+pub fn Gpu.influences(g: Gpu, data: [Influence]) -> Buffer needs { Platform } fails { EngineError } {
+    let size = data.len() * std.mem.size_of<Influence>()
+    some_buffer(Platform.influences(g.device, data, size, 0), size)?
+}
+/// Release the memory. Call it exactly once per buffer.
+pub fn Buffer.free(b: Buffer) needs { Platform } { Platform.release(b.id) }
+/// Overwrite shared memory. Use one buffer per frame slot for data that changes every frame.
+pub fn Buffer.write(b: Buffer, data: [f32], offset: u64 = 0) needs { Platform } {
+    let size = data.len() * 4
+    assert offset <= b.size && size <= b.size - offset
+    if size > 0 { let _ = Platform.copy_floats(Platform.contents(b.id) + offset, data, size) }
+}
+
+/// One command buffer. Encode passes in order, then finish or present it.
+@derive(Copy)
+pub struct Work { priv cmd: Id }
+pub fn Gpu.work(g: Gpu) -> Work needs { Platform } { Work { cmd: Platform.command(g.queue) } }
+/// Submit and wait. Use it for loading and offscreen rendering.
+pub fn Work.finish(w: Work) needs { Platform } fails { EngineError } {
+    Platform.commit(w.cmd)
+    Platform.wait(w.cmd)
+    if Platform.status(w.cmd) != 4 {
+        let detail = if Platform.error(w.cmd) is .Some(e) { text(Platform.describe(e)) } else { "unknown failure" }
+        fail EngineError { message: "GPU command failed: $detail" }
+    }
+}
+
+@derive(Copy)
+pub struct PassSpec {
+    color: Option<Image> = .None,
+    /// Multisampled target. The color image receives the resolved pixels.
+    msaa: Option<Image> = .None,
+    /// Always cleared to the far plane when the pass starts.
+    depth: Option<Image> = .None,
+    /// False keeps what the color image holds. Samples in `msaa` are not kept between passes.
+    clear: bool = true,
+    /// Store depth so that a later pass can sample it, as shadow maps need.
+    keep_depth: bool = false,
+}
+
+@derive(Copy)
+pub struct Pass { priv enc: Id }
+
+pub fn Work.pass(w: Work, spec: PassSpec) -> Pass needs { Platform } {
+    let desc = Platform.pass_desc(Platform.pass_class())
+    if spec.color is .Some(color) {
+        let a = Platform.item(Platform.colors(desc), 0)
+        Platform.load_action(a, if spec.clear { 2 } else { 1 })
+        Platform.clear_color(a, ClearColor {})
+        if spec.msaa is .Some(multisample) {
+            Platform.attach(a, multisample.id)
+            Platform.resolve(a, color.id)
+            Platform.store_action(a, 2)
+        } else {
+            Platform.attach(a, color.id)
+            Platform.store_action(a, 1)
+        }
+    }
+    if spec.depth is .Some(depth) { depth_target(desc, depth.id, spec.keep_depth) }
+    Pass { enc: Platform.encoder(w.cmd, desc) }
+}
+pub fn Pass.end(p: Pass) needs { Platform } { Platform.end_encoding(p.enc) }
+
+@derive(Copy, Eq)
+pub enum Cull { None, Front, Back }
+
+pub fn Pass.pipeline(p: Pass, pipe: Pipeline) needs { Platform } { Platform.set_pipeline(p.enc, pipe.id) }
+pub fn Pass.depth(p: Pass, state: DepthState) needs { Platform } { Platform.set_depth(p.enc, state.id) }
+/// Front faces wind counterclockwise, as in glTF.
+pub fn Pass.cull(p: Pass, mode: Cull) needs { Platform } {
+    Platform.winding(p.enc, 1)
+    Platform.culling(p.enc, match mode { .None => 0, .Front => 1, .Back => 2 })
+}
+pub fn Pass.depth_bias(p: Pass, units: f32, slope: f32) needs { Platform } { Platform.depth_bias(p.enc, units, slope, 0.0) }
+pub fn Pass.viewport(p: Pass, x: f64, y: f64, width: f64, height: f64) needs { Platform } {
+    Platform.viewport(p.enc, Viewport { x, y, width, height })
+}
+pub fn Pass.vertex_buffer(p: Pass, slot: u64, b: Buffer, offset: u64 = 0) needs { Platform } {
+    Platform.vertex_buffer(p.enc, b.id, offset, slot)
+}
+pub fn Pass.fragment_buffer(p: Pass, slot: u64, b: Buffer, offset: u64 = 0) needs { Platform } {
+    Platform.fragment_buffer(p.enc, b.id, offset, slot)
+}
+/// Small constants, at most 4 KB, copied into the command stream.
+pub fn Pass.vertex_floats(p: Pass, slot: u64, data: [f32]) needs { Platform } {
+    Platform.vertex_floats(p.enc, data, data.len() * 4, slot)
+}
+pub fn Pass.fragment_floats(p: Pass, slot: u64, data: [f32]) needs { Platform } {
+    Platform.fragment_floats(p.enc, data, data.len() * 4, slot)
+}
+pub fn Pass.image(p: Pass, slot: u64, t: Image) needs { Platform } { Platform.fragment_texture(p.enc, t.id, slot) }
+pub fn Pass.draw(p: Pass, vertices: u64, instances: u64 = 1) needs { Platform } {
+    if vertices > 0 && instances > 0 { Platform.overlay_draw(p.enc, 3, 0, vertices, instances) }
+}
+pub fn Pass.draw_indexed(p: Pass, indices: Buffer, count: u64, instances: u64 = 1) needs { Platform } {
+    if count > 0 && instances > 0 { Platform.indexed(p.enc, 3, count, 1, indices.id, 0, instances) }
+}
+
+/// Encode a top-down BGRA image as PNG.
+pub fn Image.png(t: Image) -> Vec<u8> needs { Platform } {
+    let pixels = t.read()
+    png_bgra(t.width, t.height, pixels)
+}
+
+/// Temporary system objects made after `open` are released together at `close`,
+/// pipelines included. Give each level its own scope so that leaving it frees everything.
+@derive(Copy)
+pub struct Scope { priv id: Id }
+/// Scopes nest. Open and close them between frames, never between poll and present.
+pub fn open_scope() -> Scope needs { Platform } {
+    if std.os.target() is .MacOs { Scope { id: pool() } } else { Scope { id: Id { raw: 0 } } }
+}
+pub fn Scope.close(s: Scope) needs { Platform } {
+    if std.os.target() is .MacOs { Platform.drain(s.id) }
+}
