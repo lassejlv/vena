@@ -2,28 +2,6 @@ namespace relay
 
 // Everything in this package is ordinary game code. It only uses Vena's
 // public surface. No window, Metal or native calls are needed here.
-priv const GATES: u64 = 24
-priv const TARGET: u64 = 16
-priv const FINISH: f32 = 1128.0
-priv const LANES: [i32; 24] = [
-    0, 1, 0, -1, -1, 0, 1, -1, 0, 1, 1, 0,
-    -1, 1, 0, -1, 0, 1, -1, 0, 1, 0, -1, 0,
-]
-
-priv fn gate_at(i: u64) -> f32 { 42.0 + 46.0*i.to_f32() }
-priv fn lane_x(lane: i32) -> f32 { 3.9 * lane.to_f32() }
-priv fn course(s: f32) -> vena.Vec3 {
-    vena.v3(
-        4.3*std.f32.sin(s*0.027) - 2.4*std.f32.sin(s*0.048),
-        1.6*std.f32.sin(s*0.031) - 0.75*std.f32.sin(s*0.06),
-        -s,
-    )
-}
-priv fn slope(s: f32) -> vena.Quat {
-    let v = course(s+0.5).sub(course(s-0.5))
-    vena.Quat.y_rotation(-std.f32.atan2(v.x, 1.0)).mul(vena.Quat.x_rotation(std.f32.atan2(v.y, 1.0)))
-}
-
 @derive(Copy, Eq, Show)
 priv enum Phase { Ready, Running, Paused, Won, Lost }
 
@@ -41,7 +19,6 @@ priv struct Progress {
     charge: f32 = 0.55,
     boosting: bool = false,
     gates: u64 = 0,
-    next: u64 = 0,
     shields: u64 = 3,
     combo: u64 = 0,
     hit: f32 = 0.0,
@@ -57,6 +34,8 @@ priv struct Race {
     jets: Vec<vena.Entity>,
     rotors: Vec<vena.Entity>,
     state: Progress = Progress {},
+    course: Course = Course {},
+    revision: u64 = 0,
     auto_drive: bool = false,
     ui_clock: f32 = 0.0,
     sounds: Option<Sounds> = .None,
@@ -69,40 +48,31 @@ priv struct Race {
     fov: f32 = 0.91,
 }
 
-priv fn marker(mut w: vena.World, mut g: Race, row: u64, lane: i32) {
-    let safe = lane == LANES[row]
-    let pos = course(gate_at(row)).add(vena.v3(lane_x(lane), 0.95, 0.0))
-    let e = w.spawn(vena.Transform { translation: pos })
-    let half: f32 = if safe { 1.24 } else { 1.38 }
-    assert w.add_body(e, half: vena.v3(half, 1.8, 0.35), sensor: true, layer: 2, mask: 1)
-    assert g.markers.insert(w.ids(), e, Marker { row, safe })
-}
+priv fn start_pilot(c: Course) -> Pilot { Pilot { distance: c.start.s, x: c.start.x } }
 
-priv fn simulation(autoplay: bool) -> vena.App<Race> {
+priv const SOLAR_PASS: str = "examples/relay/assets/levels/relay/solar-pass.level.json"
+
+priv fn simulation(autoplay: bool, level: str = SOLAR_PASS) -> vena.App<Race> needs { std.sys.Fs } fails { vena.EngineError } {
     let w = vena.World.new()
     let driver = w.spawn(vena.at(0.0, 0.9, 0.0))
     assert w.add_body(driver, half: vena.v3(0.58, 0.42, 0.94), motion: .Kinematic, mask: 2)
     let game = Race { driver, ship: w.spawn(), markers: vena.Components.new(), jets: [], rotors: [], auto_drive: autoplay }
-    for i in 0..GATES {
-        marker(mut w, mut game, i, LANES[i])
-        if i >= 1 {
-            let hazard: i32 = if LANES[i] == 0 { if i % 4 == 0 { 1 } else { -1 } } else { 0 }
-            marker(mut w, mut game, i, hazard)
-            if i >= 7 && (i % 3 != 1) { marker(mut w, mut game, i, -LANES[i] - hazard) }
-        }
-    }
+    w.load_scene(level, relay_rules)?
+    follow_level(mut w, mut game)
     let app = vena.App.new(move game)
     app.world = move w
     app.fixed_dt = 1.0/120.0
     app.max_steps = 16
+    app.add_system(.FixedUpdate, level_system)
     app.add_system(.FixedUpdate, drive)
     app.add_system(.AfterPhysics, collect)
     app
 }
 
-priv fn controls(p: Progress, input: vena.Input, auto: bool) -> f32 {
-    if auto && p.next < GATES {
-        let target = lane_x(LANES[p.next])
+priv fn controls(p: Progress, c: Course, input: vena.Input, auto: bool) -> f32 {
+    let next = next_gate(c)
+    if auto && next < c.gates.len() {
+        let target = c.gates[next].at.x
         let error = target - p.pilot.x - p.pilot.velocity*0.095
         return (error*1.05).clamp(-1.0,1.0)
     }
@@ -119,7 +89,9 @@ priv fn place_driver(mut w: vena.World, e: vena.Entity, pilot: Pilot) {
 
 priv fn begin(mut g: Race) {
     let best = g.state.best
-    g.state = Progress { phase: .Running, best }
+    let pilot = start_pilot(g.course)
+    g.state = Progress { phase: .Running, best, pilot, previous: pilot }
+    for gate in mut g.course.gates { gate.resolved = false }
     g.roll = 0.0
     g.fov = 0.91
 }
@@ -144,6 +116,7 @@ priv fn drive(mut w: vena.World, mut g: Race, frame: vena.Frame) {
         if g.state.phase == .Running { g.state.phase = .Paused }
         else if g.state.phase == .Paused { g.state.phase = .Running }
     }
+    if g.state.phase == .Paused && input.just_pressed(.G) { pull_gate(mut w, g) }
     if g.state.phase != .Running { return }
 
     let p = g.state.pilot
@@ -152,7 +125,7 @@ priv fn drive(mut w: vena.World, mut g: Race, frame: vena.Frame) {
     g.state.hit = (g.state.hit - dt).max(0.0)
     g.state.gain = (g.state.gain - dt).max(0.0)
     g.state.miss = (g.state.miss - dt).max(0.0)
-    let steer = controls(g.state, input, g.auto_drive)
+    let steer = controls(g.state, g.course, input, g.auto_drive)
     p.velocity += (steer*11.0 - p.velocity)*(1.0-std.f32.exp(-10.0*dt))
     p.x = (p.x + p.velocity*dt).clamp(-5.4, 5.4)
     if p.x.abs() >= 5.4 { p.velocity = 0.0 }
@@ -169,10 +142,11 @@ priv fn drive(mut w: vena.World, mut g: Race, frame: vena.Frame) {
 
 priv fn collect(mut w: vena.World, mut g: Race, _frame: vena.Frame) {
     if g.state.phase != .Running { return }
+    let next = next_gate(g.course)
     for contact in w.physics.contacts {
         let .Some(other) = contact.other(g.driver) else { continue }
         let .Some(tag) = g.markers.get(other) else { continue }
-        if tag.row != g.state.next { continue }
+        if tag.row != next { continue }
         if tag.safe {
             g.state.gates += 1
             g.state.combo += 1
@@ -185,15 +159,16 @@ priv fn collect(mut w: vena.World, mut g: Race, _frame: vena.Frame) {
             g.state.pilot.speed *= 0.42
             if g.state.shields == 0 { g.state.phase = .Lost }
         }
-        g.state.next += 1
+        g.course.gates[next].resolved = true
+        next = next_gate(g.course)
     }
-    if g.state.next < GATES && g.state.pilot.distance > gate_at(g.state.next) + 1.5 {
-        g.state.next += 1
+    if next < g.course.gates.len() && g.state.pilot.distance > g.course.gates[next].at.s + 1.5 {
+        g.course.gates[next].resolved = true
         g.state.combo = 0
         g.state.miss = 0.5
     }
-    if g.state.pilot.distance >= FINISH {
-        if g.state.gates >= TARGET && g.state.shields > 0 {
+    if g.state.pilot.distance >= g.course.finish {
+        if g.state.gates >= g.course.required && g.state.shields > 0 {
             g.state.phase = .Won
             if g.state.best == 0.0 || g.state.seconds < g.state.best { g.state.best = g.state.seconds }
         } else { g.state.phase = .Lost }

@@ -126,6 +126,7 @@ priv fn read_level(path: str) -> (Scene,FileMark) needs { std.sys.Fs } fails { E
 /// anything in the new level is wrong, the running level carries on untouched.
 pub fn World.load_scene(mut w: World, path: str, rules: fn(Scene) -> Option<EngineError>) needs { std.sys.Fs } fails { EngineError } {
     try {
+        let path = forward_slashes(path)
         let (doc,mark) = read_level(path)?
         let next = prepare_scene(mut w,path,move doc,rules,false)?
         let paths = scene_files(path,next.doc,.None)

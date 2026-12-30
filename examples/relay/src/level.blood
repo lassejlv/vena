@@ -1,0 +1,184 @@
+namespace relay
+
+// The road is part of the game. Everything on it comes from the level file.
+// A level places gates, hazards, a spawn and a finish in world space.
+priv const LANE: f32 = 3.9
+priv const ROAD_EDGE: f32 = 5.4
+priv const ROAD_END: f32 = 1220.0
+
+priv fn course(s: f32) -> vena.Vec3 {
+    vena.v3(
+        4.3*std.f32.sin(s*0.027) - 2.4*std.f32.sin(s*0.048),
+        1.6*std.f32.sin(s*0.031) - 0.75*std.f32.sin(s*0.06),
+        -s,
+    )
+}
+priv fn slope(s: f32) -> vena.Quat {
+    let v = course(s+0.5).sub(course(s-0.5))
+    vena.Quat.y_rotation(-std.f32.atan2(v.x, 1.0)).mul(vena.Quat.x_rotation(std.f32.atan2(v.y, 1.0)))
+}
+
+/// A point on the road: distance along it and offset from its centre line.
+@derive(Copy)
+priv struct Spot { s: f32 = 0.0, x: f32 = 0.0 }
+
+/// Resolved gates no longer count, whether they were taken, missed or hit.
+priv struct Gate { id: str, at: Spot, resolved: bool = false }
+priv struct Hazard { id: str, at: Spot, gate: u64 }
+
+/// What steering, triggers, objectives, camera and HUD all read.
+priv struct Course {
+    id: str = "",
+    name: str = "",
+    start: Spot = Spot {},
+    finish: f32 = 0.0,
+    required: u64 = 0,
+    gates: Vec<Gate> = [],
+    hazards: Vec<Hazard> = [],
+}
+
+priv fn refuse(id: str, field: str, why: str) -> vena.EngineError { vena.EngineError { message: "$id · $field: $why" } }
+priv fn metres(value: f32) -> str { std.text.fmt_f64_fixed(value.to_f64(),2) }
+
+// Whole millimetres. World coordinates lose the last digits of a lane offset.
+priv fn spot(o: vena.SceneObject) -> Spot {
+    let s = 0.0-o.position.z
+    Spot { s, x: std.f32.round((o.position.x-course(s).x)*1000.0)/1000.0 }
+}
+
+priv fn on_road(o: vena.SceneObject, height: f32) -> Spot fails { vena.EngineError } {
+    if !o.parent.is_empty() { fail refuse(o.id,"parent","objects with a role sit directly on the road") }
+    let at = spot(o)
+    let road = course(at.s)
+    if at.x.abs() > ROAD_EDGE { fail refuse(o.id,"position.x","off the road, whose centre is at ${metres(road.x)} here") }
+    if (o.position.y-road.y-height).abs() > 0.75 {
+        fail refuse(o.id,"position.y","expected about ${metres(road.y+height)} at this distance")
+    }
+    at
+}
+
+priv fn trigger(o: vena.SceneObject) fails { vena.EngineError } {
+    let ok = o.body is .Some(b) && b.sensor && (b.layer & 2) != 0 && (b.mask & 1) != 0
+    if !ok { fail refuse(o.id,"body","expected a sensor on layer 2 that detects layer 1") }
+}
+
+/// The one reader of a Relay level. The rules use it to refuse a bad edit and
+/// the race uses it to play a good one, so the two cannot disagree.
+priv fn read_course(doc: vena.Scene) -> Course fails { vena.EngineError } {
+    let c = Course { id: doc.id.clone(), name: doc.name.clone() }
+    let starts: u64 = 0
+    let ends: u64 = 0
+    for o in doc.objects {
+        match o.role {
+            "" | "hazard" => {},
+            "gate" => {
+                trigger(o)?
+                c.gates.push(Gate { id: o.id.clone(), at: on_road(o,0.95)? })
+            },
+            "spawn" => {
+                c.start = on_road(o,0.0)?
+                starts += 1
+            },
+            "finish" => {
+                c.finish = on_road(o,0.0)?.s
+                ends += 1
+            },
+            _ => fail refuse(o.id,"role","choose gate, hazard, spawn or finish"),
+        }
+    }
+    if starts != 1 { fail refuse(doc.id,"spawn","expected one object with this role, found $starts") }
+    if ends != 1 { fail refuse(doc.id,"finish","expected one object with this role, found $ends") }
+    if c.finish > ROAD_END || c.finish < c.start.s+50.0 {
+        fail refuse(doc.id,"finish","expected 50 m after the spawn and before ${metres(ROAD_END)}")
+    }
+    c.gates.sort_by { a, b => if a.at.s < b.at.s { .Less } else if a.at.s > b.at.s { .Greater } else { .Equal } }
+    for i in 0..c.gates.len() {
+        let g: view Gate = c.gates[i]
+        if g.at.s <= c.start.s+5.0 || g.at.s >= c.finish-5.0 { fail refuse(g.id,"position.z","expected between spawn and finish") }
+        if i > 0 && g.at.s-c.gates[i-1].at.s < 6.0 { fail refuse(g.id,"position.z","closer than 6 m to ${c.gates[i-1].id}") }
+    }
+    for o in doc.objects {
+        if o.role != "hazard" { continue }
+        trigger(o)?
+        let at = on_road(o,0.95)?
+        let row = c.gates.find_index { g => g.id == o.target }
+        let .Some(i) = row else { fail refuse(o.id,"target","expected the ID of the gate beside it") }
+        let gate: view Gate = c.gates[i]
+        if (at.s-gate.at.s).abs() > 1.5 { fail refuse(o.id,"position.z","expected beside ${gate.id}, at ${metres(-gate.at.s)}") }
+        if (at.x-gate.at.x).abs() < 2.7 { fail refuse(o.id,"position.x","overlaps ${gate.id}") }
+        c.hazards.push(Hazard { id: o.id.clone(), at, gate: i })
+    }
+    let required = doc.setting("gates_required",0.0)
+    if required < 1.0 || required > c.gates.len().to_f32() || required != std.f32.floor(required) {
+        fail refuse(doc.id,"gates_required","expected a whole number from 1 to ${c.gates.len()}")
+    }
+    c.required = required.to_u64()
+    c
+}
+
+priv fn relay_rules(doc: vena.Scene) -> Option<vena.EngineError> {
+    match try read_course(doc) {
+        .Ok(_) => .None,
+        .Err(e) => .Some(vena.EngineError { message: e.message.clone() }),
+    }
+}
+
+priv fn next_gate(c: Course) -> u64 {
+    for i in 0..c.gates.len() { if !c.gates[i].resolved { return i } }
+    c.gates.len()
+}
+
+// Take over a new version of the level. During a race, gates that already
+// counted stay counted, and one that appears behind the ship is not a miss.
+priv fn follow_level(mut w: vena.World, mut g: Race) {
+    let revision = w.scene_revision()
+    if revision == g.revision { return }
+    let .Some(doc) = w.scene_doc() else { return }
+    let next = read_course(doc) catch { vena.EngineError { .. } => return }
+    g.revision = revision
+    if next.id != g.course.id {
+        g.state = Progress { pilot: start_pilot(next) }
+        g.state.previous = g.state.pilot
+    } else if g.state.phase == .Ready {
+        g.state.pilot = start_pilot(next)
+        g.state.previous = g.state.pilot
+    } else {
+        let here = g.state.pilot.distance
+        for gate in mut next.gates {
+            let counted = g.course.gates.any { old => old.id == gate.id && old.resolved }
+            gate.resolved = counted || gate.at.s+1.5 < here
+        }
+    }
+    g.course = move next
+    g.markers.prune(w.ids())
+    for i in 0..g.course.gates.len() { mark_object(mut w,mut g.markers,g.course.gates[i].id,Marker { row: i, safe: true }) }
+    for h in g.course.hazards { mark_object(mut w,mut g.markers,h.id,Marker { row: h.gate, safe: false }) }
+    place_driver(mut w,g.driver,g.state.pilot)
+}
+
+priv fn mark_object(mut w: vena.World, mut markers: vena.Components<Marker>, id: str, tag: Marker) {
+    if w.scene_entity(id) is .Some(e) { let _ = markers.insert(w.ids(),e,tag) }
+}
+
+priv fn level_system(mut w: vena.World, mut g: Race, _frame: vena.Frame) { follow_level(mut w,mut g) }
+
+/// Swap lanes in the running level so the next gate stands where the ship is.
+/// The edit is unsaved until the player saves the level.
+priv fn pull_gate(mut w: vena.World, g: Race) {
+    let row = next_gate(g.course)
+    if row == g.course.gates.len() { return }
+    let gate: view Gate = g.course.gates[row]
+    let from = std.f32.round(gate.at.x/LANE)
+    let to = std.f32.round(g.state.pilot.x/LANE).clamp(-1.0,1.0)
+    if from == to { return }
+    let id = gate.id.clone()
+    // Lanes are far enough apart that a swap always passes the rules.
+    let _ = try w.edit_scene(relay_rules) { doc =>
+        for o in mut doc.objects {
+            let lane = std.f32.round(spot(o).x/LANE)
+            let shift = if o.id == id { to-lane }
+                else if o.role == "hazard" && o.target == id && lane == to { from-lane } else { 0.0 }
+            o.position.x += shift*LANE
+        }
+    }
+}

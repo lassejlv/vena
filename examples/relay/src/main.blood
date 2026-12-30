@@ -4,6 +4,7 @@ priv struct Options {
     autoplay: bool = false,
     mute: bool = false,
     output: str = "",
+    level: str = "",
     time: f32 = 0.0,
     frames: u64 = 0,
     bench: bool = false,
@@ -27,6 +28,7 @@ priv fn parse(args: [str]) -> Options fails { vena.EngineError } {
             let arg: view str = args[i]
             i += 1
             if flag == "--snapshot" { cfg.output = arg.to_owned() }
+            else if flag == "--level" { cfg.level = arg.to_owned() }
             else if flag == "--time" {
                 cfg.time = std.num.parse_f32(arg) ?? -1.0
                 if !cfg.time.is_finite() || cfg.time < 0.0 || cfg.time > 90.0 {
@@ -44,9 +46,16 @@ priv fn parse(args: [str]) -> Options fails { vena.EngineError } {
     cfg
 }
 
-priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs } fails { vena.EngineError, std.sys.IoError } {
+priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env } fails { vena.EngineError, std.sys.IoError } {
     let cfg = parse(args)?
-    let app = game(cfg.autoplay)
+    let levels: Vec<str> = []
+    if cfg.level.is_empty() {
+        for file in ["solar-pass.level.json","canyon-sprint.level.json"] {
+            levels.push(vena.level_path(file, name: "relay", source: "examples/relay/assets/levels/relay")?)
+        }
+    } else { levels.push(cfg.level.clone()) }
+    let app = game(cfg.autoplay, levels[0])?
+    app.world.set_levels(move levels)
     app.world.audio.muted = cfg.mute
     let input = vena.Input.new()
     input.aspect = cfg.width.to_f32()/cfg.height.to_f32()
@@ -64,14 +73,14 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs } fails { vena
         std.sys.Fs.write_atomic(cfg.output,png)?
         return "Relay / ${app.game.state.phase} / ${app.game.state.gates} gates / ${cfg.output}"
     }
-    vena.run(mut app, title: "Relay", width: cfg.width, height: cfg.height, frame_limit: cfg.frames, show_stats: false)?
+    vena.run_live(mut app, relay_rules, title: "Relay", width: cfg.width, height: cfg.height, frame_limit: cfg.frames, show_stats: false)?
     "Relay / ${app.game.state.phase} / ${app.game.state.gates} gates"
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let args = std.os.args()
     if args.contains("--help") {
-        std.sys.Stdio.eprintln("Relay | Space starts and boosts, A/D steer, S brakes, P pauses, M mutes, R restarts, Esc quits.\n--demo --mute --snapshot FILE --time SECONDS --bench --frames N --width W --height H")
+        std.sys.Stdio.eprintln("Relay | Space starts and boosts, A/D steer, S brakes, P pauses, M mutes, R restarts, Esc quits.\nH shows the level keys. Paused, G moves the next gate to your lane.\n--level FILE --demo --mute --snapshot FILE --time SECONDS --bench --frames N --width W --height H")
         return 0
     }
     provide { vena.Platform } {

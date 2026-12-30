@@ -1,0 +1,93 @@
+namespace vena
+
+/// Where a game keeps its levels. Source is the folder in the workspace. The
+/// packaged copy lives in assets/levels/<name> beside the game or in its app
+/// bundle and is never written to.
+pub struct LevelHome { name: str, source: str }
+
+@derive(std.Json, Eq)
+priv struct ShippedFile { file: str, size: u64, crc: u32 }
+@derive(std.Json)
+priv struct ShippedList { version: u64 = 1, files: Vec<ShippedFile> = [] }
+
+priv const SHIPPED: str = ".shipped.json"
+
+/// The writable path of a level. In a source checkout this is the level's own
+/// file. A packaged game gets a copy in the player's data folder, because app
+/// resources are signed and install folders may be read-only.
+pub fn level_path(file: str, home: LevelHome) -> str needs { Platform, std.sys.Fs, std.sys.Env } fails { EngineError } {
+    let source = std.path.join(home.source,file)
+    if std.sys.Fs.exists(source) ?? false { return source }
+    let packaged = asset_path("assets/levels/${home.name}/$file")
+    if !(std.sys.Fs.exists(packaged) ?? false) {
+        fail EngineError {message:"No level $file in ${home.source} or beside the game"}
+    }
+    let .Some(data) = player_folder(std.os.target()) else {
+        fail EngineError {message:"No home folder for levels. Pass --level with a file you can write"}
+    }
+    let folder = std.path.join(data,"Vena/${home.name}/levels")
+    install_levels(level_folder(packaged),folder)?
+    std.path.join(folder,file)
+}
+
+priv fn player_folder(system: std.os.Os) -> Option<str> needs { std.sys.Env } {
+    let found = match system {
+        .MacOs => std.sys.Env.var_non_empty("HOME").map { move h => std.path.join(h,"Library/Application Support") },
+        .Windows => std.sys.Env.var_non_empty("LOCALAPPDATA"),
+        .Linux | .Wasm => {
+            let set = std.sys.Env.var_non_empty("XDG_DATA_HOME")
+            if set is .Some(_) { set } else { std.sys.Env.var_non_empty("HOME").map { move h => std.path.join(h,".local/share") } }
+        },
+    }
+    if found is .Some(path) { .Some(forward_slashes(path)) } else { .None }
+}
+
+/// Paths are joined with forward slashes, which Windows accepts too.
+priv fn forward_slashes(path: str) -> str {
+    if std.os.target() is .Windows { std.text.replace(path,"\\","/") } else { path.clone() }
+}
+
+priv fn shipped_files(root: str, inner: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(std.path.join(root,inner))? {
+        let name = std.path.join(inner,entry.name)
+        match entry.kind {
+            .Dir => shipped_files(root,name,mut out)?,
+            .File => out.push(name),
+            .Symlink | .Other => {},
+        }
+    }
+}
+
+// Copy what is missing. A file the player never edited follows the game when
+// it ships a new version. An edited file is always left alone.
+priv fn install_levels(from: str, to: str) needs { std.sys.Fs } fails { EngineError } {
+    try {
+        let names: Vec<str> = []
+        shipped_files(from,"",mut names)?
+        let list = std.path.join(to,SHIPPED)
+        let known = read_shipped(list)
+        let now = ShippedList {}
+        for name in names {
+            let bytes = std.sys.Fs.read(std.path.join(from,name))?
+            let mark = file_mark(bytes)
+            let target = std.path.join(to,name)
+            let current = read_mark(target)
+            let untouched = known.files.any { f => f.file == name && current == .Some(FileMark {size:f.size,crc:f.crc}) }
+            if current is .None || (untouched && current != .Some(mark)) {
+                std.sys.Fs.make_dir_all(level_folder(target))?
+                std.sys.Fs.write_atomic(target,bytes)?
+            }
+            now.files.push(ShippedFile {file:name.clone(),size:mark.size,crc:mark.crc})
+        }
+        if known.files != now.files { std.sys.Fs.write_atomic(list,std.json.encode(now))? }
+    } catch {
+        std.sys.IoError {path,kind} => fail EngineError {message:"Cannot prepare levels at $path: $kind"},
+    }
+}
+
+priv fn read_shipped(path: str) -> ShippedList needs { std.sys.Fs } {
+    let none = ShippedList {}
+    let bytes = scene_bytes(path,4194304) catch { EngineError {..} => return none }
+    let text = bytes.into_str() catch { std.Malformed {..} => return none }
+    std.json.decode<ShippedList>(text) catch { _unreadable => none }
+}

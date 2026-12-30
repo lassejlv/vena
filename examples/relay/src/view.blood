@@ -17,7 +17,7 @@ priv fn camera(mut w: vena.World, mut g: Race, frame: vena.Frame) {
     let rot = slope(d).mul(vena.Quat.y_rotation(-p.velocity*0.019)).mul(vena.Quat.z_rotation(g.roll+jitter*0.09))
     for i in 0..g.markers.len() {
         let marker = g.markers.value(i)
-        w.set_visible(g.markers.entity(i), d <= gate_at(marker.row)+1.4)
+        w.set_visible(g.markers.entity(i), d <= g.course.gates[marker.row].at.s+1.4)
     }
     let center = course(d)
     let pos = center.add(v(x,0.84+0.048*std.f32.sin(time*3.6),0.0))
@@ -48,11 +48,12 @@ priv fn camera(mut w: vena.World, mut g: Race, frame: vena.Frame) {
     w.sun.shadow_center = course(d+16.0)
 }
 
-priv fn game(autoplay: bool) -> vena.App<Race> {
-    let app = simulation(autoplay)
+priv fn game(autoplay: bool, level: str) -> vena.App<Race> needs { std.sys.Fs } fails { vena.EngineError } {
+    let app = simulation(autoplay,level)?
     craft(mut app.world,mut app.game)
     build_track(mut app.world,mut app.game)
     install_sounds(mut app.world,mut app.game)
+    app.add_system(.Update,level_system)
     app.add_system(.Update,playback)
     app.add_system(.Update,camera)
     app.add_system(.PostUpdate,interface)

@@ -1,0 +1,65 @@
+{
+  "version": 2,
+  "id": "canyon-sprint",
+  "name": "Canyon Sprint",
+  "settings": [
+    {"key": "gates_required", "value": 10.0}
+  ],
+  "meshes": [
+    {"id": "block", "primitive": "box"}
+  ],
+  "materials": [
+    {"id": "aqua", "color": "#00896b", "emission": 13.6},
+    {"id": "mint", "color": "#47897b", "emission": 11.2},
+    {"id": "teal", "color": "#027b77", "metallic": 0.48, "roughness": 0.27},
+    {"id": "frame", "color": "#222536", "metallic": 0.52, "roughness": 0.36},
+    {"id": "panel", "metallic": 0.1, "texture": "hazard-stripes.png"},
+    {"id": "warning", "color": "#890602", "emission": 16.0},
+    {"id": "enamel", "color": "#f0edde", "metallic": 0.1, "roughness": 0.35},
+    {"id": "iron", "color": "#212535", "metallic": 0.61, "roughness": 0.38},
+    {"id": "strip", "color": "#298489", "emission": 9.6}
+  ],
+  "prefabs": [
+    {"id": "gate", "path": "gate.prefab.json"},
+    {"id": "barrier", "path": "striped-barrier.prefab.json"},
+    {"id": "finish-arch", "path": "finish.prefab.json"}
+  ],
+  "objects": [
+    {"id": "spawn", "role": "spawn", "position": {"x":0.24472511,"y":0.23062688,"z":-20.0}},
+    {"id": "gate-01", "role": "gate", "position": {"x":4.0800886,"y":2.8975916,"z":-64.0}, "prefab": "gate", "body": {"half": {"x":1.24,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "gate-02", "role": "gate", "position": {"x":-0.4806733,"y":0.6621963,"z":-106.0}, "prefab": "gate", "body": {"half": {"x":1.24,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "barrier-02a", "role": "hazard", "target": "gate-02", "position": {"x":3.4193268,"y":0.6621963,"z":-106.0}, "prefab": "barrier", "body": {"half": {"x":1.38,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "gate-03", "role": "gate", "position": {"x":-1.0990658,"y":-1.0263088,"z":-148.0}, "prefab": "gate", "body": {"half": {"x":1.24,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "barrier-03a", "role": "hazard", "target": "gate-03", "position": {"x":-4.999066,"y":-1.0263088,"z":-148.0}, "prefab": "barrier", "body": {"half": {"x":1.38,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "gate-04", "role": "gate", "position": {"x":-4.6506557,"y":1.0264841,"z":-190.0}, "prefab": "gate", "body": {"half": {"x":1.24,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "barrier-04a", "role": "hazard", "target": "gate-04", "position": {"x":-8.550655,"y":1.0264841,"z":-190.0}, "prefab": "barrier", "body": {"half": {"x":1.38,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "barrier-04b", "role": "hazard", "target": "gate-04", "position": {"x":-0.75065565,"y":1.0264841,"z":-190.0}, "prefab": "barrier", "body": {"half": {"x":1.38,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "gate-05", "role": "gate", "position": {"x":6.193884,"y":1.4796572,"z":-232.0}, "prefab": "gate", "body": {"half": {"x":1.24,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "barrier-05a", "role": "hazard", "target": "gate-05", "position": {"x":2.2938836,"y":1.4796572,"z":-232.0}, "prefab": "barrier", "body": {"half": {"x":1.38,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "gate-06", "role": "gate", "position": {"x":-1.3658726,"y":2.7346258,"z":-274.0}, "prefab": "gate", "body": {"half": {"x":1.24,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "barrier-06a", "role": "hazard", "target": "gate-06", "position": {"x":2.5341275,"y":2.7346258,"z":-274.0}, "prefab": "barrier", "body": {"half": {"x":1.38,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "barrier-06b", "role": "hazard", "target": "gate-06", "position": {"x":6.434128,"y":2.7346258,"z":-274.0}, "prefab": "barrier", "body": {"half": {"x":1.38,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "gate-07", "role": "gate", "position": {"x":2.1150622,"y":0.28692943,"z":-316.0}, "prefab": "gate", "body": {"half": {"x":1.24,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "barrier-07a", "role": "hazard", "target": "gate-07", "position": {"x":-1.7849379,"y":0.28692943,"z":-316.0}, "prefab": "barrier", "body": {"half": {"x":1.38,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "barrier-07b", "role": "hazard", "target": "gate-07", "position": {"x":6.0150623,"y":0.28692943,"z":-316.0}, "prefab": "barrier", "body": {"half": {"x":1.38,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "gate-08", "role": "gate", "position": {"x":-2.5379934,"y":-1.0084994,"z":-358.0}, "prefab": "gate", "body": {"half": {"x":1.24,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "barrier-08a", "role": "hazard", "target": "gate-08", "position": {"x":1.3620067,"y":-1.0084994,"z":-358.0}, "prefab": "barrier", "body": {"half": {"x":1.38,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "gate-09", "role": "gate", "position": {"x":-1.1419835,"y":1.3642164,"z":-400.0}, "prefab": "gate", "body": {"half": {"x":1.24,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "barrier-09a", "role": "hazard", "target": "gate-09", "position": {"x":-5.0419836,"y":1.3642164,"z":-400.0}, "prefab": "barrier", "body": {"half": {"x":1.38,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "barrier-09b", "role": "hazard", "target": "gate-09", "position": {"x":-8.941984,"y":1.3642164,"z":-400.0}, "prefab": "barrier", "body": {"half": {"x":1.38,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "gate-10", "role": "gate", "position": {"x":-0.32112598,"y":1.6634763,"z":-442.0}, "prefab": "gate", "body": {"half": {"x":1.24,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "barrier-10a", "role": "hazard", "target": "gate-10", "position": {"x":-4.221126,"y":1.6634763,"z":-442.0}, "prefab": "barrier", "body": {"half": {"x":1.38,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "barrier-10b", "role": "hazard", "target": "gate-10", "position": {"x":-8.121126,"y":1.6634763,"z":-442.0}, "prefab": "barrier", "body": {"half": {"x":1.38,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "gate-11", "role": "gate", "position": {"x":0.43822336,"y":2.505353,"z":-484.0}, "prefab": "gate", "body": {"half": {"x":1.24,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "barrier-11a", "role": "hazard", "target": "gate-11", "position": {"x":4.3382235,"y":2.505353,"z":-484.0}, "prefab": "barrier", "body": {"half": {"x":1.38,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "gate-12", "role": "gate", "position": {"x":4.0149546,"y":-0.058514655,"z":-526.0}, "prefab": "gate", "body": {"half": {"x":1.24,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "barrier-12a", "role": "hazard", "target": "gate-12", "position": {"x":0.11495447,"y":-0.058514655,"z":-526.0}, "prefab": "barrier", "body": {"half": {"x":1.38,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "barrier-12b", "role": "hazard", "target": "gate-12", "position": {"x":7.9149547,"y":-0.058514655,"z":-526.0}, "prefab": "barrier", "body": {"half": {"x":1.38,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "gate-13", "role": "gate", "position": {"x":3.4299898,"y":-0.9087456,"z":-568.0}, "prefab": "gate", "body": {"half": {"x":1.24,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "barrier-13a", "role": "hazard", "target": "gate-13", "position": {"x":-0.47001028,"y":-0.9087456,"z":-568.0}, "prefab": "barrier", "body": {"half": {"x":1.38,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "barrier-13b", "role": "hazard", "target": "gate-13", "position": {"x":-4.3700104,"y":-0.9087456,"z":-568.0}, "prefab": "barrier", "body": {"half": {"x":1.38,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "gate-14", "role": "gate", "position": {"x":-4.8418617,"y":1.714755,"z":-610.0}, "prefab": "gate", "body": {"half": {"x":1.24,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "barrier-14a", "role": "hazard", "target": "gate-14", "position": {"x":-0.9418616,"y":1.714755,"z":-610.0}, "prefab": "barrier", "body": {"half": {"x":1.38,"y":1.8,"z":0.35}, "sensor": true, "layer": 2, "mask": 1}},
+    {"id": "finish", "role": "finish", "position": {"x":-4.4793563,"y":1.1681254,"z":-676.0}, "prefab": "finish-arch"}
+  ]
+}
