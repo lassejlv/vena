@@ -1,0 +1,135 @@
+namespace custom
+
+const SIDE: u64 = 15
+
+/// Everything that depends on the window size.
+@derive(Copy)
+struct Targets { msaa: vena.Image, depth: vena.Image }
+
+fn make_targets(gpu: vena.Gpu, width: u64, height: u64) -> Targets needs { vena.Platform } fails { vena.EngineError } {
+    let msaa = gpu.image(vena.ImageSpec { width, height, format: .Bgra8, samples: 4 })?
+    errdefer msaa.free()
+    Targets { msaa, depth: gpu.image(vena.ImageSpec { width, height, format: .Depth, samples: 4 })? }
+}
+
+fn free_targets(t: Targets) needs { vena.Platform } {
+    t.msaa.free()
+    t.depth.free()
+}
+
+/// Position and lift of every block, `age` seconds after the last click.
+fn ripple(age: f32) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(SIDE*SIDE*4)
+    let middle = (SIDE-1).to_f32()*0.5
+    for i in 0..SIDE*SIDE {
+        let x = (i%SIDE).to_f32()-middle
+        let z = (i/SIDE).to_f32()-middle
+        let behind = age*9.0-(x*x+z*z).sqrt()
+        let lift = if behind > 0.0 { std.f32.sin(behind*1.6)*std.f32.exp(-behind*0.45) } else { 0.0 }
+        out.push(x*0.5)
+        out.push(lift*0.7)
+        out.push(z*0.5)
+        out.push(lift)
+    }
+    out
+}
+
+/// A struck bell, half a second at 48 kHz.
+fn bell() -> Vec<f32> {
+    [bell_at(i.to_f32()/48000.0) for i in 0..24000u64]
+}
+fn bell_at(t: f32) -> f32 {
+    let tau = std.f32.TAU
+    let fade = std.f32.exp(-t*9.0)*(t*400.0).min(1.0)*((0.5-t)*40.0).min(1.0)
+    0.25*fade*(std.f32.sin(tau*660.0*t)+0.4*std.f32.sin(tau*1821.0*t))
+}
+
+fn floats(m: vena.Mat4) -> [f32; 16] {
+    [m.x.x,m.x.y,m.x.z,m.x.w, m.y.x,m.y.y,m.y.z,m.y.w, m.z.x,m.z.y,m.z.z,m.z.w, m.w.x,m.w.y,m.w.z,m.w.w]
+}
+
+fn play() needs { vena.Platform } fails { vena.EngineError } {
+    let s = vena.open_canvas(vena.Window { title: "Custom" }, shaders())?
+    defer s.close()
+    let gpu = s.gpu
+    let solid = gpu.pipeline(vena.PipelineSpec { vertex: "block_vs", fragment: "block_fs", samples: 4 })?
+    let overlay = gpu.pipeline(vena.PipelineSpec { vertex: "text_vs", fragment: "text_fs", samples: 4, blend: .Alpha })?
+    let tested = gpu.depth_state()?
+    let on_top = gpu.depth_state(false, false)?
+
+    let mesh = vena.cuboid(vena.splat(0.42), 0.05)
+    let vertices = gpu.vertices(mesh.vertices)?
+    defer vertices.free()
+    let indices = gpu.indices(mesh.indices)?
+    defer indices.free()
+    // The GPU may still be reading the last two frames, so each slot has its own copy.
+    let size = SIDE*SIDE*16
+    let blocks = [gpu.buffer(size)?, gpu.buffer(size)?, gpu.buffer(size)?]
+    defer { for i in 0..3 { blocks[i].free() } }
+
+    // 44 pixels per em is 22 points on a Retina display.
+    let face = vena.system_typeface("HelveticaNeue-Medium")?
+    let words = face.line("Click to ring the bell", vena.Lettering { size: 44.0, shadow: 4.0 })?
+    let label = gpu.texture(words.texture, true)?
+    defer label.free()
+
+    let studio = vena.open_studio(8)?
+    defer studio.close()
+    let sound = bell()
+
+    let targets = make_targets(gpu, 1, 1)?
+    defer free_targets(targets)
+    let camera = vena.Camera { eye: vena.v3(6.0, 6.5, 8.0), target: vena.v3(0.0, -0.7, 0.0) }
+    let age: f32 = 0.0
+    while s.open {
+        if !s.poll() { continue }
+        age += s.delta.to_f32()
+        if s.input.just_pressed(.MouseLeft) || s.input.just_pressed(.Space) {
+            age = 0.0
+            // False without an output device. The game carries on in silence.
+            if studio.start() { let _ = studio.play(sound, sound) }
+        }
+        let .Some(screen) = s.target()? else {
+            s.skip()
+            continue
+        }
+        if targets.msaa.width != screen.width || targets.msaa.height != screen.height {
+            let next = make_targets(gpu, screen.width, screen.height)?
+            free_targets(targets)
+            targets = next
+        }
+        // target() has waited for this slot, so its buffer is free to change.
+        blocks[s.slot].write(ripple(age))
+        let work = gpu.work()
+        let pass = work.pass(vena.PassSpec { color: .Some(screen), msaa: .Some(targets.msaa), depth: .Some(targets.depth) })
+        pass.pipeline(solid)
+        pass.depth(tested)
+        pass.cull(.Back)
+        pass.vertex_buffer(0, vertices)
+        pass.vertex_buffer(1, blocks[s.slot])
+        pass.vertex_floats(2, floats(camera.clip(s.input.aspect)))
+        pass.draw_indexed(indices, mesh.indices.len(), SIDE*SIDE)
+        pass.pipeline(overlay)
+        pass.depth(on_top)
+        pass.cull(.None)
+        let wide = (label.width.to_f64()*s.scale/screen.width.to_f64()).to_f32()
+        let tall = (label.height.to_f64()*s.scale/screen.height.to_f64()).to_f32()
+        pass.vertex_floats(0, [-wide*0.5, -0.8, wide, tall])
+        pass.image(0, label)
+        pass.draw(6)
+        pass.end()
+        s.present(work)
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { vena.Platform } {
+        play() catch {
+            vena.EngineError { message } => {
+                std.sys.Stdio.eprintln(message)
+                return 1
+            },
+        }
+    }
+    0
+}

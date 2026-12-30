@@ -9,7 +9,10 @@ pub struct Vertex {
     color: Vec4 = Vec4 { x: 1.0, y: 1.0, z: 1.0, w: 1.0 },
 }
 
-pub struct Mesh { vertices: Vec<Vertex>, indices: Vec<u32>, influences: Vec<Influence> = [] }
+pub struct Mesh { vertices: Vec<Vertex>, indices: Vec<u32>, influences: Vec<Influence> = [],
+    /// Optional second UV set, two floats per vertex. Custom renderers only.
+    uv1: Vec<f32> = [],
+}
 
 pub fn Mesh.new() -> Mesh { Mesh { vertices: [], indices: [] } }
 
@@ -47,6 +50,13 @@ pub struct Material {
     double_sided: bool = false,
     alpha_cutoff: f32 = 0.0,
     opacity: f32 = 1.0,
+    // The built-in renderer ignores the fields below. Custom renderers can use them.
+    /// Tangent-space normals and metallic-roughness data, both stored as linear color.
+    normal_texture: Option<TextureId> = .None,
+    normal_scale: f32 = 1.0,
+    surface_texture: Option<TextureId> = .None,
+    clearcoat: f32 = 0.0,
+    clearcoat_roughness: f32 = 0.0,
 }
 
 pub struct Texture { width: u64, height: u64, rgba: Vec<u8> }
@@ -122,6 +132,14 @@ pub fn Assets.set_material(mut a: Assets, id: MaterialId, value: Material) {
     assert a.has_material(id)
     if id.generation == 0 { a.materials[id.index] = value } else { a.bank.materials[id.index] = value }
 }
+pub fn Assets.texture(a: Assets, id: TextureId) -> view Texture {
+    assert a.has_texture(id)
+    texture_at(a,texture_slot(a,id))
+}
+/// Position among the assets added directly, or within the open level's own assets.
+pub fn TextureId.slot(id: TextureId) -> u64 { id.index }
+pub fn MaterialId.slot(id: MaterialId) -> u64 { id.index }
+pub fn MeshId.slot(id: MeshId) -> u64 { id.index }
 pub fn Assets.mesh_count(a: Assets) -> u64 { a.meshes.len()+a.bank.meshes.len() }
 pub fn Assets.texture_count(a: Assets) -> u64 { a.textures.len()+a.bank.textures.len() }
 pub fn Assets.material_count(a: Assets) -> u64 { a.materials.len()+a.bank.materials.len() }

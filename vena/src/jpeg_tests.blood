@@ -1,0 +1,72 @@
+namespace vena
+
+priv fn from_hex(text: str) -> Vec<u8> fails { std.Malformed } {
+    let out = std.bytes.Bytes.new()
+    let _ = out.push_hex_decoded(text)?
+    out.view_of().to_vec()
+}
+
+/// An 8-bit PNG with filter 0 on every row. `mode` is the PNG color type.
+priv fn test_png(width: u64, mode: u8, rows: [u8], palette: [u8], alpha: [u8]) -> Vec<u8> {
+    let channels: u64 = match mode { 2 => 3, 6 => 4, _ => 1 }
+    let height = rows.len()/(width*channels)
+    let png: Vec<u8> = [137,80,78,71,13,10,26,10]
+    let header: Vec<u8> = []
+    header.push_u32_be(width.to_u32())
+    header.push_u32_be(height.to_u32())
+    header.push_bytes([8,mode,0,0,0])
+    chunk(mut png,b"IHDR",header)
+    if !palette.is_empty() { chunk(mut png,b"PLTE",palette) }
+    if !alpha.is_empty() { chunk(mut png,b"tRNS",alpha) }
+    let data: Vec<u8> = []
+    for y in 0..height {
+        data.push(0)
+        data.push_bytes(rows[y*width*channels..(y+1)*width*channels])
+    }
+    chunk(mut png,b"IDAT",std.compress.deflate.deflate_zlib(data))
+    chunk(mut png,b"IEND",b"")
+    png
+}
+
+test "decode_image keeps the color stored under transparent pixels" {
+    provide { Platform } {
+        let pixels: Vec<u8> = [200,100,50,0, 10,20,30,255, 90,80,70,128, 1,2,3,0]
+        let image = decode_image(test_png(2,6,pixels,[],[]))?
+        assert image.width == 2 && image.height == 2
+        assert image.rgba == pixels
+        let opaque = decode_image(test_png(2,2,[250,128,3, 0,1,2],[],[]))?
+        assert opaque.width == 2 && opaque.height == 1
+        assert opaque.rgba == [250,128,3,255, 0,1,2,255]
+    }
+}
+
+test "decode_image expands palettes to color" {
+    provide { Platform } {
+        let image = decode_image(test_png(3,3,[2,0,1],[255,0,0, 0,255,0, 7,8,9],[255,255,0]))?
+        assert image.rgba == [7,8,9,0, 255,0,0,255, 0,255,0,255]
+    }
+}
+
+test "decode_image reads JPEG and WebP on macOS and refuses them elsewhere" {
+    let jpeg = from_hex("ffd8ffe000104a46494600010100000100010000ffdb004300100b0c0e0c0a100e0d0e1211101318281a181616183123251d283a333d3c3933383740485c4e404457453738506d51575f626768673e4d71797064785c656763ffc0000b080008000801011100ffc40014000100000000000000000000000000000006ffc40014100100000000000000000000000000000000ffda0008010100003f0048ffd9")?
+    let webp = from_hex("5249464632000000574542505650384c260000002f014000001f20102018f17f69432090a4b33fe002018207ffabe63ff0c951c10d1822fa1f02")?
+    provide { Platform } {
+        if std.os.target() is .MacOs {
+            let gray = decode_image(jpeg)?
+            assert gray.width == 8 && gray.height == 8
+            for i in 0..64 {
+                for c in 0..3 {
+                    let v = gray.rgba[i*4+c]
+                    assert v >= 198 && v <= 202
+                }
+                assert gray.rgba[i*4+3] == 255
+            }
+            let color = decode_image(webp)?
+            assert color.rgba == [255,0,0,255, 0,255,0,255, 0,0,255,255, 40,30,20,255]
+        } else {
+            assert (try decode_image(jpeg)) is .Err(_)
+            assert (try decode_image(webp)) is .Err(_)
+        }
+        assert (try decode_image([1,2,3])) is .Err(_)
+    }
+}

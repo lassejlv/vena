@@ -73,6 +73,8 @@ Before this, Relay's course, spawn rules, and visuals lived in separate function
 
 **Outcome** — One indoor and one outdoor area with a consistent look and clear feedback. The encounter in phase 3 supplies real camera movement, effects and audio loads for comparison.
 
+Games on macOS can already [bring their own renderer](docs/rendering.md#bring-your-own-renderer), with imported normal and roughness maps, shaped text and a low-latency mixer. The built-in renderer uses none of it and Windows and Linux lack it, so every item below is still open.
+
 - [ ] Add tangent-space normal maps, metallic and roughness textures, emissive maps, decals, transparent sorting, particles and trails.
 - [ ] Introduce light culling, image-based lighting, cascaded directional shadows, local shadows and exposure controls. Add temporal anti-aliasing only with motion-vector and ghosting tests.
 - [ ] Add spatial sources, listener transforms, audio buses, voice priority, streaming, ducking, occlusion and independent volume settings.

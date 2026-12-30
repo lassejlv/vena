@@ -1,0 +1,142 @@
+namespace vena
+
+/// A font shaped and rasterized by the system. macOS only. It stays loaded
+/// until the app quits, so load each one once.
+@derive(Copy)
+pub struct Typeface { priv graphics: Id }
+
+pub fn load_typeface(bytes: [u8]) -> Typeface needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs { mac_typeface(bytes)? } else { fail mac_only("load_typeface") }
+}
+
+priv fn mac_typeface(bytes: [u8]) -> Typeface needs { Platform } fails { EngineError } {
+    let p = pool()
+    defer Platform.drain(p)
+    let data = Platform.data_copy(Platform.data_class(),bytes,bytes.len())
+    let .Some(provider) = Platform.font_provider(data) else { fail EngineError { message: "Could not read the font" } }
+    defer Platform.release_cf(provider)
+    let .Some(graphics) = Platform.font_graphics(provider) else { fail EngineError { message: "Could not read the font" } }
+    Typeface { graphics }
+}
+
+/// An installed font, by PostScript name. macOS substitutes one when the name is unknown.
+pub fn system_typeface(name: str) -> Typeface needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs { mac_system_typeface(name) } else { fail mac_only("system_typeface") }
+}
+
+priv fn mac_system_typeface(name: str) -> Typeface needs { Platform } {
+    let p = pool()
+    defer Platform.drain(p)
+    let font = Platform.font(ns(name),16.0,0)
+    defer Platform.release_cf(font)
+    Typeface { graphics: Platform.copy_graphics(font,0) }
+}
+
+@derive(Copy)
+pub struct Lettering {
+    /// Pixels per em, including the display scale.
+    size: f64,
+    /// Extra space after each letter, in pixels.
+    tracking: f64 = 0.0,
+    tabular: bool = false,
+    /// Standard deviation of the soft shadow in pixels. Zero draws none.
+    shadow: f64 = 0.0,
+}
+
+/// One line of text. Red holds letter coverage and green the blurred shadow.
+pub struct TextImage {
+    texture: Texture,
+    /// Advance width in pixels.
+    width: f64,
+    /// Pixels from the texture's left edge to the text and from its top to the baseline.
+    left: f64,
+    baseline: f64,
+}
+
+pub fn Typeface.line(face: Typeface, text: str, style: Lettering) -> TextImage needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs { mac_line(face,text,style)? } else { fail mac_only("Typeface.line") }
+}
+
+priv fn mac_line(face: Typeface, text: str, style: Lettering) -> TextImage needs { Platform } fails { EngineError } {
+    let p = pool()
+    defer Platform.drain(p)
+    let .Some(plain) = Platform.font_text(face.graphics,style.size,0,0) else { fail EngineError { message: "Could not size the font" } }
+    let font = plain
+    if style.tabular {
+        let base = Platform.font_descriptor(plain)
+        // Number spacing, monospaced.
+        let descriptor = Platform.descriptor_feature(base,Platform.integer(Platform.number_class(),6),Platform.integer(Platform.number_class(),0))
+        font = Platform.descriptor_font(descriptor,style.size,0)
+        Platform.release_cf(descriptor)
+        Platform.release_cf(base)
+        Platform.release_cf(plain)
+    }
+    defer Platform.release_cf(font)
+    let attributes = Platform.auto(Platform.create(Platform.dictionary_class()))
+    Platform.put_object(attributes,font,ns("NSFont"))
+    if style.tracking != 0.0 { Platform.put_object(attributes,Platform.number(Platform.number_class(),style.tracking),ns("NSKern")) }
+    // Take the fill from the bitmap instead of the default black.
+    Platform.put_object(attributes,Platform.integer(Platform.number_class(),1),ns("CTForegroundColorFromContext"))
+    let .Some(string) = Platform.attributed(0,ns(text),attributes) else { fail EngineError { message: "Could not shape text" } }
+    defer Platform.release_cf(string)
+    let .Some(line) = Platform.text_line(string) else { fail EngineError { message: "Could not shape text" } }
+    defer Platform.release_cf(line)
+    let ascent: f64 = 0.0
+    let descent: f64 = 0.0
+    let leading: f64 = 0.0
+    let advance = Platform.line_bounds(line,mut ascent,mut descent,mut leading)
+    let pad = std.f64.ceil(style.shadow*3.0)+2.0
+    let width = (std.f64.ceil(advance)+pad*2.0).to_u64()
+    let height = (std.f64.ceil(ascent)+std.f64.ceil(descent)+pad*2.0).to_u64()
+    let gray = Platform.gray_space()
+    defer Platform.release_space(gray)
+    let .Some(ctx) = Platform.bitmap(0,width,height,8,width,gray,0) else { fail EngineError { message: "Could not allocate text" } }
+    defer Platform.release_context(ctx)
+    Platform.gray_fill(ctx,1.0,1.0)
+    Platform.smoothing(ctx,true)
+    Platform.text_position(ctx,pad,std.f64.ceil(descent)+pad)
+    Platform.draw_line(line,ctx)
+    Platform.flush_context(ctx)
+    let mask = Vec.zeroed_u8(width*height)
+    let _ = Platform.copy_pixels(mut mask,Platform.bitmap_data(ctx),width*height)
+    let soft = if style.shadow > 0.0 { blur(mask,width,height,style.shadow) } else { Vec.zeroed_u8(width*height) }
+    let rgba: Vec<u8> = Vec.with_capacity(width*height*4)
+    for i in 0..width*height { rgba.push_bytes([mask[i],soft[i],0,255]) }
+    TextImage { texture: Texture { width, height, rgba: move rgba }, width: advance, left: pad, baseline: pad+std.f64.ceil(ascent) }
+}
+
+priv fn blur(mask: [u8], width: u64, height: u64, sigma: f64) -> Vec<u8> {
+    let reach = std.f64.ceil(sigma*3.0).to_i64()
+    let kernel: Vec<f64> = []
+    let total: f64 = 0.0
+    for i in -reach..=reach {
+        let k = std.f64.exp(-(i*i).to_f64()/(2.0*sigma*sigma))
+        kernel.push(k)
+        total += k
+    }
+    let w = width.to_i64()
+    let h = height.to_i64()
+    let rows: Vec<f64> = Vec.with_capacity(width*height)
+    for y in 0..h {
+        for x in 0..w {
+            let sum: f64 = 0.0
+            for i in -reach..=reach {
+                let q = x+i
+                if q >= 0 && q < w { sum += mask[(y*w+q).to_u64()].to_f64()*kernel[(i+reach).to_u64()] }
+            }
+            rows.push(sum/total)
+        }
+    }
+    let out: Vec<u8> = Vec.with_capacity(width*height)
+    for y in 0..h {
+        for x in 0..w {
+            let sum: f64 = 0.0
+            for i in -reach..=reach {
+                let q = y+i
+                if q >= 0 && q < h { sum += rows[(q*w+x).to_u64()]*kernel[(i+reach).to_u64()] }
+            }
+            out.push((sum/total+0.5).to_u8())
+        }
+    }
+    out
+}

@@ -1,0 +1,77 @@
+namespace vena
+
+test "a voice is free, the one ending soonest, or none when all of them loop" {
+    let max = std.u64.MAX
+    assert pick_voice([max,50,20],30) == .Some(2)
+    assert pick_voice([max,50,40],30) == .Some(2)
+    assert pick_voice([90,50,70],30) == .Some(1)
+    assert pick_voice([max,max],30) is .None
+}
+
+test "a pause does not count towards a voice's playing time" {
+    let until: Vec<u64> = [90,100,150,std.u64.MAX]
+    extend_voices(mut until,100,400)
+    assert until == [90,100,450,std.u64.MAX]
+}
+
+/// Runs with and without an output device. Without one, start returns false.
+priv fn exercise_studio() needs { Platform } fails { EngineError } {
+    let scope = open_scope()
+    defer scope.close()
+    let s = open_studio(2)?
+    defer s.close()
+    s.volume(0.0)
+    let quiet: Vec<f32> = Vec.filled(4800,0.0)
+    assert s.play(quiet,quiet) is .None
+    s.pause()
+    if !s.start() {
+        assert !s.running && s.play(quiet,quiet) is .None
+        return
+    }
+    assert s.running && s.start()
+    let .Some(first) = s.play(quiet,quiet) else { assert false; return }
+    s.follow(first,quiet,quiet)
+    let .Some(second) = s.play(quiet,quiet,true) else { assert false; return }
+    assert first.voice != second.voice
+    assert s.play(quiet,quiet) is .None
+    s.pause()
+    assert !s.running && s.play(quiet,quiet) is .None
+    s.stop(first)
+    assert s.start()
+    let .Some(third) = s.play(quiet,quiet) else { assert false; return }
+    assert third.voice == first.voice
+    // The first take is stale now and must leave its replacement alone.
+    s.stop(first)
+    s.follow(first,quiet,quiet)
+    assert s.until[third.voice] != 0 && s.until[third.voice] != std.u64.MAX
+    s.stop(third)
+    s.stop(second)
+    assert s.until == [0u64,0]
+}
+
+test "a studio starts, plays, follows, pauses and stops, and stays silent without a device" {
+    provide { Platform } {
+        if std.os.target() is .MacOs { exercise_studio()? }
+        else { assert (try open_studio(2)) is .Err(e) && e.message.contains("open_studio is only available on macOS") }
+    }
+}
+
+test "load_recording returns every sample and the file's own rate" {
+    provide { std.sys.Host, Platform } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = dir.join("tone.wav")?
+        let samples: Vec<f32> = []
+        for i in 0..441 {
+            samples.push(i.to_f32()/882.0)
+            samples.push(-0.25)
+        }
+        std.sys.Fs.write_atomic(path,wav(samples,44100,2))?
+        if std.os.target() is .MacOs {
+            let r = load_recording(path)?
+            assert r.stereo() && r.rate == 44100.0 && r.left.len() == 441 && r.right.len() == 441
+            assert (r.left[220]-samples[440]).abs() < 0.001 && (r.right[7]+0.25).abs() < 0.001
+            assert (try load_recording("$path.missing")) is .Err(_)
+        } else { assert (try load_recording(path)) is .Err(e) && e.message.contains("load_recording is only available on macOS") }
+    }
+}

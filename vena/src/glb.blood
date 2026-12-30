@@ -16,6 +16,9 @@ pub struct Prefab {
     priv groups: Vec<Vec<Primitive>>,
     priv skeletons: Vec<Skeleton>,
     clips: Vec<Clip>,
+    /// Names in file order. Materials are added in the same order, so with an
+    /// empty asset store the index equals MaterialId.slot.
+    material_names: Vec<str> = [],
 }
 
 pub struct ModelInstance {
@@ -26,6 +29,15 @@ pub struct ModelInstance {
 
 pub fn Prefab.node_count(p: Prefab) -> u64 { p.nodes.len() }
 pub fn Prefab.skin_count(p: Prefab) -> u64 { p.skeletons.len() }
+pub fn Prefab.node_name(p: Prefab, i: u64) -> view str { p.nodes[i].name }
+pub fn Prefab.node_parent(p: Prefab, i: u64) -> Option<u64> { p.nodes[i].parent }
+pub fn Prefab.node_transform(p: Prefab, i: u64) -> Transform { p.nodes[i].transform }
+pub fn Prefab.node_skinned(p: Prefab, i: u64) -> bool { p.nodes[i].skin is .Some(_) }
+/// Mesh and material pairs drawn by a node.
+pub fn Prefab.node_parts(p: Prefab, i: u64) -> Vec<Primitive> {
+    if p.nodes[i].mesh is .Some(m) { p.groups[m].clone() } else { [] }
+}
+pub fn Prefab.skeleton(p: Prefab, i: u64) -> view Skeleton { p.skeletons[i] }
 pub fn Prefab.find(p: Prefab, name: str) -> Option<u64> {
     for i in 0..p.nodes.len() { if p.nodes[i].name == name { return .Some(i) } }
     .None
@@ -169,7 +181,9 @@ priv fn install_model(mut assets: Assets, doc: Glb, data: [u8], move images: Vec
     }
     let groups = load_primitives(mut assets,doc,data,move images)?
     validate_bindings(nodes,groups,skeletons,assets)?
-    Prefab { nodes: move nodes, skeletons: move skeletons, clips: move clips, groups: move groups }
+    let names: Vec<str> = []
+    for m in doc.materials { names.push(m.name.clone()) }
+    Prefab { nodes: move nodes, skeletons: move skeletons, clips: move clips, groups: move groups, material_names: move names }
 }
 
 /// PNGs are decoded by Vena. For embedded JPEGs the macOS loader calls ImageIO.

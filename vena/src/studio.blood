@@ -1,0 +1,201 @@
+namespace vena
+
+/// Decoded audio, one or two channels. `right` is empty for mono.
+pub struct Recording { left: Vec<f32>, right: Vec<f32> = [],
+    /// Samples per second in the file. Studio plays everything at STUDIO_RATE.
+    rate: f64 = 48000.0,
+}
+pub fn Recording.stereo(r: Recording) -> bool { !r.right.is_empty() }
+
+pub const STUDIO_RATE: f64 = 48000.0
+
+/// Low-latency playback of buffers the game renders itself. Each voice plays one
+/// stereo buffer. A limiter keeps loud moments from clipping. macOS only.
+pub struct Studio {
+    priv engine: Id, priv bus: Id, priv format: Id,
+    priv voices: Vec<Id>,
+    priv until: Vec<u64>,
+    priv serial: Vec<u64>,
+    priv paused: u64 = 0,
+    /// Turns false after pause, and when macOS stops the engine because the
+    /// output device changed. Call start again.
+    running: bool = false,
+}
+
+@derive(Copy)
+pub struct Take { priv voice: u64, priv serial: u64 }
+
+/// Read a WAV, AIFF, MP3 or M4A file as it was decoded, without trimming or
+/// resampling. Apple's decoder leaves 576 extra samples at the start of mono MP3s.
+pub fn load_recording(path: str) -> Recording needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs { mac_recording(path)? } else { fail mac_only("load_recording") }
+}
+
+priv fn mac_recording(path: str) -> Recording needs { Platform } fails { EngineError } {
+    let p = pool()
+    defer Platform.drain(p)
+    let err: u64 = 0
+    let url = Platform.file_url(Platform.url_class(),ns(path))
+    let .Some(file) = Platform.init_file(Platform.alloc(Platform.file_class()),url,mut err) else {
+        fail EngineError { message: "Could not open $path: ${error_text(err)}" }
+    }
+    let _ = Platform.auto(file)
+    let format = Platform.file_format(file)
+    let frames = std.num.max(Platform.file_frames(file),1).to_u32()
+    let .Some(buffer) = Platform.init_pcm(Platform.alloc(Platform.pcm_class()),format,frames) else {
+        fail EngineError { message: "Could not decode $path" }
+    }
+    let _ = Platform.auto(buffer)
+    if !Platform.read_audio(file,buffer,mut err) { fail EngineError { message: "Could not decode $path: ${error_text(err)}" } }
+    let n = Platform.pcm_frames(buffer).to_u64()
+    let stereo = Platform.channel_count(format) > 1
+    let at = channels(buffer,if stereo { 2 } else { 1 })
+    let left: Vec<f32> = Vec.filled(n,0.0)
+    let _ = Platform.read_samples(mut left,at[0],n*4)
+    let right: Vec<f32> = []
+    if stereo {
+        right = Vec.filled(n,0.0)
+        let _ = Platform.read_samples(mut right,at[1],n*4)
+    }
+    Recording { left: move left, right: move right, rate: Platform.sample_rate(format) }
+}
+
+priv fn channels(buffer: Id, count: u64) -> [u64; 2] needs { Platform } {
+    let at: [u64; 2] = [0u64,0]
+    let _ = Platform.read_words(mut at,Platform.pcm_channels(buffer),count*8)
+    at
+}
+
+pub fn open_studio(voices: u64) -> Studio needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs { mac_studio(voices)? } else { fail mac_only("open_studio") }
+}
+
+priv fn mac_studio(voices: u64) -> Studio needs { Platform } fails { EngineError } {
+    assert voices > 0
+    let p = pool()
+    defer Platform.drain(p)
+    let engine = Platform.create(Platform.engine_class())
+    errdefer Platform.release(engine)
+    let .Some(format) = Platform.init_format(Platform.alloc(Platform.format_class()),STUDIO_RATE,2) else {
+        fail EngineError { message: "Could not create an audio format" }
+    }
+    let bus = Platform.create(Platform.mixer_class())
+    Platform.attach_node(engine,bus)
+    // Apple's dynamics processor: 'aufx', 'dcmp', 'appl'.
+    if Platform.init_effect(Platform.alloc(Platform.effect_class()),EffectKind { kind: 0x61756678, subtype: 0x64636d70, maker: 0x6170706c }) is .Some(limiter) {
+        defer Platform.release(limiter)
+        Platform.attach_node(engine,limiter)
+        Platform.connect_node(engine,bus,limiter,.Some(format))
+        Platform.connect_node(engine,limiter,Platform.main_mixer(engine),.Some(format))
+        let unit = Platform.audio_unit(limiter)
+        // Threshold, headroom, attack, release and makeup gain.
+        for p in [(0u32,-4.0f32),(1u32,1.0f32),(4u32,0.001f32),(5u32,0.14f32),(6u32,2.1f32)] {
+            let _ = Platform.set_parameter(unit,p.0,0,0,p.1,0)
+        }
+    } else { Platform.connect_node(engine,bus,Platform.main_mixer(engine),.Some(format)) }
+    let nodes: Vec<Id> = []
+    for _i in 0..voices {
+        let node = Platform.create(Platform.node_class())
+        Platform.attach_node(engine,node)
+        Platform.connect_node(engine,node,bus,.Some(format))
+        nodes.push(node)
+    }
+    Studio { engine, bus, format, voices: move nodes, until: Vec.filled(voices,0), serial: Vec.filled(voices,0) }
+}
+
+/// Start or resume. Returns false when the Mac has no working output device.
+pub fn Studio.start(mut s: Studio) -> bool needs { Platform } {
+    if s.active() { return true }
+    let err: u64 = 0
+    s.running = Platform.start_engine(s.engine,mut err)
+    if s.running {
+        for v in s.voices { Platform.play_node(v) }
+        extend_voices(mut s.until,s.paused,std.perf.now_ns())
+    }
+    s.running
+}
+
+/// Playing a node while its engine is stopped raises an Objective-C exception.
+priv fn Studio.active(mut s: Studio) -> bool needs { Platform } {
+    if s.running && !Platform.engine_running(s.engine) {
+        s.running = false
+        s.paused = std.perf.now_ns()
+    }
+    s.running
+}
+
+/// Voices that were busy at `paused` stay busy for as long as the pause lasted.
+priv fn extend_voices(mut until: Vec<u64>, paused: u64, now: u64) {
+    for i in 0..until.len() {
+        if until[i] > paused && until[i] != std.u64.MAX { until[i] += now-paused }
+    }
+}
+
+/// The first free voice, or the one that ends soonest. Loops are never replaced.
+priv fn pick_voice(until: [u64], now: u64) -> Option<u64> {
+    let voice: u64 = 0
+    for i in 0..until.len() {
+        if until[i] <= now { return .Some(i) }
+        if until[i] < until[voice] { voice = i }
+    }
+    if until[voice] == std.u64.MAX { .None } else { .Some(voice) }
+}
+/// Freeze every voice where it is.
+pub fn Studio.pause(mut s: Studio) needs { Platform } {
+    if !s.active() { return }
+    Platform.pause_engine(s.engine)
+    s.running = false
+    s.paused = std.perf.now_ns()
+}
+pub fn Studio.volume(s: Studio, value: f32) needs { Platform } { Platform.mixer_volume(s.bus,value) }
+
+/// Play a buffer now on a free voice, or on the one that ends soonest. Looping
+/// voices play until stopped. Returns .None when every voice loops or nothing runs.
+pub fn Studio.play(mut s: Studio, left: [f32], right: [f32], looping: bool = false) -> Option<Take> needs { Platform } {
+    assert left.len() == right.len()
+    if left.is_empty() || !s.active() { return .None }
+    let now = std.perf.now_ns()
+    let .Some(voice) = pick_voice(s.until,now) else { return .None }
+    let .Some(buffer) = Platform.init_pcm(Platform.alloc(Platform.pcm_class()),s.format,left.len().to_u32()) else { return .None }
+    defer Platform.release(buffer)
+    Platform.pcm_length(buffer,left.len().to_u32())
+    let at = channels(buffer,2)
+    let _ = Platform.write_samples(at[0],left,left.len()*4)
+    let _ = Platform.write_samples(at[1],right,right.len()*4)
+    // Reclaiming the voice that ends soonest replaces whatever it still holds.
+    let options: u64 = (if looping { 1 } else { 0 })+(if s.until[voice] > now { 2 } else { 0 })
+    Platform.schedule(s.voices[voice],buffer,.None,options,.None)
+    let length = (left.len().to_f64()/STUDIO_RATE*1000000000.0).to_u64()
+    s.until[voice] = if looping { std.u64.MAX } else { now+length+30000000 }
+    s.serial[voice] += 1
+    .Some(Take { voice, serial: s.serial[voice] })
+}
+/// Queue a loop to follow the buffer a voice is already playing, without a gap.
+/// Call it once per take. A stale take does nothing.
+pub fn Studio.follow(mut s: Studio, take: Take, left: [f32], right: [f32]) needs { Platform } {
+    assert left.len() == right.len()
+    if left.is_empty() || s.serial[take.voice] != take.serial { return }
+    let .Some(buffer) = Platform.init_pcm(Platform.alloc(Platform.pcm_class()),s.format,left.len().to_u32()) else { return }
+    defer Platform.release(buffer)
+    Platform.pcm_length(buffer,left.len().to_u32())
+    let at = channels(buffer,2)
+    let _ = Platform.write_samples(at[0],left,left.len()*4)
+    let _ = Platform.write_samples(at[1],right,right.len()*4)
+    Platform.schedule(s.voices[take.voice],buffer,.None,1,.None)
+    s.until[take.voice] = std.u64.MAX
+}
+pub fn Studio.stop(mut s: Studio, take: Take) needs { Platform } {
+    if s.serial[take.voice] != take.serial { return }
+    Platform.stop_node(s.voices[take.voice])
+    if s.active() { Platform.play_node(s.voices[take.voice]) }
+    s.until[take.voice] = 0
+}
+/// Silence every voice and release the engine. The studio cannot be used again.
+pub fn Studio.close(mut s: Studio) needs { Platform } {
+    Platform.stop_engine(s.engine)
+    s.running = false
+    for v in s.voices { Platform.release(v) }
+    Platform.release(s.bus)
+    Platform.release(s.format)
+    Platform.release(s.engine)
+}
