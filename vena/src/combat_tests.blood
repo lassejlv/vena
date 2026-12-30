@@ -1,0 +1,584 @@
+namespace vena
+
+// Fighters are 1.8 m tall with their feet at the origin of their entity. The
+// weapon is a node under a hand at 1 m, and turning the hand swings it around.
+priv struct CombatTrial { w: World, c: Combat, dt: f32 = 0.016666667, log: Vec<str> = [], hits: Vec<CombatHit> = [] }
+
+@derive(Copy)
+priv struct CombatPerson { body: Entity, hand: Entity }
+
+priv fn combat_trial() -> CombatTrial { CombatTrial { w: World.new(), c: Combat.new() } }
+
+priv fn combat_person(mut t: CombatTrial, x: f32, z: f32, fighter: Fighter = Fighter {}) -> CombatPerson {
+    let body = t.w.spawn(at(x,0.0,z))
+    assert t.w.add_body(body,shape: .Capsule { radius: 0.3,half_length: 0.6 },offset: v3(0.0,0.9,0.0),motion: .Kinematic)
+    let hand = t.w.spawn(at(0.0,1.0,0.0))
+    assert t.w.set_parent(hand,body)
+    let torso = HitVolume { node: body,shape: .Capsule { radius: 0.25,half_length: 0.6 },offset: v3(0.0,0.9,0.0) }
+    assert t.c.add(t.w,body,[torso],fighter)
+    CombatPerson { body,hand }
+}
+
+/// A staff 1.5 m long that points along -Z from the hand.
+priv fn combat_staff(p: CombatPerson) -> HitVolume {
+    HitVolume { node: p.hand,shape: .Capsule { radius: 0.04,half_length: 0.75 },offset: v3(0.0,0.0,-0.75),rotation: Quat.x_rotation(0.5*std.f32.PI) }
+}
+
+priv fn combat_plan(p: CombatPerson, windup: u64, active: u64, recovery: u64) -> Swing {
+    Swing { volumes: [combat_staff(p)],windup,active,recovery }
+}
+
+/// Yaw 0 points the staff along -Z and positive turns it toward -X.
+priv fn combat_turn(mut t: CombatTrial, p: CombatPerson, yaw: f32) {
+    let _ = t.w.transforms.edit(p.hand) { pose => pose.rotation = Quat.y_rotation(yaw) }
+}
+
+priv fn combat_move(mut t: CombatTrial, e: Entity, to: Vec3) {
+    let _ = t.w.transforms.edit(e) { pose => pose.translation = to }
+}
+
+priv fn combat_step(mut t: CombatTrial) -> u64 {
+    let hits = t.c.tick(t.w,t.dt)
+    for e in t.c.events { t.log.push("${t.c.now} $e") }
+    for h in hits { t.hits.push(h) }
+    hits.len()
+}
+
+/// The move has to start.
+priv fn combat_go(id: Option<u64>) -> u64 {
+    assert id is .Some(_)
+    id ?? 0
+}
+
+priv fn combat_look(t: CombatTrial, e: Entity) -> FighterState {
+    let state = t.c.state(e)
+    assert state is .Some(_)
+    state ?? FighterState { health: 0.0,max_health: 0.0,team: 0,stagger: 0,protected: false,defeated: false,swing: .None }
+}
+
+priv fn combat_health(t: CombatTrial, e: Entity) -> f32 { if t.c.state(e) is .Some(s) { s.health } else { -1.0 } }
+
+priv fn combat_seen(t: CombatTrial, word: str) -> u64 {
+    let n: u64 = 0
+    for line in t.log { if line.contains(word) { n += 1 } }
+    n
+}
+
+test "a swing hits in its active ticks only, and once" {
+    let t = combat_trial()
+    let a = combat_person(mut t,0.0,0.0)
+    let b = combat_person(mut t,0.0,-1.2)
+    // The staff rests in the victim the whole time.
+    let id = t.c.swing(a.body,combat_plan(a,3,4,5)) ?? 0
+    assert id == 1
+    let landed: Vec<u64> = []
+    for i in 1..13u64 {
+        if combat_step(mut t) > 0 { landed.push(i) }
+        let state = combat_look(t,a.body).swing
+        if i == 12 { assert state is .None }
+        else {
+            let phase: SwingPhase = if i <= 3 { .Windup } else if i <= 7 { .Active } else { .Recovery }
+            assert state == .Some(SwingState { id,phase,age: i,total: 12 })
+        }
+    }
+    assert landed == [4u64]
+    assert combat_health(t,b.body) == 75.0
+    assert t.hits[0].attacker == a.body && t.hits[0].victim == b.body && t.hits[0].swing == id
+    assert t.hits[0].direction.sub(v3(0.0,0.0,-1.0)).length() < 0.0001 && t.hits[0].push == 4.0
+    assert (t.hits[0].at.y-1.0).abs() < 0.05 && t.hits[0].at.z < 0.0 && t.hits[0].at.z > -1.3
+    assert combat_seen(t,"Swung") == 1 && combat_seen(t,"Opened") == 1 && combat_seen(t,"Finished") == 1
+}
+
+test "a jumpy, restarted animation cannot repeat a hit" {
+    let t = combat_trial()
+    let a = combat_person(mut t,0.0,0.0)
+    let b = combat_person(mut t,0.0,-1.2)
+    let _ = combat_go(t.c.swing(a.body,combat_plan(a,2,30,2)))
+    for i in 0..34u64 {
+        // The weapon jumps back and forth across the victim every tick.
+        combat_turn(mut t,a,if i%2 == 0 { 1.0 } else { -1.0 })
+        let _ = combat_step(mut t)
+    }
+    assert t.hits.len() == 1 && combat_health(t,b.body) == 75.0
+    // A new swing is a new hit.
+    let _ = combat_go(t.c.swing(a.body,combat_plan(a,2,30,2)))
+    for i in 0..34u64 {
+        combat_turn(mut t,a,if i%2 == 0 { 1.0 } else { -1.0 })
+        let _ = combat_step(mut t)
+    }
+    assert t.hits.len() == 2 && combat_health(t,b.body) == 50.0
+}
+
+test "a swing cancelled in its wind-up hits nothing, and one cut short hits nothing more" {
+    for ticks in [0u64,1,3,5] {
+        let t = combat_trial()
+        let a = combat_person(mut t,0.0,0.0)
+        let b = combat_person(mut t,0.0,-1.2)
+        let c = combat_person(mut t,-1.2,0.0)
+        let _ = combat_go(t.c.swing(a.body,combat_plan(a,3,10,5)))
+        for _i in 0..ticks { let _ = combat_step(mut t) }
+        assert t.c.cancel(a.body) && !t.c.cancel(a.body)
+        assert t.c.can_act(a.body)
+        combat_turn(mut t,a,0.5*std.f32.PI)
+        for _i in 0..20 { let _ = combat_step(mut t) }
+        assert combat_health(t,b.body) == (if ticks <= 3 { 100.0f32 } else { 75.0 })
+        assert combat_health(t,c.body) == 100.0
+        assert combat_seen(t,"cancelled: true") == 1
+    }
+}
+
+test "one swing hits everyone in its way once" {
+    let t = combat_trial()
+    let a = combat_person(mut t,0.0,0.0)
+    let targets = [combat_person(mut t,0.0,-1.2),combat_person(mut t,-0.9,-0.9),combat_person(mut t,-1.2,0.0)]
+    let behind = combat_person(mut t,0.0,1.2)
+    combat_turn(mut t,a,-0.6)
+    let _ = combat_go(t.c.swing(a.body,combat_plan(a,1,12,3)))
+    for i in 0..16u64 {
+        combat_turn(mut t,a,-0.6+i.to_f32()*0.18)
+        let _ = combat_step(mut t)
+    }
+    assert t.hits.len() == 3
+    for i in 0..3 { assert t.hits[i].victim == targets[i].body && combat_health(t,targets[i].body) == 75.0 }
+    assert combat_health(t,behind.body) == 100.0 && combat_health(t,a.body) == 100.0
+}
+
+test "a fast swing cannot skip a thin target, at the tip or by the arc" {
+    for reach in [0.5f32,1.0,1.45] {
+        let t = combat_trial()
+        let a = combat_person(mut t,0.0,0.0)
+        // A post 4 cm across. The staff passes 150 degrees in one tick, and the
+        // straight line between its two places misses the post by a wide margin.
+        let post = t.w.spawn(at(0.0,1.0,-reach))
+        assert t.c.add(t.w,post,[HitVolume { node: post,shape: .Capsule { radius: 0.02,half_length: 0.4 } }])
+        combat_turn(mut t,a,1.3)
+        let _ = combat_go(t.c.swing(a.body,combat_plan(a,1,1,3)))
+        assert combat_step(mut t) == 0
+        combat_turn(mut t,a,-1.3)
+        assert combat_step(mut t) == 1
+        assert t.hits[0].victim == post && (t.hits[0].at.z+reach).abs() < 0.1
+    }
+}
+
+test "a target that runs through a still weapon is hit" {
+    let t = combat_trial()
+    let a = combat_person(mut t,0.0,0.0)
+    let b = combat_person(mut t,-0.95,-1.2)
+    let _ = combat_go(t.c.swing(a.body,combat_plan(a,1,3,3)))
+    assert combat_step(mut t) == 0
+    combat_move(mut t,b.body,v3(0.95,0.0,-1.2))
+    assert combat_step(mut t) == 1
+}
+
+test "a teleport sweeps nothing on the way" {
+    let t = combat_trial()
+    let a = combat_person(mut t,0.0,0.0)
+    let b = combat_person(mut t,-5.0,-1.2)
+    let _ = combat_go(t.c.swing(a.body,combat_plan(a,1,3,3)))
+    let _ = combat_step(mut t)
+    combat_move(mut t,b.body,v3(5.0,0.0,-1.2))
+    for _i in 0..5 { assert combat_step(mut t) == 0 }
+}
+
+test "two fighters who strike in the same tick both land it, whichever was added first" {
+    for swap in [false,true] {
+        let t = combat_trial()
+        let a = combat_person(mut t,0.0,0.0,health: 20.0)
+        let b = combat_person(mut t,0.0,-1.2,health: 20.0)
+        combat_turn(mut t,b,std.f32.PI)
+        let _ = combat_go(t.c.swing((if swap { b } else { a }).body,combat_plan((if swap { b } else { a }),3,4,5)))
+        let _ = combat_go(t.c.swing((if swap { a } else { b }).body,combat_plan((if swap { a } else { b }),3,4,5)))
+        for _i in 0..3 { assert combat_step(mut t) == 0 }
+        assert combat_step(mut t) == 2
+        for p in [a,b] {
+            let s = combat_look(t,p.body)
+            assert s.health == 0.0 && s.defeated && s.swing is .None && !t.c.can_act(p.body)
+        }
+        assert t.hits[0].defeated && t.hits[1].defeated && combat_seen(t,"Defeated") == 2
+        assert t.c.swing(a.body,combat_plan(a,1,1,1)) is .None
+    }
+}
+
+test "two attackers on one victim in one tick both count, and it falls once" {
+    let t = combat_trial()
+    let a = combat_person(mut t,0.0,0.0)
+    let b = combat_person(mut t,0.0,-1.2,health: 25.0,grace: 30)
+    let d = combat_person(mut t,0.0,-2.4)
+    combat_turn(mut t,d,std.f32.PI)
+    let _ = combat_go(t.c.swing(a.body,combat_plan(a,1,4,1)))
+    let _ = combat_go(t.c.swing(d.body,combat_plan(d,1,4,1)))
+    for _i in 0..8 { let _ = combat_step(mut t) }
+    assert t.hits.len() == 2 && combat_seen(t,"Defeated") == 1
+    assert combat_look(t,b.body).defeated
+}
+
+test "protection covers exactly the ticks it was asked for" {
+    // The staff is in the victim from tick 1 on and the swing is active throughout,
+    // so the hit lands on the first unprotected tick.
+    for (after,ticks,first) in [(0u64,1u64,2u64),(0,5,6),(1,5,1),(0,0,1)] {
+        let t = combat_trial()
+        let a = combat_person(mut t,0.0,0.0)
+        let b = combat_person(mut t,0.0,-1.2)
+        let _ = combat_go(t.c.swing(a.body,combat_plan(a,0,20,0)))
+        assert t.c.protect(b.body,ticks,after) == (ticks > 0)
+        let landed: u64 = 0
+        for i in 1..21u64 {
+            let hit = combat_step(mut t) > 0
+            assert combat_look(t,b.body).protected == (i > after && i <= after+ticks)
+            if hit {
+                assert landed == 0
+                landed = i
+            }
+        }
+        assert landed == first
+        assert combat_seen(t,"Evaded") == (if after == 0 && ticks > 0 { 1u64 } else { 0 })
+        assert combat_seen(t,"Protected") == (if ticks > 0 { 2u64 } else { 0 })
+    }
+}
+
+test "the last protected tick saves and the next one does not" {
+    for (windup,hit) in [(4u64,false),(5,true)] {
+        let t = combat_trial()
+        let a = combat_person(mut t,0.0,0.0)
+        let b = combat_person(mut t,0.0,-1.2)
+        assert t.c.protect(b.body,3,2)
+        let _ = combat_go(t.c.swing(a.body,combat_plan(a,windup,1,2)))
+        for _i in 0..10 { let _ = combat_step(mut t) }
+        assert (combat_health(t,b.body) < 100.0) == hit
+    }
+}
+
+test "grace after a hit shields from the next attacker for its ticks" {
+    for (windup,health) in [(4u64,75.0f32),(5,50.0)] {
+        let t = combat_trial()
+        let a = combat_person(mut t,0.0,0.0)
+        let b = combat_person(mut t,0.0,-1.2,grace: 3)
+        let d = combat_person(mut t,0.0,-2.4)
+        combat_turn(mut t,d,std.f32.PI)
+        let _ = combat_go(t.c.swing(a.body,combat_plan(a,1,1,1)))
+        let _ = combat_go(t.c.swing(d.body,combat_plan(d,windup,1,1)))
+        for _i in 0..10 { let _ = combat_step(mut t) }
+        assert combat_health(t,b.body) == health
+    }
+}
+
+test "teammates are spared, and team 0 has no friends" {
+    for (x,y,hurt) in [(1u32,1u32,false),(1,2,true),(0,0,true),(0,1,true)] {
+        let t = combat_trial()
+        let a = combat_person(mut t,0.0,0.0,team: x)
+        let b = combat_person(mut t,0.0,-1.2,team: y)
+        let _ = combat_go(t.c.swing(a.body,combat_plan(a,0,2,0)))
+        let _ = combat_step(mut t)
+        assert (combat_health(t,b.body) < 100.0) == hurt
+    }
+}
+
+test "stagger breaks off a swing and holds the victim for its ticks" {
+    let t = combat_trial()
+    let a = combat_person(mut t,0.0,0.0)
+    let b = combat_person(mut t,0.0,-1.2)
+    combat_turn(mut t,b,std.f32.PI)
+    let _ = combat_go(t.c.swing(b.body,combat_plan(b,6,4,4)))
+    let _ = combat_go(t.c.swing(a.body,Swing { stagger: 5,..combat_plan(a,2,2,2) }))
+    for _i in 0..3 { let _ = combat_step(mut t) }
+    assert t.hits.len() == 1 && combat_look(t,b.body).stagger == 5
+    for _i in 0..5 {
+        assert t.c.swing(b.body,combat_plan(b,1,1,1)) is .None
+        let _ = combat_step(mut t)
+    }
+    assert t.c.can_act(b.body) && t.c.swing(b.body,combat_plan(b,1,1,1)) is .Some(_)
+    assert combat_health(t,a.body) == 100.0
+    assert combat_seen(t,"Staggered") == 2 && combat_seen(t,"cancelled: true") == 1
+}
+
+test "a move cools down from its start, by name, and says when it is ready" {
+    let t = combat_trial()
+    let a = combat_person(mut t,0.0,0.0)
+    let slow = Swing { cooldown: 10,..combat_plan(a,1,1,1) }
+    let _ = combat_go(t.c.swing(a.body,slow))
+    assert t.c.swing(a.body,slow) is .None
+    for i in 1..11u64 {
+        let _ = combat_step(mut t)
+        assert t.c.cooldown(a.body,"swing") == 10-i
+        if i >= 3 && i < 10 {
+            assert t.c.can_act(a.body) && t.c.swing(a.body,slow) is .None
+        }
+    }
+    assert combat_seen(t,"Ready") == 1
+    assert t.c.shoot(a.body,v3(0.0,1.0,-0.5),v3(0.0,0.0,-1.0)) is .Some(_)
+    assert t.c.swing(a.body,slow) is .Some(_)
+}
+
+test "walls shield a victim unless the move says otherwise" {
+    for (thick,layers,hurt) in [(0.05f32,std.u32.MAX,false),(0.05,0u32,true)] {
+        let t = combat_trial()
+        let a = combat_person(mut t,0.0,0.0)
+        let b = combat_person(mut t,0.0,-1.2)
+        let gate = t.w.spawn(at(0.0,1.0,-0.6))
+        assert t.w.add_body(gate,half: v3(2.0,1.0,0.5*thick))
+        let _ = combat_go(t.c.swing(a.body,Swing { walls: layers,..combat_plan(a,0,4,0) }))
+        for _i in 0..4 { let _ = combat_step(mut t) }
+        assert (combat_health(t,b.body) < 100.0) == hurt
+    }
+}
+
+test "settings that make no sense are refused" {
+    let t = combat_trial()
+    let a = combat_person(mut t,0.0,0.0)
+    let forward = v3(0.0,0.0,-1.0)
+    assert t.c.swing(a.body,combat_plan(a,1,0,1)) is .None
+    assert t.c.swing(a.body,damage: -1.0) is .None
+    assert t.c.swing(a.body,damage: std.f32.NAN) is .None
+    assert t.c.swing(a.body,volumes: [HitVolume { node: a.hand,shape: .Plane }]) is .None
+    assert t.c.shoot(a.body,Vec3 {},Vec3 {}) is .None
+    assert t.c.shoot(a.body,v3(std.f32.NAN,0.0,0.0),forward) is .None
+    assert t.c.shoot(a.body,Vec3 {},forward,radius: 0.0) is .None
+    assert t.c.shoot(a.hand,Vec3 {},forward) is .None
+    assert !t.c.add(t.w,a.hand,[],health: 0.0)
+    assert t.c.can_act(a.body) && t.c.tick(t.w,std.f32.NAN).is_empty()
+}
+
+test "a fighter that is despawned in a swing leaves without a trace" {
+    let t = combat_trial()
+    let a = combat_person(mut t,0.0,0.0)
+    let b = combat_person(mut t,0.0,-1.2)
+    let _ = combat_go(t.c.swing(a.body,combat_plan(a,2,4,1)))
+    let _ = combat_step(mut t)
+    assert t.w.despawn(a.body)
+    for _i in 0..8 { let _ = combat_step(mut t) }
+    assert t.hits.is_empty() && t.c.state(a.body) is .None && t.c.swings.is_empty()
+    // The body it left behind may be used again by someone else.
+    let d = combat_person(mut t,0.0,0.0)
+    assert t.c.can_act(d.body) && combat_health(t,b.body) == 100.0
+}
+
+test "a bolt flies straight, hits the nearest foe once and stops" {
+    let t = combat_trial()
+    let a = combat_person(mut t,0.0,0.0,team: 1)
+    let friend = combat_person(mut t,0.0,-3.0,team: 1)
+    let b = combat_person(mut t,0.0,-6.0,team: 2)
+    let far = combat_person(mut t,0.0,-8.0,team: 2)
+    // It starts inside its owner.
+    let id = combat_go(t.c.shoot(a.body,v3(0.0,1.0,-0.1),v3(0.0,0.0,-3.0),speed: 30.0))
+    let ticks: u64 = 0
+    while t.hits.is_empty() && ticks < 60 {
+        let _ = combat_step(mut t)
+        ticks += 1
+        if ticks == 1 { assert (t.c.bolts[0].position.z+0.6).abs() < 0.0001 }
+    }
+    // 5.9 m less both radii, at 0.5 m a tick.
+    assert ticks == 12
+    let h = t.hits[0]
+    assert h.victim == b.body && h.swing == id && h.bolt && h.direction.sub(v3(0.0,0.0,-1.0)).length() < 0.0001
+    assert (h.at.z+5.75).abs() < 0.01 && t.c.bolts.is_empty()
+    for _i in 0..30 { let _ = combat_step(mut t) }
+    assert t.hits.len() == 1 && combat_health(t,far.body) == 100.0 && combat_health(t,friend.body) == 100.0
+    assert combat_seen(t,"Stopped") == 1
+}
+
+test "no speed carries a bolt through a thin wall or a thin target" {
+    for speed in [20.0f32,300.0,6000.0] {
+        let t = combat_trial()
+        let a = combat_person(mut t,0.0,0.0)
+        let post = t.w.spawn(at(0.0,1.0,-9.0))
+        assert t.c.add(t.w,post,[HitVolume { node: post,shape: .Capsule { radius: 0.01,half_length: 0.4 } }])
+        let _ = combat_go(t.c.shoot(a.body,v3(0.0,1.0,-0.5),v3(0.0,0.0,-1.0),speed: speed,radius: 0.02,cooldown: 0))
+        for _i in 0..60 { let _ = combat_step(mut t) }
+        assert t.hits.len() == 1
+        let wall = t.w.spawn(at(0.0,1.0,-4.0))
+        assert t.w.add_body(wall,half: v3(1.0,1.0,0.005))
+        let _ = combat_go(t.c.shoot(a.body,v3(0.0,1.0,-0.5),v3(0.0,0.0,-1.0),speed: speed,radius: 0.02,cooldown: 0))
+        let where_to = Vec3 {}
+        for _i in 0..60 {
+            let _ = combat_step(mut t)
+            for e in t.c.events { if e is .Stopped { at: spot,entity: .Some(e),.. } && e == wall { where_to = spot } }
+        }
+        assert t.hits.len() == 1 && (where_to.z+3.975).abs() < 0.001
+    }
+}
+
+test "a muzzle that pokes through a wall does not shoot past it" {
+    let t = combat_trial()
+    let a = combat_person(mut t,0.0,0.0)
+    let b = combat_person(mut t,0.0,-3.0)
+    let wall = t.w.spawn(at(0.0,1.0,-0.6))
+    assert t.w.add_body(wall,half: v3(2.0,1.0,0.05))
+    let _ = combat_go(t.c.shoot(a.body,v3(0.0,1.0,-1.2),v3(0.0,0.0,-1.0)))
+    for _i in 0..30 { let _ = combat_step(mut t) }
+    assert combat_health(t,b.body) == 100.0 && combat_seen(t,"Stopped") == 1
+}
+
+test "a protected target lets a bolt through, and a bolt fades in the end" {
+    let t = combat_trial()
+    let a = combat_person(mut t,0.0,0.0)
+    let b = combat_person(mut t,0.0,-2.0)
+    assert t.c.protect(b.body,60)
+    let _ = combat_go(t.c.shoot(a.body,v3(0.0,1.0,-0.5),v3(0.0,0.0,-1.0),life: 40))
+    for i in 1..61u64 {
+        let _ = combat_step(mut t)
+        assert t.c.bolts.is_empty() == (i >= 40)
+    }
+    assert t.hits.is_empty() && combat_seen(t,"Evaded") == 1 && combat_seen(t,"Option.None") == 1
+}
+
+test "a bolt outlives its owner" {
+    let t = combat_trial()
+    let a = combat_person(mut t,0.0,0.0)
+    let b = combat_person(mut t,0.0,-5.0)
+    let _ = combat_go(t.c.shoot(a.body,v3(0.0,1.0,-0.5),v3(0.0,0.0,-1.0)))
+    let _ = combat_step(mut t)
+    assert t.w.despawn(a.body)
+    for _i in 0..30 { let _ = combat_step(mut t) }
+    assert t.hits.len() == 1 && t.hits[0].attacker == a.body && combat_health(t,b.body) == 80.0
+}
+
+test "a volume between two bones covers them and follows the first" {
+    let w = World.new()
+    let root = w.spawn(Transform { translation: v3(3.0,0.0,1.0),rotation: Quat.y_rotation(0.7),scale: splat(0.01) })
+    let upper = w.spawn(Transform { translation: v3(20.0,90.0,0.0),rotation: Quat.x_rotation(0.4) })
+    let lower = w.spawn(at(5.0,-40.0,12.0))
+    assert w.set_parent(upper,root) && w.set_parent(lower,upper)
+    let limb = w.hit_volume(upper,lower,0.08) ?? HitVolume { node: root }
+    for turn in [0.0f32,1.1] {
+        let _ = w.transforms.edit(upper) { t => t.rotation = Quat.z_rotation(turn).mul(t.rotation) }
+        w.propagate()
+        let .Some(shape) = combat_shape(w,limb) else { assert false; return }
+        let bone = spine(shape)
+        assert bone.a.sub((w.global(upper) ?? Mat4 {}).w.xyz()).length() < 0.0001
+        assert bone.b.sub((w.global(lower) ?? Mat4 {}).w.xyz()).length() < 0.0001
+    }
+    assert w.hit_volume(upper,lower,-1.0) is .None
+}
+
+priv fn combat_random(mut r: std.Tape, size: f32) -> f32 { size*(r.pick(2001).to_f32()/1000.0-1.0) }
+
+priv fn combat_random_shape(mut r: std.Tape) -> Geometry {
+    let size = 0.02+0.2*r.pick(1000).to_f32()/1000.0
+    let kind = r.pick(3)
+    Geometry {
+        center: v3(combat_random(mut r,1.0),combat_random(mut r,1.0),combat_random(mut r,1.0)),
+        rotation: Quat.axis(v3(combat_random(mut r,1.0),combat_random(mut r,1.0),1.1),combat_random(mut r,3.0)),
+        shape: if kind == 0 { .Box } else if kind == 1 { .Sphere(size) } else { .Capsule { radius: size,half_length: 0.6 } },
+        half: v3(size,0.3,0.5*size),
+    }
+}
+
+test "a sweep agrees with looking at every moment on the way" (seed: u64) {
+    let r = std.tape.fresh(seed)
+    for _case in 0..20 {
+        let from = [combat_random_shape(mut r),combat_random_shape(mut r)]
+        let motions: Vec<CombatMotion> = []
+        for g in from {
+            let to = combat_random_shape(mut r)
+            let m = combat_motion(g,Geometry { center: to.center,rotation: to.rotation,..g })
+            // The motion ends where it should.
+            assert combat_along(m,1.0).center.sub(to.center).length() < 0.002
+            motions.push(m)
+        }
+        let met = combat_meet(motions[0],motions[1])
+        let limit = if met is .Some(hit) { hit.time } else { 1.0 }
+        for k in 0..2001u64 {
+            let time = k.to_f32()/2000.0
+            if time >= limit { break }
+            // Deeper than a graze before the reported time would be a miss.
+            assert collide(combat_along(motions[0],time),combat_along(motions[1],time),0.0).gap > -0.02
+        }
+        if met is .Some(hit) { assert collide(combat_along(motions[0],hit.time),combat_along(motions[1],hit.time),COMBAT_TOUCH).gap <= COMBAT_TOUCH+0.0001 }
+    }
+}
+
+/// A scripted brawl: two swinging, moving fighters, bolts, dodges and grace.
+priv fn combat_brawl(mut t: CombatTrial, people: [CombatPerson], from: u64, to: u64) {
+    for i in from..to {
+        let s = i.to_f32()
+        for k in 0..people.len() {
+            let p = people[k]
+            let side: f32 = if k == 0 { 1.0 } else { -1.0 }
+            combat_turn(mut t,p,(if k == 0 { 0.0 } else { std.f32.PI })+1.4*std.f32.sin(s*0.45+side))
+            combat_move(mut t,p.body,v3(0.3*std.f32.sin(s*0.11*side),0.0,side*(0.75+0.2*std.f32.cos(s*0.07))))
+            let _ = t.c.swing(p.body,Swing { cooldown: 25+7*k,damage: 6.0,..combat_plan(p,5+k,7,6) })
+            if i%41 == 7*k { let _ = t.c.shoot(p.body,v3(0.0,1.0,side*0.6),v3(0.02*side,0.0,-side),damage: 3.0) }
+            if i%53 == 11*k { let _ = t.c.protect(p.body,9,2) }
+        }
+        let _ = combat_step(mut t)
+    }
+}
+
+priv fn combat_brawlers() -> (CombatTrial,Vec<CombatPerson>) {
+    let t = combat_trial()
+    let people = [combat_person(mut t,0.0,0.9,grace: 12),combat_person(mut t,0.0,-0.9,team: 1)]
+    (move t,[people[0],people[1]])
+}
+
+test "a copy taken at any tick, in the middle of a swing too, plays out the same" {
+    let (whole,people) = combat_brawlers()
+    combat_brawl(mut whole,people,0,300)
+    assert combat_seen(whole,"Hit") > 8 && combat_seen(whole,"Evaded") > 0 && combat_seen(whole,"cancelled: true") > 0
+    let (t,same) = combat_brawlers()
+    let phases: Vec<SwingPhase> = []
+    let done: u64 = 0
+    for cut in [1u64,7,9,12,18,40,77,140,203] {
+        combat_brawl(mut t,same,done,cut)
+        done = cut
+        if combat_look(t,same[0].body).swing is .Some(s) && !phases.contains(s.phase) { phases.push(s.phase) }
+        let c = t.c.clone()
+        let poses = t.w.transforms.clone()
+        let log = t.log.clone()
+        // Play on past the copy, then put it back.
+        combat_brawl(mut t,same,cut,cut+35)
+        t.c = move c
+        t.w.transforms = move poses
+        t.log = move log
+    }
+    assert phases.len() == 3
+    combat_brawl(mut t,same,done,300)
+    assert t.log == whole.log
+}
+
+priv struct CombatGame { c: Combat, people: Vec<CombatPerson>, log: Vec<str> }
+
+priv fn combat_game_orders(mut _w: World, mut g: CombatGame, f: Frame) {
+    if f.time.tick%30 == 3 { let _ = g.c.swing(g.people[0].body,combat_plan(g.people[0],6,5,4)) }
+    if f.time.tick%50 == 9 { let _ = g.c.shoot(g.people[1].body,v3(0.0,1.0,-0.8),v3(0.0,0.0,1.0),damage: 1.0) }
+}
+
+priv fn combat_game_fight(mut w: World, mut g: CombatGame, f: Frame) {
+    let yaw = 1.5*std.f32.sin(f.time.tick.to_f32()*0.3)
+    let _ = w.transforms.edit(g.people[0].hand) { pose => pose.rotation = Quat.y_rotation(yaw) }
+    for h in g.c.tick(w,f.time.delta) { g.log.push("${f.time.tick} $h") }
+}
+
+test "the same hits land at 30, 60 and 144 frames a second" {
+    let logs: Vec<Vec<str>> = []
+    for rate in [30.0f64,60.0,144.0] {
+        let t = combat_trial()
+        let people = [combat_person(mut t,0.0,0.0,team: 1),combat_person(mut t,0.0,-1.3,team: 2)]
+        let app = App.new(CombatGame { c: t.c.clone(),people: [people[0],people[1]],log: [] })
+        app.world = t.w.clone()
+        app.add_system(.FixedUpdate,combat_game_orders)
+        app.add_system(.AfterPhysics,combat_game_fight)
+        while app.tick < 200 { app.step(1.0/rate) }
+        let early: Vec<str> = []
+        for line in app.game.log { if std.num.parse_u64(std.text.split_once(line," ")?.before)? < 200 { early.push(line.clone()) } }
+        logs.push(move early)
+    }
+    assert logs[0].len() > 5 && logs[0] == logs[1] && logs[1] == logs[2]
+}
+
+test "triangle meshes and compound bodies stop bolts and shield from swings" {
+    for kind in 0..2 {
+        let t = combat_trial()
+        let a = combat_person(mut t,0.0,0.0)
+        let b = combat_person(mut t,0.0,-1.2)
+        let screen = t.w.spawn(at(0.0,1.0,-0.6))
+        if kind == 0 {
+            let mesh = t.w.assets.add_mesh(cuboid(v3(2.0,2.0,0.04)))
+            assert t.w.add_mesh_collider(screen,mesh)
+        } else { assert t.w.add_compound(screen,[Collider { half: v3(1.0,0.5,0.02),offset: v3(0.0,0.5,0.0) },Collider { half: v3(1.0,0.5,0.02),offset: v3(0.0,-0.5,0.0) }]) }
+        let _ = combat_go(t.c.swing(a.body,combat_plan(a,0,4,0)))
+        for _i in 0..4 { let _ = combat_step(mut t) }
+        let _ = combat_go(t.c.shoot(a.body,v3(0.0,1.2,-0.4),v3(0.0,0.0,-1.0)))
+        for _i in 0..30 { let _ = combat_step(mut t) }
+        assert t.hits.is_empty() && combat_health(t,b.body) == 100.0 && combat_seen(t,"Stopped") == 1 && t.c.bolts.is_empty()
+    }
+}

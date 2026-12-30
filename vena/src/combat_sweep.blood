@@ -1,0 +1,291 @@
+namespace vena
+
+/// A swept shape counts as touching this close to the target, in metres.
+priv const COMBAT_TOUCH: f32 = 0.001
+
+/// A fighter that moves further in one tick was teleported, so nothing is swept.
+priv const COMBAT_TELEPORT: f32 = 2.0
+
+/// Rigid motion over one tick. The spin is about a pivot that offset runs from, so
+/// a weapon follows its arc and not the chord.
+@derive(Copy)
+priv struct CombatMotion { from: Geometry, slide: Vec3 = Vec3 {}, spin: Vec3 = Vec3 {}, offset: Vec3 = Vec3 {} }
+
+priv fn combat_motion(from: Geometry, to: Geometry) -> CombatMotion {
+    let path = to.center.sub(from.center)
+    let spin = rotation_vector(to.rotation.mul(from.rotation.conjugate()).unit())
+    let angle = spin.length()
+    if angle < 0.001 { return CombatMotion { from, slide: path, spin } }
+    let axis = spin.mul(1.0/angle)
+    let along = axis.mul(axis.dot(path))
+    let across = path.sub(along)
+    let turn = 1.0/std.f32.tan(0.5*angle)
+    let offset = across.add(axis.cross(across).mul(turn)).mul(-0.5)
+    CombatMotion { from, slide: along, spin, offset }
+}
+
+priv fn combat_along(m: CombatMotion, time: f32) -> Geometry { carry(m.from,m.slide,m.spin,m.offset,time) }
+
+/// The fastest any point moves because of the spin.
+priv fn combat_spin(m: CombatMotion) -> f32 { spin_bound(m.from,m.spin)+m.spin.length()*m.offset.length() }
+
+/// When two moving shapes first touch, from 0 to 1. The step never goes past the
+/// distance between them, except for a tiny least step that keeps a graze from
+/// taking forever.
+priv fn combat_meet(a: CombatMotion, b: CombatMotion) -> Option<Impact> {
+    let spin = combat_spin(a)+combat_spin(b)
+    let closing = a.slide.sub(b.slide)
+    let time: f32 = 0.0
+    while true {
+        let x = combat_along(a,time)
+        let patch = collide(x,combat_along(b,time),COMBAT_TOUCH)
+        if patch.gap <= COMBAT_TOUCH {
+            let point = if patch.count > 0 { patch.points[0].xyz() } else { x.center }
+            return .Some(Impact { time,normal: patch.normal,point,depth: 0.0 })
+        }
+        let speed = spin-closing.dot(patch.normal)
+        if time >= 1.0 || speed <= 0.0000001 || time+patch.gap/speed > 1.0 { return .None }
+        time = (time+(patch.gap/speed).max(0.001)).min(1.0)
+    }
+    .None
+}
+
+/// Where a node is in this tick. World.global is from the last drawn frame.
+priv fn combat_pose(w: World, node: Entity) -> Option<Transform> {
+    let .Some(pose) = w.transforms.get(node) else { return .None }
+    let up = w.parent(node)
+    while up is .Some(e) {
+        let .Some(t) = w.transforms.get(e) else { break }
+        pose.translation = t.translation.add(t.rotation.rotate(pose.translation.hadamard(t.scale)))
+        pose.rotation = t.rotation.mul(pose.rotation)
+        up = w.parent(e)
+    }
+    pose.rotation = pose.rotation.unit()
+    .Some(pose)
+}
+
+priv fn combat_shape(w: World, v: HitVolume) -> Option<Geometry> {
+    let .Some(pose) = combat_pose(w,v.node) else { return .None }
+    .Some(Geometry {
+        center: pose.translation.add(pose.rotation.rotate(v.offset)),
+        rotation: pose.rotation.mul(v.rotation).unit(), shape: v.shape, half: v.half,
+    })
+}
+
+/// A capsule from one bone to another, which follows the first. Call it once with
+/// the model in any pose, for a limb or from the grip of a weapon to its tip.
+pub fn World.hit_volume(w: World, from: Entity, to: Entity, radius: f32) -> Option<HitVolume> {
+    let .Some(a) = combat_pose(w,from) else { return .None }
+    let .Some(b) = combat_pose(w,to) else { return .None }
+    let path = a.rotation.inverse_rotate(b.translation.sub(a.translation))
+    let length = path.length()
+    let shape: Shape = if length > 0.0001 { .Capsule { radius, half_length: 0.5*length } } else { .Sphere(radius) }
+    if !valid_shape(shape,Vec3 {}) || !finite3(path) { return .None }
+    // Turn the capsule's own axis, +Y, onto the bone.
+    let up = v3(0.0,1.0,0.0)
+    let way = path.unit()
+    let turn = up.cross(way)
+    let rotation = if turn.length() > 0.0001 { Quat.axis(turn,std.f32.atan2(turn.length(),up.dot(way))) } else { Quat {} }
+    .Some(HitVolume { node: from, shape, offset: path.mul(0.5), rotation })
+}
+
+priv fn combat_place(mut c: Combat, w: World) {
+    for i in 0..c.fighters.len() {
+        let entity = c.fighters.owners[i]
+        let spot: Option<Vec3> = if w.transforms.get(entity) is .Some(t) { .Some(t.translation) } else { .None }
+        let jumped = if c.fighters.values[i].spot is .Some(a) && spot is .Some(b) { a.sub(b).length() > COMBAT_TELEPORT } else { false }
+        c.fighters.values[i].spot = spot
+        for p in mut c.fighters.values[i].parts {
+            p.now = combat_shape(w,p.volume)
+            if jumped { p.last = .None }
+        }
+        if combat_swing_of(c,entity) is .Some(k) {
+            for p in mut c.swings[k].parts {
+                p.now = combat_shape(w,p.volume)
+                if jumped { p.last = .None }
+            }
+        }
+    }
+}
+
+priv fn combat_path(p: CombatPart) -> Option<CombatMotion> {
+    let .Some(now) = p.now else { return .None }
+    if p.last is .Some(last) { .Some(combat_motion(last,now)) } else { .Some(CombatMotion { from: now }) }
+}
+
+/// The first touch between any of the parts and any hurtbox of a fighter.
+priv fn combat_touch(parts: [CombatPart], victim: CombatBody) -> Option<Impact> {
+    let first: Option<Impact> = .None
+    for p in parts {
+        let .Some(a) = combat_path(p) else { continue }
+        for q in victim.parts {
+            let .Some(b) = combat_path(q) else { continue }
+            let .Some(hit) = combat_meet(a,b) else { continue }
+            if first is .Some(best) && best.time <= hit.time { continue }
+            first = .Some(hit)
+        }
+    }
+    first
+}
+
+/// The middle of the body, or of the hurtboxes when there is no body.
+priv fn combat_center(c: Combat, w: World, entity: Entity) -> Option<Vec3> {
+    let .Some(t) = w.transforms.get(entity) else { return .None }
+    if w.physics.bodies.get_view(entity) is .Some(body) { return .Some(body.center(t)) }
+    let .Some(f) = c.fighters.get_view(entity) else { return .Some(t.translation) }
+    let sum = Vec3 {}
+    let n: f32 = 0.0
+    for p in f.parts {
+        if p.now is .Some(g) {
+            sum = sum.add(g.center)
+            n += 1.0
+        }
+    }
+    .Some(if n > 0.0 { sum.mul(1.0/n) } else { t.translation })
+}
+
+/// The first solid thing on the way that is not a fighter. Fighters are hit through
+/// their hurtboxes, not through the body they walk with.
+priv fn combat_wall(c: Combat, w: World, from: Vec3, to: Vec3, radius: f32, mask: u32) -> Option<Hit> {
+    let path = to.sub(from)
+    let limit = path.length()
+    let dir = path.unit()
+    if limit <= 0.0 || dir.dot(dir) < 0.5 || mask == 0 { return .None }
+    let g = Geometry { center: from,rotation: Quat {},shape: .Sphere(radius),half: Vec3 {} }
+    let start = geometry_bounds(g)
+    let volume = expand_bounds(unite_bounds(start,Aabb { lo: start.lo.add(path),hi: start.hi.add(path) }),0.00001)
+    let nearest: Option<Hit> = .None
+    for i in 0..w.physics.bodies.len() {
+        if !eligible(w,i,Query { mask }) { continue }
+        let entity = w.physics.bodies.owners[i]
+        if c.fighters.contains(entity) { continue }
+        let .Some(t) = w.transforms.get(entity) else { continue }
+        let base = body_geometry(w.physics.bodies.values[i],t)
+        if !overlaps_box(volume,geometry_bounds(base)) { continue }
+        for child in 0..part_count(w.physics,entity) {
+            let shape = world_shape(w.physics,entity,base,child)
+            let result = if w.physics.surfaces.get_view(entity) is .Some(tree) {
+                mesh_sweep(tree,shape,g,dir,Vec3 {},limit,0.0000004,0.0,false)
+            } else { sweep_pair(g,dir,Vec3 {},shape,Vec3 {},Vec3 {},limit,0.0000004) }
+            let .Some(hit) = result else { continue }
+            limit = hit.time
+            nearest = .Some(Hit { entity,distance: limit,position: from.add(dir.mul(limit)),normal: hit.normal,point: hit.point })
+        }
+    }
+    nearest
+}
+
+priv fn combat_foes(team: u32, attacker: Entity, victim: Entity, f: CombatBody) -> bool {
+    victim != attacker && !f.defeated && (team == 0 || team != f.settings.team)
+}
+
+priv fn combat_strike(mut c: Combat, w: World, index: u64, mut blows: Vec<CombatHit>) {
+    let id = c.swings[index].id
+    let attacker = c.swings[index].attacker
+    let age = c.swings[index].age
+    if age < c.swings[index].plan.windup || age >= c.swings[index].plan.windup+c.swings[index].plan.active { return }
+    if age == c.swings[index].plan.windup { c.events.push(.Opened { attacker,swing: id }) }
+    let .Some(own) = c.fighters.row(attacker) else { return }
+    let team = c.fighters.values[own].settings.team
+    let .Some(center) = combat_center(c,w,attacker) else { return }
+    for i in 0..c.fighters.len() {
+        let victim = c.fighters.owners[i]
+        if !combat_foes(team,attacker,victim,c.fighters.values[i]) || c.swings[index].struck.contains(victim) { continue }
+        let .Some(touch) = combat_touch(c.swings[index].parts,c.fighters.values[i]) else { continue }
+        // Stop just short, since the victim may stand against a wall.
+        let reach = touch.point.sub(center)
+        let sight = center.add(reach.unit().mul((reach.length()-0.02).max(0.0)))
+        if combat_wall(c,w,center,sight,0.01,c.swings[index].plan.walls) is .Some(_) { continue }
+        if c.fighters.values[i].protected {
+            if !c.swings[index].evaded.contains(victim) {
+                c.swings[index].evaded.push(victim)
+                c.events.push(.Evaded { attacker,victim,swing: id })
+            }
+            continue
+        }
+        c.swings[index].struck.push(victim)
+        let away = (combat_center(c,w,victim) ?? touch.point).sub(center)
+        let direction = v3(away.x,0.0,away.z).unit()
+        if direction.dot(direction) < 0.5 { direction = v3(reach.x,0.0,reach.z).unit() }
+        blows.push(CombatHit {
+            attacker,victim,swing: id,damage: c.swings[index].plan.damage,at: touch.point,direction,
+            push: c.swings[index].plan.push,stagger: c.swings[index].plan.stagger,bolt: false,defeated: false,
+        })
+    }
+}
+
+/// Fly one leg. The answer is true when the bolt has stopped. still is for a leg
+/// that takes no time, checked against where everyone is now.
+priv fn combat_leg(mut c: Combat, w: World, index: u64, to: Vec3, still: bool, mut blows: Vec<CombatHit>) -> bool {
+    let from = c.bolts[index].position
+    let id = c.bolts[index].id
+    let owner = c.bolts[index].owner
+    let radius = c.bolts[index].plan.radius
+    let path = to.sub(from)
+    let length = path.length()
+    let end: f32 = 1.0
+    let normal = Vec3 {}
+    let struck: Option<Entity> = .None
+    if combat_wall(c,w,from,to,radius,c.bolts[index].plan.walls) is .Some(wall) {
+        end = wall.distance/length
+        normal = wall.normal
+        struck = .Some(wall.entity)
+    }
+    let ball = CombatMotion { from: Geometry { center: from,rotation: Quat {},shape: .Sphere(radius),half: Vec3 {} },slide: path }
+    let hit: Option<Impact> = .None
+    for i in 0..c.fighters.len() {
+        let victim = c.fighters.owners[i]
+        if !combat_foes(c.bolts[index].team,owner,victim,c.fighters.values[i]) { continue }
+        for p in c.fighters.values[i].parts {
+            let .Some(target) = combat_path(p) else { continue }
+            if still && p.now is .Some(now) { target = CombatMotion { from: now } }
+            let .Some(touch) = combat_meet(ball,target) else { continue }
+            if touch.time > end || (touch.time == end && struck is .Some(_)) { continue }
+            if c.fighters.values[i].protected {
+                if !c.bolts[index].evaded.contains(victim) {
+                    c.bolts[index].evaded.push(victim)
+                    c.events.push(.Evaded { attacker: owner,victim,swing: id })
+                }
+                continue
+            }
+            end = touch.time
+            normal = touch.normal
+            struck = .Some(victim)
+            hit = .Some(touch)
+        }
+    }
+    let place = from.add(path.mul(end))
+    c.bolts[index].position = place
+    let .Some(entity) = struck else { return false }
+    if hit is .Some(touch) {
+        blows.push(CombatHit {
+            attacker: owner,victim: entity,swing: id,damage: c.bolts[index].plan.damage,at: touch.point,
+            direction: c.bolts[index].velocity.unit(),push: c.bolts[index].plan.push,
+            stagger: c.bolts[index].plan.stagger,bolt: true,defeated: false,
+        })
+    }
+    c.events.push(.Stopped { bolt: id,at: place,normal,entity: .Some(entity) })
+    true
+}
+
+priv fn combat_fly(mut c: Combat, w: World, dt: f32, mut blows: Vec<CombatHit>) {
+    let i: u64 = 0
+    while i < c.bolts.len() {
+        let muzzle = c.bolts[i].position
+        let stopped = false
+        if c.bolts[i].age == 0 && combat_center(c,w,c.bolts[i].owner) is .Some(center) {
+            c.bolts[i].position = center
+            stopped = combat_leg(mut c,w,i,muzzle,true,mut blows)
+        }
+        if !stopped {
+            let to = c.bolts[i].position.add(c.bolts[i].velocity.mul(dt))
+            stopped = combat_leg(mut c,w,i,to,false,mut blows)
+        }
+        c.bolts[i].age += 1
+        if !stopped && c.bolts[i].age >= c.bolts[i].plan.life {
+            c.events.push(.Stopped { bolt: c.bolts[i].id,at: c.bolts[i].position,normal: Vec3 {},entity: .None })
+            stopped = true
+        }
+        if stopped { let _ = c.bolts.remove(i) catch { std.NotFound {} => return } } else { i += 1 }
+    }
+}

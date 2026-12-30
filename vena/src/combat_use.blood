@@ -1,0 +1,140 @@
+namespace vena
+
+/// Something a character can use: a lever, a door, a brazier.
+pub struct Usable {
+    /// What the HUD offers, such as "Pull the lever".
+    text: str = "Use",
+    /// Ticks the button has to be held. 0 acts on the press.
+    hold: u64 = 0,
+    /// How far away it can be used, from the user's eye to the point.
+    reach: f32 = 2.2,
+    /// The point to look at and to draw the prompt on, in the space of the entity
+    /// and in metres. Keep it out of the wall it is mounted on.
+    offset: Vec3 = Vec3 {},
+    enabled: bool = true,
+}
+
+/// Everything a HUD needs to draw a prompt.
+pub struct Prompt {
+    entity: Entity,
+    text: str,
+    /// Where it is in the world. Camera.project turns it into a screen position.
+    at: Vec3,
+    /// The button has to be held, and how much of that is done, from 0 to 1.
+    hold: bool,
+    progress: f32,
+}
+
+/// Who is looking for something to use, and the button.
+@derive(Copy)
+pub struct UseIntent {
+    user: Entity,
+    /// Eye or chest height. Anything solid between here and the point blocks it.
+    eye: Vec3,
+    /// Where the character faces. Its height is ignored.
+    forward: Vec3,
+    pressed: bool = false,
+    held: bool = false,
+}
+
+/// Picks the best thing to use nearby. Keep it in the game and call tick once per
+/// fixed tick. It is plain data, like Combat.
+pub struct Interactions {
+    items: Components<Usable>,
+    /// What to offer right now.
+    prompt: Option<Prompt> = .None,
+    /// Half the angle in front of the character that counts, in radians.
+    angle: f32 = 1.2,
+    /// Physics layers that hide things behind them.
+    walls: u32 = std.u32.MAX,
+    /// Ticks held so far, 0 when no hold has started.
+    priv held: u64 = 0,
+}
+
+pub fn Interactions.new() -> Interactions { Interactions { items: Components.new() } }
+
+pub fn Interactions.add(mut u: Interactions, w: World, entity: Entity, item: Usable = Usable {}) -> bool {
+    u.items.insert(w.ids(),entity,item.clone())
+}
+
+priv fn usable_point(w: World, entity: Entity, item: Usable) -> Option<Vec3> {
+    let .Some(pose) = combat_pose(w,entity) else { return .None }
+    .Some(pose.translation.add(pose.rotation.rotate(item.offset)))
+}
+
+/// Nothing solid between the eye and the point, apart from the thing itself or
+/// what it is mounted on as a child.
+priv fn usable_clear(w: World, entity: Entity, intent: UseIntent, point: Vec3, walls: u32) -> bool {
+    let path = point.sub(intent.eye)
+    let length = path.length()
+    if length < 0.02 { return true }
+    let ray = Ray { origin: intent.eye,direction: path }
+    let .Some(hit) = w.cast(ray,distance: length-0.02,mask: walls,ignore: .Some(intent.user)) else { return true }
+    let node: Option<Entity> = .Some(entity)
+    while node is .Some(e) {
+        if e == hit.entity { return true }
+        node = w.parent(e)
+    }
+    false
+}
+
+/// Lower is better. .None when it is out of reach, behind or hidden.
+priv fn usable_score(u: Interactions, w: World, row: u64, intent: UseIntent) -> Option<f32> {
+    let item: view Usable = u.items.value(row)
+    let entity = u.items.entity(row)
+    if !item.enabled || entity == intent.user { return .None }
+    let .Some(point) = usable_point(w,entity,item) else { return .None }
+    let path = point.sub(intent.eye)
+    let distance = path.length()
+    if !(distance <= item.reach) { return .None }
+    let flat = v3(path.x,0.0,path.z)
+    let ahead = v3(intent.forward.x,0.0,intent.forward.z).unit()
+    let off: f32 = 0.0
+    // Right above or below the user there is no direction to face.
+    if flat.length() > 0.15 {
+        off = std.f32.acos(flat.unit().dot(ahead).clamp(-1.0,1.0))
+        if off > u.angle { return .None }
+    }
+    if !usable_clear(w,entity,intent,point,u.walls) { return .None }
+    .Some(distance+0.8*off)
+}
+
+/// Choose what to offer and handle the button. The answer is the entity that was
+/// used in this tick. A hold has to begin with a press on the thing itself, keeps
+/// it chosen until the button is released, and starts over if it slips away.
+pub fn Interactions.tick(mut u: Interactions, w: World, intent: UseIntent) -> Option<Entity> {
+    u.items.prune(w.ids())
+    let before: Option<Entity> = if u.prompt is .Some(p) { .Some(p.entity) } else { .None }
+    let down = intent.pressed || intent.held
+    if !down || intent.pressed { u.held = 0 }
+    let best: Option<u64> = .None
+    let least = std.f32.MAX
+    for i in 0..u.items.len() {
+        let same = before is .Some(e) && e == u.items.entity(i)
+        if u.held > 0 && !same { continue }
+        let .Some(score) = usable_score(u,w,i,intent) else { continue }
+        // A small lead for the current one, so two close things do not flicker.
+        if same { score -= 0.15 }
+        if score < least {
+            least = score
+            best = .Some(i)
+        }
+    }
+    u.prompt = .None
+    let .Some(row) = best else {
+        u.held = 0
+        return .None
+    }
+    let entity = u.items.entity(row)
+    let item = u.items.value(row).clone()
+    let used = false
+    if item.hold == 0 { used = intent.pressed }
+    else if intent.pressed || u.held > 0 {
+        u.held += 1
+        used = u.held >= item.hold
+    }
+    let progress: f32 = if item.hold == 0 { 0.0 } else { u.held.to_f32()/item.hold.to_f32() }
+    if used { u.held = 0 }
+    u.prompt = .Some(Prompt { entity,text: item.text.clone(),at: usable_point(w,entity,item) ?? intent.eye,hold: item.hold > 0,progress })
+    if used { .Some(entity) } else { .None }
+}

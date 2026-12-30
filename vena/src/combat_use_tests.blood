@@ -1,0 +1,158 @@
+namespace vena
+
+priv struct UseTrial { w: World, u: Interactions, user: Entity, eye: Vec3 = Vec3 { y: 1.5 }, forward: Vec3 = Vec3 { z: -1.0 } }
+
+priv fn use_trial() -> UseTrial {
+    let w = World.new()
+    let user = w.spawn(at(0.0,0.9,0.0))
+    assert w.add_body(user,shape: .Capsule { radius: 0.3,half_length: 0.6 },motion: .Kinematic)
+    UseTrial { w: move w,u: Interactions.new(),user }
+}
+
+priv fn use_thing(mut t: UseTrial, x: f32, y: f32, z: f32, item: Usable = Usable {}) -> Entity {
+    let e = t.w.spawn(at(x,y,z))
+    assert t.u.add(t.w,e,item)
+    e
+}
+
+priv fn use_tick(mut t: UseTrial, pressed: bool = false, held: bool = false) -> Option<Entity> {
+    t.u.tick(t.w,UseIntent { user: t.user,eye: t.eye,forward: t.forward,pressed,held })
+}
+
+priv fn use_offer(t: UseTrial) -> Option<Entity> { if t.u.prompt is .Some(p) { .Some(p.entity) } else { .None } }
+
+test "the prompt picks what is nearest and in front" {
+    let t = use_trial()
+    let ahead = use_thing(mut t,0.0,1.2,-1.6,text: "Pull the lever")
+    let _behind = use_thing(mut t,0.0,1.2,0.8)
+    let side = use_thing(mut t,1.4,1.2,-0.7)
+    let _far = use_thing(mut t,0.0,1.2,-4.0)
+    assert use_tick(mut t) is .None && use_offer(t) == .Some(ahead)
+    assert t.u.prompt is .Some(p) && p.text == "Pull the lever" && p.at.sub(v3(0.0,1.2,-1.6)).length() < 0.0001 && !p.hold
+    t.forward = v3(1.0,-5.0,-0.3)
+    let _ = use_tick(mut t)
+    assert use_offer(t) == .Some(side)
+    t.forward = v3(-1.0,0.0,0.0)
+    let _ = use_tick(mut t)
+    assert use_offer(t) is .None
+}
+
+test "nothing is offered through a wall, a floor or a closed gate" {
+    let t = use_trial()
+    let lever = use_thing(mut t,0.0,1.2,-1.5)
+    let _ = use_tick(mut t)
+    assert use_offer(t) == .Some(lever)
+    let gate = t.w.spawn(at(0.0,1.0,-1.0))
+    assert t.w.add_body(gate,half: v3(2.0,2.0,0.02))
+    assert use_tick(mut t,true,true) is .None && use_offer(t) is .None
+    // A trigger zone is not a wall, and an open gate is out of the way.
+    let _ = t.w.physics.bodies.edit(gate) { b => b.sensor = true }
+    let _ = use_tick(mut t)
+    assert use_offer(t) == .Some(lever)
+    let _ = t.w.physics.bodies.edit(gate) { b => b.sensor = false }
+    let _ = t.w.transforms.edit(gate) { p => p.translation.y = 5.0 }
+    let _ = use_tick(mut t)
+    assert use_offer(t) == .Some(lever)
+    // Mounted on the far side of a thin wall, close behind it.
+    let _ = t.w.transforms.edit(gate) { p => p.translation = v3(0.0,1.0,-1.45) }
+    let _ = use_tick(mut t)
+    assert use_offer(t) is .None
+}
+
+test "a solid thing does not hide itself, or a handle that is part of it" {
+    let t = use_trial()
+    let chest = use_thing(mut t,0.0,0.5,-1.3)
+    assert t.w.add_body(chest,half: v3(0.4,0.5,0.4))
+    let _ = use_tick(mut t)
+    assert use_offer(t) == .Some(chest)
+    let handle = use_thing(mut t,0.0,0.3,0.1)
+    assert t.w.set_parent(handle,chest)
+    let _ = t.u.items.edit(chest) { i => i.enabled = false }
+    let _ = use_tick(mut t)
+    assert use_offer(t) == .Some(handle)
+}
+
+test "the offset moves the point with the entity" {
+    let t = use_trial()
+    let e = use_thing(mut t,0.0,1.0,-3.0,offset: v3(0.0,0.2,-1.5))
+    let _ = use_tick(mut t)
+    assert use_offer(t) is .None
+    let _ = t.w.transforms.edit(e) { p => p.rotation = Quat.y_rotation(std.f32.PI) }
+    let _ = use_tick(mut t)
+    assert t.u.prompt is .Some(p) && p.at.sub(v3(0.0,1.2,-1.5)).length() < 0.0001
+}
+
+test "two close things do not flicker" {
+    let t = use_trial()
+    let a = use_thing(mut t,-0.2,1.3,-1.5)
+    let b = use_thing(mut t,0.2,1.3,-1.5)
+    let switches: u64 = 0
+    let last: Option<Entity> = .None
+    for i in 0..60 {
+        t.eye.x = 0.03*std.f32.sin(i.to_f32())
+        let _ = use_tick(mut t)
+        if use_offer(t) != last { switches += 1 }
+        last = use_offer(t)
+    }
+    assert switches == 1
+    t.eye.x = if last == .Some(a) { 0.6 } else { -0.6 }
+    let _ = use_tick(mut t)
+    assert use_offer(t) == (if last == .Some(a) { Option.Some(b) } else { Option.Some(a) })
+}
+
+test "a press acts once" {
+    let t = use_trial()
+    let e = use_thing(mut t,0.0,1.2,-1.5)
+    assert use_tick(mut t,true,true) == .Some(e)
+    for _i in 0..5 { assert use_tick(mut t,false,true) is .None }
+    // A tap shorter than a tick.
+    assert use_tick(mut t,true,false) == .Some(e)
+    // The button was already down when the thing came into reach.
+    t.forward = v3(0.0,0.0,1.0)
+    assert use_tick(mut t,true,true) is .None
+    t.forward = v3(0.0,0.0,-1.0)
+    assert use_tick(mut t,false,true) is .None
+}
+
+test "a hold needs all its ticks on the same thing" {
+    let t = use_trial()
+    let e = use_thing(mut t,0.0,1.2,-1.5,hold: 10)
+    let other = use_thing(mut t,0.9,1.2,-1.5)
+    assert use_tick(mut t,false,true) is .None && t.u.prompt is .Some(idle) && idle.progress == 0.0 && idle.hold
+    for i in 1..11u64 {
+        // The other one becomes the better choice, but the hold keeps its own.
+        if i == 4 { t.eye.x = 0.7 }
+        let used = use_tick(mut t,i == 1,true)
+        assert used is .Some(_) == (i == 10) && use_offer(t) == .Some(e)
+        assert t.u.prompt is .Some(p) && (p.progress-i.to_f32()/10.0).abs() < 0.0001
+    }
+    // Still down: it does not start again by itself.
+    for _i in 0..20 { assert use_tick(mut t,false,true) is .None }
+    let _ = use_tick(mut t)
+    assert use_offer(t) == .Some(other)
+    t.eye.x = 0.0
+    let _ = use_tick(mut t)
+    // Let go halfway, and start over.
+    for i in 0..5 { assert use_tick(mut t,i == 0,true) is .None }
+    assert use_tick(mut t) is .None
+    for i in 0..9 { assert use_tick(mut t,i == 0,true) is .None }
+    let saved = t.u.clone()
+    assert use_tick(mut t,false,true) == .Some(e)
+    t.u = move saved
+    assert use_tick(mut t,false,true) == .Some(e)
+}
+
+test "a hold ends when the thing is hidden, switched off or gone" {
+    for way in 0..3 {
+        let t = use_trial()
+        let e = use_thing(mut t,0.0,1.2,-1.5,hold: 5)
+        for i in 0..3 { let _ = use_tick(mut t,i == 0,true) }
+        if way == 0 { let _ = t.u.items.edit(e) { i => i.enabled = false } }
+        else if way == 1 { let _ = t.w.despawn(e) }
+        else { t.forward = v3(0.0,0.0,1.0) }
+        assert use_tick(mut t,false,true) is .None && use_offer(t) is .None
+        t.forward = v3(0.0,0.0,-1.0)
+        let _ = t.u.items.edit(e) { i => i.enabled = true }
+        for _i in 0..10 { assert use_tick(mut t,false,true) is .None }
+    }
+}
