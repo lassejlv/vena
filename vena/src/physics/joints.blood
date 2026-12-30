@@ -38,6 +38,8 @@ priv struct JointRow {
     bias: f32 = 0.0, soft: f32 = 0.0, positional: bool = true,
     min: f32 = std.f32.MIN, max: f32 = std.f32.MAX,
     lambda: f32 = 0.0, push: f32 = 0.0,
+    /// The joint's serial and the row's role in it, stable from tick to tick.
+    key: u64 = 0,
 }
 
 pub fn World.add_joint(mut w: World, a: Entity, b: Entity, joint: Joint) -> Option<JointId> {
@@ -202,6 +204,36 @@ priv fn prepare_joint(mut p: Physics, k: u64, dt: f32) {
             let n = axis3(h)
             p.joint_rows.push(make_row(p.states,arms,n,rot.dot(n),true))
         }
+    }
+}
+
+/// Start each row from the impulse it needed last tick, so a long chain does not
+/// have to find its whole load again. Rows keep their joint order between ticks.
+priv fn recall_joint(mut p: Physics, k: u64, first: u64, cursor: u64) -> u64 {
+    let next = cursor
+    let order: u64 = 0
+    for i in first..p.joint_rows.len() {
+        let row: view JointRow = p.joint_rows[i]
+        let role = if !row.positional && row.soft == 0.0 { 15u64 } else if row.min == 0.0 || row.max == 0.0 { 14u64 } else { order }
+        if role < 14 { order += 1 }
+        let key = p.joints[k].id.serial*16+role
+        p.joint_rows[i].key = key
+        for j in next..p.joint_history.len() {
+            if p.joint_history[j].key != key { continue }
+            p.joint_rows[i].lambda = (p.joint_history[j].lambda*p.warm_factor).clamp(p.joint_rows[i].min,p.joint_rows[i].max)
+            next = j+1
+            break
+        }
+    }
+    next
+}
+
+priv fn warm_joints(mut states: Vec<Rigid>, rows: Vec<JointRow>) {
+    for r in rows {
+        if r.lambda == 0.0 || (!states[r.a].awake && !states[r.b].awake) { continue }
+        let impulse = r.n.mul(r.lambda)
+        joint_push(mut states[r.a],r.ra,impulse.negated(),r.angular,false)
+        joint_push(mut states[r.b],r.rb,impulse,r.angular,false)
     }
 }
 

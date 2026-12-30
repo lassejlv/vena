@@ -1,0 +1,371 @@
+namespace trail
+
+priv const TICK: f64 = 1.0/60.0
+
+priv fn open(demo: bool = false) -> vena.App<Hike> needs { std.sys.Fs } fails { vena.EngineError } { simulation("$LEVELS/$LEVEL",demo)? }
+
+priv fn hold(mut app: vena.App<Hike>, keys: [vena.Key], ticks: u64) {
+    let input = vena.Input.new()
+    for k in keys { input.set(k,true) }
+    for _i in 0..ticks {
+        app.step(TICK,input)
+        input.clear_edges()
+    }
+}
+
+priv fn feet(app: vena.App<Hike>) -> vena.Vec3 { at_player(app.world,app.game).sub(v(0.0,HIP,0.0)) }
+
+// Stand on the floor at a point, looking along a yaw.
+priv fn put_at(mut app: vena.App<Hike>, at: vena.Vec3, yaw: f32) {
+    let spot = Checkpoint { id: "test", at: at.add(v(0.0,HIP+0.05,0.0)), yaw }
+    app.game.home = move spot
+    place(mut app.world,mut app.game)
+    hold(mut app,[],5)
+}
+
+priv const EAST: f32 = -std.f32.HALF_PI
+
+/// True if a solid object cuts more than a centimetre into the player.
+priv fn inside_something(app: vena.App<Hike>, mut found: Vec<vena.Entity>) -> bool {
+    let thin = vena.Body { shape: .Capsule { radius: RADIUS-0.01, half_length: HIP-RADIUS } }
+    app.world.overlaps(thin,vena.Transform { translation: at_player(app.world,app.game) },mut found,ignore: .Some(app.game.player))
+    !found.is_empty()
+}
+
+test "the autopilot reaches every checkpoint and the finish in the same tick at 30, 60 and 144 frames a second" {
+    provide { std.sys.SystemFs } {
+        let ticks: u64 = 0
+        let splits: Vec<u64> = []
+        for rate in [60.0f64,30.0,144.0] {
+            let app = open(true)?
+            for _i in 0..20000 {
+                app.step(1.0/rate)
+                if app.game.phase == .Finished { break }
+            }
+            let g: view Hike = app.game
+            assert g.phase == .Finished && g.falls == 0
+            assert g.reached == [c.id.clone() for c in g.course.checkpoints]
+            if rate == 60.0 {
+                ticks = g.ticks
+                splits = g.splits.clone()
+                assert g.seconds() < 60.0
+            }
+            assert g.ticks == ticks && g.splits == splits
+        }
+    }
+}
+
+test "a recording of the autopilot's input replays to the same place, and never enters a wall" {
+    provide { std.sys.SystemFs } {
+        let tape: Vec<vena.Input> = []
+        let path: Vec<vena.Vec3> = []
+        let live = open()?
+        let pilot = Pilot {}
+        let found: Vec<vena.Entity> = []
+        while live.game.phase != .Finished && tape.len() < 6000 {
+            let input = pilot.steer(live.world,live.game.player,live.game.course,live.game.follow,live.game.walker)
+            live.step(TICK,input)
+            tape.push(input)
+            path.push(at_player(live.world,live.game))
+            assert !inside_something(live,mut found)
+        }
+        assert live.game.phase == .Finished && live.game.reached.len() == 8 && live.game.falls == 0
+        let again = open()?
+        for i in 0..tape.len() {
+            again.step(TICK,tape[i])
+            assert at_player(again.world,again.game) == path[i]
+        }
+        assert again.game.phase == .Finished && again.game.ticks == live.game.ticks
+        let demo = open(true)?
+        while demo.game.phase != .Finished && demo.game.ticks < 6000 { demo.step(TICK) }
+        assert demo.game.ticks == live.game.ticks && at_player(demo.world,demo.game) == at_player(live.world,live.game)
+    }
+}
+
+test "all three stairs are walked without a jump" {
+    provide { std.sys.SystemFs } {
+        let app = open()?
+        hold(mut app,[],5)
+        hold(mut app,[.W],220)
+        assert app.game.reached == ["checkpoint-1"] && app.game.falls == 0
+        assert (feet(app).y-2.8).abs() < 0.01 && feet(app).z < -14.0
+    }
+}
+
+test "the slab is too steep to walk or jump up, and the ramp beside it is not" {
+    provide { std.sys.SystemFs } {
+        let app = open()?
+        let foot = v(8.0,2.8,-14.9)
+        put_at(mut app,foot,EAST)
+        let input = vena.Input.new()
+        input.set(.W,true)
+        for i in 0..900 {
+            input.set(.Space,i > 300 && i%45 < 20)
+            app.step(TICK,input)
+            input.clear_edges()
+            assert feet(app).y < 5.0 && feet(app).x < 12.0
+            if app.game.movement.grounded { assert feet(app).y < 3.0 }
+        }
+        put_at(mut app,v(3.7,2.8,-18.0),EAST)
+        hold(mut app,[.W],180)
+        assert (feet(app).y-5.8).abs() < 0.01 && feet(app).x > 13.0
+    }
+}
+
+// Walk east at the step under the lintel, first along the floor, then hopping.
+priv fn push_under(mut app: vena.App<Hike>) -> f32 {
+    put_at(mut app,v(17.4,5.8,-15.4),EAST)
+    let input = vena.Input.new()
+    input.set(.W,true)
+    let furthest: f32 = 0.0
+    let found: Vec<vena.Entity> = []
+    for i in 0..600 {
+        input.set(.Space,i > 240 && i%40 < 8)
+        app.step(TICK,input)
+        input.clear_edges()
+        furthest = furthest.max(feet(app).x)
+        assert !inside_something(app,mut found)
+    }
+    furthest
+}
+
+test "the low ceiling stops a step up, and only the ceiling does" {
+    provide { std.sys.SystemFs } {
+        let app = open()?
+        let furthest = push_under(mut app)
+        // Under the lintel, up against the step, and no further.
+        assert furthest > 20.15 && furthest < 20.7
+        assert app.game.falls == 0 && feet(app).y < 6.05
+        hold(mut app,[.S],60)
+        assert feet(app).x < 17.0 && (feet(app).y-5.8).abs() < 0.01
+        app.world.edit_scene(trail_rules) { doc => if doc.find("lintel") is .Some(i) { doc.objects[i].position.y += 3.0 } }?
+        app.step(0.0)
+        assert push_under(mut app) > 24.0
+    }
+}
+
+test "each gap needs a jump, and a fall returns to the last checkpoint" {
+    provide { std.sys.SystemFs } {
+        for edge in [v(25.2,6.05,-17.4),v(25.2,6.05,-21.5),v(25.6,6.35,-26.0),v(25.2,6.05,-30.8)] {
+            let app = open()?
+            app.game.pilot = Pilot {}
+            put_at(mut app,edge,0.0)
+            let home = app.game.course.checkpoints[2].clone()
+            app.game.home = home.clone()
+            app.game.reached = ["checkpoint-1","checkpoint-2","checkpoint-3"]
+            app.game.phase = .Running
+            let input = vena.Input.new()
+            input.set(.W,true)
+            for _i in 0..200 {
+                app.step(TICK,input)
+                input.clear_edges()
+                if app.game.falls > 0 { break }
+            }
+            assert app.game.falls == 1 && app.game.reached.len() == 3 && app.game.phase == .Running
+            assert at_player(app.world,app.game) == home.at && app.game.follow.yaw == home.yaw
+        }
+    }
+}
+
+test "platforms carry a player who stands still" {
+    provide { std.sys.SystemFs } {
+        for ride in [("ferry",v(17.7,8.0,-53.0)),("lift",v(7.2,10.0,-53.0))] {
+            let app = open()?
+            put_at(mut app,ride.1,0.0)
+            // Coming to rest on a platform that is already moving takes a moment.
+            hold(mut app,[],30)
+            let .Some(e) = app.world.scene_entity(ride.0) else { assert false; return }
+            let .Some(start) = app.world.transforms.get(e) else { assert false; return }
+            let offset = at_player(app.world,app.game).sub(start.translation)
+            for _i in 0..600 {
+                app.step(TICK)
+                let .Some(t) = app.world.transforms.get(e) else { assert false; return }
+                assert app.game.movement.grounded
+                assert at_player(app.world,app.game).sub(t.translation).sub(offset).length() < 0.01
+            }
+        }
+    }
+}
+
+test "R starts again with a clean run" {
+    provide { std.sys.SystemFs } {
+        let app = open()?
+        hold(mut app,[.W],240)
+        assert app.game.reached.len() == 1 && app.game.phase == .Running
+        hold(mut app,[.R],1)
+        let g: view Hike = app.game
+        assert g.phase == .Ready && g.reached.is_empty() && g.ticks == 0 && at_player(app.world,g) == g.course.start.at
+    }
+}
+
+test "an edit while playing keeps progress, and a broken one keeps the last good level" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = dir.join(LEVEL)?
+        let doc = vena.Scene.load("$LEVELS/$LEVEL")?
+        doc.save(path)?
+        let app = simulation(path)?
+        hold(mut app,[.W],240)
+        let before = at_player(app.world,app.game)
+        let .Some(i) = doc.find("ferry") else { assert false; return }
+        doc.objects[i].position.y += 0.5
+        let .Some(k) = doc.find("checkpoint-1") else { assert false; return }
+        doc.objects[k].position.x = 0.5
+        doc.save(path)?
+        let _ = app.world.poll_scene(trail_rules)
+        let _ = app.world.poll_scene(trail_rules)
+        app.step(0.0)
+        assert app.game.home.at.x == 0.5 && app.game.reached.len() == 1 && at_player(app.world,app.game) == before
+        let .Some(r) = doc.find("route-24") else { assert false; return }
+        doc.objects[r].target = "island"
+        doc.save(path)?
+        let _ = app.world.poll_scene(trail_rules)
+        assert !app.world.poll_scene(trail_rules)
+        assert app.world.scene_problem().contains("route-24") && app.world.scene_problem().contains("travel")
+        hold(mut app,[.S],30)
+        assert at_player(app.world,app.game).z > before.z
+    }
+}
+
+test "two save cycles keep the shipped level byte for byte" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let shipped = std.sys.Fs.read_text("$LEVELS/$LEVEL")?
+        let path = dir.join(LEVEL)?
+        std.sys.Fs.write_atomic(path,shipped)?
+        let app = simulation(path)?
+        for _i in 0..2 {
+            hold(mut app,[.W],30)
+            app.world.save_scene()?
+            assert std.sys.Fs.read_text(path)? == shipped
+            app.world.load_scene(path,trail_rules)?
+        }
+    }
+}
+
+test "options accept Relay's flags and refuse the rest" {
+    let cfg = parse(["--demo","--level","a.json","--snapshot","b.png","--time","12"])?
+    assert cfg.demo && cfg.level == "a.json" && cfg.output == "b.png" && cfg.time == 12.0
+    assert (try parse(["--snapshot"])) is .Err(_)
+    assert (try parse(["--fly","1"])) is .Err(_)
+    assert (try parse(["--time","-1"])) is .Err(_)
+}
+
+// One press and release of a key, a tick each.
+priv fn tap(mut app: vena.App<Hike>, key: vena.Key) {
+    hold(mut app,[key],1)
+    hold(mut app,[],1)
+}
+
+test "a controller runs, looks and jumps, and the arrow keys look too" {
+    provide { std.sys.SystemFs } {
+        let app = open()?
+        hold(mut app,[],5)
+        let input = vena.Input.new()
+        input.pad.connected = true
+        input.pad.move_axis(.LeftY,0.5)
+        for _i in 0..30 { app.step(TICK,input) }
+        // Half a stick is less than half speed, because of the dead zone.
+        let pace = app.game.walker.velocity.length()
+        assert pace > 1.5 && pace < 2.6 && app.game.walker.velocity.z < -1.5
+        input.pad.move_axis(.LeftY,0.0)
+        input.pad.move_axis(.RightX,1.0)
+        input.pad.move_axis(.RightY,-1.0)
+        let (yaw,pitch) = (app.game.follow.yaw,app.game.follow.pitch)
+        for _i in 0..20 { app.step(TICK,input) }
+        // Right turns right, and a stick pulled back looks down on the player.
+        assert app.game.follow.yaw < yaw-0.5 && app.game.follow.pitch > pitch+0.3
+        input.pad.move_axis(.RightX,0.0)
+        input.pad.move_axis(.RightY,0.0)
+        input.pad.set(.South,true)
+        let floor = feet(app).y
+        let top = floor
+        for _i in 0..30 {
+            app.step(TICK,input)
+            input.clear_edges()
+            top = top.max(feet(app).y)
+        }
+        assert top > floor+1.0
+        yaw = app.game.follow.yaw
+        hold(mut app,[.Left],20)
+        assert app.game.follow.yaw > yaw+0.5
+    }
+}
+
+test "the controls screen binds, swaps, refuses and resets, and the run waits for it" {
+    provide { std.sys.SystemFs } {
+        let app = open()?
+        put_at(mut app,v(17.7,8.0,-53.0),0.0)
+        hold(mut app,[],30)
+        app.game.phase = .Running
+        let (ticks,place) = (app.game.ticks,at_player(app.world,app.game))
+        tap(mut app,.C)
+        assert app.game.menu.open
+        for _i in 0..4 { tap(mut app,.Down) }
+        assert ROWS[app.game.menu.row].0 == "jump"
+        tap(mut app,.Return)
+        assert app.game.menu.listening
+        // H belongs to the level panel, C and Escape to this screen.
+        tap(mut app,.H)
+        assert app.game.menu.listening && !app.game.menu.note.is_empty() && !app.game.menu.changed
+        tap(mut app,.X)
+        assert !app.game.menu.listening && app.game.menu.changed
+        assert app.game.actions.controls("jump").contains(.Key(.X)) && app.game.actions.controls("jump").contains(.Pad(.South))
+        tap(mut app,.Return)
+        tap(mut app,.R)
+        assert app.game.actions.controls("jump").contains(.Key(.R)) && app.game.actions.controls("restart").contains(.Key(.X))
+        assert app.game.menu.note.contains("Start again")
+        tap(mut app,.Return)
+        tap(mut app,.Escape)
+        assert app.game.menu.open && !app.game.menu.listening && !app.world.exit_requested
+        hold(mut app,[],60)
+        assert at_player(app.world,app.game) == place && app.game.ticks == ticks
+        tap(mut app,.Escape)
+        assert !app.game.menu.open && !app.world.exit_requested
+        hold(mut app,[.R],2)
+        assert app.game.walker.jumping && app.game.phase == .Running
+        tap(mut app,.C)
+        tap(mut app,.Backspace)
+        tap(mut app,.C)
+        assert app.game.actions.save() == default_actions().save()
+        tap(mut app,.Escape)
+        assert app.world.exit_requested
+    }
+}
+
+test "bindings survive a restart, and a file with a mistake changes nothing" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = dir.join("Vena/trail/controls.txt")?
+        let mine = default_actions()
+        load_bindings(mut mine,path)?
+        assert mine.save() == default_actions().save()
+        let _ = mine.rebind("jump",.Key(.X))
+        save_bindings(mine,path)?
+        let next = default_actions()
+        load_bindings(mut next,path)?
+        assert next.save() == mine.save()
+        std.sys.Fs.write_atomic(path,std.text.replace(mine.save(),"jump = PadSouth, X","jump = Hop"))?
+        let fresh = default_actions()
+        assert (try load_bindings(mut fresh,path)) is .Err(e) && e.message.contains("Hop")
+        assert fresh.save() == default_actions().save()
+    }
+}
+
+test "a player who stops on a ramp stays exactly there" {
+    provide { std.sys.SystemFs } {
+        for spot in [v(8.3,4.4,-18.0),v(-9.8,11.4,-58.0)] {
+            let app = open()?
+            put_at(mut app,spot,EAST)
+            hold(mut app,[.W],8)
+            hold(mut app,[],20)
+            let rest = at_player(app.world,app.game)
+            assert app.game.walker.grounded && app.game.walker.ground_normal.y < 0.95
+            hold(mut app,[],600)
+            assert at_player(app.world,app.game) == rest
+        }
+    }
+}

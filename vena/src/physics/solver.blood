@@ -16,7 +16,7 @@ priv struct Constraint {
     a: u64, b: u64, owner_a: Entity, owner_b: Entity, report: u64,
     ra: Vec3, rb: Vec3, normal: Vec3, t1: Vec3, t2: Vec3,
     mass: Vec3, depth: f32, bounce: f32, friction: f32,
-    lambda: f32 = 0.0, tx: f32 = 0.0, ty: f32 = 0.0, push: f32 = 0.0,
+    lambda: f32 = 0.0, tx: f32 = 0.0, ty: f32 = 0.0, push: f32 = 0.0, claimed: bool = false,
 }
 
 @inline(always)
@@ -55,10 +55,21 @@ priv fn root_of(states: Vec<Rigid>, i: u64) -> u64 {
     k
 }
 
+/// Find the root and shorten the path, so long rows of bodies stay cheap to join.
+priv fn trim_root(mut states: Vec<Rigid>, i: u64) -> u64 {
+    let k = i
+    while k != states[k].root {
+        let next = states[states[k].root].root
+        states[k].root = next
+        k = next
+    }
+    k
+}
+
 priv fn connect(mut states: Vec<Rigid>, a: u64, b: u64) {
     if !states[a].dynamic && !states[b].dynamic { return }
-    let i = root_of(states,a)
-    let j = root_of(states,b)
+    let i = trim_root(mut states,a)
+    let j = trim_root(mut states,b)
     if i == j { return }
     if !states[a].dynamic {
         if states[a].awake { states[j].awake = true }
@@ -101,7 +112,9 @@ priv fn emit_row(mut p: Physics, i: u64, j: u64, norm: Vec3, point: Vec4, report
     let t2 = norm.cross(t1)
     let speed = point_speed(a,ra).sub(point_speed(b,rb)).dot(norm)
     let restitution = p.bodies.values[i].restitution.max(p.bodies.values[j].restitution).clamp(0.0,1.0)
-    let bounce = if speed < -p.bounce_threshold { -speed*restitution } else { 0.0 }
+    // A corner still above the surface may come down exactly to it.
+    let bounce = if point.w < -p.margin { point.w/p.last_dt.max(0.0001) }
+        else if speed < -p.bounce_threshold { -speed*restitution } else { 0.0 }
     let friction = (p.bodies.values[i].friction.max(0.0)*p.bodies.values[j].friction.max(0.0)).sqrt()
     let row = Constraint {
         a: i, b: j, owner_a: a.entity, owner_b: b.entity, report,
@@ -109,20 +122,24 @@ priv fn emit_row(mut p: Physics, i: u64, j: u64, norm: Vec3, point: Vec4, report
         mass: v3(axis_mass(a,b,ra,rb,norm),axis_mass(a,b,ra,rb,t1),axis_mass(a,b,ra,rb,t2)),
     }
     // Warm impulses only from the same entity generations and nearby anchors.
+    // Each old point serves one new point, or two would inherit its full push.
     let best: f32 = 0.0032
+    let source = p.history.len()
     for k in warm_start..p.history.len() {
         let old: view Constraint = p.history[k]
         if old.owner_a != a.entity || old.owner_b != b.entity { break }
         let da = old.ra.sub(ra)
         let db = old.rb.sub(rb)
         let distance = da.dot(da)+db.dot(db)
-        if distance >= best || old.normal.dot(norm) < 0.96 { continue }
+        if old.claimed || distance >= best || old.normal.dot(norm) < 0.96 { continue }
         best = distance
+        source = k
         row.lambda = old.lambda*p.warm_factor
         let tangent = old.t1.mul(old.tx).add(old.t2.mul(old.ty))
         row.tx = tangent.dot(t1)*p.warm_factor
         row.ty = tangent.dot(t2)*p.warm_factor
     }
+    if source < p.history.len() { p.history[source].claimed = true }
     p.rows.push(move row)
 }
 
@@ -179,9 +196,16 @@ priv fn separate(mut states: Vec<Rigid>, mut row: Constraint, slop: f32) {
 }
 
 priv fn solve(mut p: Physics) {
+    std.mem.swap(mut p.joint_history,mut p.joint_rows)
     p.joint_rows.clear()
-    for k in 0..p.joints.len() { prepare_joint(mut p,k,p.last_dt) }
+    let recalled: u64 = 0
+    for k in 0..p.joints.len() {
+        let first = p.joint_rows.len()
+        prepare_joint(mut p,k,p.last_dt)
+        recalled = recall_joint(mut p,k,first,recalled)
+    }
     resolve_islands(mut p)
+    warm_joints(mut p.states,p.joint_rows)
     warm_contacts(mut p.states,p.rows)
     for it in 0..p.velocity_iterations {
         for k in 0..p.joint_rows.len() { solve_joint(mut p.states,mut p.joint_rows[k],false) }

@@ -20,11 +20,16 @@ grep -F 'Phase.Won / 24 gates' build/review/result.txt
 ./build/relay --level examples/relay/assets/levels/relay/canyon-sprint.level.json --demo --time 40 --snapshot build/review/canyon.png > build/review/canyon.txt
 grep -F 'Phase.Won / 14 gates' build/review/canyon.txt
 ./build/relay --cycle 100
+./build/trail --snapshot build/review/trail-start.png
+./build/trail --demo --time 10.8 --snapshot build/review/trail-gaps.png
+./build/trail --demo --time 21.5 --snapshot build/review/trail-ferry.png
+./build/trail --replay examples/trail/assets/replays/quarry.replay --time 120 --snapshot build/review/trail-finish.png > build/review/trail.txt
+grep -F 'Phase.Finished / 8 checkpoints / 0 falls' build/review/trail.txt
 if cmp -s build/review/beacon-rest.png build/review/beacon-wave.png; then
     echo "Expected the animation to change the rendered pose" >&2
     exit 1
 fi
-for scene in impact cradle motor traverse beacon-rest beacon-wave instances materials ready race finish canyon; do
+for scene in impact cradle motor traverse beacon-rest beacon-wave instances materials ready race finish canyon trail-start trail-gaps trail-ferry trail-finish; do
     frame="build/review/$scene.png"
     test -s "$frame"
     dimensions=$(od -An -tx1 -j16 -N8 "$frame" | tr -d '[:space:]')
@@ -36,6 +41,14 @@ if ./build/vena --model build/review/nonexistent.glb --snapshot build/review/inv
 fi
 if ./build/relay --level assets/beacon.glb --snapshot build/review/invalid.png; then
     echo "A file that is not a level should be rejected" >&2
+    exit 1
+fi
+if ./build/trail --level build/review/nonexistent.level.json --snapshot build/review/invalid.png; then
+    echo "A missing level should be rejected" >&2
+    exit 1
+fi
+if ./build/trail --replay examples/trail/assets/levels/trail/quarry.level.json --snapshot build/review/invalid.png; then
+    echo "A file that is not a recording should be rejected" >&2
     exit 1
 fi
 echo "Desktop captures passed. Inspect the frames in build/review."

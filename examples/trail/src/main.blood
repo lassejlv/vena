@@ -1,0 +1,109 @@
+namespace trail
+
+priv const LEVEL: str = "quarry.level.json"
+priv const LEVELS: str = "examples/trail/assets/levels/trail"
+
+priv struct Options {
+    demo: bool = false,
+    mute: bool = false,
+    output: str = "",
+    record: str = "",
+    replay: str = "",
+    level: str = "",
+    time: f32 = 0.0,
+    frames: u64 = 0,
+    width: u64 = 1280,
+    height: u64 = 720,
+}
+
+priv fn parse(args: [str]) -> Options fails { vena.EngineError } {
+    let cfg = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let flag: view str = args[i]
+        i += 1
+        if flag == "--demo" { cfg.demo = true }
+        else if flag == "--mute" { cfg.mute = true }
+        else {
+            if i >= args.len() { fail vena.EngineError { message: "Invalid or incomplete option $flag" } }
+            let arg: view str = args[i]
+            i += 1
+            if flag == "--snapshot" { cfg.output = arg.to_owned() }
+            else if flag == "--record" { cfg.record = arg.to_owned() }
+            else if flag == "--replay" { cfg.replay = arg.to_owned() }
+            else if flag == "--level" { cfg.level = arg.to_owned() }
+            else if flag == "--time" {
+                cfg.time = std.num.parse_f32(arg) ?? -1.0
+                if !cfg.time.is_finite() || cfg.time < 0.0 || cfg.time > 600.0 {
+                    fail vena.EngineError { message: "Expected 0 to 600 seconds" }
+                }
+            } else {
+                let n = std.num.parse_u64(arg) ?? 0
+                if flag == "--frames" && n > 0 && n <= 1000000 { cfg.frames = n }
+                else if flag == "--width" && n >= 360 && n <= 4096 { cfg.width = n }
+                else if flag == "--height" && n >= 240 && n <= 4096 { cfg.height = n }
+                else { fail vena.EngineError { message: "Invalid option $flag $arg" } }
+            }
+        }
+    }
+    if cfg.demo && !(cfg.record.is_empty() && cfg.replay.is_empty()) {
+        fail vena.EngineError { message: "--demo does not go with --record or --replay" }
+    }
+    cfg
+}
+
+priv fn summary(g: Hike) -> str {
+    "${g.phase} / ${g.reached.len()} checkpoints / ${g.falls} falls / ${clock(g.seconds())}"
+}
+
+priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env } fails { vena.EngineError, std.sys.IoError } {
+    let cfg = parse(args)?
+    let path = if cfg.level.is_empty() { vena.level_path(LEVEL,name: "trail",source: LEVELS)? } else { cfg.level.clone() }
+    let app = game(path,cfg.demo)?
+    app.world.audio.muted = cfg.mute
+    // Recordings use the default controls, so they play back for everyone.
+    let own = !cfg.demo && cfg.record.is_empty() && cfg.replay.is_empty() && cfg.output.is_empty()
+    let bindings = if own { vena.player_path("controls.txt","trail") ?? "" } else { "" }
+    let problem = ""
+    load_bindings(mut app.game.actions,bindings) catch { vena.EngineError { message } => problem = message.clone() }
+    if !cfg.record.is_empty() { app.record()? }
+    if !cfg.replay.is_empty() { app.play(vena.Replay.load(cfg.replay)?)? }
+    let input = vena.Input.new()
+    input.aspect = cfg.width.to_f32()/cfg.height.to_f32()
+    app.step(0.0,input)
+    for _i in 0..(cfg.time*60.0).to_u64() { app.step(1.0/60.0,input) }
+    if !cfg.output.is_empty() {
+        let png = vena.snapshot(mut app.world,cfg.width,cfg.height)?
+        std.sys.Fs.write_atomic(cfg.output,png)?
+        return "Trail / ${summary(app.game)} / ${cfg.output}"
+    }
+    // The game handles Escape itself, except in a replay, where it hears only the recording.
+    let result = try vena.run_live(mut app,trail_rules,title: "Trail",width: cfg.width,height: cfg.height,frame_limit: cfg.frames,
+        show_stats: false,exit_on_escape: !cfg.replay.is_empty())
+    if app.game.menu.changed && !bindings.is_empty() { save_bindings(app.game.actions,bindings)? }
+    if !cfg.record.is_empty() { app.stop_recording()?.save(cfg.record)? }
+    result?
+    "Trail / ${summary(app.game)}${if problem.is_empty() { "" } else { "\nUsed the default controls. $problem" }}"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let args = std.os.args()
+    if args.contains("--help") {
+        std.sys.Stdio.eprintln("Trail | WASD runs, Space jumps, drag the mouse or use the arrow keys to look, R starts again, Esc quits.\nOn a controller the sticks run and look, A jumps and Y starts again. C or Menu changes the controls.\nH shows the level keys.\n--level FILE --demo --record FILE --replay FILE --mute --snapshot FILE --time SECONDS --frames N --width W --height H")
+        return 0
+    }
+    provide { vena.Platform } {
+        let result = run(args) catch {
+            vena.EngineError { message } => {
+                std.sys.Stdio.eprintln("Trail: $message")
+                return 1
+            },
+            e => {
+                std.sys.Stdio.eprintln("File error: $e")
+                return 1
+            },
+        }
+        std.sys.Stdio.write_out("$result\n") catch { std.sys.IoError { .. } => return 1 }
+    }
+    0
+}

@@ -35,5 +35,5 @@ test "player folders follow each system's convention" {
         assert player_folder(.Linux) == .Some("/home/ada/.local/share")
         assert player_folder(.Windows) == .Some("C:/Users/ada/AppData/Local")
     }
-    provide { std.sys.Env.Empty } { assert player_folder(.Linux) is .None }
+    provide { std.sys.Env.Empty } { assert player_folder(.Linux) is .None && player_path("controls.txt","orbit") is .None }
 }

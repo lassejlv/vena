@@ -68,6 +68,17 @@ assert world.add_compound(e, parts, motion: .Dynamic, inverse_mass: 0.25)
 
 Relative densities locate the center of mass. Vena rotates each piece's tensor and applies the parallel-axis theorem to include the offset. Overlapping parts contribute mass separately. Collision layers, material coefficients, and sensor state are shared by all pieces.
 
+### Levels built from pieces
+
+Floors, walls and ramps can be split across boxes, compounds and meshes. Where two fixed pieces meet, a mover touches the surface and not the hidden edge, so it does not trip, hop or lose speed. This holds inside one mesh and between separate bodies, at any tilt.
+
+- Line up neighbouring faces to within 2 mm. A larger lip is a real step.
+- Overlap pieces or let them touch. A gap wider than a few centimetres is a real gap.
+- Faces of a mesh do not have to share vertices. Matching vertices are the fastest case.
+- Dynamic bodies are not treated as level pieces. A crate sliding across a row of loose crates can still catch on them.
+
+Vertices are matched once, when `add_mesh_collider` builds the tree. 100,000 triangles took 0.12 s on a cloud x64 machine.
+
 ## Joints and motors
 
 Anchors are local offsets from each center of mass. At creation, Vena records the relative orientation. The hinge and slider axes live in A's local frame. Positive motor speed moves B relative to A.
@@ -102,7 +113,7 @@ if world.cast(ray, distance: 25.0) is .Some(hit) {
 - `world.overlaps(body, pose, mut results)` fills a reusable vector. All query methods accept an optional `Query` with `mask`, `ignore`, and `sensors`. Query masks test a target's layer. Pair collision requires both bodies' masks to accept the other layer.
 - Read `world.physics.contacts` during `.AfterPhysics`. A contact reports a representative point, normal pointing from B to A, penetration, manifold point count and accumulated normal impulse. Multiple contributions to the same body pair share one summary. `contact.other(entity)` recovers the opposite handle.
 - Read `world.physics.events` for `.Started` and `.Stopped` edges. A sensor reports contact without an impulse. A trigger crossed inside a continuous collision slice appears for that tick, then stops on the next tick without overlap.
-- For a kinematic capsule, pass this tick's **displacement** to `world.move_character`. It performs sweep-and-slide, bounded step-up with clearance, slope checks and a downward grounding probe. Use its returned `Movement` for floor, wall and ceiling status. The game supplies jump speed, gravity and input. See [Traverse](../examples/lab/src/traverse.blood).
+- For a kinematic capsule, pass this tick's **displacement** to `world.move_character`. It performs sweep-and-slide, bounded step-up with clearance, slope checks and a downward grounding probe. Use its returned `Movement` for floor, wall and ceiling status. The game supplies jump speed, gravity and input. `vena.Walker` does all of that for a person on foot, see [characters](character.md). For the bare call, see [Traverse](../examples/lab/src/traverse.blood).
 
 ## Stability and profiling
 
@@ -122,7 +133,35 @@ The app calls the solver between FixedUpdate and AfterPhysics. Its default rate 
 | `sleep_after` | 0.55 s | Quiet time before island sleep |
 | `max_ccd_steps` | 8 | Caps time-of-impact slices per substep |
 
-Continuous collision detection is opt-in with `ccd: true`. It uses conservative advancement with bounds on relative translation and angular motion. The solver limits individual searches to 48 iterations. If the slice budget is exhausted it clamps the remaining motion for that substep and increments `stats.ccd_clamps`. Check this counter in dense high-speed scenes. Extreme angular velocities, very thin geometry and large mass ratios still need application-specific tests.
+A tower of 12 equal crates settles and sleeps at the default settings. Contacts and joints start each tick from the push they needed last tick, and flat contacts keep corners that hover up to 1 cm off the surface so that a pile does not flicker as it rocks. Those corners count in `Contact.points`. Keep mass ratios between stacked bodies modest: a crate resting under one 100 times its mass still topples.
+
+Continuous collision detection is opt-in with `ccd: true`. It uses conservative advancement with bounds on relative translation and angular motion. The solver limits individual searches to 48 iterations and stops the step where an unfinished search got to. A body that already touches something may sink up to 2 cm, or a quarter of its smallest half-size, before the step is cut. This keeps rolling and sliding cheap while a spinning corner still cannot swing through a wall. Mark the fast body or the fast platform, either one is enough. If the slice budget is exhausted it clamps the remaining motion for that substep and increments `stats.ccd_clamps`. Check this counter in dense high-speed scenes. Extreme angular velocities, geometry only millimetres thick and large mass ratios still need application-specific tests.
+
+### Compare two runs
+
+A trace writes every contact and the state of every moving body as text, one block per tick. It is off by default and then adds no work or allocation to a step.
+
+```blood
+world.physics.start_trace()
+world.physics.trace_note("input right jump")   // optional, one line of your own
+// step the world
+let text = world.physics.stop_trace()
+if vena.compare_traces(good, text) is .Some(split) {
+    std.sys.Stdio.eprintln("tick ${split.tick}, line ${split.line}\n  ${split.a}\n  ${split.b}")
+}
+```
+
+```text
+vena physics trace 1
+note input right jump
+tick 0 dt 0.008333334 dynamic 1 asleep 0 rows 4 clamps 0
+fixed 0:1 at 0.0 -0.5 0.0 turn 0.0 0.0 0.0 1.0
+body 1:1 at 0.0 0.4 0.0 turn 0.0 0.0 0.0 1.0 v 1.0 0.0 0.0 w 0.0 0.0 0.0 grounded
+touch 0:1 1:1 n 0.0 -1.0 0.0 at 0.0 0.0 0.0 depth 0.0007 points 4 impulse 0.08
+start 0:1 1:1
+```
+
+Bodies are named by entity slot and generation. `fixed` pieces appear on the first tick only, `driven` marks kinematic bodies, `sense` a sensor contact, and `start` and `stop` the events. Numbers are printed so that they read back exactly, so two runs of one build from the same start give the same bytes. `compare_traces(a, b, 0.001)` allows a difference per number, for comparing builds or machines. A moving body takes about 200 bytes a tick. Recording stops with a `full` line after 16 MiB, or at the limit you pass to `start_trace`. The physics has no file access, so save the text yourself.
 
 Enable the overlay by calling `world.debug_physics(frame.input.aspect)` after `hud.clear()`. Teal lines show active colliders, blue sleeping bodies, gray static geometry, yellow sensors and joints, and pink contact normals.
 

@@ -6,22 +6,22 @@ This is a proposed sequence. Each phase ends with something playable and a test 
 
 ## What works today
 
-Vena is an early, code-first engine. The Blood workspace includes a reusable library, a generated game template, an interactive physics lab, a model viewer, and Relay, a hover racer with a complete win and loss loop.
+Vena is an early, code-first engine. The Blood workspace includes a reusable library, a generated game template, an interactive physics lab, a model viewer, Relay, a hover racer with a complete win and loss loop, and Trail, a third-person traversal course.
 
 | Area | Working baseline | Current constraint |
 |---|---|---|
 | Runtime | Generational entities, dense component stores, typed game resources, plugins, queued changes and fixed ticks | Systems execute serially. Custom stores need explicit cleanup |
-| Physics | Rigid bodies, mesh and compound colliders, multi-point contacts, joints, motors, sensors, sleeping, sweeps and character movement | Finite iteration budgets. Large and complex levels still need stress testing |
+| Physics | Rigid bodies, mesh and compound colliders, multi-point contacts, joints, motors, sensors, sleeping, sweeps, contact traces and a walking character | Finite iteration budgets. Queries test every body in turn. Walkers do not push crates or each other |
 | Graphics | Metal on macOS, SDL3 GPU with Vulkan on Windows and Linux, instancing, shadows, HDR, bloom and GPU skinning | One camera, one directional shadow map and four point lights |
 | Content | Level files with live reload and saving, binary glTF meshes, skeletons, textures, animation clips and a Blender source asset | Levels load on the main thread. The loader implements a glTF subset |
-| Player experience | Keyboard, mouse, sound effects, a HUD and a playable race | No shared action map, gamepad layer, save system or accessibility menu |
+| Player experience | Keyboard, mouse and controllers through rebindable actions, a follow camera, input replays, sound effects, a HUD, a playable race and a traversal course | No physical controller tested. No mouse capture, rumble, save system or accessibility menu |
 | Distribution | Native desktop executables, offline tests and a local game generator | Signed public releases, installer upgrades and physical device coverage are future work |
 
 ## Start here — A level that survives an edit
 
 **First milestone** — Open a saved level, play it, move a platform in the level data, and play again without recompiling. A model change must preserve gameplay references.
 
-**Status** — Built, and verified on Linux. The starter and both Relay courses are [level files](docs/levels.md) that reload while you play. The milestone stays open until the same check passes on a Mac and on a physical Windows PC.
+**Status** — Built, and verified on Linux and on an M4 Mac. The starter and both Relay courses are [level files](docs/levels.md) that reload while you play. The milestone stays open until the same check passes on a physical Windows PC.
 
 Before this, Relay's course, spawn rules, and visuals lived in separate functions, and the starter assembled its geometry and rules in Blood. The traversal station still does. Stable authored levels would let designers iterate without editing systems and give physics, rendering, audio and tooling the same test case.
 
@@ -40,23 +40,25 @@ Before this, Relay's course, spawn rules, and visuals lived in separate function
 **Outcome** — A content pipeline shared by gameplay and tools. It came first because both games embedded level construction in source. It builds on the existing ECS, asset store and physics API.
 
 - [x] Ship the versioned scene loader and the starter level above.
-- [x] Resolve asset paths from the game root or package, keep GPU resources shared, and unload assets when a level closes. Verified with Vulkan. The Metal path compiles but has not been run.
-- [x] Add change detection and staged prefab, texture and scene reload. Preserve live state for unchanged entities. Verified in windows on Linux and under Wine.
+- [x] Resolve asset paths from the game root or package, keep GPU resources shared, and unload assets when a level closes. Verified with Vulkan and Metal.
+- [x] Add change detection and staged prefab, texture and scene reload. Preserve live state for unchanged entities. Verified in windows on Linux, on a Mac and under Wine.
 
 **Exit test** — Meet the first milestone and cycle between two levels 100 times. Live GPU buffers, texture counts and resident memory must plateau. Run the same scene fixtures from a clean distribution folder.
 
-**Exit test status** — Passed on Linux x64 with Mesa's software Vulkan, from source and from a clean, offline, read-only package. Still to run: native macOS with Metal, and Windows and Linux on physical GPUs.
+**Exit test status** — Passed on Linux x64 with Mesa's software Vulkan, from source and from a clean, offline, read-only package. On an M4 Mac, 100 level loads through Metal hold steady and the packaged apps reload edits. Still to run: Windows and Linux on physical GPUs.
 
 ### 2 · Make movement and camera control feel good
 
 **Outcome** — A third-person traversal course with tight input, reliable grounding and a readable camera. This needs the repeatable level fixtures from phase 1. The racer alone cannot test stairs, ceilings, or moving contact surfaces.
 
-- [ ] Add named actions with keyboard, mouse and controller bindings, dead zones, remapping, focus handling and buffered edges.
-- [ ] Build a reference character motor with acceleration, braking, jump buffering, coyote time, moving-platform support, slope transitions and configurable step clearance.
-- [ ] Add collision-aware follow cameras, camera-relative movement, lock-on, adjustable FOV, aim sensitivity and reduced camera shake.
-- [ ] Harden collision handling for steep ramps, seams, fast movers, constrained stacks and crowded scenes. Record inputs and contact traces for failures.
+- [ ] Add named actions with keyboard, mouse and controller bindings, dead zones, remapping, focus handling and buffered edges. Built, and verified on Linux with keyboard, mouse and a virtual controller, and on a Mac with keyboard and mouse. Waits on a physical one.
+- [x] Build a reference character motor with acceleration, braking, jump buffering, coyote time, moving-platform support, slope transitions and configurable step clearance.
+- [x] Add collision-aware follow cameras, camera-relative movement, lock-on, adjustable FOV, aim sensitivity and reduced camera shake.
+- [x] Harden collision handling for steep ramps, seams, fast movers, constrained stacks and crowded scenes. Record inputs and contact traces for failures. Known limits are in the [physics guide](docs/physics.md).
 
 **Exit test** — Replay a recorded route at 30, 60 and 144 render fps with a fixed simulation tick. The player reaches the same checkpoints, stays out of walls, clears valid stairs and cannot step through a low ceiling. Repeat with a controller on physical hardware.
+
+**Exit test status** — The replay part passes on Linux x64 and on an M4 Mac. Trail's [recorded run](examples/trail/src/route_tests.blood) gives the same poses and checkpoints at 30, 60 and 144 fps and at uneven frame times, and the same bits on both systems. On the Mac, Trail also plays from start to finish in its Metal window at 144 Hz. Still to run: a physical controller and a physical Windows PC. Nobody has judged the feel by hand yet.
 
 ### 3 · Build an expressive playable character
 
@@ -139,7 +141,7 @@ Games on macOS can already [bring their own renderer](docs/rendering.md#bring-yo
 - `vena/src/desktop.blood`, `vena/src/renderer.blood`, `vena/src/vulkan/`, `vena/src/render_plan.blood` and `vena/src/uniforms.blood` show the platform split, draw paths and light limits.
 - `vena/src/glb.blood`, `vena/src/animation.blood`, `vena/src/audio.blood` and `vena/src/hud.blood` show current content and presentation features.
 - `vena/src/scene/` holds the level format, reload, file watching and their tests.
-- `games/starter/src/`, `examples/relay/src/level_tests.blood`, `examples/relay/src/race_tests.blood` and `src/gallery_tests.blood` provide gameplay and asset regression cases.
+- `games/starter/src/`, `examples/relay/src/level_tests.blood`, `examples/relay/src/race_tests.blood`, `examples/trail/src/route_tests.blood` and `src/gallery_tests.blood` provide gameplay and asset regression cases.
 
 - `examples/lab/src`, `docs/physics.md` and `docs/desktop.md` show the verified physics stations and the native test environments.
-- `make test` and `blood test --asan --release --offline` passed 106 tests on Linux x64. `Lab --verify` exercised all four stations in the Windows binary under Wine and the Linux binary inside Debian. macOS has not been rerun since levels were added. Hardware-specific validation remains open.
+- `make test` and `blood test --asan --release --offline` pass 270 tests on Linux x64. On an M4 Mac they passed before the last merge of `main`. `Lab --verify` and Trail's recorded run pass in the Windows binary under Wine and in the Linux binary inside Debian. The windowed checks of Phase 1, custom rendering and Phase 2 pass on an M4 Mac. Hardware-specific validation remains open.

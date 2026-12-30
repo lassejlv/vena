@@ -114,6 +114,8 @@ In a source checkout, the game reads and saves the file in the repository. A pac
 
 A copy you never edited follows new versions of the game. One you edited is left alone. Delete it to get the shipped level back.
 
+For a file of your own, such as saved controls, `vena.player_path("controls.txt", "orbit")` returns a path in `Vena/orbit` in the same place. It creates nothing.
+
 ## Check for leaks
 
 ```sh

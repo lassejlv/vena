@@ -8,10 +8,33 @@ priv fn spin_bound(g: Geometry, w: Vec3) -> f32 {
     bounding_radius(g)*w.length()
 }
 
+/// Where a part of a moving body is after some time. The offset runs from the
+/// body's center of mass to the part.
+priv fn carry(g: Geometry, v: Vec3, w: Vec3, offset: Vec3, time: f32) -> Geometry {
+    let swing = advance_rotation(Quat {},w,time).rotate(offset).sub(offset)
+    Geometry {center:g.center.add(v.mul(time)).add(swing),rotation:advance_rotation(g.rotation,w,time),..g}
+}
+
+/// How deep a pair that already touches may sink before the step is cut.
+priv fn sink_limit(a: Geometry, b: Geometry) -> f32 {
+    let size: f32 = 0.08
+    for g in [a,b] {
+        size = match g.shape {
+            .Box => size.min(g.half.x).min(g.half.y).min(g.half.z),
+            .Sphere(r) => size.min(r),
+            .Capsule {radius,..} => size.min(radius),
+            .Plane => size,
+        }
+    }
+    size*0.25
+}
+
 /// Conservative advancement. The current separating plane bounds approach
-/// speed by projected translation plus the two angular speed bounds.
+/// speed by projected translation plus the two angular speed bounds. A negative
+/// epsilon finds when the pair has sunk that deep. An unresolved search reports
+/// the time it reached, up to which the pair is known to be clear.
 priv fn sweep_pair(a: Geometry, va: Vec3, wa: Vec3, b: Geometry, vb: Vec3, wb: Vec3,
-                  span: f32, epsilon: f32, ignore_initial: bool, offset_a: Vec3 = Vec3 {}, offset_b: Vec3 = Vec3 {}) -> Option<Impact> {
+                  span: f32, epsilon: f32, offset_a: Vec3 = Vec3 {}, offset_b: Vec3 = Vec3 {}) -> Option<Impact> {
     let relative = va.sub(vb)
     let angular = spin_bound(a,wa)+spin_bound(b,wb)+wa.length()*offset_a.length()+wb.length()*offset_b.length()
     let time: f32 = 0.0
@@ -20,57 +43,108 @@ priv fn sweep_pair(a: Geometry, va: Vec3, wa: Vec3, b: Geometry, vb: Vec3, wb: V
     for _i in 0..48 {
         let patch = collide(x,y,epsilon)
         if patch.gap <= epsilon {
-            if time == 0.0 && ignore_initial { return .None }
             let point = if patch.count != 0 { patch.points[0].xyz() } else { x.center }
             return .Some(Impact { time,normal: patch.normal,point,depth: (-patch.gap).max(0.0) })
         }
         let speed = angular - relative.dot(patch.normal)
         if speed <= 0.0000001 { return .None }
-        let step = (patch.gap - epsilon*0.25)/speed
+        // Aim just past the target, so the next look lands inside it.
+        let step = (patch.gap - if epsilon > 0.0 { epsilon*0.25 } else { epsilon*1.02 })/speed
         if step > span-time + 1.0e-7 { return .None }
         if time >= span { return .None }
         time = (time+step).min(span)
-        let da = advance_rotation(Quat {},wa,time).rotate(offset_a).sub(offset_a)
-        let db = advance_rotation(Quat {},wb,time).rotate(offset_b).sub(offset_b)
-        x.center = a.center.add(va.mul(time)).add(da)
-        y.center = b.center.add(vb.mul(time)).add(db)
-        x.rotation = advance_rotation(a.rotation,wa,time)
-        y.rotation = advance_rotation(b.rotation,wb,time)
+        x = carry(a,va,wa,offset_a,time)
+        y = carry(b,vb,wb,offset_b,time)
     }
-    .None
+    let last = collide(x,y,epsilon)
+    if angular == 0.0 && last.gap > 0.0005 { return .None }
+    .Some(Impact { time,normal:last.normal,point:x.center,depth:0.0 })
+}
+
+/// The fastest approach over all points of a contact between two moving bodies,
+/// and where it happens.
+priv fn closing_speed(hit: Patch, va: Vec3, wa: Vec3, center_a: Vec3, vb: Vec3, wb: Vec3, center_b: Vec3) -> (f32,Vec3) {
+    let fastest: f32 = 0.0
+    let at = hit.points[0].xyz()
+    for i in 0..hit.count {
+        if hit.points[i].w < -0.0002 { continue }
+        let x = hit.points[i].xyz()
+        let a = va.add(wa.cross(x.sub(center_a)))
+        let b = vb.add(wb.cross(x.sub(center_b)))
+        let speed = b.sub(a).dot(hit.normal)
+        if speed > fastest {
+            fastest = speed
+            at = x
+        }
+    }
+    (fastest,at)
 }
 
 priv fn next_impact(mut p: Physics, dt: f32) -> f32 {
     if p.stats.continuous_bodies == 0 { return dt }
     broad_phase(mut p,dt)
+    p.near_ready = false
     let duration = dt
-    for pair in p.pairs {
-        let a: view Rigid = p.states[pair.i]
-        let b: view Rigid = p.states[pair.j]
-        if !a.awake && !b.awake { continue }
-        for ia in 0..part_count(p,a.entity) {
-            let ga = world_shape(p,a.entity,a.geo,ia)
-            let offset_a = ga.center.sub(a.geo.center)
-            for ib in 0..part_count(p,b.entity) {
-                let gb = world_shape(p,b.entity,b.geo,ib)
-                let offset_b = gb.center.sub(b.geo.center)
+    for pair_index in 0..p.pairs.len() {
+        let i = p.pairs[pair_index].i
+        let j = p.pairs[pair_index].j
+        if !p.states[i].awake && !p.states[j].awake { continue }
+        let a = p.states[i].entity
+        let b = p.states[j].entity
+        let va = p.states[i].linear
+        let vb = p.states[j].linear
+        let wa = p.states[i].angular
+        let wb = p.states[j].angular
+        let solid = !p.bodies.values[i].sensor && !p.bodies.values[j].sensor
+        for ia in 0..part_count(p,a) {
+            let ga = world_shape(p,a,p.states[i].geo,ia)
+            let offset_a = ga.center.sub(p.states[i].geo.center)
+            for ib in 0..part_count(p,b) {
+                let gb = world_shape(p,b,p.states[j].geo,ib)
+                let offset_b = gb.center.sub(p.states[j].geo.center)
                 p.stats.sweeps += 1
-                let sweep = if p.surfaces.get_view(a.entity) is .Some(tree) {
-                    mesh_sweep(tree,ga,gb,b.linear,b.angular,duration,p.margin*0.5,false,false,offset_b)
-                } else if p.surfaces.get_view(b.entity) is .Some(tree) {
-                    mesh_sweep(tree,gb,ga,a.linear,a.angular,duration,p.margin*0.5,false,false,offset_a)
+                // A pair that touches without closing may sink a little before the step
+                // is cut. Resting contacts then cost nothing, yet a corner swinging in
+                // behind the first one still stops the body.
+                let sink = if solid { sink_limit(ga,gb) } else { 0.0 }
+                let sweep = if p.surfaces.get_view(a) is .Some(tree) {
+                    // Contact normals point from B to A. A sweep reports them from the mesh.
+                    let found = mesh_sweep(tree,ga,gb,vb,wb,duration,p.margin*0.5,sink,false,offset_b)
+                    if found is .Some(hit) { found = .Some(Impact {normal:hit.normal.negated(),..hit}) }
+                    found
+                } else if p.surfaces.get_view(b) is .Some(tree) {
+                    mesh_sweep(tree,gb,ga,va,wa,duration,p.margin*0.5,sink,false,offset_a)
                 } else {
-                    sweep_pair(ga,a.linear,a.angular,gb,b.linear,b.angular,duration,p.margin*0.5,false,offset_a,offset_b)
+                    let touch = sweep_pair(ga,va,wa,gb,vb,wb,duration,p.margin*0.5,offset_a,offset_b)
+                    if solid && touch is .Some(first) {
+                        let x = carry(ga,va,wa,offset_a,first.time)
+                        let y = carry(gb,vb,wb,offset_b,first.time)
+                        let hit = collide(x,y,p.margin)
+                        let (speed,at) = closing_speed(hit,va,wa,p.states[i].geo.center.add(va.mul(first.time)),
+                            vb,wb,p.states[j].geo.center.add(vb.mul(first.time)))
+                        let gentle = speed*dt <= sink
+                        let touched = hit.count > 0
+                        if !gentle && touched && p.states[i].dynamic != p.states[j].dynamic {
+                            if !p.near_ready { list_neighbours(mut p) }
+                            gentle = if p.states[i].dynamic { y.shape is .Box && contact_hidden(p,i,j,ib,x,y,hit) }
+                                else { x.shape is .Box && contact_hidden(p,j,i,ia,y,x,flip_patch(move hit)) }
+                        }
+                        if gentle {
+                            touch = sweep_pair(ga,va,wa,gb,vb,wb,duration,-sink,offset_a,offset_b)
+                            if touch is .Some(deep) && deep.time == 0.0 { touch = .None }
+                        } else if touched { touch = .Some(Impact {point:at,..first}) }
+                    }
+                    touch
                 }
                 if sweep is .Some(hit) {
                     if hit.time > 0.0 { duration = duration.min(hit.time) }
-                    else if !p.bodies.values[pair.i].sensor && !p.bodies.values[pair.j].sensor {
+                    else if solid {
                         // A projectile may start a tick touching a thin barrier.
                         // Give the velocity solver a slice before it crosses.
-                        let va = point_speed(a,hit.point.sub(a.geo.center))
-                        let vb = point_speed(b,hit.point.sub(b.geo.center))
-                        let closing = -va.sub(vb).dot(hit.normal)
-                        if closing*dt > 0.02 { duration = duration.min(p.margin.max(0.00001)*0.1/closing) }
+                        let at = Patch {normal:hit.normal,count:1}
+                        at.points[0] = hit.point.extend(0.0)
+                        let (closing,_) = closing_speed(at,va,wa,p.states[i].geo.center,vb,wb,p.states[j].geo.center)
+                        if closing*dt > sink { duration = duration.min(p.margin.max(0.00001)*0.1/closing) }
                     }
                 }
             }

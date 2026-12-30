@@ -1,0 +1,232 @@
+namespace vena
+
+// A course is a world with one capsule 1.8 m tall and 0.7 m wide. Heights are
+// read at the feet, so standing on a floor at zero reads one skin, 0.002.
+priv struct WalkerTrial { w: World, hero: Entity, p: Walker, dt: f32, early: bool = false }
+
+priv fn walker_trial(x: f32, y: f32, z: f32, settings: WalkSettings = WalkSettings {}) -> WalkerTrial {
+    let w = World.new()
+    let hero = w.spawn(at(x,y+0.902,z))
+    assert w.add_body(hero,shape:.Capsule {radius:0.35,half_length:0.55},motion:.Kinematic)
+    WalkerTrial { w:move w,hero,p:Walker.new(settings),dt:1.0/60.0 }
+}
+
+priv fn walker_block(mut t: WalkerTrial, lo: Vec3, hi: Vec3) -> Entity {
+    let e = t.w.spawn(Transform { translation:lo.lerp(hi,0.5) })
+    assert t.w.add_body(e,half:hi.sub(lo).mul(0.5))
+    e
+}
+
+priv fn walker_floor(mut t: WalkerTrial) {
+    let _ = walker_block(mut t,v3(-60.0,-1.0,-20.0),v3(60.0,0.0,20.0))
+}
+
+/// A slab whose top passes through origin and rises toward +X.
+priv fn walker_ramp(mut t: WalkerTrial, origin: Vec3, angle: f32, before: f32, after: f32) {
+    let q = Quat.z_rotation(angle)
+    let center = origin.add(q.rotate(v3(0.5*(after-before),-0.5,0.0)))
+    let e = t.w.spawn(Transform { translation:center,rotation:q })
+    assert t.w.add_body(e,half:v3(0.5*(after+before),0.5,10.0))
+}
+
+priv fn walker_tick(mut t: WalkerTrial, direction: Vec3 = Vec3 {}, press: bool = false, hold: bool = false) -> Movement {
+    let intent = WalkIntent { direction,jump_pressed:press,jump_held:hold }
+    if !t.early { t.w.physics.step(mut t.w.transforms,t.dt) }
+    let m = t.w.walk(t.hero,mut t.p,intent,t.dt)
+    if t.early { t.w.physics.step(mut t.w.transforms,t.dt) }
+    m
+}
+
+priv fn walker_feet(t: WalkerTrial) -> Vec3 {
+    if t.w.transforms.get(t.hero) is .Some(pose) { pose.translation.sub(v3(0.0,0.9,0.0)) } else { Vec3 {} }
+}
+
+/// Nothing overlaps the body.
+priv fn walker_clear(t: WalkerTrial, mut touching: Vec<Entity>) -> bool {
+    let .Some(body) = t.w.physics.bodies.get(t.hero) else { return false }
+    let .Some(pose) = t.w.transforms.get(t.hero) else { return false }
+    t.w.overlaps(body,pose,mut touching,ignore:.Some(t.hero))
+    touching.is_empty()
+}
+
+priv fn walker_near(a: f32, b: f32, tolerance: f32) -> bool { (a-b).abs() <= tolerance }
+
+test "speeding up and braking cover the distance the settings predict at any tick rate" {
+    for rate in [30.0f32,60.0,144.0] {
+        let t = walker_trial(0.0,0.0,0.0)
+        t.dt = 1.0/rate
+        walker_floor(mut t)
+        let _ = walker_tick(mut t)
+        // 5.5 m/s at 45 m/s² takes 0.122 s and 0.336 m. After 1 s: 5.5*(1-0.122)+0.336 = 5.164 m.
+        for _i in 0..rate.to_u64() { let _ = walker_tick(mut t,v3(1.0,0.0,0.0)) }
+        assert t.p.velocity.x == 5.5 && t.p.grounded
+        assert walker_near(walker_feet(t).x,5.164,0.02)
+        // Braking at 60 m/s² takes 5.5²/120 = 0.252 m.
+        let from = walker_feet(t).x
+        for _i in 0..rate.to_u64() { let _ = walker_tick(mut t) }
+        assert t.p.velocity.x == 0.0
+        assert walker_near(walker_feet(t).x-from,0.252,0.02)
+        assert walker_near(walker_feet(t).y,0.002,0.0001)
+    }
+}
+
+test "reversing brakes first and then speeds up the other way" {
+    let t = walker_trial(0.0,0.0,0.0)
+    walker_floor(mut t)
+    let _ = walker_tick(mut t)
+    for _i in 0..60 { let _ = walker_tick(mut t,v3(1.0,0.0,0.0)) }
+    let peak = walker_feet(t).x
+    // 5.5/60 + 5.5/45 = 0.214 s, 13 ticks.
+    for _i in 0..13 {
+        let _ = walker_tick(mut t,v3(-1.0,0.0,0.0))
+        peak = peak.max(walker_feet(t).x)
+    }
+    assert t.p.velocity.x < -5.2
+    assert walker_near(peak-5.164,0.252,0.03)
+}
+
+test "stick length scales the speed, is capped at one, and height and bad numbers are ignored" {
+    for (direction,speed) in [(v3(0.5,0.0,0.0),2.75f32),(v3(9.0,0.0,0.0),5.5),(v3(3.0,0.0,4.0),5.5),(v3(0.6,7.0,0.0),3.3),(v3(std.f32.NAN,0.0,0.0),0.0)] {
+        let t = walker_trial(0.0,0.0,0.0)
+        walker_floor(mut t)
+        for _i in 0..30 { let _ = walker_tick(mut t,direction) }
+        assert walker_near(t.p.velocity.length(),speed,0.0001) && t.p.velocity.y == 0.0
+    }
+}
+
+/// Highest point of a standing jump held for a number of ticks.
+priv fn walker_jump(rate: f32, held: u64, settings: WalkSettings = WalkSettings {}) -> f32 {
+    let t = walker_trial(0.0,0.0,0.0,settings)
+    t.dt = 1.0/rate
+    walker_floor(mut t)
+    let _ = walker_tick(mut t)
+    let top: f32 = 0.0
+    for i in 0..(rate*1.5).to_u64() {
+        let _ = walker_tick(mut t,Vec3 {},i == 0,i < held)
+        top = top.max(walker_feet(t).y)
+    }
+    assert t.p.grounded && walker_near(walker_feet(t).y,0.002,0.0001)
+    top-0.002
+}
+
+test "a jump reaches the full height when held and the tap height when released at once" {
+    // The top can fall between two ticks: 32*(1/30)²/2 = 0.018 m at worst.
+    for (rate,slack) in [(30.0f32,0.018f32),(60.0,0.005),(144.0,0.001)] {
+        assert walker_near(walker_jump(rate,1000),1.3,slack)
+        assert walker_near(walker_jump(rate,0),0.45,slack)
+        assert walker_near(walker_jump(rate,1000,jump_height:2.0,tap_height:1.0),2.0,slack)
+        assert walker_near(walker_jump(rate,0,jump_height:2.0,tap_height:1.0),1.0,slack)
+    }
+}
+
+test "every extra tick of holding jump adds height along one smooth curve" {
+    let last: f32 = 0.0
+    for held in 0..20 {
+        let h = walker_jump(60.0,held)
+        // v0 = sqrt(2*22*1.3) = 7.563 m/s. Release at time s leaves v = v0-22s,
+        // which the harder pull 22*1.3/0.45 = 63.56 m/s² stops in v²/127.1 metres.
+        let s = held.to_f32()/60.0
+        let v = 7.5631-22.0*s
+        assert walker_near(h,7.5631*s-11.0*s*s+v*v/127.11,0.009)
+        assert h > last
+        last = h
+    }
+}
+
+test "releasing and pressing again does not extend a jump" {
+    let t = walker_trial(0.0,0.0,0.0)
+    walker_floor(mut t)
+    let _ = walker_tick(mut t)
+    let top: f32 = 0.0
+    for i in 0..60 {
+        let _ = walker_tick(mut t,Vec3 {},i == 0 || i == 4,i != 3)
+        top = top.max(walker_feet(t).y)
+    }
+    assert walker_near(top-0.002,walker_jump(60.0,3),0.0001)
+}
+
+test "the air has its own acceleration and keeps momentum without input" {
+    let t = walker_trial(0.0,0.0,0.0)
+    walker_floor(mut t)
+    let _ = walker_tick(mut t,Vec3 {},true,true)
+    // Straight up, then 20 m/s² for 0.2 s after takeoff.
+    for _i in 0..12 { let _ = walker_tick(mut t,v3(1.0,0.0,0.0),false,true) }
+    assert !t.p.grounded && walker_near(t.p.velocity.x,4.0,0.001)
+    // Hands off: 6 m/s² for 0.1 s.
+    for _i in 0..6 { let _ = walker_tick(mut t,Vec3 {},false,true) }
+    assert !t.p.grounded && walker_near(t.p.velocity.x,3.4,0.001)
+}
+
+test "a jump pressed up to 0.12 s before landing is kept and an older one is dropped" {
+    // Find the tick that lands from 2 m.
+    let landing: u64 = 0
+    let probe = walker_trial(0.0,2.0,0.0)
+    walker_floor(mut probe)
+    while !probe.p.grounded {
+        let _ = walker_tick(mut probe)
+        landing += 1
+    }
+    for early in 0..14 {
+        let t = walker_trial(0.0,2.0,0.0)
+        walker_floor(mut t)
+        let jumped = false
+        // The first tick that can jump is the one after landing.
+        for i in 1..=(landing+20) {
+            let _ = walker_tick(mut t,Vec3 {},i+early == landing+1,true)
+            jumped = jumped || t.p.jumping
+        }
+        // 0.12 s at 60 ticks a second is 7.2 ticks.
+        assert jumped == (early <= 7)
+    }
+}
+
+test "a jump works for 0.10 s after walking off an edge, once" {
+    for late in 1..12 {
+        let t = walker_trial(-1.0,3.0,0.0)
+        let _ = walker_block(mut t,v3(-10.0,0.0,-5.0),v3(0.0,3.0,5.0))
+        while t.p.air_time == 0.0 || t.p.ground is .Some(_) { let _ = walker_tick(mut t,v3(1.0,0.0,0.0)) }
+        assert walker_feet(t).x > 0.3
+        for _i in 1..late { let _ = walker_tick(mut t,v3(1.0,0.0,0.0)) }
+        let from = walker_feet(t).y
+        let _ = walker_tick(mut t,v3(1.0,0.0,0.0),true,true)
+        // 0.10 s is six ticks.
+        assert t.p.jumping == (late <= 6)
+        if !t.p.jumping { continue }
+        let top = from
+        for _i in 0..30 {
+            let _ = walker_tick(mut t,v3(1.0,0.0,0.0),true,true)
+            top = top.max(walker_feet(t).y)
+        }
+        assert walker_near(top-from,1.3,0.005)
+    }
+}
+
+test "a walker that starts in the air cannot jump" {
+    let t = walker_trial(0.0,5.0,0.0)
+    for _i in 0..6 { let _ = walker_tick(mut t,Vec3 {},true,true) }
+    assert !t.p.jumping && walker_feet(t).y < 5.0
+}
+
+test "a fall is capped and a floor catches it" {
+    let t = walker_trial(0.0,80.0,0.0)
+    walker_floor(mut t)
+    let slowest: f32 = 0.0
+    while !t.p.grounded {
+        let _ = walker_tick(mut t)
+        slowest = slowest.min(t.p.velocity.y)
+    }
+    assert slowest == -30.0 && walker_near(walker_feet(t).y,0.002,0.0001)
+}
+
+test "a body that is not kinematic, a missing body and a zero tick are left alone" {
+    let w = World.new()
+    let e = w.spawn(at(0.0,3.0,0.0))
+    let p = Walker.new()
+    let go = WalkIntent { direction:v3(1.0,0.0,0.0) }
+    assert !w.walk(e,mut p,go,0.1).grounded
+    assert w.add_body(e,motion:.Dynamic)
+    let _ = w.walk(e,mut p,go,0.1)
+    assert w.add_body(e,motion:.Kinematic)
+    let _ = w.walk(e,mut p,go,0.0)
+    assert w.transforms.get(e) is .Some(t) && t.translation == v3(0.0,3.0,0.0) && p.velocity == Vec3 {}
+}

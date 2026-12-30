@@ -133,6 +133,9 @@ pub extern service Platform {
     @objc("isKeyWindow") fn focused(win: Id) -> bool
     @objc("isMiniaturized") fn minimized(win: Id) -> bool
     @objc("close") fn close(win: Id)
+    @objc_class("NSAppleEventManager") fn messages_class() -> Id
+    @objc("sharedAppleEventManager") fn messages(cls: Id) -> Id
+    @objc("setEventHandler:andSelector:forEventClass:andEventID:") fn on_message(messages: Id, target: Id, selector: Id, class: u32, id: u32)
     @objc("layer") fn make_layer(cls: Id) -> Id
     @objc("setDevice:") fn set_device(layer: Id, device: Id)
     @objc("setFramebufferOnly:") fn framebuffer_only(layer: Id, enabled: bool)
@@ -157,6 +160,34 @@ pub extern service Platform {
     @objc("deltaY") fn dy(event: Id) -> f64
     @objc("scrollingDeltaY") fn scroll_y(event: Id) -> f64
     @objc("hasPreciseScrollingDeltas") fn precise(event: Id) -> bool
+
+    @objc_class("GCController") fn controller_class() -> Id
+    @objc("controllers") fn controllers(cls: Id) -> Id
+    @objc("count") fn count(array: Id) -> u64
+    @objc("extendedGamepad") fn extended_gamepad(controller: Id) -> Option<Id>
+    @objc("buttonA") fn button_a(pad: Id) -> Id
+    @objc("buttonB") fn button_b(pad: Id) -> Id
+    @objc("buttonX") fn button_x(pad: Id) -> Id
+    @objc("buttonY") fn button_y(pad: Id) -> Id
+    @objc("buttonMenu") fn button_menu(pad: Id) -> Id
+    @objc("buttonOptions") fn button_options(pad: Id) -> Option<Id>
+    @objc("leftShoulder") fn left_shoulder(pad: Id) -> Id
+    @objc("rightShoulder") fn right_shoulder(pad: Id) -> Id
+    @objc("leftTrigger") fn left_trigger(pad: Id) -> Id
+    @objc("rightTrigger") fn right_trigger(pad: Id) -> Id
+    @objc("leftThumbstick") fn left_thumbstick(pad: Id) -> Id
+    @objc("rightThumbstick") fn right_thumbstick(pad: Id) -> Id
+    @objc("leftThumbstickButton") fn left_thumbstick_button(pad: Id) -> Option<Id>
+    @objc("rightThumbstickButton") fn right_thumbstick_button(pad: Id) -> Option<Id>
+    @objc("dpad") fn dpad(pad: Id) -> Id
+    @objc("up") fn pad_up(directions: Id) -> Id
+    @objc("down") fn pad_down(directions: Id) -> Id
+    @objc("left") fn pad_left(directions: Id) -> Id
+    @objc("right") fn pad_right(directions: Id) -> Id
+    @objc("xAxis") fn x_axis(directions: Id) -> Id
+    @objc("yAxis") fn y_axis(directions: Id) -> Id
+    @objc("isPressed") fn is_pressed(button: Id) -> bool
+    @objc("value") fn element_value(element: Id) -> f32
 
     @objc("setBlendingEnabled:") fn blending(desc: Id, enabled: bool)
     @objc("setSourceRGBBlendFactor:") fn source_rgb(desc: Id, factor: u64)
@@ -194,14 +225,22 @@ pub extern service Platform {
     @objc("initWithData:error:") fn init_player(obj: Id, data: Id, mut error: u64) -> Option<Id>
     @objc("setEnableRate:") fn enable_rate(player: Id, enabled: bool)
     @objc("prepareToPlay") fn prepare_audio(player: Id) -> bool
-    @objc("setVolume:") fn volume(player: Id, value: f32)
-    @objc("setPan:") fn pan(player: Id, value: f32)
-    @objc("setRate:") fn rate(player: Id, value: f32)
-    @objc("setCurrentTime:") fn seek_audio(player: Id, value: f64)
-    @objc("setNumberOfLoops:") fn loops(player: Id, value: i64)
-    @objc("play") fn play_audio(player: Id) -> bool
-    @objc("pause") fn pause_audio(player: Id)
-    @objc("stop") fn stop_audio(player: Id)
+    @objc_class("NSOperationQueue") fn queue_class() -> Id
+    @objc_class("NSInvocation") fn invocation_class() -> Id
+    @objc_class("NSInvocationOperation") fn operation_class() -> Id
+    @objc("setMaxConcurrentOperationCount:") fn queue_width(queue: Id, count: i64)
+    @objc("setQualityOfService:") fn queue_quality(queue: Id, value: i64)
+    @objc("addOperation:") fn enqueue(queue: Id, operation: Id)
+    @objc("waitUntilAllOperationsAreFinished") fn finish_queue(queue: Id)
+    @objc("initWithInvocation:") fn init_operation(obj: Id, invocation: Id) -> Id
+    @objc("methodSignatureForSelector:") fn signature(obj: Id, selector: Id) -> Id
+    @objc("invocationWithMethodSignature:") fn invocation(cls: Id, signature: Id) -> Id
+    @objc("setTarget:") fn invocation_target(invocation: Id, target: Id)
+    @objc("setSelector:") fn invocation_selector(invocation: Id, selector: Id)
+    @objc("setArgument:atIndex:") fn argument_f32(invocation: Id, mut value: f32, index: i64)
+    @objc("setArgument:atIndex:") fn argument_f64(invocation: Id, mut value: f64, index: i64)
+    @objc("setArgument:atIndex:") fn argument_i64(invocation: Id, mut value: i64, index: i64)
+    fn named_selector(name: Id) -> Id = "NSSelectorFromString"
 
     fn image_source(data: Id, options: u64) -> Option<Id> = "CGImageSourceCreateWithData"
     fn image_at(source: Id, index: u64, options: u64) -> Option<Id> = "CGImageSourceCreateImageAtIndex"
@@ -324,6 +363,8 @@ pub extern service Platform {
     fn sdl_event(@ptr mut event: [u8]) -> bool = "SDL_PollEvent"
     fn mouse_position(mut x: f32, mut y: f32) -> u32 = "SDL_GetMouseState"
     fn window_size(win: u64, mut w: i32, mut h: i32) -> bool = "SDL_GetWindowSize"
+    fn open_gamepad(id: u32) -> u64 = "SDL_OpenGamepad"
+    fn close_gamepad(pad: u64) = "SDL_CloseGamepad"
     fn delay(ms: u32) = "SDL_Delay"
 
     fn create_gpu(formats: u32, debug: bool, driver: std.ffi.CStr) -> u64 = "SDL_CreateGPUDevice"

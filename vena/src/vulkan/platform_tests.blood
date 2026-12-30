@@ -34,3 +34,73 @@ test "one-frame audio loop, malformed WAV and gain limit" {
     bytes.put_u32_le(40,0xffffffff)
     assert (try read_pcm(bytes)) is .Err(_)
 }
+
+priv fn sdl_test_event(kind: u32) -> Vec<u8> {
+    let bytes = Vec.zeroed_u8(128)
+    bytes.put_u32_le(0,kind)
+    bytes
+}
+
+priv fn sdl_key_event(down: bool, scancode: u32, mods: u16 = 0) -> Vec<u8> {
+    let e = sdl_test_event(if down { 768 } else { 769 })
+    e.put_u32_le(24,scancode)
+    e.put_u16_le(32,mods)
+    e
+}
+
+priv fn sdl_pad_event(kind: u32, which: u32, index: u8, value: i32 = 0) -> Vec<u8> {
+    let e = sdl_test_event(kind)
+    e.put_u32_le(16,which)
+    e[20] = index
+    e.put_u16_le(24,(if value < 0 { value+65536 } else { value }).to_u16())
+    e
+}
+
+test "SDL controller events, inverted Y and full travel" {
+    let input = Input.new()
+    let pads = PadPorts {}
+    let options = Window {}
+    pads_add(mut pads,mut input,5,50)
+    assert sdl_apply(mut input,mut pads,sdl_pad_event(0x651,5,0),options)
+    assert input.pad.just_pressed(.South) && input.device == .Gamepad
+    assert sdl_apply(mut input,mut pads,sdl_pad_event(0x652,5,0),options) && input.pad.just_released(.South)
+    assert sdl_apply(mut input,mut pads,sdl_pad_event(0x650,5,1,-32768),options)
+    assert input.pad.left_y == 1.0 && input.pad.down(.LeftStickUp)
+    assert sdl_apply(mut input,mut pads,sdl_pad_event(0x650,5,2,32767),options) && input.pad.right_x == 1.0
+    assert sdl_apply(mut input,mut pads,sdl_pad_event(0x650,5,4,16384),options) && input.pad.down(.LeftTrigger)
+    // The guide button, extra paddles and controllers never opened are ignored.
+    input.clear_edges()
+    for e in [sdl_pad_event(0x651,5,5),sdl_pad_event(0x651,5,20),sdl_pad_event(0x651,9,1),sdl_pad_event(0x650,5,9,32767)] {
+        assert sdl_apply(mut input,mut pads,e,options)
+    }
+    assert input.capture() is .None
+}
+
+test "SDL focus events release and return controls" {
+    let input = Input.new()
+    let pads = PadPorts {}
+    let options = Window {}
+    pads_add(mut pads,mut input,5,50)
+    let _ = sdl_apply(mut input,mut pads,sdl_key_event(true,26),options)
+    let _ = sdl_apply(mut input,mut pads,sdl_pad_event(0x650,5,0,32767),options)
+    input.clear_edges()
+    let _ = sdl_apply(mut input,mut pads,sdl_test_event(527),options)
+    assert input.just_released(.W) && input.pad.just_released(.LeftStickRight) && input.pad.left_x == 0.0 && !input.focused
+    input.clear_edges()
+    let _ = sdl_apply(mut input,mut pads,sdl_test_event(526),options)
+    assert input.focused && input.pad.left_x == 1.0 && !input.pad.just_pressed(.LeftStickRight) && !input.down(.W)
+}
+
+test "either side of the keyboard keeps a modifier down" {
+    let input = Input.new()
+    let pads = PadPorts {}
+    let options = Window {}
+    let _ = sdl_apply(mut input,mut pads,sdl_key_event(true,225,1),options)
+    let _ = sdl_apply(mut input,mut pads,sdl_key_event(true,229,3),options)
+    let _ = sdl_apply(mut input,mut pads,sdl_key_event(false,225,2),options)
+    assert input.down(.Shift) && !input.just_released(.Shift)
+    let _ = sdl_apply(mut input,mut pads,sdl_key_event(false,229),options)
+    assert !input.down(.Shift)
+    assert sdl_key(224) == .Some(.Control) && sdl_key(230) == .Some(.Alt) && sdl_key(56) == .Some(.Slash)
+    assert !sdl_apply(mut input,mut pads,sdl_key_event(true,41),options)
+}

@@ -1,8 +1,8 @@
 # Vena
 
-Vena is a code-first 3D game engine in **Blood 0.0.26**. It runs natively on macOS, Windows, and Linux. It includes a typed ECS, a pure Blood rigid-body solver, two GPU backends, a playable racing game, and a starter you can turn into your own game.
+Vena is a code-first 3D game engine in **Blood 0.0.26**. It runs natively on macOS, Windows, and Linux. It includes a typed ECS, a pure Blood rigid-body solver, a walking character with a follow camera, controller support, input replays, two GPU backends, two playable games, and a starter you can turn into your own game.
 
-[Roadmap](ROADMAP.md) · [Desktop setup](docs/desktop.md) · [Game programming](docs/guide.md) · [Levels](docs/levels.md) · [Physics](docs/physics.md) · [Rendering](docs/rendering.md) · [Benchmarks](docs/performance.md)
+[Roadmap](ROADMAP.md) · [Desktop setup](docs/desktop.md) · [Game programming](docs/guide.md) · [Levels](docs/levels.md) · [Input](docs/input.md) · [Characters](docs/character.md) · [Cameras](docs/camera.md) · [Physics](docs/physics.md) · [Replays](docs/replay.md) · [Rendering](docs/rendering.md) · [Benchmarks](docs/performance.md)
 
 ![A fast sphere knocks crates out of a wall in Vena Lab](docs/impact.png)
 
@@ -57,6 +57,26 @@ Space starts and boosts. A and D steer. S brakes. Arrow keys also work. P pauses
 
 Both courses are [level files](examples/relay/assets/levels/relay). L switches between them and H shows the level keys. Edit one during a race and the race carries on.
 
+## Play Trail
+
+![The hiker on Trail's ramp, with the lintel ahead](docs/trail.png)
+
+```sh
+blood run trail.main --release
+```
+
+Follow the white and red marks from the trailhead to the flag, over stairs, gaps, a ferry and a lift. A fall takes you back to the last checkpoint.
+
+| Action | Keyboard and mouse | Controller |
+|---|---|---|
+| Run | WASD | Left stick |
+| Jump, higher if held | Space | A or Cross |
+| Look | Drag the mouse, or left and right arrow | Right stick |
+| Start again | R | Y or Triangle |
+| Change the controls | C | Menu |
+
+Escape quits. Your controls are saved when you close the game. The course is a [level file](examples/trail/assets/levels/trail) that you can edit while you play. No physical controller has been tested yet.
+
 ## Explore the renderer
 
 ![Beacon, the animated Blender test model running in Vena](docs/beacon.png)
@@ -77,9 +97,9 @@ The [Blender scene](assets/Beacon.blend) and [runtime GLB](assets/beacon.glb) ar
 | Command | Result |
 |---|---|
 | `make test` | Check and lint all supplied packages and run uncached release tests |
-| `make build` | Build the viewer, racer and lab |
+| `make build` | Build the viewer, Relay, Trail and the lab |
 | `make apps` | Package macOS apps or Linux executables |
-| `make smoke` | Capture 12 frames, verify game and physics replays and cycle levels 100 times |
+| `make smoke` | Capture 16 frames, play Trail's recorded route, verify the game and physics runs and cycle levels 100 times |
 | `make bench` | Measure CPU physics, render extraction and offscreen graphics |
 | `blood run lab.main --release -- --verify` | Exercise four physics scenes without a GPU or a window |
 | `blood run lab.main --release -- --bench 1000` | Profile 1,000 awake dynamic bodies |
@@ -98,6 +118,7 @@ On Windows, use [scripts/windows.ps1](scripts/windows.ps1). The [desktop guide](
 | [src](src) | Model viewer, material demo and instancing benchmark |
 | [examples/lab](examples/lab) | Interactive physics stations and headless replays |
 | [examples/relay](examples/relay) | Complete arcade hover racer |
+| [examples/trail](examples/trail) | Third-person traversal course with a recorded route |
 | [games/starter](games/starter) | Small platform level used by the generator |
 
 Vena is early. Systems run serially, levels load on the main thread, and the asset importer covers a glTF subset. The [roadmap](ROADMAP.md) lists what comes next.

@@ -1,0 +1,103 @@
+namespace vena
+
+/// A checkpoint and the tick that reached it first. The first tick is 0.
+@derive(Eq, Show)
+pub struct RunMark { name: str, tick: u64 }
+
+@derive(Copy)
+priv struct RunSample { tick: u64, name: u64, print: u64, at: Vec3 }
+
+/// What an observer saw after each fixed tick. See App.watch.
+pub struct RunTrace {
+    reached: Vec<RunMark> = [],
+    priv tick: u64 = 0,
+    priv names: Vec<str> = [],
+    priv samples: Vec<RunSample> = [],
+}
+
+// Bits, not values. Two runs match only if every one of them is the same.
+priv fn replay_pose_print(t: Transform) -> u64 {
+    let h: u64 = 14695981039346656037
+    let p = t.translation
+    let q = t.rotation
+    let s = t.scale
+    for value in [p.x,p.y,p.z,q.x,q.y,q.z,q.w,s.x,s.y,s.z] {
+        h = (h ^ std.f32.to_bits(value).to_u64()).wrapping_mul(1099511628211)
+    }
+    h
+}
+
+/// Add an entity's own transform to this tick's fingerprint. Use the same
+/// name on every tick. An entity that is gone counts as a difference.
+pub fn RunTrace.pose(mut t: RunTrace, name: str, w: World, e: Entity) {
+    let at = t.names.find_index { n => n == name }
+    let slot = if at is .Some(i) { i } else {
+        t.names.push(name.clone())
+        t.names.len()-1
+    }
+    let sample = RunSample {tick:t.tick,name:slot,print:0,at:Vec3 {}}
+    if w.transforms.get(e) is .Some(pose) {
+        sample.print = replay_pose_print(pose)
+        sample.at = pose.translation
+    }
+    t.samples.push(sample)
+}
+
+/// Mark a checkpoint. Only the first call for a name counts, so an observer
+/// can report a condition for as long as it holds.
+pub fn RunTrace.reach(mut t: RunTrace, name: str) {
+    if t.reached_at(name) is .None { t.reached.push(RunMark {name:name.clone(),tick:t.tick}) }
+}
+
+pub fn RunTrace.reached_at(t: RunTrace, name: str) -> Option<u64> {
+    for r in t.reached { if r.name == name { return .Some(r.tick) } }
+    .None
+}
+
+/// One number for every pose in the run, to print and compare elsewhere.
+pub fn RunTrace.digest(t: RunTrace) -> u64 {
+    let h: u64 = 14695981039346656037
+    for s in t.samples {
+        h = (h ^ s.tick).wrapping_mul(1099511628211)
+        h = (h ^ s.print).wrapping_mul(1099511628211)
+    }
+    h
+}
+
+/// The first tick, and the first entity in it, where two runs differ.
+@derive(Eq, Show)
+pub struct RunDifference { tick: u64, entity: str, detail: str }
+
+priv fn replay_place(s: RunSample) -> str {
+    if s.print == 0 { return "gone" }
+    "${s.at.x}, ${s.at.y}, ${s.at.z}"
+}
+
+/// Compare the poses of two runs. Checkpoints are in reached, which can be
+/// compared with ==.
+pub fn RunTrace.difference(a: RunTrace, b: RunTrace) -> Option<RunDifference> {
+    let shared = std.num.min(a.samples.len(),b.samples.len())
+    for i in 0..shared {
+        let x = a.samples[i]
+        let y = b.samples[i]
+        let name = a.names[x.name].clone()
+        if x.tick != y.tick || name != b.names[y.name] {
+            // One run has a sample here that the other does not.
+            if y.tick < x.tick { return .Some(RunDifference {tick:y.tick,entity:b.names[y.name].clone(),detail:"only in the second run"}) }
+            return .Some(RunDifference {tick:x.tick,entity:name,detail:"only in the first run"})
+        }
+        if x.print != y.print {
+            let detail = if x.print != 0 && y.print != 0 && x.at == y.at { "same position, other rotation or scale" } else { "${replay_place(x)} against ${replay_place(y)}" }
+            return .Some(RunDifference {tick:x.tick,entity:name,detail})
+        }
+    }
+    if a.samples.len() > shared {
+        let s = a.samples[shared]
+        return .Some(RunDifference {tick:s.tick,entity:a.names[s.name].clone(),detail:"only in the first run"})
+    }
+    if b.samples.len() > shared {
+        let s = b.samples[shared]
+        return .Some(RunDifference {tick:s.tick,entity:b.names[s.name].clone(),detail:"only in the second run"})
+    }
+    .None
+}

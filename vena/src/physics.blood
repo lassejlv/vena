@@ -73,19 +73,21 @@ pub struct Physics {
     sleep_linear: f32 = 0.035,
     sleep_angular: f32 = 0.055,
     stats: PhysicsStats = PhysicsStats {},
-    priv joints: Vec<Binding>, priv joint_rows: Vec<JointRow>, priv next_joint: u64 = 1,
+    priv joints: Vec<Binding>, priv joint_rows: Vec<JointRow>, priv joint_history: Vec<JointRow>, priv next_joint: u64 = 1,
     priv compounds: Components<Compound>,
     priv surfaces: Components<SurfaceTree>, priv patches: Vec<Patch>,
+    priv near: Vec<Near>, priv near_head: Vec<u64>, priv near_ready: bool = false,
     priv targets: Components<Transform>,
     priv states: Vec<Rigid>, priv intervals: Vec<Interval>, priv pairs: Vec<Candidate>,
     priv previous: Vec<Contact>, priv rows: Vec<Constraint>, priv history: Vec<Constraint>,
+    priv trace: Trace = Trace {},
     priv warm_factor: f32 = 0.0, priv last_dt: f32 = 0.0,
 }
 
 pub fn Physics.new() -> Physics {
     Physics {
-        compounds:Components.new(), surfaces:Components.new(), patches:[], bodies: Components.new(), targets: Components.new(), contacts: [], events: [],
-        joints: [], joint_rows: [], intervals: [], states: [], pairs: [], previous: [], rows: [], history: [],
+        compounds:Components.new(), surfaces:Components.new(), patches:[], near:[], near_head:[], bodies: Components.new(), targets: Components.new(), contacts: [], events: [],
+        joints: [], joint_rows: [], joint_history: [], intervals: [], states: [], pairs: [], previous: [], rows: [], history: [],
     }
 }
 
@@ -129,9 +131,19 @@ pub fn Physics.remove_body(mut p: Physics, entity: Entity) -> bool {
 
 priv fn direction(n: f32) -> f32 { if n < 0.0 { -1.0 } else { 1.0 } }
 
+/// Side by side bodies can lose a contact by a hair as they come to rest. Nothing
+/// left, so nothing needs to wake.
+priv fn still_beside(p: Physics, c: Contact) -> bool {
+    let .Some(i) = p.bodies.row(c.a) else { return false }
+    let .Some(j) = p.bodies.row(c.b) else { return false }
+    if !p.states[i].active || !p.states[j].active { return false }
+    if p.surfaces.contains(c.a) || p.surfaces.contains(c.b) || p.compounds.contains(c.a) || p.compounds.contains(c.b) { return false }
+    collide(p.states[i].geo,p.states[j].geo,p.margin).gap < 0.0005
+}
+
 priv fn notify_collision(mut p: Physics, c: Contact, phase: CollisionPhase) {
     p.events.push(CollisionEvent { a:c.a,b:c.b,phase,sensor:c.sensor })
-    if phase == .Stopped && !c.sensor {
+    if phase == .Stopped && !c.sensor && !still_beside(p,c) {
         if p.bodies.row(c.a) is .Some(i) && p.bodies.values[i].sleeping { p.bodies.values[i].wake() }
         if p.bodies.row(c.b) is .Some(j) && p.bodies.values[j].sleeping { p.bodies.values[j].wake() }
     }
@@ -194,7 +206,7 @@ pub fn Physics.step(mut p: Physics, mut poses: Components<Transform>, dt: f32) {
             let duration = next_impact(mut p,remaining)
             drift(mut p,duration)
             broad_phase(mut p,0.0)
-            p.warm_factor = if p.last_dt > 0.0 { (duration/p.last_dt).min(1.0)*0.92 } else { 0.0 }
+            p.warm_factor = if p.last_dt > 0.0 { (duration/p.last_dt).min(1.0) } else { 0.0 }
             p.last_dt = duration
             narrow_phase(mut p)
             solve(mut p)
@@ -209,4 +221,5 @@ pub fn Physics.step(mut p: Physics, mut poses: Components<Transform>, dt: f32) {
     }
     finish_tick(mut p,mut poses,dt)
     finish_contacts(mut p)
+    if p.trace.on { record_tick(mut p,dt) }
 }

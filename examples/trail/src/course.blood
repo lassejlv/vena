@@ -1,0 +1,128 @@
+namespace trail
+
+@derive(Copy, Eq)
+pub enum Act { Go, Leap, Ride }
+
+/// One point of the route, at the floor. Leap means jump from here. Ride means
+/// wait here for the target platform, cross with it, then go on.
+pub struct Waypoint { act: Act, at: vena.Vec3, target: str = "" }
+
+pub struct Checkpoint { id: str, at: vena.Vec3, yaw: f32 }
+
+/// What movement, triggers, autopilot and HUD read from the level.
+pub struct Course {
+    id: str = "",
+    name: str = "",
+    start: Checkpoint,
+    finish: str = "",
+    checkpoints: Vec<Checkpoint> = [],
+    route: Vec<Waypoint> = [],
+    /// Distance walked at each route point. The spawn is at zero.
+    miles: Vec<f32> = [],
+    speed: f32 = 0.0,
+    jump_height: f32 = 0.0,
+    fall: f32 = 0.0,
+}
+
+priv fn refuse(id: str, field: str, why: str) -> vena.EngineError { vena.EngineError { message: "$id · $field: $why" } }
+
+priv fn sensor(o: vena.SceneObject) fails { vena.EngineError } {
+    if !(o.body is .Some(b) && b.sensor) { fail refuse(o.id,"body","expected a sensor") }
+}
+
+// Players stand up facing the way the object points, which is -z unturned.
+priv fn stand(o: vena.SceneObject) -> Checkpoint {
+    let forward = o.pose().rotation.rotate(vena.v3(0.0,0.0,-1.0))
+    Checkpoint { id: o.id.clone(), at: o.position, yaw: std.f32.atan2(-forward.x,-forward.z) }
+}
+
+priv fn number(doc: vena.Scene, key: str, low: f32, high: f32) -> f32 fails { vena.EngineError } {
+    let value = doc.setting(key,0.0)
+    if value < low || value > high { fail refuse(doc.id,key,"expected a setting from $low to $high") }
+    value
+}
+
+/// The one reader of a level. The rules refuse a bad edit with it and the game
+/// plays a good one with it.
+priv fn read_course(doc: vena.Scene) -> Course fails { vena.EngineError } {
+    let spawns: Vec<Checkpoint> = []
+    let ends: Vec<str> = []
+    let checkpoints: Vec<Checkpoint> = []
+    let route: Vec<Waypoint> = []
+    for o in doc.objects {
+        let kind = role_of(doc,o.parent)
+        match o.role {
+            "" => {},
+            "spawn" => spawns.push(stand(o)),
+            "finish" => {
+                sensor(o)?
+                ends.push(o.id.clone())
+            },
+            "checkpoint" => {
+                sensor(o)?
+                checkpoints.push(stand(o))
+            },
+            "flag" => if kind != "checkpoint" && kind != "finish" { fail refuse(o.id,"parent","expected a checkpoint or the finish") },
+            "way" => route.push(Waypoint { act: .Go, at: o.position }),
+            "leap" => route.push(Waypoint { act: .Leap, at: o.position }),
+            "ride" => {
+                if !(doc.find(o.target) is .Some(i) && doc.objects[i].travel is .Some(_)) {
+                    fail refuse(o.id,"target","expected a platform with a travel")
+                }
+                route.push(Waypoint { act: .Ride, at: o.position, target: o.target.clone() })
+            },
+            _ => fail refuse(o.id,"role","choose spawn, checkpoint, finish, flag, way, leap or ride"),
+        }
+    }
+    if spawns.len() != 1 { fail refuse(doc.id,"spawn","expected one object with this role, found ${spawns.len()}") }
+    if ends.len() != 1 { fail refuse(doc.id,"finish","expected one object with this role, found ${ends.len()}") }
+    if route.is_empty() || route[route.len()-1].act != .Go { fail refuse(doc.id,"route","expected waypoints that end with a way") }
+    let start = spawns.remove(0) catch { std.NotFound {} => fail refuse(doc.id,"spawn","missing") }
+    let miles: Vec<f32> = []
+    let walked: f32 = 0.0
+    let last = start.at
+    for p in route {
+        walked += p.at.sub(last).length()
+        last = p.at
+        miles.push(walked)
+    }
+    if walked < 1.0 { fail refuse(doc.id,"route","expected at least one metre") }
+    Course {
+        id: doc.id.clone(), name: doc.name.clone(), start, finish: ends[0].clone(),
+        checkpoints: move checkpoints, route: move route, miles: move miles,
+        speed: number(doc,"speed",1.0,20.0)?, jump_height: number(doc,"jump_height",0.1,10.0)?, fall: number(doc,"fall",1.0,1000.0)?,
+    }
+}
+
+priv fn role_of(doc: vena.Scene, id: str) -> str {
+    if doc.find(id) is .Some(i) { doc.objects[i].role.clone() } else { "" }
+}
+
+priv fn trail_rules(doc: vena.Scene) -> Option<vena.EngineError> {
+    match try read_course(doc) {
+        .Ok(_) => .None,
+        .Err(e) => .Some(vena.EngineError { message: e.message.clone() }),
+    }
+}
+
+/// Distance along the route of the point on it that is closest to p.
+pub fn Course.progress(c: Course, p: vena.Vec3) -> f32 {
+    let best: f32 = 0.0
+    let nearest = std.f32.INFINITY
+    let from = c.start.at
+    let base: f32 = 0.0
+    for i in 0..c.route.len() {
+        let leg = c.route[i].at.sub(from)
+        let t = (p.sub(from).dot(leg)/leg.dot(leg).max(0.0001)).clamp(0.0,1.0)
+        let gap = from.add(leg.mul(t)).sub(p).length()
+        if gap < nearest {
+            nearest = gap
+            best = std.f32.lerp(base,c.miles[i],t)
+        }
+        from = c.route[i].at
+        base = c.miles[i]
+    }
+    best
+}
+
+pub fn Course.length(c: Course) -> f32 { c.miles[c.miles.len()-1] }

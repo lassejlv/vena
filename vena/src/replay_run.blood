@@ -1,0 +1,133 @@
+namespace vena
+
+/// The recording and playback state of one App. Both can run at once, which
+/// records what a playback fed to the ticks.
+priv struct ReplayTape {
+    recording: bool = false,
+    taken: Replay = Replay {},
+    playing: bool = false,
+    source: Replay = Replay {},
+    /// Input of the ticks in this frame, for Update.
+    shown: Input = Input {},
+    /// Level revision after the last tick, and the tick before which it moved.
+    revision: u64 = 0,
+    broken: Option<u64> = .None,
+}
+
+priv fn replay_tape_begin_frame(mut t: ReplayTape) { t.shown.clear_edges() }
+
+/// True when a playback has no input for this tick, so it must not run.
+priv fn replay_tape_holds(mut t: ReplayTape, tick: u64, revision: u64) -> bool {
+    if !t.recording && !t.playing { return false }
+    if t.broken is .None && revision != t.revision { t.broken = .Some(tick) }
+    t.playing && (tick >= t.source.ticks || t.broken is .Some(_))
+}
+
+priv fn replay_tape_input(mut t: ReplayTape, tick: u64, live: Input) -> Input {
+    let input = live
+    if t.playing {
+        input = t.source.input(tick)
+        t.shown.accumulate(input)
+    }
+    if t.recording { replay_append(mut t.taken,input) }
+    input
+}
+
+// The picture belongs to this window, whatever shape the recording had.
+priv fn replay_tape_frame_input(t: ReplayTape, live: Input) -> Input {
+    if !t.playing { return live }
+    let input = t.shown
+    input.aspect = live.aspect
+    input
+}
+
+priv fn replay_tape_check(t: ReplayTape) fails { EngineError } {
+    if t.broken is .Some(tick) {
+        fail EngineError {message:"replay: the level changed outside a fixed tick, before tick $tick"}
+    }
+}
+
+priv fn replay_level(w: World) -> (str,str) fails { EngineError } {
+    let .Some(doc) = w.scene_doc() else { return ("","") }
+    (doc.id.clone(),std.text.fmt_hex_u64(std.hash.xxh64(doc.encode()?,0),16))
+}
+
+priv fn replay_rate(seconds: f64) -> str { std.text.fmt_f64_fixed(1.0/seconds,2) }
+
+/// Record the input of every tick from here to stop_recording. Call it before
+/// the first tick, with the level open.
+pub fn App.record<G: std.Storable>(mut a: App<G>) fails { EngineError } {
+    a.start()
+    if a.tick != 0 { fail EngineError {message:"replay: start recording before the first tick, not at tick ${a.tick}"} }
+    let (level,level_hash) = replay_level(a.world)?
+    a.tape.taken = Replay {fixed_dt:a.fixed_dt,level,level_hash}
+    a.tape.recording = true
+    a.tape.broken = .None
+    a.tape.revision = a.world.scene_revision()
+}
+
+/// Fails if the level was reloaded or edited between ticks, because no replay
+/// can repeat that.
+pub fn App.stop_recording<G: std.Storable>(mut a: App<G>) -> Replay fails { EngineError } {
+    if !a.tape.recording { fail EngineError {message:"replay: nothing is being recorded"} }
+    a.tape.recording = false
+    let taken = std.mem.replace(mut a.tape.taken,Replay {})
+    replay_tape_check(a.tape)?
+    taken
+}
+
+/// Feed a recording to the ticks instead of live input. Update sees the same
+/// input with the live aspect. After the last tick the simulation holds still
+/// until stop_playing.
+pub fn App.play<G: std.Storable>(mut a: App<G>, move replay: Replay) fails { EngineError } {
+    a.start()
+    if a.tick != 0 { fail EngineError {message:"replay: start playback before the first tick, not at tick ${a.tick}"} }
+    if replay.fixed_dt != a.fixed_dt {
+        fail EngineError {message:"replay: recorded at ${replay_rate(replay.fixed_dt)} ticks per second, but this game runs at ${replay_rate(a.fixed_dt)}"}
+    }
+    let (level,level_hash) = replay_level(a.world)?
+    if replay.level != level {
+        let there = if replay.level.is_empty() { "without a level" } else { "on level ${replay.level}" }
+        let here = if level.is_empty() { "none" } else { level }
+        fail EngineError {message:"replay: recorded $there, but the open level is $here"}
+    }
+    if replay.level_hash != level_hash { fail EngineError {message:"replay: level $level has changed since this was recorded"} }
+    a.tape.source = move replay
+    a.tape.playing = true
+    a.tape.shown = Input {}
+    a.tape.broken = .None
+    a.tape.revision = a.world.scene_revision()
+}
+
+/// True until the last recorded tick has run.
+pub fn App.playing<G>(a: App<G>) -> bool {
+    a.tape.playing && a.tick < a.tape.source.ticks && a.tape.broken is .None
+}
+
+/// Hand control back to live input. Fails if the level changed on the way.
+pub fn App.stop_playing<G: std.Storable>(mut a: App<G>) fails { EngineError } {
+    if !a.tape.playing { fail EngineError {message:"replay: nothing is being played"} }
+    a.tape.playing = false
+    a.tape.source = Replay {}
+    a.pending.clear_edges()
+    replay_tape_check(a.tape)?
+}
+
+/// Play a whole recording headless. Frame times in seconds repeat in order,
+/// so one value is a steady rate and several are an uneven one.
+pub fn App.replay<G: std.Storable>(mut a: App<G>, replay: Replay, frames: [f64]) fails { EngineError } {
+    if !(frames.any { dt => dt.is_finite() && dt > 0.0 }) {
+        fail EngineError {message:"replay: expected at least one frame time above zero"}
+    }
+    a.play(replay.clone())?
+    let i: u64 = 0
+    while a.playing() {
+        a.step(frames[i%frames.len()])
+        i += 1
+    }
+    a.stop_playing()?
+}
+
+/// Run this after every fixed tick to report poses and checkpoints to
+/// app.trace. It only reads the game, so watching cannot change a run.
+pub fn App.watch<G>(mut a: App<G>, observer: fn(World, G, mut RunTrace) -> ()) { a.observer = .Some(observer) }

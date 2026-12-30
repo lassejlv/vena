@@ -1,0 +1,355 @@
+namespace vena
+
+// Gap kept between the camera probe and whatever it stops against.
+priv const FOLLOW_SKIN: f32 = 0.02
+// Extra clearance when choosing a pitch, so a pose blended between two ticks still fits.
+priv const FOLLOW_ROOM: f32 = 0.05
+// Seconds of the character's motion to look ahead, and how fast to react to what is there.
+priv const FOLLOW_LEAD: f32 = 0.3
+priv const FOLLOW_BRACE: f32 = 8.0
+// Widest screen the near plane is kept clear of walls for, width over height.
+priv const FOLLOW_ASPECT: f32 = 3.6
+
+/// Everything the camera's motion depends on at the end of one tick.
+@derive(Copy)
+priv struct FollowPose {
+    /// Center of the followed body.
+    center: Vec3 = Vec3 {},
+    /// How far the smoothed pivot trails its goal.
+    lag: Vec3 = Vec3 {},
+    /// Unblocked share of the way from the body to the pivot.
+    rise: f32 = 1.0,
+    yaw: f32 = 0.0,
+    pitch: f32 = 0.0,
+    /// Pitch given up to keep the distance under a low ceiling.
+    drop: f32 = 0.0,
+    span: f32 = 0.0,
+    length: f32 = 0.0,
+    fov: f32 = 0.96,
+    trauma: f32 = 0.0,
+    clock: f32 = 0.0,
+}
+
+/// Kept apart from the settings so games can write vena.Follow { distance: 6.0 }.
+pub struct FollowState {
+    priv target: Option<Entity> = .None,
+    priv before: FollowPose = FollowPose {},
+    priv now: FollowPose = FollowPose {},
+    priv trauma: f32 = 0.0,
+    priv ready: bool = false,
+    priv ticked: bool = false,
+    priv gap: f32 = 0.0,
+}
+
+/// A third-person camera. Turn it with look in FixedUpdate, advance it with tick
+/// in AfterPhysics and place it with update in Update. Angles are in radians and
+/// rates are per second. Yaw 0 faces -Z and grows to the left, like Quat.y_rotation.
+/// A positive pitch looks down onto the character, like Orbit.
+pub struct Follow {
+    yaw: f32 = 0.0,
+    pitch: f32 = 0.30,
+    min_pitch: f32 = -0.60,
+    max_pitch: f32 = 1.20,
+    distance: f32 = 4.5,
+    /// Pivot height above the center of the followed body. Keep it just above the head.
+    height: f32 = 1.1,
+    sensitivity: f32 = 1.0,
+    invert_x: bool = false,
+    invert_y: bool = false,
+    /// Vertical field of view. Changes are eased.
+    fov: f32 = 0.96,
+    /// How closely the pivot follows sideways and up or down.
+    follow_rate: f32 = 14.0,
+    climb_rate: f32 = 9.0,
+    max_lag: f32 = 1.0,
+    /// How fast the camera backs out again once a wall is gone.
+    return_rate: f32 = 3.5,
+    zoom_rate: f32 = 8.0,
+    /// Probe radius. Keep it at least 5 cm below the radius of the followed body.
+    radius: f32 = 0.2,
+    /// Physics layers that block the camera.
+    mask: u32 = std.u32.MAX,
+    /// Scales every shake. 0 turns shake off.
+    shake_strength: f32 = 1.0,
+    shake_decay: f32 = 1.6,
+    lock_range: f32 = 16.0,
+    lock_rate: f32 = 9.0,
+    lock_pitch: f32 = 0.24,
+    /// Where the camera is right now. The functions below manage it.
+    state: FollowState = FollowState {},
+}
+
+priv fn follow_wrap(a: f32) -> f32 {
+    if a.abs() <= std.f32.PI { a } else { a-std.f32.TAU*std.f32.floor((a+std.f32.PI)/std.f32.TAU) }
+}
+
+priv fn follow_ease(from: f32, to: f32, rate: f32, dt: f32) -> f32 {
+    to+(from-to)*std.f32.exp(-rate.max(0.0)*dt)
+}
+
+/// Tighten toward a coming limit quickly, relax at the given rate. Rise and length
+/// tighten downward. Drop tightens upward and passes itself negated.
+priv fn follow_settle(from: f32, to: f32, rate: f32, dt: f32) -> f32 {
+    follow_ease(from,to,if to < from { FOLLOW_BRACE } else { rate },dt)
+}
+
+/// Lag behind a goal that moved by step at a steady speed. This is the exact
+/// solution, so one long frame ends where several short ones do.
+priv fn follow_trail(lag: f32, step: f32, rate: f32, dt: f32) -> f32 {
+    let k = rate.max(0.01)*dt
+    let decay = std.f32.exp(-k)
+    lag*decay-step*(1.0-decay)/k
+}
+
+/// From the pivot toward the camera.
+priv fn follow_back(yaw: f32, pitch: f32) -> Vec3 {
+    let (sy,cy) = std.f32.sin_cos(yaw)
+    let (sp,cp) = std.f32.sin_cos(pitch)
+    v3(sy*cp,sp,cy*cp)
+}
+
+priv fn Follow.clamp_pitch(f: Follow, pitch: f32) -> f32 {
+    let hi = f.max_pitch.clamp(-1.5,1.5)
+    pitch.clamp(f.min_pitch.clamp(-1.5,hi),hi)
+}
+
+/// Add to yaw and pitch, scaled by sensitivity and the invert settings. Call it
+/// in fixed ticks. A lock steers the camera itself, so look waits until it ends.
+pub fn Follow.look(mut f: Follow, yaw: f32, pitch: f32) {
+    if f.state.target is .Some(_) || !yaw.is_finite() || !pitch.is_finite() { return }
+    let x = if f.invert_x { -yaw } else { yaw }
+    let y = if f.invert_y { -pitch } else { pitch }
+    f.yaw = follow_wrap(f.yaw+x*f.sensitivity)
+    f.pitch = f.clamp_pitch(f.pitch+y*f.sensitivity)
+}
+
+/// Turn stick input, x right and y forward, into a horizontal world direction
+/// no longer than 1.
+pub fn Follow.heading(f: Follow, x: f32, y: f32) -> Vec3 {
+    let (s,c) = std.f32.sin_cos(f.yaw)
+    let d = v3(c*x-s*y,0.0,-s*x-c*y)
+    d.mul(1.0/d.length().max(1.0))
+}
+
+/// Keep facing an entity. The lock ends by itself when the entity is despawned,
+/// hidden or farther than lock_range, and the view stays where it was.
+pub fn Follow.lock(mut f: Follow, target: Entity) { f.state.target = .Some(target) }
+pub fn Follow.release(mut f: Follow) { f.state.target = .None }
+pub fn Follow.locked(f: Follow) -> Option<Entity> { f.state.target }
+
+/// Shake by an amount from 0 to 1. Hits add up. Only the view angle moves, so a
+/// shake can never push the camera into a wall.
+pub fn Follow.shake(mut f: Follow, amount: f32) {
+    if amount.is_finite() { f.state.trauma = (f.state.trauma+amount.max(0.0)).min(1.0) }
+}
+
+/// Drop all smoothing at the next tick, for a respawn or a cut.
+pub fn Follow.snap(mut f: Follow) { f.state.ready = false }
+
+/// Distance from the pivot to the camera in the last placed frame. Hide the
+/// character's mesh when this gets short.
+pub fn Follow.gap(f: Follow) -> f32 { f.state.gap }
+
+/// The probe has to cover the corners of the near plane or a wall gets sliced open.
+priv fn follow_radius(f: Follow, camera: Camera) -> f32 {
+    let half = std.f32.tan(camera.fov()*0.5)
+    f.radius.max(camera.near*(1.0+half*half*(1.0+FOLLOW_ASPECT*FOLLOW_ASPECT)).sqrt())
+}
+
+/// How far the probe travels along delta before it meets something solid.
+priv fn follow_reach(w: World, f: Follow, skip: Entity, radius: f32, from: Vec3, delta: Vec3) -> f32 {
+    let wanted = delta.length()
+    if wanted < 0.0001 { return 0.0 }
+    let path = delta.mul((wanted+FOLLOW_SKIN)/wanted)
+    let probe = Body { shape: .Sphere(radius) }
+    let .Some(hit) = w.sweep(probe,Transform { translation: from },path,mask: f.mask,ignore: .Some(skip))
+        else { return wanted }
+    (hit.distance-FOLLOW_SKIN).clamp(0.0,wanted)
+}
+
+priv fn follow_center(w: World, target: Entity) -> Option<Vec3> {
+    let .Some(t) = w.transforms.get(target) else { return .None }
+    if w.physics.bodies.get_view(target) is .Some(body) { .Some(body.center(t)) } else { .Some(t.translation) }
+}
+
+/// Share of the way from the body up to the pivot that is clear.
+priv fn follow_rise(w: World, f: Follow, skip: Entity, wide: f32, pose: FollowPose) -> f32 {
+    let up = follow_pivot(f,pose,1.0).sub(pose.center)
+    follow_reach(w,f,skip,wide,pose.center,up)/up.length().max(0.0001)
+}
+
+/// Pitch to give up so the camera keeps its distance under a low ceiling. Leaves
+/// the pitch alone when a flatter view would be just as blocked, as by a wall.
+priv fn follow_drop(w: World, f: Follow, skip: Entity, wide: f32, pivot: Vec3, pose: FollowPose) -> f32 {
+    if pose.pitch <= 0.0 { return 0.0 }
+    let open = follow_reach(w,f,skip,wide,pivot,follow_back(pose.yaw,pose.pitch).mul(pose.span))
+    if open >= pose.span { return 0.0 }
+    let level = follow_reach(w,f,skip,wide,pivot,follow_back(pose.yaw,0.0).mul(pose.span))
+    if level <= open { return 0.0 }
+    // A small gain asks for a small change, so the view never tips over for nothing.
+    let worth = ((level-open)/(0.08*pose.span)).min(1.0)
+    let goal = open+(level-open)*worth*0.98
+    let lo: f32 = 0.0
+    let hi = pose.pitch
+    for _i in 0..7 {
+        let mid = 0.5*(lo+hi)
+        if follow_reach(w,f,skip,wide,pivot,follow_back(pose.yaw,mid).mul(pose.span)) >= goal { lo = mid } else { hi = mid }
+    }
+    pose.pitch-lo
+}
+
+/// Read the hierarchy itself, because a target spawned this tick has no propagated state.
+priv fn follow_hidden(w: World, e: Entity) -> bool {
+    let at = e
+    loop {
+        if w.hidden.contains(at) { return true }
+        let .Some(parent) = w.parent(at) else { return false }
+        at = parent
+    }
+}
+
+/// Turn toward the locked entity, or let go of it.
+priv fn follow_steer(mut f: Follow, w: World, center: Vec3, dt: f32) {
+    let .Some(target) = f.state.target else { return }
+    let there = follow_center(w,target)
+    if !w.alive(target) || follow_hidden(w,target) || !(there is .Some(at) && at.sub(center).length() <= f.lock_range) {
+        f.state.target = .None
+        return
+    }
+    let .Some(point) = there else { return }
+    let d = point.sub(center)
+    let flat = v3(d.x,0.0,d.z).length()
+    // Slow the turn when the target is overhead or underfoot and has no clear direction.
+    let rate = f.lock_rate*(flat-0.25).clamp(0.0,1.0)
+    let turn = follow_wrap(std.f32.atan2(-d.x,-d.z)-f.yaw)
+    f.yaw = follow_wrap(f.yaw+turn-follow_ease(turn,0.0,rate,dt))
+    let pitch = f.lock_pitch-0.5*std.f32.atan2(d.y,flat.max(0.25))
+    f.pitch = f.clamp_pitch(follow_ease(f.pitch,pitch,rate,dt))
+}
+
+priv fn follow_pivot(f: Follow, pose: FollowPose, share: f32) -> Vec3 {
+    pose.center.add(pose.lag.add(v3(0.0,f.height,0.0)).mul(share))
+}
+
+priv fn follow_advance(mut f: Follow, w: World, target: Entity, center: Vec3, dt: f32) {
+    let last = f.state.now
+    let step = center.sub(last.center)
+    // Farther than anything runs or falls in one tick: a teleport.
+    let fresh = !f.state.ready || step.length() > 2.0+100.0*dt
+    let pose = FollowPose { center,yaw: f.yaw,pitch: f.clamp_pitch(f.pitch),span: f.distance.max(0.0),fov: f.fov }
+    if !fresh {
+        pose.lag = v3(
+            follow_trail(last.lag.x,step.x,f.follow_rate,dt),
+            follow_trail(last.lag.y,step.y,f.climb_rate,dt),
+            follow_trail(last.lag.z,step.z,f.follow_rate,dt),
+        )
+        pose.lag = pose.lag.mul(f.max_lag.max(0.0)/pose.lag.length().max(f.max_lag).max(0.0001))
+        pose.span = follow_ease(last.span,pose.span,f.zoom_rate,dt)
+        pose.fov = follow_ease(last.fov,f.fov,f.zoom_rate,dt)
+    }
+    let radius = follow_radius(f,w.camera)
+    let wide = radius+FOLLOW_ROOM
+    let clear = follow_rise(w,f,target,wide,pose)
+    if fresh {
+        pose.rise = clear
+        let pivot = follow_pivot(f,pose,clear)
+        pose.drop = follow_drop(w,f,target,wide,pivot,pose)
+        pose.length = follow_reach(w,f,target,radius,pivot,follow_back(pose.yaw,pose.pitch-pose.drop).mul(pose.span))
+    } else {
+        // Where the character is about to be, and what will be in the way there. A limit
+        // that holds now applies now, a coming one is eased into and all relax slowly.
+        // The lag trails the character's speed evenly, whatever the frame rate.
+        let soon = pose
+        let k = f.follow_rate.max(0.01)
+        let stride = v3(pose.lag.x*k,pose.lag.y*f.climb_rate.max(0.01),pose.lag.z*k).mul(-FOLLOW_LEAD)
+        soon.center = center.add(stride.unit().mul(follow_reach(w,f,target,wide,center,stride)))
+        soon.rise = clear.min(follow_rise(w,f,target,wide,soon))
+        pose.rise = clear.min(follow_settle(last.rise,soon.rise,f.return_rate,dt))
+        // Leaving a tunnel, stay low until the camera is out too. Rising first would
+        // put the lintel between them.
+        if last.drop > 0.0 && pose.rise > last.rise {
+            let level = follow_back(pose.yaw,0.0).mul(pose.span)
+            let kept = follow_reach(w,f,target,wide,follow_pivot(f,pose,last.rise),level)
+            if follow_reach(w,f,target,wide,follow_pivot(f,pose,pose.rise),level) < kept-0.01 { pose.rise = last.rise }
+        }
+        let pivot = follow_pivot(f,pose,pose.rise)
+        let ahead = follow_pivot(f,soon,soon.rise.min(pose.rise))
+        let need = follow_drop(w,f,target,wide,pivot,pose)
+        let coming = need.max(follow_drop(w,f,target,wide,ahead,soon))
+        pose.drop = need.max(-follow_settle(-last.drop,-coming,f.return_rate,dt)).min(pose.pitch.max(0.0))
+        let next = pose.span
+        if pose.drop < last.drop {
+            // Tilting back up can cross the edge of a roof. Pull in to clear it first.
+            let past = follow_reach(w,f,target,radius,pivot,follow_back(pose.yaw,pose.pitch-pose.drop).mul(pose.span))
+            if past < last.length-0.02 {
+                pose.drop = last.drop.min(pose.pitch.max(0.0))
+                next = past
+            }
+        }
+        let free = follow_reach(w,f,target,radius,pivot,follow_back(pose.yaw,pose.pitch-pose.drop).mul(pose.span))
+        next = next.min(free).min(follow_reach(w,f,target,radius,ahead,follow_back(pose.yaw,pose.pitch-pose.drop.max(coming)).mul(pose.span)))
+        pose.length = free.min(follow_settle(last.length,next,f.return_rate,dt))
+    }
+    if f.state.trauma > 0.0 {
+        pose.trauma = f.state.trauma
+        pose.clock = last.clock+dt
+        f.state.trauma = (f.state.trauma-f.shake_decay.max(0.01)*dt).max(0.0)
+    }
+    f.state.before = if fresh { pose } else { last }
+    f.state.now = pose
+    f.state.ready = true
+}
+
+/// Advance the camera by one fixed tick. Call it in AfterPhysics, once the
+/// character and the level have moved. Lock-on steers yaw here.
+pub fn Follow.tick(mut f: Follow, w: World, target: Entity, dt: f32) {
+    if !dt.is_finite() || dt <= 0.0 { return }
+    let .Some(center) = follow_center(w,target) else { return }
+    f.state.ticked = true
+    follow_steer(mut f,w,center,dt)
+    follow_advance(mut f,w,target,center,dt)
+}
+
+/// Place the world's camera for one rendered frame. Pass frame.time.alpha to blend
+/// between the last two ticks when the character is drawn blended too. Without it
+/// the camera shows the last tick. The path to the camera is checked again against
+/// the level as it is now, so no frame shows the inside or the back of a wall.
+/// If tick is never called, update advances the camera by dt itself.
+pub fn Follow.update(mut f: Follow, mut w: World, target: Entity, dt: f32, alpha: f32 = 1.0) {
+    let .Some(center) = follow_center(w,target) else { return }
+    if !f.state.ticked {
+        if !f.state.ready || (dt.is_finite() && dt > 0.0) { follow_advance(mut f,w,target,center,dt.max(0.0001)) }
+        f.state.before = f.state.now
+    }
+    let a = f.state.before
+    let b = f.state.now
+    let k = alpha.clamp(0.0,1.0)
+    let pose = FollowPose {
+        center: a.center.lerp(b.center,k), lag: a.lag.lerp(b.lag,k),
+        rise: std.f32.lerp(a.rise,b.rise,k), length: std.f32.lerp(a.length,b.length,k),
+    }
+    let yaw = a.yaw+follow_wrap(b.yaw-a.yaw)*k
+    let pitch = std.f32.lerp(a.pitch-a.drop,b.pitch-b.drop,k)
+    w.camera.fov_y = std.f32.lerp(a.fov,b.fov,k)
+    let radius = follow_radius(f,w.camera)
+    let up = follow_pivot(f,pose,pose.rise).sub(pose.center)
+    let share = follow_reach(w,f,target,radius,pose.center,up)/up.length().max(0.0001)
+    let pivot = pose.center.add(up.mul(share))
+    let back = follow_back(yaw,pitch)
+    f.state.gap = follow_reach(w,f,target,radius,pivot,back.mul(pose.length))
+    w.camera.eye = pivot.add(back.mul(f.state.gap))
+    let aim = back.negated()
+    let roll = Vec3 { y: 1.0 }
+    let trauma = std.f32.lerp(a.trauma,b.trauma,k)
+    let sway = trauma*trauma*f.shake_strength.max(0.0)
+    if sway > 0.0 {
+        let t = std.f32.lerp(a.clock,b.clock,k)
+        let side = v3(-back.z,0.0,back.x).unit()
+        let x = sway*0.030*(std.f32.sin(t*47.0)+0.5*std.f32.sin(t*83.0+1.3))
+        let y = sway*0.024*(std.f32.sin(t*53.0+0.7)+0.5*std.f32.sin(t*91.0+2.1))
+        aim = aim.add(side.mul(x)).add(v3(0.0,y,0.0)).unit()
+        roll = roll.add(side.mul(sway*0.036*std.f32.sin(t*41.0+0.4)))
+    }
+    w.camera.target = w.camera.eye.add(aim.mul(f.state.gap.max(0.1)))
+    w.camera.up = roll
+}

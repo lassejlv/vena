@@ -33,3 +33,33 @@ test "plugin stages, bounded catch-up, key edges survive zero-tick frames" {
     input.release_all()
     assert input.just_released(.Space) && !input.down(.Space)
 }
+
+priv fn slide(mut w: World, mut e: Option<Entity>, _frame: Frame) {
+    let .Some(body) = e else { return }
+    let _ = w.transforms.edit(body) { t => t.translation.x += 1.0 }
+}
+
+test "moving bodies are drawn between ticks only when a game asks for it" {
+    for blend in [false,true] {
+        let app: App<Option<Entity>> = App.new(.None)
+        app.fixed_dt = 0.25
+        app.world.blend_motion = blend
+        let body = app.world.spawn()
+        assert app.world.add_body(body,motion: .Kinematic)
+        let child = app.world.spawn(at(0.0,2.0,0.0))
+        assert app.world.set_parent(child,body)
+        app.game = .Some(body)
+        app.add_system(.FixedUpdate,slide)
+        app.step(0.25)
+        app.step(0.125)
+        app.world.propagate()
+        let expected: f32 = if blend { 0.5 } else { 1.0 }
+        assert app.world.global(child) is .Some(m) && m.point(Vec3 {}) == v3(expected,2.0,0.0)
+        // The simulation itself never sees a blended pose.
+        assert app.world.transforms.get(body) is .Some(t) && t.translation.x == 1.0
+        // A respawn far away is drawn there at once, not on the way.
+        let _ = app.world.transforms.edit(body) { t => t.translation.x = 40.0 }
+        app.world.propagate()
+        assert app.world.global(body) is .Some(far) && far.point(Vec3 {}).x == 40.0
+    }
+}

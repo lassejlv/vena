@@ -1,0 +1,195 @@
+namespace vena
+
+priv const ALL_KEYS: [Key; 62] = [
+    .A, .B, .C, .D, .E, .F, .G, .H, .I, .J, .K, .L, .M, .N, .O, .P, .Q, .R, .S, .T, .U, .V, .W, .X, .Y, .Z,
+    .Zero, .One, .Two, .Three, .Four, .Five, .Six, .Seven, .Eight, .Nine,
+    .Left, .Right, .Down, .Up, .Space, .Escape, .Return, .Shift, .Tab,
+    .MouseLeft, .MouseRight, .MouseMiddle,
+    .Control, .Alt, .Backspace, .Minus, .Equals, .LeftBracket, .RightBracket, .Backslash,
+    .Semicolon, .Quote, .Backquote, .Comma, .Period, .Slash,
+]
+priv const ALL_PAD_BUTTONS: [PadButton; 24] = [
+    .South, .East, .West, .North, .Back, .Start,
+    .LeftShoulder, .RightShoulder, .LeftStickClick, .RightStickClick,
+    .DpadUp, .DpadDown, .DpadLeft, .DpadRight, .LeftTrigger, .RightTrigger,
+    .LeftStickUp, .LeftStickDown, .LeftStickLeft, .LeftStickRight,
+    .RightStickUp, .RightStickDown, .RightStickLeft, .RightStickRight,
+]
+priv const ALL_MOTIONS: [MouseMotion; 6] = [
+    .MouseMoveLeft, .MouseMoveRight, .MouseMoveDown, .MouseMoveUp, .WheelUp, .WheelDown,
+]
+
+/// The name used in saved bindings: Space, MouseLeft, PadSouth, WheelUp.
+pub fn Control.name(c: Control) -> str {
+    match c {
+        .Key(k) => std.text.replace("$k", "Key.", ""),
+        .Pad(b) => std.text.replace("$b", "PadButton.", "Pad"),
+        .Motion(m) => std.text.replace("$m", "MouseMotion.", ""),
+    }
+}
+
+pub fn Control.parse(name: str) -> Option<Control> {
+    for k in ALL_KEYS { if Control.Key(k).name() == name { return .Some(.Key(k)) } }
+    for b in ALL_PAD_BUTTONS { if Control.Pad(b).name() == name { return .Some(.Pad(b)) } }
+    for m in ALL_MOTIONS { if Control.Motion(m).name() == name { return .Some(.Motion(m)) } }
+    .None
+}
+
+/// The key, mouse button or controller button that just went down, for a "press
+/// a button" prompt. Motion is never captured.
+pub fn Input.capture(input: Input) -> Option<Control> {
+    for k in ALL_KEYS { if input.just_pressed(k) { return .Some(.Key(k)) } }
+    for b in ALL_PAD_BUTTONS { if input.pad.just_pressed(b) { return .Some(.Pad(b)) } }
+    .None
+}
+
+/// What rebind does when another slot already uses the control.
+@derive(Copy, Eq, Show)
+pub enum Clash {
+    /// Change nothing.
+    Refuse,
+    /// Give the other slot what this one had.
+    Swap,
+    /// Take the control away from the other slot.
+    Take,
+    /// Bind it to both.
+    Share,
+}
+
+/// Every slot in definition order, to list on a settings screen.
+pub fn Actions.slots(a: Actions) -> Vec<str> { [slot.name.clone() for slot in a.slots] }
+
+pub fn Actions.controls(a: Actions, slot: str) -> Vec<Control> { a.slots[known_slot(a, slot)].controls.clone() }
+
+/// Replace everything in a slot without looking for clashes. Pass [] to unbind.
+pub fn Actions.set_controls(mut a: Actions, slot: str, controls: [Control]) {
+    let i = known_slot(a, slot)
+    a.slots[i].controls = action_controls(a.slots[i].button, controls)
+}
+
+priv fn slot_clashes(a: Actions, i: u64, control: Control) -> Vec<u64> {
+    let group = a.slots[i].group.clone()
+    let out: Vec<u64> = []
+    for j in 0..a.slots.len() {
+        let near = group.is_empty() || a.slots[j].group.is_empty() || a.slots[j].group == group
+        if j != i && near && a.slots[j].controls.contains(control) { out.push(j) }
+    }
+    out
+}
+
+/// Other slots that use the control in the same group or in the empty one.
+pub fn Actions.clashes(a: Actions, slot: str, control: Control) -> Vec<str> {
+    [a.slots[j].name.clone() for j in slot_clashes(a, known_slot(a, slot), control)]
+}
+
+priv fn same_side(a: Control, b: Control) -> bool { (a is .Pad(_)) == (b is .Pad(_)) }
+
+/// Bind a control in place of what the slot had on the same side, where one side
+/// is keyboard and mouse and the other is the controller. Returns the slots that
+/// already used it. With .Refuse, anything in that list means nothing changed.
+pub fn Actions.rebind(mut a: Actions, slot: str, control: Control, clash: Clash = .Refuse) -> Vec<str> {
+    let i = known_slot(a, slot)
+    assert !(a.slots[i].button && control is .Motion(_))
+    let others = slot_clashes(a, i, control)
+    let names = [a.slots[j].name.clone() for j in others]
+    if clash == .Refuse && !others.is_empty() { return names }
+    let old = [c for c in a.slots[i].controls if same_side(c, control) && c != control]
+    let kept = [c for c in a.slots[i].controls if !same_side(c, control)]
+    kept.push(control)
+    a.slots[i].controls = move kept
+    if clash == .Swap || clash == .Take {
+        for j in others { a.slots[j].controls.retain { c => c != control } }
+    }
+    if clash == .Swap && !others.is_empty() {
+        let j = others[0]
+        for c in old {
+            let fits = !(a.slots[j].button && c is .Motion(_))
+            if fits && !a.slots[j].controls.contains(c) && slot_clashes(a, j, c).is_empty() { a.slots[j].controls.push(c) }
+        }
+    }
+    names
+}
+
+priv const BINDINGS_HEADER: str = "vena-bindings 1"
+
+priv fn zone_line(name: str, zone: DeadZone) -> str {
+    "deadzone $name = ${std.text.fmt_f32_fixed(zone.inner, 3)} ${std.text.fmt_f32_fixed(zone.outer, 3)}\n"
+}
+
+/// The bindings and dead zones as text. Writing it to a file is up to the caller.
+pub fn Actions.save(a: Actions) -> str {
+    let out = "$BINDINGS_HEADER\n"
+    out.push(zone_line("left_stick", a.left_stick))
+    out.push(zone_line("right_stick", a.right_stick))
+    out.push(zone_line("triggers", a.triggers))
+    for slot in a.slots {
+        let names = [c.name() for c in slot.controls]
+        out.push("${slot.name} = ${std.text.join(names, ", ")}")
+        out.push("\n")
+    }
+    out
+}
+
+priv fn bad_binding(line: u64, why: str) -> EngineError { EngineError { message: "Bindings line $line: $why" } }
+
+priv fn parse_zone(text: str, line: u64) -> DeadZone fails { EngineError } {
+    let parts = [p.trim() for p in text.trim().split(" ") if !p.trim().is_empty()]
+    if parts.len() != 2 { fail bad_binding(line, "a dead zone needs an inner and an outer number") }
+    let inner = std.num.parse_f32(parts[0]) catch { std.Malformed { .. } => fail bad_binding(line, "${parts[0]} is not a number") }
+    let outer = std.num.parse_f32(parts[1]) catch { std.Malformed { .. } => fail bad_binding(line, "${parts[1]} is not a number") }
+    if !(inner >= 0.0 && inner < outer && outer <= 1.0) { fail bad_binding(line, "a dead zone needs 0 <= inner < outer <= 1") }
+    DeadZone { inner, outer }
+}
+
+/// Apply saved text to actions the game has already defined. Any mistake refuses
+/// the whole text and changes nothing. Slots missing from the text keep what they
+/// have, and slots the game no longer has are skipped and returned.
+pub fn Actions.load(mut a: Actions, text: str) -> Vec<str> fails { EngineError } {
+    if text.len() > 65536 { fail EngineError { message: "Bindings are larger than 64 KB" } }
+    let (left, right, triggers) = (a.left_stick, a.right_stick, a.triggers)
+    let found: Vec<(u64, Vec<Control>)> = []
+    let skipped: Vec<str> = []
+    let seen: Vec<str> = []
+    let started = false
+    let line: u64 = 0
+    for raw in text.split("\n") {
+        line += 1
+        let row = raw.trim()
+        if row.is_empty() || row.starts_with("#") { continue }
+        if !started {
+            if row != BINDINGS_HEADER { fail bad_binding(line, "expected $BINDINGS_HEADER") }
+            started = true
+            continue
+        }
+        let pair = std.text.split_once(row, "=") catch { std.NotFound {} => fail bad_binding(line, "expected NAME = CONTROLS") }
+        let name = pair.before.trim()
+        if seen.contains(name) { fail bad_binding(line, "$name appears twice") }
+        seen.push(name.clone())
+        match name {
+            "deadzone left_stick" => left = parse_zone(pair.after, line)?,
+            "deadzone right_stick" => right = parse_zone(pair.after, line)?,
+            "deadzone triggers" => triggers = parse_zone(pair.after, line)?,
+            _ => {
+                let .Some(i) = find_slot(a, name) else {
+                    skipped.push(name.clone())
+                    continue
+                }
+                let controls: Vec<Control> = []
+                for part in pair.after.split(",") {
+                    let word = part.trim()
+                    if word.is_empty() { continue }
+                    let .Some(c) = Control.parse(word) else { fail bad_binding(line, "$word is not a control") }
+                    if a.slots[i].button && c is .Motion(_) { fail bad_binding(line, "$word cannot act as a button") }
+                    if !controls.contains(c) { controls.push(c) }
+                }
+                found.push((i, move controls))
+            },
+        }
+    }
+    if !started { fail EngineError { message: "Bindings are empty" } }
+    for entry in found { a.slots[entry.0].controls = entry.1.clone() }
+    a.left_stick = left
+    a.right_stick = right
+    a.triggers = triggers
+    skipped
+}

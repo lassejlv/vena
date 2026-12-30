@@ -6,13 +6,27 @@ Vena has one Blood game API, `vena.run`. The host is selected in [desktop.blood]
 
 | Platform | Graphics | Start |
 |---|---|---|
-| macOS 15+ on Apple silicon | AppKit and native Metal | Open Vena Lab.app, Vena.app, or Relay.app |
-| Windows x64 | SDL3 GPU and Vulkan | Extract the whole ZIP. Run Lab.exe, Vena.exe, Relay.exe, or Starter.exe |
-| Linux x86-64 with glibc | SDL3 GPU and Vulkan | Extract the tarball. Run `./Lab`, `./Vena`, `./Relay`, or `./Starter` from its folder |
+| macOS 15+ on Apple silicon | AppKit and native Metal | Open Vena Lab.app, Vena.app, Relay.app, or Trail.app |
+| Windows x64 | SDL3 GPU and Vulkan | Extract the whole ZIP. Run Lab.exe, Vena.exe, Relay.exe, Trail.exe, or Starter.exe |
+| Linux x86-64 with glibc | SDL3 GPU and Vulkan | Extract the tarball. Run `./Lab`, `./Vena`, `./Relay`, `./Trail`, or `./Starter` from its folder |
 
 The Windows and Linux packages include an SDL 3.4.22 runtime and its license. Keep it beside the executables. Install a working Vulkan driver for the GPU. The packaged Linux SDL build uses X11, including XWayland on Wayland desktops, and dynamically loads PulseAudio or ALSA. It targets glibc 2.31 or newer. The Mac app uses system frameworks only. Mac builds are locally ad-hoc signed. The packages are developer builds without public distribution signing or notarization.
 
-No runtime needs the Blood compiler, a web browser, Blender, Python, Zig, or internet access. Extract the entire package before launching. The viewer expects `assets/beacon.glb` in the bundle or next to its executable. Relay and Starter expect `assets/levels` there and copy it to the player's folder on first start. See [levels](levels.md#where-levels-live).
+No runtime needs the Blood compiler, a web browser, Blender, Python, Zig, or internet access. Extract the entire package before launching. The viewer expects `assets/beacon.glb` in the bundle or next to its executable. Relay, Trail and Starter expect `assets/levels` there and copy it to the player's folder on first start. See [levels](levels.md#where-levels-live).
+
+### License notices
+
+Every game contains parts of Blood's standard library. The package scripts copy these notices next to the executables, or into `Contents/Resources` on macOS, and stop if one is missing. Keep them in anything you hand out.
+
+| File | Covers | Packages |
+|---|---|---|
+| `BLOOD-LICENSE.txt` | Blood's runtime and standard library | All |
+| `BLOOD-THIRD-PARTY-NOTICES.md` | Work the standard library derives from, including FDLIBM math, Zstandard and libdeflate compression, and number formatting | All |
+| `UNICODE-LICENSE.txt` | Unicode tables in the standard library | All |
+| `SDL-LICENSE.txt` | The bundled SDL3 runtime | Windows, cross-built Linux |
+| `MINGW-W64-LICENSE.txt`, `ZIG-LICENSE.txt` | The runtime code Zig links into the programs | Cross-built Windows |
+
+The Blood notices come from the installed toolchain that `workspace.blood` pins, so they follow it when the pin changes.
 
 ## Build on the target machine
 
@@ -62,7 +76,7 @@ blood test --release --offline
 .\scripts\windows.ps1 -SdlRoot $sdk -Game orbit
 ```
 
-The native Windows script uses the SDK's import library and copies the runtime and license. No global installation of SDL3 is necessary.
+The native Windows script uses the SDK's import library and copies the runtime and licenses. No global installation of SDL3 is necessary.
 
 ## Optional distribution build from macOS
 
@@ -75,25 +89,25 @@ export SDL3_LINUX_LIBRARY=/absolute/path/to/libSDL3.so.0
 ./scripts/cross-desktop.sh
 ```
 
-Use matching SDL3 releases for both targets and an x86-64 Linux shared object. If you substitute an SDL runtime, include its actual license and dependencies. Output goes into `build/windows-x64` and `build/linux-x64`. Intermediate IR lives in `build/ir`. Cross-builds explicitly select a generic x64 CPU. The normal Mac build does not depend on SDL3 or Zig.
+Use matching SDL3 releases for both targets and an x86-64 Linux shared object. If you substitute an SDL runtime, include its actual license and dependencies. Build the Linux library against glibc 2.31 or older, for example in an Ubuntu 20.04 container. Linking fails with undefined `GLIBC_` references if it needs a newer one. Output goes into `build/windows-x64` and `build/linux-x64`. Intermediate IR lives in `build/ir`. Cross-builds explicitly select a generic x64 CPU. The normal Mac build does not depend on SDL3 or Zig.
 
 ## Platform details
 
 - The macOS host renders HUD text with Core Text. The Vulkan host uses a built-in pixel face with uppercase letterforms. The [Vulkan shaders](../vena/shaders) follow [SDL's shader resource layout](https://wiki.libsdl.org/SDL3/SDL_CreateGPUShader). Run `./scripts/shaders.sh` with `glslc` available after editing GLSL. The generated SPIR-V is checked in so normal builds do not need a shader compiler.
 - Use noninterlaced 8-bit PNG base-color images in GLBs for portability. The Mac file loader additionally supports JPEG via ImageIO. The pure Blood in-memory GLB path expects PNG.
-- Use mono or stereo 16-bit PCM WAV on every platform. The SDL host mixes in Blood at 48 kHz. A missing output device is allowed. The Apple host delegates playback to AVAudioPlayer.
+- Use mono or stereo 16-bit PCM WAV on every platform. The SDL host mixes in Blood at 48 kHz. A missing output device is allowed. The Apple host plays through AVAudioPlayer on a background queue, because starting a sound there can take 10 to 25 ms.
 - Use `vena.asset_path` for resources copied into a bundle or installed beside a binary. It needs `vena.Platform` and `std.sys.Fs`. A CLI game falls back to relative paths. For generated games run from the directory containing your own `assets` folder, or use the bundle script.
 - Vulkan uses 4× MSAA when the adapter supports the requested color and depth textures. Otherwise it falls back to one sample. Vulkan benchmarks report throughput and submission latency. Metal additionally reports measured GPU command time.
 
 ## What was verified
 
-This applies to the version with level files.
+This applies to the version with Trail, controllers and replays. The Mac row was checked before the last merge of `main`, which changed `vena.Studio`.
 
 | Target | How | Result |
 |---|---|---|
-| Linux x64, native build | Ubuntu 24.04, Clang 18, SDL 3.4.22 built from source, Xvfb and Mesa lavapipe | Tests, smoke captures, 200 level loads, and windowed play with live edits |
-| Linux x64, cross-built package | Extracted in a Debian 12 container with no network and a read-only file system | Lab replays, a full Relay race, 100 level loads, windowed Starter with a live edit |
-| Windows x64, cross-built package | Wine 9 on Linux with the same software Vulkan | Lab replays, a full Relay race, 20 level loads, windowed Starter with a live edit and a refused one |
-| macOS arm64 | Relay and Starter compiled to object files from Linux | Not linked, signed or run |
+| Linux x64, native build | Ubuntu 24.04, Clang 18, SDL 3.4.22 built from source, Xvfb and Mesa lavapipe | Tests, smoke captures, 100 level loads, and Trail played from start to finish in a window with keyboard and mouse events. A virtual controller for a short check |
+| Linux x64, cross-built package | Extracted in a Debian 12 container with no network and a read-only file system | Lab replays, a full Relay race, 100 level loads, Trail's recorded run, and windowed Trail with a key rebound and saved |
+| Windows x64, cross-built package | Wine 9 on Linux with the same software Vulkan | The same, with 20 level loads |
+| macOS arm64 | MacBook Pro with M4, macOS 27.2.1, Metal, a 144 Hz and a 60 Hz display, neither of them Retina | Tests, smoke captures, 100 level loads, Trail played from start to finish with key and mouse events sent to its window, a key changed and saved, and packaged Relay and Starter with live edits |
 
-An earlier version ran natively on an M4 Mac. The Metal renderer, the app bundles and level reload on macOS need a new run there. Wine is a compatibility check, and software Vulkan is not a hardware performance test. `scripts/windows.ps1` was parsed by PowerShell 7.7 and run with a stand-in compiler to check what it copies. A native Windows compile, physical Windows and Linux GPUs, and real audio output remain untested.
+On the Mac the GameController code starts and polls, but no physical controller has been used on any system. Wine is a compatibility check, and software Vulkan is not a hardware performance test. `scripts/windows.ps1` was parsed by PowerShell 7.7 and run with a stand-in compiler to check what it copies. A native Windows compile, physical Windows and Linux GPUs, and real audio output remain untested.

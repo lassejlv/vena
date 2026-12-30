@@ -1,0 +1,165 @@
+namespace vena
+
+// A short route with everything on it, built in code: a ramp, stairs, a gap, a
+// ferry that has to be waited for and a landing. The pilot decides from
+// positions alone, so the route is the same however often frames are drawn.
+priv struct WalkerRoute { hero: Entity, ferry: Entity, p: Walker, path: Vec<Vec3>, done: u64 = 0 }
+
+priv fn walker_route_ferry(mut w: World, mut g: WalkerRoute, f: Frame) {
+    // Between x = 17 and x = 23 every eight seconds.
+    let angle = (f.time.tick+1).to_f32()*std.f32.PI/240.0
+    let _ = w.set_kinematic_target(g.ferry,at(20.0-3.0*std.f32.cos(angle),1.67,0.0))
+}
+
+priv fn walker_route_walk(mut w: World, mut g: WalkerRoute, f: Frame) {
+    let .Some(t) = w.transforms.get(g.hero) else { return }
+    let .Some(ferry) = w.transforms.get(g.ferry) else { return }
+    let x = t.translation.x
+    let gap = ferry.translation.x-x
+    let aboard = g.p.ground == .Some(g.ferry)
+    let wait = (x > 14.2 && x < 15.0 && gap > 2.6) || (aboard && ferry.translation.x < 22.5 && gap < 0.0)
+    let jump = g.p.grounded && !wait && ((x > 9.5 && x < 10.0) || (x > 14.4 && x < 15.0) || (aboard && gap < -0.8))
+    let direction = if wait || x > 28.0 { Vec3 {} } else { v3(1.0,0.0,0.0) }
+    let _ = w.walk(g.hero,mut g.p,WalkIntent { direction,jump_pressed:jump,jump_held:!g.p.grounded || jump },f.time.delta)
+    if w.transforms.get(g.hero) is .Some(end) { g.path.push(end.translation) }
+    if x > 28.0 && g.done == 0 { g.done = f.time.tick }
+}
+
+priv fn walker_route() -> App<WalkerRoute> {
+    let t = walker_trial(-4.0,0.0,0.0)
+    let _ = walker_block(mut t,v3(-6.0,-1.0,-3.0),v3(0.0,0.0,3.0))
+    walker_ramp(mut t,Vec3 {},0.35,0.0,4.0)
+    let _ = walker_block(mut t,v3(3.7575,-1.0,-3.0),v3(10.0,1.3716,3.0))
+    for i in 0..4 { let _ = walker_block(mut t,v3(7.0+0.35*i.to_f32(),1.0,-3.0),v3(10.0,1.5716+0.2*i.to_f32(),3.0)) }
+    let _ = walker_block(mut t,v3(12.5,-1.0,-3.0),v3(15.0,2.1716,3.0))
+    let _ = walker_block(mut t,v3(25.0,-1.0,-3.0),v3(32.0,2.1716,3.0))
+    let ferry = walker_platform(mut t,17.0,2.17,v3(1.5,0.5,2.0))
+    let WalkerTrial { w,hero,p,.. } = move t
+    let app = App.new(WalkerRoute { hero,ferry,p:move p,path:[] })
+    app.world = move w
+    app.add_system(.FixedUpdate,walker_route_ferry)
+    app.add_system(.AfterPhysics,walker_route_walk)
+    app
+}
+
+test "a full route ends in the same tick on the same path at 30, 60 and 144 frames a second" {
+    let first: Vec<Vec3> = []
+    let ticks: u64 = 0
+    for rate in [60.0f64,30.0,144.0] {
+        let app = walker_route()
+        let lowest: f32 = 1000.0
+        for _i in 0..(rate*20.0).to_u64() {
+            app.step(1.0/rate)
+            if app.game.done > 0 { break }
+        }
+        assert app.game.done > 0
+        for spot in app.game.path { lowest = lowest.min(spot.y) }
+        // It never fell off the route.
+        assert lowest > 0.9
+        if first.is_empty() {
+            first = app.game.path.clone()
+            ticks = app.game.done
+        }
+        assert app.game.done == ticks && ticks > 400
+        for i in 0..=ticks { assert first[i] == app.game.path[i] }
+    }
+}
+
+priv fn walker_roll(mut seed: u64) -> f32 {
+    seed = (seed*48271)%2147483647
+    seed.to_f32()/2147483647.0
+}
+
+test "a random walk through random clutter never enters anything or gets lost" {
+    let touching: Vec<Entity> = []
+    for round in 0..24 {
+        let seed = round*7919+12345
+        let t = walker_trial(0.0,4.0,0.0)
+        t.dt = if round%3 == 0 { 1.0/60.0 } else if round%3 == 1 { 1.0/30.0 } else { 1.0/144.0 }
+        let _ = walker_block(mut t,v3(-12.0,-1.0,-12.0),v3(12.0,0.0,12.0))
+        for side in [-1.0f32,1.0] {
+            let _ = walker_block(mut t,v3(12.0*side-0.5,-1.0,-13.0),v3(12.0*side+0.5,30.0,13.0))
+            let _ = walker_block(mut t,v3(-13.0,-1.0,12.0*side-0.5),v3(13.0,30.0,12.0*side+0.5))
+        }
+        for k in 0..36 {
+            let spot = v3(walker_roll(mut seed)*20.0-10.0,walker_roll(mut seed)*2.5,walker_roll(mut seed)*20.0-10.0)
+            let half = v3(0.2+walker_roll(mut seed)*2.0,0.1+walker_roll(mut seed)*0.6,0.2+walker_roll(mut seed)*2.0)
+            let turn = Quat.y_rotation(walker_roll(mut seed)*6.0).mul(Quat.z_rotation(walker_roll(mut seed)*1.6))
+            let e = t.w.spawn(Transform { translation:spot,rotation:if k%3 == 0 { Quat {} } else { turn } })
+            let shape: Shape = if k%11 == 7 { .Capsule {radius:0.3,half_length:0.8} } else if k%11 == 8 { .Sphere(half.x*0.5) } else { .Box }
+            if k%11 == 9 {
+                let id = t.w.assets.add_mesh(cuboid(half.mul(2.0),0.0))
+                assert t.w.add_mesh_collider(e,id)
+            } else { assert t.w.add_body(e,half:half,shape:shape) }
+        }
+        let direction = Vec3 {}
+        for i in 0..800 {
+            if i%25 == 0 {
+                let (z,x) = std.f32.sin_cos(walker_roll(mut seed)*6.283)
+                direction = v3(x,0.0,z).mul(walker_roll(mut seed)*1.4)
+            }
+            let from = walker_feet(t)
+            let _ = walker_tick(mut t,direction,walker_roll(mut seed) < 0.03,walker_roll(mut seed) < 0.9)
+            let now = walker_feet(t)
+            assert now.x.abs() < 11.2 && now.z.abs() < 11.2 && now.y > 0.0
+            assert t.p.air_time < 3.0 && now.sub(from).length() < 30.0*t.dt+0.45
+            assert t.p.crushed || walker_clear(t,mut touching)
+        }
+    }
+}
+
+test "a ball and a box walk, climb and stand still too" {
+    for shape in [Shape.Sphere(0.4),.Box] {
+        let t = walker_trial(-2.0,0.0,0.0)
+        let round = shape is .Sphere(_)
+        let hip: f32 = if round { 0.4 } else { 0.9 }
+        assert t.w.add_body(t.hero,shape:shape,half:v3(0.35,0.9,0.35),motion:.Kinematic)
+        assert t.w.transforms.edit(t.hero,{ pose => pose.translation.y = hip+0.002 })
+        walker_stairs(mut t,0.25,0.5,4)
+        for _i in 0..90 { let _ = walker_tick(mut t,v3(1.0,0.0,0.0)) }
+        let top = walker_feet(t).add(v3(0.0,0.9-hip,0.0))
+        assert t.p.grounded && top.x > 5.5 && walker_near(top.y,1.002,0.0005)
+        for _i in 0..60 { let _ = walker_tick(mut t) }
+        let rest = walker_feet(t)
+        for _i in 0..300 { let _ = walker_tick(mut t) }
+        assert walker_feet(t) == rest
+    }
+}
+
+/// A smooth bump made of triangles, 1.2 m high and 12 m long.
+priv fn walker_bump(mut t: WalkerTrial) {
+    let m = Mesh.new()
+    for i in 0..=48 {
+        let s = i.to_f32()/48.0
+        for z in [-3.0f32,3.0] {
+            m.vertices.push(Vertex { position:v3(12.0*s,0.6-0.6*std.f32.cos(s*2.0*std.f32.PI),z),normal:axis3(1),color:v4(1.0,1.0,1.0,1.0) })
+        }
+        if i < 48 {
+            let k = (2*i).to_u32()
+            m.triangle(k,k+1,k+2)
+            m.triangle(k+2,k+1,k+3)
+        }
+    }
+    let id = t.w.assets.add_mesh(move m)
+    let e = t.w.spawn()
+    assert t.w.add_mesh_collider(e,id)
+}
+
+test "a triangle surface carries the walker without bumps or creeping" {
+    for halt in [30u64,55,90,1000] {
+        let t = walker_trial(-2.0,0.0,0.0)
+        walker_floor(mut t)
+        walker_bump(mut t)
+        let _ = walker_tick(mut t)
+        let last = walker_feet(t)
+        for i in 0..260 {
+            let going = i < halt
+            let _ = walker_tick(mut t,if going { v3(1.0,0.0,0.0) } else { Vec3 {} })
+            let now = walker_feet(t)
+            assert t.p.grounded
+            if going && i > 10 { assert walker_near(now.sub(last).length(),0.0917,0.004) }
+            if i > halt+20 { assert now == last }
+            last = now
+        }
+    }
+}

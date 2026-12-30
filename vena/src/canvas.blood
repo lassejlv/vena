@@ -17,6 +17,7 @@ pub struct Canvas {
     captured: bool = false,
     priv options: Window,
     priv desktop: Desktop,
+    priv ports: PadPorts = PadPorts {},
     priv session: Id,
     priv pool: Option<Id> = .None,
     priv flights: Vec<Option<Id>>,
@@ -50,7 +51,7 @@ priv fn mac_canvas(move options: Window, source: str) -> Canvas needs { Platform
 /// returns true must be followed by present or skip.
 pub fn Canvas.poll(mut s: Canvas) -> bool needs { Platform } {
     let p = pool()
-    let ready = poll_window(mut s.desktop, mut s.input, s.options)
+    let ready = poll_window(mut s.desktop, mut s.input, mut s.ports, s.options)
     if s.desktop.quit { s.open = false }
     if !ready {
         Platform.drain(p)
@@ -100,6 +101,7 @@ pub fn Canvas.skip(mut s: Canvas) needs { Platform } {
     s.pool = .None
     // The pool owned the drawable.
     s.drawable = .None
+    s.input.clear_edges()
 }
 
 /// Hide the pointer and lock it in place. Movement still arrives as input.dx and dy.

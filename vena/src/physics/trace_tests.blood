@@ -1,0 +1,52 @@
+namespace vena
+
+/// A crate slides off a ledge onto a tiled floor beside a trigger.
+priv fn traced_world() -> (World,Entity) {
+    let w = World.new()
+    seam_floor(mut w,false,0.5)
+    let zone = w.spawn(at(6.0,1.0,0.0))
+    assert w.add_body(zone,half:splat(0.5),sensor:true)
+    let e = w.spawn(at(3.0,1.4,0.1))
+    assert w.add_body(e,motion:.Dynamic,half:splat(0.4),velocity:v3(8.0,0.0,0.0))
+    (move w,e)
+}
+
+test "two runs write the same trace and a nudge shows where they part" {
+    let texts: Vec<str> = []
+    for run in 0..3 {
+        let (w,e) = traced_world()
+        w.physics.start_trace()
+        for i in 0..90 {
+            w.physics.trace_note("input $i")
+            if run == 2 && i == 40 { assert w.apply_impulse(e,v3(0.0,0.0,0.01)) }
+            simulate(mut w,1)
+        }
+        assert w.physics.tracing()
+        texts.push(w.physics.stop_trace())
+        assert !w.physics.tracing() && w.physics.stop_trace().is_empty()
+    }
+    assert texts[0].len() > 10000 && compare_traces(texts[0],texts[1]) is .None
+    assert texts[0].contains("\ntick 89 ") && texts[0].contains("\ntouch ") && texts[0].contains("\nsense ")
+    assert texts[0].contains("\nstart ") && texts[0].contains("\nstop ") && texts[0].contains("\nnote input 40\n")
+    let split = compare_traces(texts[0],texts[2])
+    assert split is .Some(s) && s.tick == 40 && s.a.starts_with("body ") && s.a != s.b
+    assert compare_traces("tick 3 dt 1.0\n","tick 3 dt 1.001\n",0.01) is .None
+    assert compare_traces("tick 3 dt 1.0\n","tick 3 dt 1.1\n",0.01) is .Some(far) && far.tick == 3 && far.line == 1
+    assert compare_traces("tick 3\ntouch","tick 3\n",0.01) is .Some(short) && short.b.is_empty()
+}
+
+test "a trace changes nothing, costs nothing when off and stops at its limit" {
+    let (plain,a) = traced_world()
+    let (traced,b) = traced_world()
+    traced.physics.start_trace(4000)
+    simulate(mut plain,120)
+    simulate(mut traced,120)
+    assert seam_pose(plain,a) == seam_pose(traced,b) && seam_velocity(plain,a) == seam_velocity(traced,b)
+    assert !traced.physics.tracing()
+    let text = traced.physics.stop_trace()
+    assert text.ends_with("\nfull\n") && text.len() < 8000
+    let before = std.perf.heap_allocs()
+    simulate(mut plain,30)
+    plain.physics.trace_note("ignored")
+    assert std.perf.heap_allocs() == before
+}

@@ -15,7 +15,7 @@ pub fn Camera.ray(camera: Camera, x: f32, y: f32, aspect: f32) -> Ray {
     if camera.ortho_height > 0.0 {
         return Ray { origin: camera.eye.add(offset.mul(camera.ortho_height*0.5)), direction: dir }
     }
-    let scale = std.f32.tan(camera.fov_y*0.5)
+    let scale = std.f32.tan(camera.fov()*0.5)
     Ray { origin: camera.eye, direction: dir.add(offset.mul(scale)).unit() }
 }
 
@@ -162,8 +162,8 @@ priv fn sweep_world(w: World, g: Geometry, dir: Vec3, length: f32, query: Query,
         for child in 0..part_count(w.physics,entity) {
             let shape = world_shape(w.physics,entity,other,child)
             let result = if w.physics.surfaces.get_view(entity) is .Some(tree) {
-                mesh_sweep(tree,shape,g,dir,Vec3 {},limit,0.0000004,false,slide)
-            } else { sweep_pair(g,dir,Vec3 {},shape,Vec3 {},Vec3 {},limit,0.0000004,false) }
+                mesh_sweep(tree,shape,g,dir,Vec3 {},limit,0.0000004,0.0,slide)
+            } else { sweep_pair(g,dir,Vec3 {},shape,Vec3 {},Vec3 {},limit,0.0000004) }
             let .Some(hit) = result else { continue }
             if slide && dir.dot(hit.normal) >= -0.00001 { continue }
             limit = hit.time
@@ -190,7 +190,7 @@ pub fn World.overlaps(w: World, body: Body, pose: Transform, mut results: Vec<En
         let .Some(t) = w.transforms.get(e) else { continue }
         let other = body_geometry(w.physics.bodies.values[i],t)
         if w.physics.surfaces.get_view(e) is .Some(tree) {
-            if mesh_sweep(tree,other,g,Vec3 {},Vec3 {},0.0,0.0,false,false) is .Some(_) { results.push(e) }
+            if mesh_sweep(tree,other,g,Vec3 {},Vec3 {},0.0,0.0,0.0,false) is .Some(_) { results.push(e) }
         } else {
             for child in 0..part_count(w.physics,e) {
                 if collide(g,world_shape(w.physics,e,other,child),0.0).count > 0 {

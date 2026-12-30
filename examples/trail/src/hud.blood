@@ -1,0 +1,143 @@
+namespace trail
+
+priv fn clock(seconds: f32) -> str {
+    let tenths = (seconds*10.0).to_u64()
+    let s = tenths/10%60
+    "${tenths/600}:${if s < 10 { "0" } else { "" }}$s.${tenths%10}"
+}
+
+priv fn falls(n: u64) -> str {
+    if n == 0 { "No falls" } else if n == 1 { "1 fall" } else { "$n falls" }
+}
+
+priv const PANEL: f32 = 372.0
+priv const EDGE: f32 = 24.0
+priv const PAD: f32 = 20.0
+
+priv fn quiet(mut hud: vena.Hud, x: f32, y: f32, text: str, align: vena.Align = .Left) {
+    hud.text(x,y,text,size: 15.0,opacity: 0.62,align: align)
+}
+
+// The route from the side. What is behind the player is bright, what is left
+// is dim, and each checkpoint is a dot that fills when it is reached.
+priv fn profile(mut hud: vena.Hud, g: Hike, x: f32, y: f32, width: f32, height: f32) {
+    let c: view Course = g.course
+    let low = c.start.at.y-HIP
+    let high = low+0.1
+    for p in c.route {
+        low = low.min(p.at.y)
+        high = high.max(p.at.y)
+    }
+    let across = width/c.length()
+    let up = height/(high-low)
+    let done = g.look.progress
+    let from = 0.0f32
+    let level = c.start.at.y-HIP
+    let here = y+height
+    for i in 0..c.route.len() {
+        let to = c.miles[i]
+        let next = c.route[i].at.y
+        let (ax,ay) = (x+from*across,y+height-(level-low)*up)
+        let (bx,by) = (x+to*across,y+height-(next-low)*up)
+        hud.line(ax,ay,bx,by,2.5,vena.v4(1.0,1.0,1.0,if to <= done { 1.0 } else { 0.34 }))
+        if done >= from && done < to || (i+1 == c.route.len() && done >= to) {
+            let t = ((done-from)/(to-from).max(0.001)).min(1.0)
+            here = std.f32.lerp(ay,by,t)
+            hud.line(ax,ay,x+done.min(to)*across,here,2.5,vena.v4(1.0,1.0,1.0,1.0))
+        }
+        from = to
+        level = next
+    }
+    for p in c.checkpoints {
+        let dot = x+c.progress(p.at)*across
+        hud.rect(dot-2.5,y+height+11.0,5.0,5.0,color: vena.splat(1.0),opacity: if g.reached.contains(p.id) { 1.0 } else { 0.34 },radius: 2.5)
+    }
+    hud.rect(x+done*across-5.0,here-5.0,10.0,10.0,color: vena.srgb(0xff5a3c),radius: 5.0)
+}
+
+priv fn panel(mut hud: vena.Hud, height: f32) -> f32 {
+    let y = hud.height-EDGE-height
+    hud.rect(EDGE,y,PANEL,height,color: vena.srgb(0x161616),opacity: 0.9,radius: 16.0)
+    y
+}
+
+// The keys or the buttons, whichever the player touched last.
+priv fn controls(mut hud: vena.Hud, actions: vena.Actions, pad: bool, x: f32, y: f32) {
+    let rows = [
+        (run_label(actions,pad),"Run"), (slot_label(actions,"jump",pad),"Jump"),
+        (if pad { "Right stick" } else { "Drag the mouse" },"Look around"),
+        (slot_label(actions,"restart",pad),"Start again"), (slot_label(actions,"controls",pad),"Change controls"),
+    ]
+    for i in 0..rows.len() {
+        let row = y+i.to_f32()*24.0
+        hud.text(x,row,rows[i].0,size: 15.0)
+        quiet(mut hud,x+168.0,row,rows[i].1)
+    }
+}
+
+priv const SHEET: f32 = 560.0
+priv const LINE: f32 = 32.0
+
+priv fn controls_screen(mut hud: vena.Hud, g: Hike, pad: bool, canvas: f32) {
+    let height = 150.0+ROWS.len().to_f32()*LINE
+    let x = (canvas-SHEET)*0.5
+    let y = (hud.height-height)*0.5
+    let (first,second) = (x+248.0,x+400.0)
+    hud.rect(x,y,SHEET,height,color: vena.srgb(0x161616),opacity: 0.94,radius: 16.0)
+    hud.text(x+PAD+8.0,y+44.0,"Controls",size: 22.0)
+    quiet(mut hud,first,y+44.0,"Keyboard")
+    quiet(mut hud,second,y+44.0,"Controller")
+    for i in 0..ROWS.len() {
+        let top = y+64.0+i.to_f32()*LINE
+        let base = top+21.0
+        let here = i == g.menu.row
+        if here { hud.rect(x+8.0,top,SHEET-16.0,LINE,color: vena.splat(1.0),opacity: 0.1,radius: 8.0) }
+        hud.text(x+PAD+8.0,base,ROWS[i].1,size: 15.0,opacity: if here { 1.0 } else { 0.82 })
+        if here && g.menu.listening { hud.text(first,base,"Press a key or a button",size: 15.0,color: vena.srgb(0xff8a6b)) }
+        else {
+            hud.text(first,base,slot_label(g.actions,ROWS[i].0,false),size: 15.0)
+            hud.text(second,base,slot_label(g.actions,ROWS[i].0,true),size: 15.0)
+        }
+    }
+    let foot = y+height-50.0
+    hud.text(x+PAD+8.0,foot,g.menu.note,size: 15.0)
+    let hint = if g.menu.listening { if pad { "Menu cancels" } else { "Esc cancels" } }
+        else if pad { "A / Cross changes,  X / Square resets,  B / Circle closes" }
+        else { "Enter changes,  Backspace resets,  Esc closes" }
+    quiet(mut hud,x+PAD+8.0,foot+26.0,hint)
+}
+
+priv fn interface(mut w: vena.World, mut g: Hike, frame: vena.Frame) {
+    let blend = 1.0-std.f32.exp(-10.0*frame.time.delta)
+    g.look.progress += (g.course.progress(at_player(w,g).sub(v(0.0,HIP,0.0)))-g.look.progress)*blend
+    let aspect = frame.input.aspect.max(0.1)
+    w.hud.clear()
+    w.hud.height = (800.0/aspect).max(720.0)
+    let left = EDGE+PAD
+    let right = EDGE+PANEL-PAD
+    let pad = frame.input.device == .Gamepad
+    if g.menu.open {
+        controls_screen(mut w.hud,g,pad,w.hud.height*aspect)
+        return
+    }
+    match g.phase {
+        .Ready => {
+            let y = panel(mut w.hud,220.0)
+            w.hud.text(left,y+48.0,"Trail",size: 34.0)
+            quiet(mut w.hud,left,y+76.0,"Follow the white and red marks.")
+            controls(mut w.hud,g.actions,pad,left,y+108.0)
+        },
+        .Running => {
+            let y = panel(mut w.hud,124.0)
+            w.hud.text(left,y+36.0,clock(g.seconds()),size: 22.0)
+            quiet(mut w.hud,right,y+35.0,"${g.reached.len()} of ${g.course.checkpoints.len()}",.Right)
+            profile(mut w.hud,g,left,y+56.0,PANEL-2.0*PAD,36.0)
+        },
+        .Finished => {
+            let y = panel(mut w.hud,116.0)
+            w.hud.text(left,y+48.0,clock(g.seconds()),size: 34.0)
+            quiet(mut w.hud,left,y+74.0,"Best ${clock(g.best)}. ${falls(g.falls)}.")
+            quiet(mut w.hud,left,y+96.0,"Press ${slot_label(g.actions,"restart",pad)} to run it again.")
+        },
+    }
+}

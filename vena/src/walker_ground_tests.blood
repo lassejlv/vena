@@ -1,0 +1,383 @@
+namespace vena
+
+/// Up a ramp from x = 0, across its top and down the other side.
+priv fn walker_hill(mut t: WalkerTrial, angle: f32) {
+    let length: f32 = 8.0
+    let (rise,run) = std.f32.sin_cos(angle)
+    walker_floor(mut t)
+    walker_ramp(mut t,Vec3 {},angle,0.0,length)
+    walker_ramp(mut t,v3(length*run*2.0+4.0,0.0,0.0),-angle,length,0.0)
+    let _ = walker_block(mut t,v3(length*run,length*rise-1.0,-10.0),v3(length*run+4.0,length*rise,10.0))
+}
+
+test "uphill and downhill keep the same speed along the slope and never leave the ground" {
+    for angle in [0.18f32,0.35,0.52,0.70] {
+        let t = walker_trial(-2.0,0.0,0.0)
+        walker_hill(mut t,angle)
+        let _ = walker_tick(mut t)
+        let (rise,run) = std.f32.sin_cos(angle)
+        let up: u64 = 0
+        let down: u64 = 0
+        let last = walker_feet(t)
+        for _i in 0..400 {
+            let _ = walker_tick(mut t,v3(1.0,0.0,0.0))
+            let now = walker_feet(t)
+            let step = now.sub(last)
+            last = now
+            assert t.p.grounded
+            assert t.p.ground_normal.y >= std.f32.cos(angle)-0.001
+            // Along the straight parts: 5.5/60 = 0.0917 m a tick.
+            if now.x > 2.0 && now.x < 8.0*run-1.0 {
+                assert walker_near(step.length(),0.0917,0.0002) && walker_near(step.y,0.0917*rise,0.0002)
+                up += 1
+            }
+            if now.x > 8.0*run+5.0 && now.x < 16.0*run+3.0 {
+                assert walker_near(step.length(),0.0917,0.0002) && walker_near(step.y,-0.0917*rise,0.0002)
+                down += 1
+            }
+        }
+        assert up > 30 && down > 30
+        assert walker_near(walker_feet(t).y,0.002,0.0001)
+    }
+}
+
+test "running over a crest and into a dip has no hop at 30, 60 and 144 ticks a second" {
+    for rate in [30.0f32,60.0,144.0] {
+        let t = walker_trial(-2.0,0.0,0.0)
+        t.dt = 1.0/rate
+        walker_hill(mut t,0.6)
+        let _ = walker_tick(mut t)
+        let last = walker_feet(t)
+        let summit = false
+        for _i in 0..(rate*6.0).to_u64() {
+            let _ = walker_tick(mut t,v3(1.0,0.0,0.0))
+            let now = walker_feet(t)
+            assert t.p.grounded
+            summit = summit || now.y > 4.4
+            // Once going down, never up again.
+            if now.x > 8.0*0.8253+4.5 { assert now.y <= last.y+0.0001 }
+            // No tick moves farther than the walk itself allows.
+            assert now.sub(last).length() <= 5.5*t.dt*1.35
+            last = now
+        }
+        assert summit && walker_level(t)
+    }
+}
+
+priv fn walker_level(t: WalkerTrial) -> bool { walker_near(walker_feet(t).y,0.002,0.0001) }
+
+test "standing still on a slope for 600 ticks does not move one bit" {
+    for angle in [0.10f32,0.35,0.60,0.79] {
+        let t = walker_trial(2.0*std.f32.cos(angle),2.0*std.f32.sin(angle)+0.2,0.0)
+        walker_ramp(mut t,Vec3 {},angle,10.0,10.0)
+        for _i in 0..60 { let _ = walker_tick(mut t) }
+        assert t.p.grounded
+        let rest = walker_feet(t)
+        // It lands where it was dropped instead of sliding on impact.
+        assert walker_near(rest.x,2.0*std.f32.cos(angle),0.0001)
+        for _i in 0..600 {
+            let _ = walker_tick(mut t)
+            assert walker_feet(t) == rest && t.p.grounded
+        }
+    }
+}
+
+test "stopping on a slope takes the same distance as on the flat, both ways" {
+    for way in [1.0f32,-1.0] {
+        let t = walker_trial(0.0,0.1,0.0)
+        walker_ramp(mut t,Vec3 {},0.5,30.0,30.0)
+        for _i in 0..60 { let _ = walker_tick(mut t,v3(way,0.0,0.0)) }
+        let from = walker_feet(t)
+        for _i in 0..60 { let _ = walker_tick(mut t) }
+        assert walker_near(walker_feet(t).sub(from).length(),0.252,0.02)
+    }
+}
+
+test "ground steeper than the limit cannot be stood on, climbed or jumped up" {
+    for angle in [0.84f32,1.0,1.3] {
+        for uphill in [0.0f32,1.0] {
+            let t = walker_trial(3.0*std.f32.cos(angle),3.0*std.f32.sin(angle)+2.0,0.0)
+            walker_floor(mut t)
+            walker_ramp(mut t,Vec3 {},angle,1.0,12.0)
+            let landed = false
+            let highest = walker_feet(t).y
+            for i in 0..240 {
+                let _ = walker_tick(mut t,v3(uphill,0.0,0.0),i%20 == 19,true)
+                if t.p.sliding { landed = true }
+                if landed && !t.p.jumping && !t.p.grounded { assert walker_feet(t).y <= highest+0.0001 }
+                highest = walker_feet(t).y
+            }
+            assert landed
+            // Jumping at the foot of the slope over and over never gets up it.
+            assert walker_feet(t).y < 1.4 && walker_feet(t).x < 1.4
+        }
+    }
+}
+
+test "a slide speeds up with the slope and turns into a stop on the floor" {
+    let angle: f32 = 1.0
+    let t = walker_trial(6.0*std.f32.cos(angle),6.0*std.f32.sin(angle)+0.4,0.0)
+    walker_floor(mut t)
+    walker_ramp(mut t,Vec3 {},angle,1.0,12.0)
+    while !t.p.sliding { let _ = walker_tick(mut t) }
+    let v = t.p.velocity.length()
+    for _i in 0..15 {
+        let _ = walker_tick(mut t)
+        assert t.p.sliding && !t.p.grounded
+    }
+    // 32*sin(1.0) = 26.93 m/s² along the slope for 0.25 s.
+    assert walker_near(t.p.velocity.length()-v,6.73,0.05)
+    assert walker_near(t.p.velocity.y/t.p.velocity.x,std.f32.tan(angle),0.001)
+    for _i in 0..120 { let _ = walker_tick(mut t) }
+    assert t.p.grounded && t.p.velocity == Vec3 {} && walker_near(walker_feet(t).y,0.002,0.0001)
+}
+
+test "max_slope moves the line between standing and sliding" {
+    for (limit,stands) in [(0.55f32,true),(0.45,false)] {
+        let t = walker_trial(0.0,0.3,0.0,max_slope:limit)
+        walker_ramp(mut t,Vec3 {},0.5,30.0,30.0)
+        for _i in 0..60 { let _ = walker_tick(mut t) }
+        assert t.p.grounded == stands && t.p.sliding != stands
+        assert (walker_feet(t).x > -0.01) == stands
+    }
+}
+
+/// Stairs of equal height from x = 0 up to a landing.
+priv fn walker_stairs(mut t: WalkerTrial, height: f32, tread: f32, count: u64) {
+    walker_floor(mut t)
+    for i in 0..count {
+        let x = tread*i.to_f32()
+        let _ = walker_block(mut t,v3(x,-0.5,-3.0),v3(30.0,height*(i+1).to_f32(),3.0))
+    }
+}
+
+test "stairs are climbed and descended at full speed without touching the air" {
+    for (height,tread) in [(0.06f32,0.30f32),(0.10,0.25),(0.17,0.28),(0.25,0.25),(0.32,0.30),(0.32,0.60)] {
+        let t = walker_trial(-2.0,0.0,0.0)
+        walker_stairs(mut t,height,tread,8)
+        for _i in 0..20 { let _ = walker_tick(mut t,v3(1.0,0.0,0.0)) }
+        let last = walker_feet(t)
+        let shown = last.y
+        for _i in 0..90 {
+            let _ = walker_tick(mut t,v3(1.0,0.0,0.0))
+            let now = walker_feet(t)
+            assert t.p.grounded && walker_near(t.p.velocity.x,5.5,0.0001)
+            // Forward by 0.0917 m every tick, up by at most one step.
+            assert walker_near(now.x-last.x,0.0917,0.009)
+            assert now.y >= last.y-0.0001 && now.y-last.y <= height+0.001
+            // The drawn height never jumps by much more than half a step.
+            let drawn = now.y+t.p.step_offset
+            assert (drawn-shown).abs() <= 0.55*height
+            shown = drawn
+            last = now
+        }
+        assert walker_near(last.y,8.0*height+0.002,0.0002)
+        for _i in 0..180 {
+            let _ = walker_tick(mut t,v3(-1.0,0.0,0.0))
+            assert t.p.grounded && walker_feet(t).y <= last.y+0.0001
+            last = walker_feet(t)
+        }
+        assert last.x < -1.0 && walker_near(last.y,0.002,0.0002)
+    }
+}
+
+test "stairs work the same at 30 and 144 ticks a second" {
+    for rate in [30.0f32,144.0] {
+        let t = walker_trial(-2.0,0.0,0.0)
+        t.dt = 1.0/rate
+        walker_stairs(mut t,0.25,0.30,8)
+        let _ = walker_tick(mut t)
+        for i in 0..(rate*3.0).to_u64() {
+            let _ = walker_tick(mut t,v3(if i.to_f32() < rate*1.5 { 1.0 } else { -1.0 },0.0,0.0))
+            assert t.p.grounded
+            if i.to_f32() == rate*1.5-1.0 {
+                // 1.5 s less the 0.336 m lost while speeding up.
+                assert walker_near(walker_feet(t).x,-2.0+8.25-0.336,0.03) && walker_near(walker_feet(t).y,2.002,0.0002)
+            }
+        }
+        assert walker_near(walker_feet(t).y,0.002,0.0002)
+    }
+}
+
+test "a slow walker and a diagonal one get up the same stairs" {
+    for direction in [v3(0.03,0.0,0.0),v3(0.2,0.0,0.0),v3(0.7,0.0,0.7)] {
+        let t = walker_trial(-0.5,0.0,-2.0)
+        walker_stairs(mut t,0.25,0.30,2)
+        for _i in 0..600 {
+            let _ = walker_tick(mut t,direction)
+            assert t.p.grounded
+            if walker_feet(t).x > 0.4 { break }
+        }
+        assert walker_near(walker_feet(t).y,0.502,0.0002)
+    }
+}
+
+test "step_height is the tallest step climbed" {
+    for limit in [0.10f32,0.20,0.32,0.50] {
+        for (height,passes) in [(limit-0.01,true),(limit,true),(limit+0.01,false),(limit*2.0,false)] {
+            let t = walker_trial(-1.0,0.0,0.0,step_height:limit)
+            walker_stairs(mut t,height,1.0,1)
+            for _i in 0..60 { let _ = walker_tick(mut t,v3(1.0,0.0,0.0)) }
+            assert t.p.grounded
+            assert (walker_feet(t).x > 1.0) == passes
+            assert walker_near(walker_feet(t).y,if passes { height+0.002 } else { 0.002 },0.0002)
+        }
+    }
+}
+
+test "standing half over a ledge is level, and one full radius out the walker drops" {
+    let t = walker_trial(-0.5,2.0,0.0)
+    walker_floor(mut t)
+    let _ = walker_block(mut t,v3(-10.0,0.0,-5.0),v3(0.0,2.0,5.0))
+    let _ = walker_tick(mut t)
+    while t.p.grounded {
+        assert walker_near(walker_feet(t).y,2.002,0.0001)
+        let _ = walker_tick(mut t,v3(0.15,0.0,0.0))
+    }
+    assert walker_feet(t).x > 0.33 && walker_feet(t).x < 0.37
+    for _i in 0..60 { let _ = walker_tick(mut t) }
+    assert t.p.grounded && walker_near(walker_feet(t).y,0.002,0.0001)
+}
+
+test "a fall that clips a ledge lands on it or slips past it, and never hangs" {
+    for i in 0..14 {
+        // Drop with the axis up to 0.34 m outside a ledge.
+        let x = 0.03+0.025*i.to_f32()
+        for push in [-1.0f32,0.0,1.0] {
+            let t = walker_trial(x,4.0,0.0)
+            walker_floor(mut t)
+            let _ = walker_block(mut t,v3(-10.0,0.0,-5.0),v3(0.0,2.0,5.0))
+            for _i in 0..180 { let _ = walker_tick(mut t,v3(push,0.0,0.0)) }
+            assert t.p.grounded
+            assert walker_near(walker_feet(t).y,2.002,0.0002) || walker_near(walker_feet(t).y,0.002,0.0002)
+        }
+    }
+}
+
+/// Walk right for ten seconds with a jump now and then. True if the body never
+/// overlapped anything.
+priv fn walker_push_on(mut t: WalkerTrial, jump: bool) -> bool {
+    let touching: Vec<Entity> = []
+    for i in 0..600 {
+        let _ = walker_tick(mut t,v3(1.0,0.0,0.0),jump && i%25 == 24,true)
+        if !walker_clear(t,mut touching) { return false }
+    }
+    true
+}
+
+test "a low ceiling stops the walker on the flat, on a ramp, on a step and in a wedge" {
+    for jump in [false,true] {
+        // The capsule is 1.8 m tall. A roof at 1.79 m lets nothing in.
+        let flat = walker_trial(-2.0,0.0,0.0)
+        walker_floor(mut flat)
+        let _ = walker_block(mut flat,v3(0.0,1.79,-5.0),v3(9.0,3.0,5.0))
+        assert walker_push_on(mut flat,jump) && walker_feet(flat).x < -0.07 && walker_feet(flat).x > -0.36
+        // A ramp climbs under a flat roof at 2.5 m.
+        let ramp = walker_trial(-2.0,0.0,0.0)
+        walker_floor(mut ramp)
+        walker_ramp(mut ramp,Vec3 {},0.4,0.0,20.0)
+        let _ = walker_block(mut ramp,v3(-9.0,2.5,-5.0),v3(20.0,3.5,5.0))
+        assert walker_push_on(mut ramp,jump) && walker_feet(ramp).y < 0.7 && walker_feet(ramp).y > 0.6
+        // A step of 0.25 m with 0.2 m to spare above the head.
+        let step = walker_trial(-2.0,0.0,0.0)
+        walker_stairs(mut step,0.25,1.0,1)
+        let _ = walker_block(mut step,v3(-9.0,2.0,-5.0),v3(20.0,3.0,5.0))
+        // A jump may lean the round foot on the edge, 0.18 m short of standing on it.
+        assert walker_push_on(mut step,jump) && walker_feet(step).x < -0.17
+        // A roof that leans down to the floor and is 1.8 m high at x = 2.36.
+        let wedge = walker_trial(-2.0,0.0,0.0)
+        walker_floor(mut wedge)
+        let q = Quat.z_rotation(-0.35)
+        let lid = wedge.w.spawn(Transform { translation:v3(4.0,1.2,0.0).add(q.rotate(v3(0.0,0.5,0.0))),rotation:q })
+        assert wedge.w.add_body(lid,half:v3(9.0,0.5,5.0))
+        assert walker_push_on(mut wedge,jump) && walker_feet(wedge).x < 2.36 && walker_feet(wedge).x > 1.9
+    }
+}
+
+test "a step is climbed when the roof leaves just enough room for it" {
+    for (roof,passes) in [(2.10f32,true),(2.06,true),(2.04,false)] {
+        let t = walker_trial(-2.0,0.0,0.0)
+        walker_stairs(mut t,0.25,1.0,1)
+        let _ = walker_block(mut t,v3(-9.0,roof,-5.0),v3(40.0,3.0,5.0))
+        for _i in 0..60 { let _ = walker_tick(mut t,v3(1.0,0.0,0.0)) }
+        assert (walker_feet(t).x > 1.0) == passes
+    }
+}
+
+test "a jump under a roof falls back at once and keeps its sideways speed" {
+    let t = walker_trial(0.0,0.0,0.0)
+    walker_floor(mut t)
+    let _ = walker_block(mut t,v3(-50.0,2.1,-5.0),v3(50.0,3.0,5.0))
+    for _i in 0..30 { let _ = walker_tick(mut t,v3(1.0,0.0,0.0)) }
+    let m = walker_tick(mut t,v3(1.0,0.0,0.0),true,true)
+    let ticks: u64 = 1
+    let bumped = m.ceiling
+    while !t.p.grounded {
+        let n = walker_tick(mut t,v3(1.0,0.0,0.0),false,true)
+        bumped = bumped || n.ceiling
+        assert walker_feet(t).y < 0.301 && walker_near(t.p.velocity.x,5.5,0.0001)
+        ticks += 1
+    }
+    // 0.3 m up at 7.5 m/s and down again under 32 m/s² is 0.04 + 0.14 s.
+    assert bumped && ticks <= 13
+}
+
+test "walls stop, corners hold still and a glancing run slides along" {
+    let t = walker_trial(0.0,0.0,0.0)
+    walker_floor(mut t)
+    let _ = walker_block(mut t,v3(2.0,0.0,-15.0),v3(3.0,4.0,5.0))
+    let _ = walker_block(mut t,v3(-15.0,0.0,5.0),v3(3.0,4.0,6.0))
+    assert walker_push_on(mut t,false)
+    assert walker_near(walker_feet(t).x,1.648,0.0005) && t.p.velocity == Vec3 {}
+    // 45 degrees into the wall keeps the part along it: 5.5*0.7071 = 3.89 m/s.
+    let diagonal = v3(0.7071068,0.0,0.7071068)
+    for _i in 0..40 { let _ = walker_tick(mut t,diagonal) }
+    assert walker_near(t.p.velocity.z,3.889,0.001) && walker_near(t.p.velocity.x,0.0,0.001)
+    for _i in 0..200 { let _ = walker_tick(mut t,diagonal) }
+    let corner = walker_feet(t)
+    // Each wall keeps the body clear by at most the skin.
+    assert corner.x < 1.65 && corner.x > 1.6475 && corner.z < 4.65 && corner.z > 4.6475
+    assert t.p.velocity.length() < 0.0001
+    for _i in 0..300 {
+        let _ = walker_tick(mut t,diagonal)
+        assert walker_feet(t).sub(corner).length() < 0.0001
+    }
+}
+
+test "a hop cannot squeeze a walker onto a step under a low ceiling" {
+    let w = World.new()
+    let floor = w.spawn(at(0.0,-0.5,0.0))
+    let step = w.spawn(at(3.0,0.125,0.0))
+    let roof = w.spawn(at(2.0,2.03,0.0))
+    let player = w.spawn(at(0.0,0.802,0.0))
+    assert w.add_body(floor,half:v3(20.0,0.5,3.0))
+    assert w.add_body(step,half:v3(2.0,0.125,3.0))
+    assert w.add_body(roof,half:v3(1.4,0.25,3.0))
+    assert w.add_body(player,shape:.Capsule {radius:0.35,half_length:0.45},motion:.Kinematic)
+    let rise: f32 = 0.0
+    let grounded = false
+    for i in 0..600 {
+        if grounded && i > 120 && i%40 == 0 { rise = 6.93 }
+        rise -= 20.0/60.0
+        let m = w.move_character(player,v3(5.2/60.0,rise/60.0,0.0))
+        grounded = m.grounded
+        if (m.grounded && rise < 0.0) || (m.ceiling && rise > 0.0) { rise = 0.0 }
+    }
+    assert w.transforms.get(player) is .Some(t) && t.translation.x < 1.2
+}
+
+test "move_character on its own climbs stairs evenly under constant gravity" {
+    for (height,tread) in [(0.10f32,0.30f32),(0.20,0.30),(0.25,0.40),(0.30,0.50)] {
+        let t = walker_trial(-2.0,0.0,0.0)
+        walker_stairs(mut t,height,tread,8)
+        let fall: f32 = 0.0
+        for _i in 0..110 {
+            fall -= 20.0/60.0
+            let m = t.w.move_character(t.hero,v3(5.2/60.0,fall/60.0,0.0))
+            assert m.grounded
+            fall = 0.0
+        }
+        // 110 ticks at 5.2 m/s are 9.53 m, less the few millimetres of a blocked tick.
+        assert walker_near(walker_feet(t).x,7.533,0.01) && walker_near(walker_feet(t).y,8.0*height+0.002,0.0002)
+    }
+}

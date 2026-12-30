@@ -1,0 +1,47 @@
+namespace game_starter
+
+priv fn watch_run(w: vena.World, g: Game, mut t: vena.RunTrace) {
+    t.pose("player",w,g.player)
+    for id in ["ferry","door"] { if w.scene_entity(id) is .Some(e) { t.pose(id,w,e) } }
+    for i in 0..g.coins.len() { if g.coins[i].taken { t.reach("coin ${i+1}") } }
+    if g.home.z == -14.0 { t.reach("checkpoint") }
+    if g.opened { t.reach("switch") }
+    if g.won { t.reach("goal") }
+}
+
+priv fn watched_game() -> vena.App<Game> needs { std.sys.Fs } fails { vena.EngineError } {
+    let app = open_game("$LEVELS/$LEVEL")?
+    app.watch(watch_run)
+    app
+}
+
+// The whole route of the game test, with every coin and a jump on the way.
+priv fn record_route(mut app: vena.App<Game>) -> vena.Replay fails { vena.EngineError } {
+    app.record()?
+    assert walk(mut app,2.6,-2.6) && walk(mut app,0.0,-3.6)
+    wait_for_ferry(mut app,true)
+    assert walk(mut app,0.0,-5.9)
+    hold(mut app,[.Space],50)
+    assert walk(mut app,0.0,at_player(app).z-0.8)
+    wait_for_ferry(mut app,false)
+    assert walk(mut app,0.0,-14.0) && walk(mut app,2.6,-17.0)
+    assert walk(mut app,-2.5,-16.5) && walk(mut app,-2.5,-22.4)
+    assert walk(mut app,2.6,-22.8)
+    hold(mut app,[],90)
+    assert walk(mut app,-0.1,-23.4) && walk(mut app,0.0,-26.2)
+    app.stop_recording()?
+}
+
+test "a recorded run through the yard replays the same at any frame rate" {
+    provide { std.sys.SystemFs } {
+        let live = watched_game()?
+        let run = vena.Replay.decode(record_route(mut live)?.encode())?
+        assert [r.name.clone() for r in live.trace.reached] == ["coin 1","coin 2","checkpoint","coin 3","coin 4","switch","goal"]
+        for frames in [[1.0f64/30.0,1.0/30.0,1.0/30.0],[1.0/60.0,1.0/60.0,1.0/60.0],[1.0/144.0,1.0/144.0,1.0/144.0],[0.041,0.003,0.019]] {
+            let app = watched_game()?
+            app.replay(run,frames)?
+            assert app.trace.reached == live.trace.reached
+            assert live.trace.difference(app.trace) == .None
+        }
+    }
+}

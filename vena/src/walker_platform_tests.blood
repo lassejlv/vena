@@ -1,0 +1,301 @@
+namespace vena
+
+/// Where the feet are in the space of a platform.
+priv fn walker_on(t: WalkerTrial, platform: Entity) -> Vec3 {
+    let .Some(base) = t.w.transforms.get(platform) else { return Vec3 {} }
+    base.rotation.inverse_rotate(walker_feet(t).sub(base.translation))
+}
+
+/// A kinematic slab with its top at y.
+priv fn walker_platform(mut t: WalkerTrial, x: f32, y: f32, half: Vec3) -> Entity {
+    let e = t.w.spawn(at(x,y-half.y,0.0))
+    assert t.w.add_body(e,half:half,motion:.Kinematic)
+    e
+}
+
+/// Move a platform to a pose during the next physics step, then walk.
+priv fn walker_ride_to(mut t: WalkerTrial, platform: Entity, pose: Transform, direction: Vec3 = Vec3 {}, press: bool = false) -> Movement {
+    assert t.w.set_kinematic_target(platform,pose)
+    walker_tick(mut t,direction,press,true)
+}
+
+/// Swings along x and z, bobs and turns, all at once.
+priv fn walker_swing(i: u64) -> Transform {
+    let s = i.to_f32()/60.0
+    Transform {
+        translation:v3(4.0*std.f32.sin(s*1.1),1.0-std.f32.cos(s*1.7),3.0*std.f32.sin(s*0.7)),
+        rotation:Quat.y_rotation(s*1.3),
+    }
+}
+
+test "standing on a swinging, bobbing, turning platform for 1200 ticks does not slip" {
+    for early in [false,true] {
+        let t = walker_trial(1.0,0.5,0.6)
+        t.early = early
+        let e = walker_platform(mut t,0.0,0.5,v3(3.0,0.5,3.0))
+        for i in 0..30 { let _ = walker_ride_to(mut t,e,walker_swing(0)) }
+        assert t.p.grounded && t.p.ground == .Some(e)
+        // After the first tick of motion the feet stay on one point of the platform.
+        // Called before physics, the walker is one tick behind, so compare it
+        // with the platform as it was when the walker moved.
+        let rest = walker_on(t,e)
+        let before = t.w.transforms.get(e) ?? Transform {}
+        for i in 1..=1200 {
+            before = t.w.transforms.get(e) ?? Transform {}
+            let _ = walker_ride_to(mut t,e,walker_swing(i))
+            assert t.p.grounded && t.p.velocity == Vec3 {}
+            let base = if early { before } else { t.w.transforms.get(e) ?? Transform {} }
+            let spot = base.rotation.inverse_rotate(walker_feet(t).sub(base.translation))
+            assert spot.sub(rest).length() < 0.00001
+        }
+    }
+}
+
+test "the walker turns with the platform" {
+    let t = walker_trial(1.0,0.0,0.0)
+    let e = walker_platform(mut t,0.0,0.0,v3(3.0,0.5,3.0))
+    for _i in 0..2 { let _ = walker_tick(mut t) }
+    // Half a turn in 300 ticks, driven by angular velocity instead of a target.
+    let _ = t.w.physics.bodies.edit(e) { b => b.angular_velocity = v3(0.0,std.f32.PI/5.0,0.0) }
+    for _i in 0..300 { let _ = walker_tick(mut t) }
+    let feet = walker_feet(t)
+    assert walker_near(feet.x,-1.0,0.0005) && walker_near(feet.z,0.0,0.0005) && walker_near(feet.y,0.002,0.0001)
+    let .Some(pose) = t.w.transforms.get(t.hero) else { assert false }
+    let facing = pose.rotation.rotate(v3(0.0,0.0,1.0))
+    assert walker_near(facing.z,-1.0,0.0001) && walker_near(facing.x,0.0,0.001)
+}
+
+test "an elevator carries the walker up and down without a gap" {
+    let t = walker_trial(0.0,0.0,0.0)
+    let e = walker_platform(mut t,0.0,0.0,v3(2.0,0.5,2.0))
+    let _ = walker_tick(mut t)
+    for i in 0..600 {
+        // Up to 4 m/s, faster down than a slow fall could follow.
+        let y = 2.0-2.0*std.f32.cos(i.to_f32()/30.0)
+        let _ = walker_ride_to(mut t,e,at(0.0,y-0.5,0.0))
+        assert t.p.grounded && walker_near(walker_feet(t).y-y,0.002,0.0001)
+    }
+}
+
+test "ground that the game moves by its transform carries the walker too" {
+    let t = walker_trial(0.5,0.0,0.0)
+    let e = walker_block(mut t,v3(-2.0,-1.0,-2.0),v3(2.0,0.0,2.0))
+    for _i in 0..2 { let _ = walker_tick(mut t) }
+    for i in 1..=300 {
+        let x = 2.0*std.f32.sin(i.to_f32()/40.0)
+        assert t.w.transforms.edit(e,{ pose => pose.translation.x = x })
+        let _ = walker_tick(mut t)
+        assert t.p.grounded && walker_near(walker_feet(t).x-x,0.5,0.00001)
+    }
+}
+
+test "walking on a moving platform is the same as walking on the ground" {
+    let still = walker_trial(-2.0,0.0,0.0)
+    let ship = walker_trial(-2.0,0.0,0.0)
+    let a = walker_platform(mut still,0.0,0.0,v3(6.0,0.5,6.0))
+    let b = walker_platform(mut ship,0.0,0.0,v3(6.0,0.5,6.0))
+    for _i in 0..2 {
+        let _ = walker_tick(mut still)
+        let _ = walker_tick(mut ship)
+    }
+    for i in 1..=200 {
+        let direction = if i < 40 { v3(1.0,0.0,0.0) } else if i < 80 { v3(0.0,0.0,1.0) } else { Vec3 {} }
+        let _ = walker_tick(mut still,direction)
+        let _ = walker_ride_to(mut ship,b,at(0.05*i.to_f32(),-0.5,-0.03*i.to_f32()),direction)
+        assert walker_on(still,a).sub(walker_on(ship,b)).length() < 0.0002
+    }
+    assert walker_near(ship.p.world_velocity().x,3.0,0.01) && walker_near(ship.p.world_velocity().z,-1.8,0.01)
+}
+
+test "a jump keeps the speed of the platform and lands on the same spot" {
+    let t = walker_trial(0.0,0.0,0.0)
+    let e = walker_platform(mut t,0.0,0.0,v3(1.0,0.5,1.0))
+    let _ = walker_tick(mut t)
+    // 6 m/s to the right.
+    for i in 1..=30 { let _ = walker_ride_to(mut t,e,at(0.1*i.to_f32(),-0.5,0.0)) }
+    let spot = walker_on(t,e)
+    let i: u64 = 31
+    let _ = walker_ride_to(mut t,e,at(0.1*i.to_f32(),-0.5,0.0),Vec3 {},true)
+    assert !t.p.grounded && walker_near(t.p.world_velocity().x,6.0,0.01) && t.p.velocity.x == 0.0
+    let flight: u64 = 0
+    while !t.p.grounded {
+        i += 1
+        flight += 1
+        let _ = walker_ride_to(mut t,e,at(0.1*i.to_f32(),-0.5,0.0))
+    }
+    // The platform went more than 3 m in the meantime.
+    assert flight > 30 && walker_on(t,e).sub(spot).length() < 0.002
+    for _i in 0..60 {
+        i += 1
+        let _ = walker_ride_to(mut t,e,at(0.1*i.to_f32(),-0.5,0.0))
+    }
+    assert walker_on(t,e).sub(spot).length() < 0.002 && t.p.velocity.length() < 0.01
+}
+
+test "a rotating platform passes on the speed of the point underfoot" {
+    let t = walker_trial(2.0,0.0,0.0)
+    let e = walker_platform(mut t,0.0,0.0,v3(3.0,0.5,3.0))
+    let _ = walker_tick(mut t)
+    let _ = t.w.physics.bodies.edit(e) { b => b.angular_velocity = v3(0.0,1.5,0.0) }
+    for _i in 0..30 { let _ = walker_tick(mut t) }
+    let from = walker_feet(t)
+    let _ = walker_tick(mut t,Vec3 {},true,true)
+    let v = t.p.world_velocity()
+    // 1.5 rad/s at 2 m is 3 m/s, along the tangent.
+    assert walker_near(walker_flat(v).length(),3.0,0.01)
+    assert walker_near(walker_flat(v).unit().dot(walker_flat(from).unit()),0.0,0.03)
+    // It flies straight on from there.
+    for _i in 0..10 { let _ = walker_tick(mut t,Vec3 {},false,true) }
+    assert walker_near(walker_flat(t.p.world_velocity().sub(v)).length(),0.0,0.0001)
+}
+
+test "an elevator adds its speed to a jump, and walking off a moving platform keeps it" {
+    let t = walker_trial(0.0,0.0,0.0)
+    let e = walker_platform(mut t,0.0,0.0,v3(2.0,0.5,2.0))
+    let _ = walker_tick(mut t)
+    for i in 1..=20 { let _ = walker_ride_to(mut t,e,at(0.0,0.05*i.to_f32()-0.5,0.0)) }
+    let _ = walker_ride_to(mut t,e,at(0.0,0.55,0.0),Vec3 {},true)
+    // sqrt(2*22*1.3) + 3 m/s, less one tick of gravity.
+    assert walker_near(t.p.velocity.y,7.563+3.0-22.0/60.0,0.01)
+
+    let side = walker_trial(0.0,5.0,0.0)
+    let p = walker_platform(mut side,0.0,5.0,v3(2.0,0.5,2.0))
+    let _ = walker_tick(mut side)
+    let i: u64 = 0
+    // The platform goes left at 3 m/s while the walker runs right.
+    while side.p.grounded {
+        i += 1
+        let _ = walker_ride_to(mut side,p,at(-0.05*i.to_f32(),4.5,0.0),v3(1.0,0.0,0.0))
+    }
+    assert walker_near(side.p.world_velocity().x,2.5,0.01)
+}
+
+test "landing on a platform that moves away brakes relative to it" {
+    let t = walker_trial(0.0,1.0,0.0)
+    let e = walker_platform(mut t,0.0,0.0,v3(8.0,0.5,4.0))
+    let _ = t.w.physics.bodies.edit(e) { b => b.velocity = v3(3.0,0.0,0.0) }
+    while !t.p.grounded { let _ = walker_tick(mut t) }
+    let spot = walker_on(t,e).x
+    for _i in 0..60 { let _ = walker_tick(mut t) }
+    // It skids 3²/(2*60) = 0.075 m, plus up to one tick of 0.05 m, and then stays.
+    let slip = spot-walker_on(t,e).x
+    assert slip > 0.05 && slip < 0.13
+    let rest = walker_on(t,e)
+    for _i in 0..300 { let _ = walker_tick(mut t) }
+    assert walker_on(t,e).sub(rest).length() < 0.00001 && t.p.velocity == Vec3 {}
+}
+
+test "a platform cannot carry the walker through a wall or a ceiling" {
+    let touching: Vec<Entity> = []
+    let t = walker_trial(0.0,0.0,0.0)
+    let e = walker_platform(mut t,0.0,0.0,v3(3.0,0.5,3.0))
+    let wall = walker_block(mut t,v3(2.0,0.2,-3.0),v3(3.0,4.0,3.0))
+    let _ = walker_tick(mut t)
+    for i in 1..=120 {
+        let _ = walker_ride_to(mut t,e,at(0.03*i.to_f32(),-0.5,0.0))
+        assert walker_clear(t,mut touching) && t.p.grounded
+    }
+    assert walker_near(walker_feet(t).x,1.648,0.0005) && t.w.alive(wall)
+    // Blocked, it has no sideways speed to pass on.
+    assert walker_near(t.p.world_velocity().x,0.0,0.001)
+
+    let lift = walker_trial(0.0,0.0,0.0)
+    let p = walker_platform(mut lift,0.0,0.0,v3(1.0,0.5,1.0))
+    let roof = walker_block(mut lift,v3(-3.0,3.0,-3.0),v3(3.0,4.0,3.0))
+    let _ = walker_tick(mut lift)
+    for i in 1..=200 {
+        // Up until 1.5 m is left between platform and roof, then down again.
+        let y = if i <= 100 { 0.015*i.to_f32() } else { 0.015*(200-i).to_f32() }
+        let _ = walker_ride_to(mut lift,p,at(0.0,y-0.5,0.0))
+        assert walker_feet(lift).y <= 1.2001 && lift.w.alive(roof)
+        // Body and skins need 1.802 m, so room runs out at 1.198 m.
+        assert lift.p.crushed == (y > 1.198)
+    }
+    assert lift.p.grounded && walker_near(walker_feet(lift).y,0.002,0.0001)
+}
+
+test "a tilting platform carries the feet until it is too steep, then lets go" {
+    let t = walker_trial(1.0,0.0,0.0)
+    let e = walker_platform(mut t,0.0,0.0,v3(6.0,0.5,3.0))
+    for _i in 0..2 { let _ = walker_tick(mut t) }
+    let start = walker_feet(t).x
+    for i in 1..=300 {
+        // The slab turns about the middle of its top, 0.0035 rad a tick.
+        let angle = 0.0035*i.to_f32()
+        let q = Quat.z_rotation(angle)
+        let _ = walker_ride_to(mut t,e,Transform { translation:q.rotate(v3(0.0,-0.5,0.0)),rotation:q })
+        if angle < 0.79 {
+            assert t.p.grounded
+            // The foot is round: its center stays 0.352 m above one point of the slab.
+            let foot = q.inverse_rotate(walker_feet(t).add(v3(0.0,0.35,0.0)))
+            assert walker_near(foot.x,start,0.00001) && walker_near(foot.y,0.352,0.00001)
+        }
+    }
+    assert !t.p.grounded
+    assert walker_feet(t).x < 0.5
+}
+
+test "a moving wall and a closing door push the walker ahead" {
+    let touching: Vec<Entity> = []
+    let t = walker_trial(0.0,0.0,0.0)
+    walker_floor(mut t)
+    let e = t.w.spawn(at(-2.0,1.0,0.0))
+    assert t.w.add_body(e,half:v3(0.5,1.0,2.0),motion:.Kinematic,velocity:v3(3.0,0.0,0.0))
+    let _ = walker_tick(mut t)
+    for _i in 0..120 {
+        let _ = walker_tick(mut t)
+        assert walker_clear(t,mut touching) && t.p.grounded
+    }
+    // The wall's face went from -1.5 to 4.55 m.
+    assert walker_near(walker_feet(t).x,4.55+0.35,0.01)
+}
+
+test "a press that comes down holds the walker instead of spitting it out" {
+    let t = walker_trial(0.3,0.0,0.0)
+    walker_floor(mut t)
+    let press = t.w.spawn(at(0.0,3.0,0.0))
+    assert t.w.add_body(press,half:v3(1.0,0.3,1.0),motion:.Kinematic)
+    for i in 1..=240 {
+        // Down to 0.4 m above the floor and back up.
+        let y = if i <= 120 { 3.0-i.to_f32()*2.3/120.0 } else { 0.7+(i-120).to_f32()*2.3/120.0 }
+        let _ = walker_ride_to(mut t,press,at(0.0,y,0.0))
+        assert walker_near(walker_feet(t).x,0.3,0.0001) && walker_near(walker_feet(t).y,0.002,0.0001)
+        assert t.p.crushed == (y-0.3 < 1.802)
+    }
+}
+
+test "a platform that vanishes, teleports or is left by a respawn lets go cleanly" {
+    let gone = walker_trial(0.0,3.0,0.0)
+    let a = walker_platform(mut gone,0.0,3.0,v3(2.0,0.5,2.0))
+    let _ = walker_tick(mut gone)
+    assert gone.p.grounded && gone.w.despawn(a)
+    let _ = walker_tick(mut gone)
+    assert !gone.p.grounded && walker_near(walker_feet(gone).y,3.002,0.02)
+
+    let jumpy = walker_trial(0.0,3.0,0.0)
+    let b = walker_platform(mut jumpy,0.0,3.0,v3(2.0,0.5,2.0))
+    let _ = walker_tick(mut jumpy)
+    assert jumpy.w.transforms.edit(b,{ pose => pose.translation = v3(50.0,2.5,0.0) })
+    let _ = walker_tick(mut jumpy)
+    assert walker_near(walker_feet(jumpy).x,0.0,0.0001) && walker_near(jumpy.p.world_velocity().x,0.0,0.0001)
+
+    let moved = walker_trial(0.0,3.0,0.0)
+    walker_floor(mut moved)
+    let c = walker_platform(mut moved,0.0,3.0,v3(2.0,0.5,2.0))
+    let _ = moved.w.physics.bodies.edit(c) { body => body.velocity = v3(2.0,0.0,0.0) }
+    for _i in 0..10 { let _ = walker_tick(mut moved) }
+    assert moved.w.transforms.edit(moved.hero,{ pose => pose.translation = v3(-20.0,0.902,0.0) })
+    for _i in 0..60 { let _ = walker_tick(mut moved) }
+    assert moved.p.grounded && moved.p.velocity == Vec3 {} && walker_near(walker_feet(moved).x,-20.0,0.05)
+}
+
+test "a dynamic crate holds the walker like any other ground" {
+    let t = walker_trial(0.0,1.0,0.0)
+    walker_floor(mut t)
+    let crate = t.w.spawn(at(0.0,0.5,0.0))
+    assert t.w.add_body(crate,motion:.Dynamic,inverse_mass:0.02)
+    for _i in 0..30 { let _ = walker_tick(mut t) }
+    let rest = walker_feet(t)
+    for _i in 0..600 { let _ = walker_tick(mut t) }
+    assert t.p.grounded && t.p.ground == .Some(crate) && walker_feet(t).sub(rest).length() < 0.0002
+}
