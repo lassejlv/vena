@@ -151,6 +151,34 @@ pub extern service Platform {
     @objc("scrollingDeltaY") fn scroll_y(event: Id) -> f64
     @objc("hasPreciseScrollingDeltas") fn precise(event: Id) -> bool
 
+    @objc_class("GCController") fn controller_class() -> Id
+    @objc("controllers") fn controllers(cls: Id) -> Id
+    @objc("count") fn count(array: Id) -> u64
+    @objc("extendedGamepad") fn extended_gamepad(controller: Id) -> Option<Id>
+    @objc("buttonA") fn button_a(pad: Id) -> Id
+    @objc("buttonB") fn button_b(pad: Id) -> Id
+    @objc("buttonX") fn button_x(pad: Id) -> Id
+    @objc("buttonY") fn button_y(pad: Id) -> Id
+    @objc("buttonMenu") fn button_menu(pad: Id) -> Id
+    @objc("buttonOptions") fn button_options(pad: Id) -> Option<Id>
+    @objc("leftShoulder") fn left_shoulder(pad: Id) -> Id
+    @objc("rightShoulder") fn right_shoulder(pad: Id) -> Id
+    @objc("leftTrigger") fn left_trigger(pad: Id) -> Id
+    @objc("rightTrigger") fn right_trigger(pad: Id) -> Id
+    @objc("leftThumbstick") fn left_thumbstick(pad: Id) -> Id
+    @objc("rightThumbstick") fn right_thumbstick(pad: Id) -> Id
+    @objc("leftThumbstickButton") fn left_thumbstick_button(pad: Id) -> Option<Id>
+    @objc("rightThumbstickButton") fn right_thumbstick_button(pad: Id) -> Option<Id>
+    @objc("dpad") fn dpad(pad: Id) -> Id
+    @objc("up") fn pad_up(directions: Id) -> Id
+    @objc("down") fn pad_down(directions: Id) -> Id
+    @objc("left") fn pad_left(directions: Id) -> Id
+    @objc("right") fn pad_right(directions: Id) -> Id
+    @objc("xAxis") fn x_axis(directions: Id) -> Id
+    @objc("yAxis") fn y_axis(directions: Id) -> Id
+    @objc("isPressed") fn is_pressed(button: Id) -> bool
+    @objc("value") fn element_value(element: Id) -> f32
+
     @objc("setBlendingEnabled:") fn blending(desc: Id, enabled: bool)
     @objc("setSourceRGBBlendFactor:") fn source_rgb(desc: Id, factor: u64)
     @objc("setDestinationRGBBlendFactor:") fn destination_rgb(desc: Id, factor: u64)
@@ -220,6 +248,8 @@ pub extern service Platform {
     fn sdl_event(@ptr mut event: [u8]) -> bool = "SDL_PollEvent"
     fn mouse_position(mut x: f32, mut y: f32) -> u32 = "SDL_GetMouseState"
     fn window_size(win: u64, mut w: i32, mut h: i32) -> bool = "SDL_GetWindowSize"
+    fn open_gamepad(id: u32) -> u64 = "SDL_OpenGamepad"
+    fn close_gamepad(pad: u64) = "SDL_CloseGamepad"
     fn delay(ms: u32) = "SDL_Delay"
 
     fn create_gpu(formats: u32, debug: bool, driver: std.ffi.CStr) -> u64 = "SDL_CreateGPUDevice"

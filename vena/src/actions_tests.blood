@@ -1,0 +1,332 @@
+namespace vena
+
+priv fn play_actions() -> Actions {
+    let a = Actions.new()
+    a.button("jump", [.Key(.Space), .Pad(.South)], group: "play")
+    a.button("dash", [.Key(.Shift), .Pad(.RightTrigger)], group: "play")
+    a.stick("move", left: [.Key(.A), .Pad(.LeftStickLeft)], right: [.Key(.D), .Pad(.LeftStickRight)],
+        down: [.Key(.S), .Pad(.LeftStickDown)], up: [.Key(.W), .Pad(.LeftStickUp)], group: "play")
+    a.stick("look", left: [.Motion(.MouseMoveLeft), .Pad(.RightStickLeft)], right: [.Motion(.MouseMoveRight), .Pad(.RightStickRight)],
+        down: [.Motion(.MouseMoveDown), .Pad(.RightStickDown)], up: [.Motion(.MouseMoveUp), .Pad(.RightStickUp)], group: "play")
+    a.axis("zoom", negative: [.Motion(.WheelDown)], positive: [.Motion(.WheelUp)], group: "play")
+    a.button("accept", [.Key(.Return), .Pad(.South)], group: "menu")
+    a.button("pause", [.Key(.P), .Pad(.Start)])
+    a
+}
+
+priv fn close_to(a: f32, b: f32) -> bool { (a-b).abs() < 0.0001 }
+
+test "a radial dead zone rests at zero, starts smoothly and keeps direction" {
+    let zone = DeadZone { inner: 0.2, outer: 0.9 }
+    assert zone.shape(0.0, 0.0) == Stick {} && zone.shape(0.14, 0.14) == Stick {} && zone.shape(0.2, 0.0) == Stick {}
+    assert zone.shape(0.201, 0.0).x > 0.0 && zone.shape(0.201, 0.0).x < 0.01
+    assert close_to(zone.shape(0.55, 0.0).x, 0.5) && close_to(zone.shape(-0.55, 0.0).x, -0.5)
+    assert zone.shape(0.95, 0.0).x == 1.0
+    let diagonal = zone.shape(0.18, 0.18)
+    assert diagonal.x > 0.0 && close_to(diagonal.x, diagonal.y)
+    let corner = zone.shape(1.0, -1.0)
+    assert close_to(corner.x*corner.x+corner.y*corner.y, 1.0) && corner.y < 0.0
+    let nan: f32 = std.f32.from_bits(0x7fc00000)
+    assert zone.shape(nan, 0.5) == Stick {}
+}
+
+test "raw sticks stay raw and only the action map removes drift" {
+    let a = play_actions()
+    let input = Input.new()
+    input.pad = Gamepad { connected: true, left_x: 0.15, left_y: -0.05 }
+    assert a.stick_value(input, "move") == Stick {} && input.pad.left_x == 0.15
+    a.left_stick = DeadZone { inner: 0.05, outer: 1.0 }
+    assert a.stick_value(input, "move").x > 0.1
+}
+
+test "keys, d-pad and sticks move together without exceeding full speed" {
+    let a = play_actions()
+    let input = Input.new()
+    input.set(.W, true)
+    assert a.stick_value(input, "move") == Stick { x: 0.0, y: 1.0 }
+    input.set(.D, true)
+    let both = a.stick_value(input, "move")
+    assert close_to(both.x, both.y) && close_to(both.x*both.x+both.y*both.y, 1.0)
+    input.set(.A, true)
+    assert a.stick_value(input, "move") == Stick { x: 0.0, y: 1.0 }
+    input.pad.move_axis(.LeftY, 1.0)
+    assert a.stick_value(input, "move").y == 1.0
+    input.pad.move_axis(.LeftY, -1.0)
+    assert a.stick_value(input, "move").y == 0.0
+}
+
+test "analog triggers drive an axis and act as buttons with a chatter gap" {
+    let a = Actions.new()
+    a.axis("drive", negative: [.Key(.S), .Pad(.LeftTrigger)], positive: [.Key(.W), .Pad(.RightTrigger)])
+    let input = Input.new()
+    input.pad.move_axis(.RightTrigger, 0.45)
+    assert a.axis_value(input, "drive") > 0.3 && a.axis_value(input, "drive") < 0.5
+    assert !a.down(input, "drive.positive")
+    input.pad.move_axis(.RightTrigger, 0.52)
+    assert a.pressed(input, "drive.positive")
+    input.clear_edges()
+    for v in [0.48f32, 0.51, 0.45, 0.55] { input.pad.move_axis(.RightTrigger, v) }
+    assert a.down(input, "drive.positive") && !a.pressed(input, "drive.positive") && !a.released(input, "drive.positive")
+    input.pad.move_axis(.RightTrigger, 0.1)
+    assert a.released(input, "drive.positive")
+}
+
+test "mouse motion is separate from held position and binds no button" {
+    let a = play_actions()
+    let input = Input.new()
+    input_drag(mut input, 12.0, -5.0)
+    input_drag(mut input, -2.0, 0.0)
+    input_wheel(mut input, -3.0)
+    assert a.stick_motion(input, "look") == Stick { x: 10.0, y: 5.0 } && a.stick_value(input, "look") == Stick {}
+    assert a.axis_motion(input, "zoom") == -3.0 && a.axis_value(input, "zoom") == 0.0
+    assert input.capture() is .None
+}
+
+test "two controls on one action count one press and one release" {
+    let a = play_actions()
+    let input = Input.new()
+    input.set(.Space, true)
+    assert a.pressed(input, "jump")
+    input.clear_edges()
+    input.pad.set(.South, true)
+    assert !a.pressed(input, "jump") && a.down(input, "jump")
+    input.clear_edges()
+    input.set(.Space, false)
+    assert !a.released(input, "jump") && a.down(input, "jump")
+    input.clear_edges()
+    input.pad.set(.South, false)
+    assert a.released(input, "jump") && !a.down(input, "jump")
+}
+
+priv struct TapGame { actions: Actions, presses: u64 = 0, releases: u64 = 0, held: u64 = 0 }
+
+priv fn tap_system(mut _w: World, mut game: TapGame, frame: Frame) {
+    if game.actions.pressed(frame.input, "jump") { game.presses += 1 }
+    if game.actions.released(frame.input, "jump") { game.releases += 1 }
+    if game.actions.down(frame.input, "jump") { game.held += 1 }
+}
+
+// Tap for one render frame every tenth frame, on the pad and keyboard in turn.
+priv fn count_taps(fps: u64) -> (u64, u64, u64) {
+    let app = App.new(TapGame { actions: play_actions() })
+    app.add_system(.FixedUpdate, tap_system)
+    let input = Input.new()
+    for frame in 0..200u64 {
+        let phase = frame%10
+        let pad = (frame/10)%2 == 0
+        if phase == 3 || phase == 4 {
+            if pad { input.pad.set(.South, phase == 3) } else { input.set(.Space, phase == 3) }
+        }
+        app.step(1.0/fps.to_f64(), input)
+        input.clear_edges()
+    }
+    for _ in 0..4 { app.step(1.0/60.0, input) }
+    (app.game.presses, app.game.releases, app.game.held)
+}
+
+test "every tap reaches exactly one tick at 24, 60, 144 and 500 fps" {
+    for fps in [24u64, 60, 144, 500] {
+        let counts = count_taps(fps)
+        assert counts.0 == 20 && counts.1 == 20 && counts.2 >= 20
+    }
+}
+
+test "a tap between two ticks is pressed, down and released in one tick" {
+    let a = play_actions()
+    let input = Input.new()
+    let pending = Input.new()
+    input.pad.set(.South, true)
+    pending.accumulate(input)
+    input.clear_edges()
+    input.pad.set(.South, false)
+    input.pad.connected = true
+    input.pad.move_axis(.RightX, 0.3)
+    pending.accumulate(input)
+    assert !pending.pad.down(.South) && pending.pad.connected && pending.pad.right_x == 0.3
+    assert a.pressed(pending, "jump") && a.down(pending, "jump") && a.released(pending, "jump")
+    pending.clear_edges()
+    assert !a.pressed(pending, "jump") && !a.down(pending, "jump") && !a.released(pending, "jump")
+    assert pending.pad.right_x == 0.3
+}
+
+test "losing focus releases keys, buttons, triggers and sticks once" {
+    let a = play_actions()
+    let input = Input.new()
+    let pads = PadPorts {}
+    pads_add(mut pads, mut input, 7, 70)
+    input.set(.W, true)
+    pads_change(mut pads, mut input, 7) { p => p.set(.South, true) }
+    pads_change(mut pads, mut input, 7) { p => p.move_axis(.LeftX, 1.0) }
+    pads_change(mut pads, mut input, 7) { p => p.move_axis(.RightTrigger, 1.0) }
+    input.clear_edges()
+    pads_focus(mut pads, mut input, false)
+    assert a.released(input, "jump") && a.released(input, "dash") && a.released(input, "move.up") && a.released(input, "move.right")
+    assert a.stick_value(input, "move") == Stick {} && input.pad.right_trigger == 0.0 && input.pad.connected && !input.focused
+    input.clear_edges()
+    pads_focus(mut pads, mut input, false)
+    pads_change(mut pads, mut input, 7) { p => p.set(.East, true) }
+    pads_change(mut pads, mut input, 7) { p => p.set(.South, false) }
+    assert !a.released(input, "jump") && !input.pad.down(.East) && !input.pad.just_pressed(.East)
+    pads_focus(mut pads, mut input, true)
+    assert input.pad.down(.East) && !input.pad.just_pressed(.East) && !input.pad.down(.South)
+    assert a.stick_value(input, "move").x == 1.0 && !a.pressed(input, "move.right") && !input.down(.W)
+}
+
+test "controllers come and go during play" {
+    let input = Input.new()
+    let pads = PadPorts {}
+    assert !input.pad.connected && pads_remove(mut pads, mut input, 1) is .None
+    pads_add(mut pads, mut input, 1, 10)
+    pads_add(mut pads, mut input, 2, 20)
+    assert input.pad.connected && pads.active == 1
+    pads_change(mut pads, mut input, 1) { p => p.set(.South, true) }
+    pads_change(mut pads, mut input, 1) { p => p.move_axis(.LeftY, 0.9) }
+    input.clear_edges()
+    // Drift on a second controller does not take over, a press does.
+    pads_change(mut pads, mut input, 2) { p => p.move_axis(.LeftY, -0.3) }
+    assert pads.active == 1 && input.pad.left_y == 0.9
+    pads_change(mut pads, mut input, 2) { p => p.set(.North, true) }
+    assert pads.active == 2 && input.pad.just_pressed(.North) && input.pad.just_released(.South) && input.pad.left_y == -0.3
+    input.clear_edges()
+    // Pulling the cable releases what it held and falls back to the other one.
+    assert pads_remove(mut pads, mut input, 2) == .Some(20)
+    assert input.pad.just_released(.North) && input.pad.connected && pads.active == 1
+    assert input.pad.down(.South) && !input.pad.just_pressed(.South) && input.pad.left_y == 0.9
+    input.clear_edges()
+    assert pads_remove(mut pads, mut input, 1) == .Some(10)
+    assert !input.pad.connected && input.pad.just_released(.South) && input.pad.left_y == 0.0
+    pads_add(mut pads, mut input, 3, 30)
+    assert input.pad.connected && !input.pad.down(.South) && pads.active == 3
+}
+
+test "the last device used follows deliberate input only" {
+    let input = Input.new()
+    let pads = PadPorts {}
+    pads_add(mut pads, mut input, 1, 0)
+    assert input.device == .Keyboard
+    pads_change(mut pads, mut input, 1) { p => p.move_axis(.LeftX, 0.2) }
+    assert input.device == .Keyboard
+    pads_change(mut pads, mut input, 1) { p => p.move_axis(.LeftX, 0.8) }
+    assert input.device == .Gamepad
+    input_drag(mut input, 1.0, 0.0)
+    assert input.device == .Gamepad
+    input_drag(mut input, 9.0, 0.0)
+    assert input.device == .Mouse
+    input.set(.Q, true)
+    pads_change(mut pads, mut input, 1) { p => p.move_axis(.LeftX, 0.0) }
+    assert input.device == .Keyboard
+    let pending = Input.new()
+    input.set(.MouseLeft, true)
+    pending.accumulate(input)
+    assert pending.device == .Mouse
+}
+
+test "a rebind replaces its own side and refuses a taken control" {
+    let a = play_actions()
+    assert a.rebind("jump", .Key(.J)).is_empty()
+    assert a.controls("jump") == [Control.Pad(.South), .Key(.J)]
+    assert a.rebind("jump", .Key(.Shift)) == ["dash"] && a.controls("jump") == [Control.Pad(.South), .Key(.J)]
+    let input = Input.new()
+    input.set(.Space, true)
+    assert !a.down(input, "jump")
+    input.set(.J, true)
+    assert a.pressed(input, "jump")
+}
+
+test "rebind conflicts can swap, take or share" {
+    let a = play_actions()
+    assert a.rebind("jump", .Key(.Shift), .Swap) == ["dash"]
+    assert a.controls("jump") == [Control.Pad(.South), .Key(.Shift)] && a.controls("dash") == [Control.Pad(.RightTrigger), .Key(.Space)]
+    assert a.rebind("jump", .Key(.W), .Take) == ["move.up"]
+    assert a.controls("move.up") == [Control.Pad(.LeftStickUp)] && !a.controls("dash").contains(.Key(.Shift))
+    assert a.rebind("dash", .Key(.W), .Share) == ["jump"]
+    assert a.clashes("jump", .Key(.W)) == ["dash"]
+}
+
+test "conflicts follow action groups" {
+    let a = play_actions()
+    assert a.clashes("jump", .Pad(.South)).is_empty() && a.clashes("accept", .Key(.Space)).is_empty()
+    assert a.clashes("accept", .Key(.P)) == ["pause"] && a.clashes("jump", .Pad(.Start)) == ["pause"]
+    assert a.clashes("pause", .Pad(.South)) == ["jump", "accept"]
+    // The old control would clash in a third group, so the swap leaves it out.
+    a.set_controls("accept", [.Key(.Space)])
+    assert a.rebind("jump", .Key(.P), .Swap) == ["pause"]
+    assert a.controls("pause") == [Control.Pad(.Start)]
+    // Motion cannot land on a button.
+    let _ = a.rebind("look.up", .Key(.Shift), .Swap)
+    assert a.controls("dash") == [Control.Pad(.RightTrigger)]
+}
+
+test "capture reports the control that just went down" {
+    let input = Input.new()
+    input.set(.Quote, true)
+    assert input.capture() == .Some(.Key(.Quote))
+    input.clear_edges()
+    assert input.capture() is .None
+    input.pad.move_axis(.RightY, -0.9)
+    assert input.capture() == .Some(.Pad(.RightStickDown))
+}
+
+test "every control has its own bit and a name that reads back" {
+    let keys: u64 = 0
+    let buttons: u32 = 0
+    for k in ALL_KEYS {
+        assert (keys & key_bit(k)) == 0
+        keys = keys | key_bit(k)
+        assert Control.parse(Control.Key(k).name()) == .Some(.Key(k))
+    }
+    for b in ALL_PAD_BUTTONS {
+        assert (buttons & pad_bit(b)) == 0
+        buttons = buttons | pad_bit(b)
+        assert Control.parse(Control.Pad(b).name()) == .Some(.Pad(b))
+    }
+    for m in ALL_MOTIONS { assert Control.parse(Control.Motion(m).name()) == .Some(.Motion(m)) }
+    assert keys == (1u64 << 62)-1 && buttons == (1u32 << 24)-1
+    assert Control.Pad(.South).name() == "PadSouth" && Control.Key(.MouseLeft).name() == "MouseLeft" && Control.Motion(.WheelUp).name() == "WheelUp"
+}
+
+test "saved bindings load back into fresh actions" {
+    let a = play_actions()
+    let _ = a.rebind("jump", .Key(.Backquote))
+    let _ = a.rebind("jump", .Pad(.LeftShoulder))
+    a.set_controls("zoom.negative", [])
+    a.left_stick = DeadZone { inner: 0.125, outer: 0.875 }
+    let text = a.save()
+    let b = play_actions()
+    assert b.load(text)?.is_empty() && b.save() == text
+    assert b.controls("jump") == [Control.Key(.Backquote), .Pad(.LeftShoulder)] && b.controls("zoom.negative").is_empty()
+    assert b.left_stick == DeadZone { inner: 0.125, outer: 0.875 }
+}
+
+test "bindings from another version, a hand edit or Windows still load" {
+    let a = play_actions()
+    let text = "\r\n# mine\r\nvena-bindings 1\r\njump =  Q , PadNorth, Q\r\n\r\nglide = G\r\ndash =\r\n"
+    assert a.load(text)? == ["glide"]
+    assert a.controls("jump") == [Control.Key(.Q), .Pad(.North)] && a.controls("dash").is_empty()
+    assert a.controls("pause") == play_actions().controls("pause")
+}
+
+test "a mistake in saved bindings changes nothing and names its line" {
+    let a = play_actions()
+    let before = a.save()
+    let bad: Vec<(str, str)> = [
+        ("", "Bindings are empty"),
+        ("jump = Q", "Bindings line 1: expected vena-bindings 1"),
+        ("vena-bindings 1\njump = Q\ndash = Hyper", "Bindings line 3: Hyper is not a control"),
+        ("vena-bindings 1\njump = Q\njump = E", "Bindings line 3: jump appears twice"),
+        ("vena-bindings 1\njump = Q\njump", "Bindings line 3: expected NAME = CONTROLS"),
+        ("vena-bindings 1\njump = WheelUp", "Bindings line 2: WheelUp cannot act as a button"),
+        ("vena-bindings 1\njump = Q\ndeadzone triggers = 0.9 0.2", "Bindings line 3: a dead zone needs 0 <= inner < outer <= 1"),
+        ("vena-bindings 1\njump = Q\ndeadzone triggers = nan 1", "Bindings line 3: a dead zone needs 0 <= inner < outer <= 1"),
+        ("vena-bindings 1\njump = Q\ndeadzone left_stick = 0.1", "Bindings line 3: a dead zone needs an inner and an outer number"),
+        ("vena-bindings 1\njump = Q\ndeadzone left_stick = x 1", "Bindings line 3: x is not a number"),
+    ]
+    for row in bad {
+        match try a.load(row.0) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.message == row.1,
+        }
+        assert a.save() == before
+    }
+    assert (try a.load("#".repeat(70000))) is .Err(_)
+}

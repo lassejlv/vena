@@ -7,7 +7,38 @@ priv fn sdl_key(scancode: u32) -> Option<Key> {
     match scancode {
         40 => .Some(.Return), 41 => .Some(.Escape), 43 => .Some(.Tab),44 => .Some(.Space),
         79 => .Some(.Right),80 => .Some(.Left),81 => .Some(.Down),82 => .Some(.Up),
-        225 | 229 => .Some(.Shift), _ => .None,
+        42 => .Some(.Backspace), 45 => .Some(.Minus), 46 => .Some(.Equals),
+        47 => .Some(.LeftBracket), 48 => .Some(.RightBracket), 49 | 50 => .Some(.Backslash),
+        51 => .Some(.Semicolon), 52 => .Some(.Quote), 53 => .Some(.Backquote),
+        54 => .Some(.Comma), 55 => .Some(.Period), 56 => .Some(.Slash),
+        224 | 228 => .Some(.Control), 225 | 229 => .Some(.Shift), 226 | 230 => .Some(.Alt),
+        _ => .None,
+    }
+}
+
+// Either side of the keyboard keeps a modifier down.
+priv fn sdl_modifier(key: Key, mods: u16) -> bool {
+    match key {
+        .Shift => (mods & 0x0003) != 0,
+        .Control => (mods & 0x00c0) != 0,
+        .Alt => (mods & 0x0300) != 0,
+        _ => false,
+    }
+}
+
+priv fn sdl_pad_button(button: u8) -> Option<PadButton> {
+    match button {
+        0 => .Some(.South), 1 => .Some(.East), 2 => .Some(.West), 3 => .Some(.North),
+        4 => .Some(.Back), 6 => .Some(.Start), 7 => .Some(.LeftStickClick), 8 => .Some(.RightStickClick),
+        9 => .Some(.LeftShoulder), 10 => .Some(.RightShoulder), 11 => .Some(.DpadUp),
+        12 => .Some(.DpadDown), 13 => .Some(.DpadLeft), 14 => .Some(.DpadRight), _ => .None,
+    }
+}
+
+priv fn sdl_pad_axis(axis: u8) -> Option<PadAxis> {
+    match axis {
+        0 => .Some(.LeftX), 1 => .Some(.LeftY), 2 => .Some(.RightX), 3 => .Some(.RightY),
+        4 => .Some(.LeftTrigger), 5 => .Some(.RightTrigger), _ => .None,
     }
 }
 
@@ -18,37 +49,63 @@ priv fn sdl_title(win: u64, title: str) needs { Platform } {
     let _ = Platform.sdl_title(win,bytes)
 }
 
-priv fn sdl_poll(win: u64, mut input: Input, options: Window) -> bool needs { Platform } {
-    input.clear_edges()
+/// Apply one SDL event. Returns false when the player asked to quit.
+priv fn sdl_apply(mut input: Input, mut pads: PadPorts, event: [u8], options: Window) -> bool {
+    let kind = std.bytes.load_u32_le(event,0)
+    match kind {
+        256 | 528 => return false,
+        526 => pads_focus(mut pads,mut input,true),
+        527 => pads_focus(mut pads,mut input,false),
+        768 | 769 => {
+            if sdl_key(std.bytes.load_u32_le(event,24)) is .Some(k) {
+                if k == .Escape && kind == 768 && options.exit_on_escape { return false }
+                input.set(k,kind == 768 || sdl_modifier(k,std.bytes.load_u16_le(event,32)))
+            }
+        },
+        1024 => input_drag(mut input,std.f32.from_bits(std.bytes.load_u32_le(event,36)),
+            std.f32.from_bits(std.bytes.load_u32_le(event,40))),
+        1025 | 1026 => {
+            let key: Key = match event[24] { 1 => .MouseLeft,3 => .MouseRight,_ => .MouseMiddle }
+            input.set(key,kind == 1025)
+        },
+        1027 => {
+            let gain: f32 = if std.bytes.load_u32_le(event,32) == 1 { -1.0 } else { 1.0 }
+            input_wheel(mut input,std.f32.from_bits(std.bytes.load_u32_le(event,28))*gain)
+        },
+        0x650 => {
+            if sdl_pad_axis(event[20]) is .Some(axis) {
+                let raw = std.bytes.load_u16_le(event,24).to_u32()
+                let signed = if raw >= 32768 { raw.to_f32()-65536.0 } else { raw.to_f32() }
+                // SDL points down for positive y.
+                let value = if axis is .LeftY | .RightY { -signed/32767.0 } else { signed/32767.0 }
+                pads_change(mut pads,mut input,std.bytes.load_u32_le(event,16).to_u64()) { pad => pad.move_axis(axis,value) }
+            }
+        },
+        0x651 | 0x652 => {
+            if sdl_pad_button(event[20]) is .Some(button) {
+                pads_change(mut pads,mut input,std.bytes.load_u32_le(event,16).to_u64()) { pad => pad.set(button,kind == 0x651) }
+            }
+        },
+        _ => {},
+    }
+    true
+}
+
+priv fn sdl_poll(win: u64, mut input: Input, mut pads: PadPorts, options: Window) -> bool needs { Platform } {
     let event: [u8;128] = [0;128]
     while Platform.sdl_event(mut event) {
-        let kind = std.bytes.load_u32_le(event,0)
-        match kind {
-            256 | 528 => return false,
-            526 => input.focused = true,
-            527 => {
-                input.focused = false
-                input.release_all()
+        match std.bytes.load_u32_le(event,0) {
+            0x653 => {
+                let id = std.bytes.load_u32_le(event,16)
+                let handle = Platform.open_gamepad(id)
+                if handle != 0 { pads_add(mut pads,mut input,id.to_u64(),handle) }
             },
-            768 | 769 => {
-                if sdl_key(std.bytes.load_u32_le(event,24)) is .Some(k) {
-                    if k == .Escape && kind == 768 && options.exit_on_escape { return false }
-                    input.set(k,kind == 768)
+            0x654 => {
+                if pads_remove(mut pads,mut input,std.bytes.load_u32_le(event,16).to_u64()) is .Some(handle) {
+                    Platform.close_gamepad(handle)
                 }
             },
-            1024 => {
-                input.dx += std.f32.from_bits(std.bytes.load_u32_le(event,36))
-                input.dy += std.f32.from_bits(std.bytes.load_u32_le(event,40))
-            },
-            1025 | 1026 => {
-                let key: Key = match event[24] { 1 => .MouseLeft,3 => .MouseRight,_ => .MouseMiddle }
-                input.set(key,kind == 1025)
-            },
-            1027 => {
-                let gain: f32 = if std.bytes.load_u32_le(event,32) == 1 { -1.0 } else { 1.0 }
-                input.scroll += std.f32.from_bits(std.bytes.load_u32_le(event,28))*gain
-            },
-            _ => {},
+            _ => if !sdl_apply(mut input,mut pads,event,options) { return false },
         }
     }
     let width: i32 = 0
@@ -68,6 +125,8 @@ priv fn vk_run<G: std.Storable>(mut app: App<G>, options: Window, between: (mut 
     needs { Platform } fails { EngineError } {
     if !Platform.init_sdl(32) { fail sdl_failure("Initialize SDL3 video") }
     defer Platform.quit_sdl()
+    // Without a gamepad service the keyboard and mouse still work.
+    let _ = Platform.init_sdl_part(8192)
     let device = vk_need(Platform.create_gpu(2,false,c"vulkan"),"Open Vulkan")?
     defer Platform.destroy_gpu(device)
     let flags: u64 = 0x10000020
@@ -83,6 +142,7 @@ priv fn vk_run<G: std.Storable>(mut app: App<G>, options: Window, between: (mut 
     defer close_vk(mut renderer)
     let plan = RenderPlan.new()
     let input = Input.new()
+    let pads = PadPorts {}
     let stats = options.show_stats
     let sound = PortableMixer {}
     defer end_stream(sound)
@@ -93,12 +153,7 @@ priv fn vk_run<G: std.Storable>(mut app: App<G>, options: Window, between: (mut 
     let frames: u64 = 0
     let shown: u64 = 0
     while !app.world.exit_requested && (options.frame_limit == 0 || shown < options.frame_limit) {
-        if !sdl_poll(win,mut input,options) { break }
-        if options.debug_keys && input.just_pressed(.F) { renderer.graphics.wireframe = !renderer.graphics.wireframe }
-        if options.debug_keys && input.just_pressed(.Tab) {
-            stats = !stats
-            if !stats { sdl_title(win,options.title) }
-        }
+        if !sdl_poll(win,mut input,mut pads,options) { break }
         let cmd = vk_need(Platform.begin_gpu(device),"Acquire Vulkan command buffer")?
         let target: u64 = 0
         let width: u32 = 0
@@ -113,10 +168,16 @@ priv fn vk_run<G: std.Storable>(mut app: App<G>, options: Window, between: (mut 
             last = std.perf.now_ns()
             continue
         }
+        if options.debug_keys && input.just_pressed(.F) { renderer.graphics.wireframe = !renderer.graphics.wireframe }
+        if options.debug_keys && input.just_pressed(.Tab) {
+            stats = !stats
+            if !stats { sdl_title(win,options.title) }
+        }
         let now = std.perf.now_ns()
         input.aspect = width.to_f32()/height.to_f32()
         between(mut app,input)
         app.step((now-last).to_f64()*0.000000001,input)
+        input.clear_edges()
         last = now
         stream_audio(mut sound,app.world.audio,input.focused)?
         vk_frame(mut renderer,mut app.world,mut plan,cmd,target,width,height) catch {

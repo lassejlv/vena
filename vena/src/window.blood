@@ -65,6 +65,9 @@ priv fn mac_key(code: u16) -> Option<Key> {
         38 => .Some(.J), 40 => .Some(.K), 45 => .Some(.N), 46 => .Some(.M), 48 => .Some(.Tab),
         49 => .Some(.Space), 53 => .Some(.Escape), 123 => .Some(.Left), 124 => .Some(.Right),
         125 => .Some(.Down), 126 => .Some(.Up),
+        24 => .Some(.Equals), 27 => .Some(.Minus), 30 => .Some(.RightBracket), 33 => .Some(.LeftBracket),
+        39 => .Some(.Quote), 41 => .Some(.Semicolon), 42 => .Some(.Backslash), 43 => .Some(.Comma),
+        44 => .Some(.Slash), 47 => .Some(.Period), 50 => .Some(.Backquote), 51 => .Some(.Backspace),
         _ => .None,
     }
 }
@@ -85,17 +88,21 @@ priv fn process_event(mut d: Desktop, mut input: Input, event: Id, options: Wind
                 }
             }
         },
-        12 => input.set(.Shift, (Platform.flags(event) & 0x20000) != 0),
+        12 => {
+            let flags = Platform.flags(event)
+            input.set(.Shift, (flags & 0x20000) != 0)
+            input.set(.Control, (flags & 0x40000) != 0)
+            input.set(.Alt, (flags & 0x80000) != 0)
+        },
         1 | 2 => input.set(.MouseLeft, kind == 1),
         3 | 4 => input.set(.MouseRight, kind == 3),
         25 | 26 => input.set(.MouseMiddle, kind == 25),
         5 | 6 | 7 | 27 => {
-            input.dx += Platform.dx(event).to_f32()
-            input.dy += Platform.dy(event).to_f32()
+            input_drag(mut input, Platform.dx(event).to_f32(), Platform.dy(event).to_f32())
         },
         22 => {
             let gain: f32 = if Platform.precise(event) { 0.1 } else { 1.0 }
-            input.scroll += Platform.scroll_y(event).to_f32()*gain
+            input_wheel(mut input, Platform.scroll_y(event).to_f32()*gain)
         },
         40 => input.release_all(),
         _ => {},
@@ -103,8 +110,57 @@ priv fn process_event(mut d: Desktop, mut input: Input, event: Id, options: Wind
     Platform.send(d.app, event)
 }
 
-priv fn poll_window(mut d: Desktop, mut input: Input, options: Window) -> bool needs { Platform } {
-    input.clear_edges()
+priv fn mac_axis(mut ports: PadPorts, mut input: Input, id: u64, axis: PadAxis, element: Id) needs { Platform } {
+    let value = Platform.element_value(element)
+    pads_change(mut ports, mut input, id) { pad => pad.move_axis(axis, value) }
+}
+
+priv fn mac_button(mut ports: PadPorts, mut input: Input, id: u64, button: PadButton, element: Option<Id>) needs { Platform } {
+    let .Some(e) = element else { return }
+    let down = Platform.is_pressed(e)
+    pads_change(mut ports, mut input, id) { pad => pad.set(button, down) }
+}
+
+/// GameController reports state, not events, so each frame compares the
+/// controllers it lists with the ports already known.
+priv fn poll_gamepads(mut ports: PadPorts, mut input: Input) needs { Platform } {
+    let list = Platform.controllers(Platform.controller_class())
+    let present: Vec<u64> = []
+    for i in 0..Platform.count(list) {
+        let controller = Platform.item(list, i)
+        let .Some(g) = Platform.extended_gamepad(controller) else { continue }
+        let id = controller.raw
+        present.push(id)
+        if port_index(ports, id) is .None { pads_add(mut ports, mut input, id, 0) }
+        let left = Platform.left_thumbstick(g)
+        let right = Platform.right_thumbstick(g)
+        mac_axis(mut ports, mut input, id, .LeftX, Platform.x_axis(left))
+        mac_axis(mut ports, mut input, id, .LeftY, Platform.y_axis(left))
+        mac_axis(mut ports, mut input, id, .RightX, Platform.x_axis(right))
+        mac_axis(mut ports, mut input, id, .RightY, Platform.y_axis(right))
+        mac_axis(mut ports, mut input, id, .LeftTrigger, Platform.left_trigger(g))
+        mac_axis(mut ports, mut input, id, .RightTrigger, Platform.right_trigger(g))
+        mac_button(mut ports, mut input, id, .South, .Some(Platform.button_a(g)))
+        mac_button(mut ports, mut input, id, .East, .Some(Platform.button_b(g)))
+        mac_button(mut ports, mut input, id, .West, .Some(Platform.button_x(g)))
+        mac_button(mut ports, mut input, id, .North, .Some(Platform.button_y(g)))
+        mac_button(mut ports, mut input, id, .Start, .Some(Platform.button_menu(g)))
+        mac_button(mut ports, mut input, id, .Back, Platform.button_options(g))
+        mac_button(mut ports, mut input, id, .LeftShoulder, .Some(Platform.left_shoulder(g)))
+        mac_button(mut ports, mut input, id, .RightShoulder, .Some(Platform.right_shoulder(g)))
+        mac_button(mut ports, mut input, id, .LeftStickClick, Platform.left_thumbstick_button(g))
+        mac_button(mut ports, mut input, id, .RightStickClick, Platform.right_thumbstick_button(g))
+        let dpad = Platform.dpad(g)
+        mac_button(mut ports, mut input, id, .DpadUp, .Some(Platform.pad_up(dpad)))
+        mac_button(mut ports, mut input, id, .DpadDown, .Some(Platform.pad_down(dpad)))
+        mac_button(mut ports, mut input, id, .DpadLeft, .Some(Platform.pad_left(dpad)))
+        mac_button(mut ports, mut input, id, .DpadRight, .Some(Platform.pad_right(dpad)))
+    }
+    let gone = [p.id for p in ports.ports if !present.contains(p.id)]
+    for id in gone { let _ = pads_remove(mut ports, mut input, id) }
+}
+
+priv fn poll_window(mut d: Desktop, mut input: Input, mut ports: PadPorts, options: Window) -> bool needs { Platform } {
     let past = Platform.past(Platform.date_class())
     let until = if Platform.minimized(d.window) { Platform.after(Platform.date_class(), 0.05) } else { past }
     for _i in 0..1024 {
@@ -114,8 +170,14 @@ priv fn poll_window(mut d: Desktop, mut input: Input, options: Window) -> bool n
         until = past
     }
     Platform.update_windows(d.app)
-    input.focused = Platform.focused(d.window)
-    if !input.focused { input.release_all() }
+    let focused = Platform.focused(d.window)
+    if !focused {
+        pads_focus(mut ports, mut input, false)
+        input.release_all()
+    }
+    // Read before focus returns, so a button held since then is not a new press.
+    poll_gamepads(mut ports, mut input)
+    pads_focus(mut ports, mut input, focused)
     if Platform.minimized(d.window) { return false }
     if !Platform.visible(d.window) {
         d.quit = true
@@ -137,12 +199,16 @@ priv fn poll_window(mut d: Desktop, mut input: Input, options: Window) -> bool n
         d.last_height = height
         d.last_scale = scale
     }
-    if options.debug_keys && input.just_pressed(.Tab) {
+    true
+}
+
+priv fn debug_keys(mut d: Desktop, input: Input, options: Window) needs { Platform } {
+    if !options.debug_keys { return }
+    if input.just_pressed(.Tab) {
         d.stats = !d.stats
         if !d.stats { Platform.title(d.window, ns(options.title)) }
     }
-    if options.debug_keys && input.just_pressed(.F) { d.wire = !d.wire }
-    true
+    if input.just_pressed(.F) { d.wire = !d.wire }
 }
 
 priv fn stats_title(d: Desktop, title: str, stats: Stats, fps: f64, gpu: f64) needs { Platform } {
@@ -164,6 +230,7 @@ priv fn metal_run<G: std.Storable>(mut app: App<G>, options: Window, between: (m
     let desktop = open_window(device, options)?
     defer Platform.close(desktop.window)
     let input = Input {}
+    let ports = PadPorts {}
     let plan = RenderPlan.new()
     app.start()
     let mixer = Mixer { players: [] }
@@ -176,17 +243,19 @@ priv fn metal_run<G: std.Storable>(mut app: App<G>, options: Window, between: (m
     while !desktop.quit && !app.world.exit_requested && (options.frame_limit == 0 || shown < options.frame_limit) {
         let frame_pool = pool()
         defer Platform.drain(frame_pool)
-        if !poll_window(mut desktop, mut input, options) {
+        if !poll_window(mut desktop, mut input, mut ports, options) {
             sync_audio(mut mixer,app.world.audio,false)?
             last = std.perf.now_ns()
             continue
         }
         let .Some(drawable) = Platform.drawable(desktop.layer_id) else { continue }
+        debug_keys(mut desktop, input, options)
         let now = std.perf.now_ns()
         let delta = (now - last).to_f64() * 0.000000001
         last = now
         between(mut app, input)
         app.step(delta, input)
+        input.clear_edges()
         sync_audio(mut mixer,app.world.audio,input.focused)?
         r.graphics.wireframe = desktop.wire
         render_frame(mut r, mut app.world, mut plan, Platform.drawable_texture(drawable), .Some(drawable))?
