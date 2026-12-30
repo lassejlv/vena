@@ -354,3 +354,18 @@ test "bindings survive a restart, and a file with a mistake changes nothing" {
         assert fresh.save() == default_actions().save()
     }
 }
+
+test "a player who stops on a ramp stays exactly there" {
+    provide { std.sys.SystemFs } {
+        for spot in [v(8.3,4.4,-18.0),v(-9.8,11.4,-58.0)] {
+            let app = open()?
+            put_at(mut app,spot,EAST)
+            hold(mut app,[.W],8)
+            hold(mut app,[],20)
+            let rest = at_player(app.world,app.game)
+            assert app.game.walker.grounded && app.game.walker.ground_normal.y < 0.95
+            hold(mut app,[],600)
+            assert at_player(app.world,app.game) == rest
+        }
+    }
+}
