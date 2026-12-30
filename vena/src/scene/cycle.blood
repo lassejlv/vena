@@ -1,0 +1,101 @@
+namespace vena
+
+/// Handles the renderer holds right now, counted from its own tables.
+@derive(Copy, Eq, Show)
+pub struct GpuUsage { buffers: u64, textures: u64 }
+
+@derive(Copy)
+pub struct CycleSample { gpu: GpuUsage, entities: u64, memory: Option<u64> }
+
+/// Open each level in turn through one renderer and record what stays alive
+/// after every load. A leak shows as a count that grows with the round.
+pub fn cycle_levels<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<EngineError>, paths: [str], loads: u64, cfg: Benchmark = Benchmark {})
+    -> Vec<CycleSample> needs { Platform, std.sys.Fs } fails { EngineError } {
+    if paths.is_empty() || loads == 0 { fail EngineError {message:"Choose at least one level and one load"} }
+    let samples: Vec<CycleSample> = Vec.with_capacity(loads)
+    let problem: Option<EngineError> = .None
+    offscreen(mut app,loads,cfg) { a, i, drawn =>
+        if drawn is .Some(gpu) { samples.push(CycleSample {gpu,entities:a.world.len(),memory:std.perf.rss_bytes()}) }
+        else { a.world.load_scene(paths[i%paths.len()],rules) catch { EngineError {message} => problem = .Some(EngineError {message}) } }
+    }?
+    if problem is .Some(e) { fail EngineError {message:e.message.clone()} }
+    samples
+}
+
+/// Render frames through one renderer, waiting for each, without a window. The
+/// hook runs before each frame, and again with the usage once it is drawn.
+priv fn offscreen<G: std.Storable>(mut app: App<G>, frames: u64, cfg: Benchmark,
+    hook: (mut App<G>, u64, Option<GpuUsage>) -> () from {}) needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs { metal_offscreen(mut app,frames,cfg,hook)? }
+    else { vk_offscreen(mut app,frames,cfg,hook)? }
+}
+
+priv fn vk_usage(r: VkRenderer) -> GpuUsage {
+    let used = GpuUsage {buffers:0,textures:r.textures.len()+2}
+    for m in r.meshes { used.buffers += if m.weights != 0 { 3 } else { 2 } }
+    for b in [r.instances,r.palette,r.hud] { if b.gpu != 0 { used.buffers += 2 } }
+    for id in [r.atlas,r.images.color,r.images.msaa,r.images.depth,r.images.glow,r.images.scratch] {
+        if id != 0 { used.textures += 1 }
+    }
+    used
+}
+
+priv fn vk_offscreen<G: std.Storable>(mut app: App<G>, frames: u64, cfg: Benchmark,
+    hook: (mut App<G>, u64, Option<GpuUsage>) -> () from {}) needs { Platform } fails { EngineError } {
+    if !Platform.init_sdl(32) { fail sdl_failure("Initialize SDL") }
+    defer Platform.quit_sdl()
+    let device = vk_need(Platform.create_gpu(2,false,c"vulkan"),"Open Vulkan")?
+    defer Platform.destroy_gpu(device)
+    let r = open_vk(device,VK_RGBA,cfg.graphics)?
+    defer close_vk(mut r)
+    let width = cfg.width.to_u32()
+    let height = cfg.height.to_u32()
+    let dst = vk_texture(device,width:width,height:height,format:VK_RGBA,usage:2)?
+    defer Platform.free_texture(device,dst)
+    let plan = RenderPlan.new()
+    let input = Input {aspect:width.to_f32()/height.to_f32()}
+    app.start()
+    for i in 0..frames {
+        hook(mut app,i,.None)
+        app.step(1.0/60.0,input)
+        let cmd = vk_need(Platform.begin_gpu(device),"Begin frame")?
+        vk_frame(mut r,mut app.world,mut plan,cmd,dst,width,height) catch {
+            e => {
+                let _ = Platform.cancel(cmd)
+                fail e
+            },
+        }
+        if !Platform.submit(cmd) || !Platform.wait_idle(device) { fail sdl_failure("Render frame") }
+        hook(mut app,i,.Some(vk_usage(r)))
+    }
+}
+
+priv fn metal_usage(r: Renderer) -> GpuUsage {
+    let used = GpuUsage {buffers:0,textures:r.textures.len()+r.atlases.len()+1}
+    for m in r.meshes { used.buffers += if m.skin is .Some(_) { 3 } else { 2 } }
+    for f in r.flights { if f.instances is .Some(_) { used.buffers += 1 } }
+    for t in r.targets { used.textures += if t.msaa is .Some(_) { 5 } else { 4 } }
+    used
+}
+
+priv fn metal_offscreen<G: std.Storable>(mut app: App<G>, frames: u64, cfg: Benchmark,
+    hook: (mut App<G>, u64, Option<GpuUsage>) -> () from {}) needs { Platform } fails { EngineError } {
+    let session = pool()
+    defer Platform.drain(session)
+    let device = open_device()?
+    let r = open_renderer(device,cfg.graphics)?
+    defer close_renderer(mut r)
+    let dst = Platform.auto(new_texture(device,width:cfg.width,height:cfg.height,format:SRGB_BGRA,usage:4)?)
+    let plan = RenderPlan.new()
+    let input = Input {aspect:cfg.width.to_f32()/cfg.height.to_f32()}
+    app.start()
+    for i in 0..frames {
+        let p = pool()
+        defer Platform.drain(p)
+        hook(mut app,i,.None)
+        app.step(1.0/60.0,input)
+        render_frame(mut r,mut app.world,mut plan,dst,.None)?
+        flush_renderer(mut r)?
+        hook(mut app,i,.Some(metal_usage(r)))
+    }
+}

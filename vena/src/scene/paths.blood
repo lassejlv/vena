@@ -89,5 +89,6 @@ priv fn read_shipped(path: str) -> ShippedList needs { std.sys.Fs } {
     let none = ShippedList {}
     let bytes = scene_bytes(path,4194304) catch { EngineError {..} => return none }
     let text = bytes.into_str() catch { std.Malformed {..} => return none }
-    std.json.decode<ShippedList>(text) catch { _unreadable => none }
+    // Without the list every file counts as edited, which only skips updates.
+    std.json.decode<ShippedList>(text) catch { std.json.Bad {..} => none }
 }

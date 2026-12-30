@@ -1,0 +1,39 @@
+namespace vena
+
+priv fn text_at(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "missing" }
+
+test "packaged levels are copied once, follow new versions and never overwrite an edit" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/levels/art")?
+        std.sys.Fs.write_atomic("/app/levels/a.level.json","one")?
+        std.sys.Fs.write_atomic("/app/levels/b.level.json","two")?
+        std.sys.Fs.write_atomic("/app/levels/art/tile.png","png")?
+        install_levels("/app/levels","/home/levels")?
+        assert text_at("/home/levels/a.level.json") == "one" && text_at("/home/levels/art/tile.png") == "png"
+        std.sys.Fs.write_atomic("/home/levels/a.level.json","mine")?
+        std.sys.Fs.write_atomic("/app/levels/a.level.json","one, revised")?
+        std.sys.Fs.write_atomic("/app/levels/b.level.json","two, revised")?
+        std.sys.Fs.write_atomic("/app/levels/c.level.json","three")?
+        for _i in 0..2 {
+            install_levels("/app/levels","/home/levels")?
+            assert text_at("/home/levels/a.level.json") == "mine"
+            assert text_at("/home/levels/b.level.json") == "two, revised"
+            assert text_at("/home/levels/c.level.json") == "three"
+        }
+        assert text_at("/app/levels/a.level.json") == "one, revised"
+        std.sys.Fs.remove("/home/levels/c.level.json")?
+        std.sys.Fs.write_atomic("/home/levels/.shipped.json","broken")?
+        install_levels("/app/levels","/home/levels")?
+        assert text_at("/home/levels/a.level.json") == "mine" && text_at("/home/levels/c.level.json") == "three"
+    }
+}
+
+test "player folders follow each system's convention" {
+    let vars = std.sys.EnvMap.from([("HOME","/home/ada"),("LOCALAPPDATA","C:/Users/ada/AppData/Local")])?
+    provide { std.sys.Env.Fixed(move vars) } {
+        assert player_folder(.MacOs) == .Some("/home/ada/Library/Application Support")
+        assert player_folder(.Linux) == .Some("/home/ada/.local/share")
+        assert player_folder(.Windows) == .Some("C:/Users/ada/AppData/Local")
+    }
+    provide { std.sys.Env.Empty } { assert player_folder(.Linux) is .None }
+}

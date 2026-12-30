@@ -233,3 +233,24 @@ test "level rules name the object and the field" {
         }
     }
 }
+
+test "shipped levels are already in saved form, and two save cycles change nothing" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        copy_levels(dir.path())?
+        for file in ["solar-pass.level.json","canyon-sprint.level.json"] {
+            let shipped = std.sys.Fs.read_text(std.path.join(LEVELS,file))?
+            let w = vena.World.new()
+            let path = dir.join(file)?
+            for _i in 0..2 {
+                w.load_scene(path,relay_rules)?
+                w.save_scene()?
+                assert std.sys.Fs.read_text(path)? == shipped
+            }
+            let first = vena.Scene.decode(shipped)?
+            let doc = w.scene_doc()
+            assert doc is .Some(d) && d == first
+        }
+    }
+}

@@ -124,9 +124,9 @@ priv fn read_level(path: str) -> (Scene,FileMark) needs { std.sys.Fs } fails { E
 /// Open a level in place of the current one. Rules are the game's own check on
 /// the parsed level, for example that it has a spawn point. Every object is spawned again. If
 /// anything in the new level is wrong, the running level carries on untouched.
-pub fn World.load_scene(mut w: World, path: str, rules: fn(Scene) -> Option<EngineError>) needs { std.sys.Fs } fails { EngineError } {
+pub fn World.load_scene(mut w: World, file: str, rules: fn(Scene) -> Option<EngineError>) needs { std.sys.Fs } fails { EngineError } {
     try {
-        let path = forward_slashes(path)
+        let path = forward_slashes(file)
         let (doc,mark) = read_level(path)?
         let next = prepare_scene(mut w,path,move doc,rules,false)?
         let paths = scene_files(path,next.doc,.None)

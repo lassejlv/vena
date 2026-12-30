@@ -120,3 +120,20 @@ test "a moved platform and a broken file, edited while playing" {
         assert at_player(app).x < before.x && score(app) == 1
     }
 }
+
+test "two save cycles keep every ID, pose and link in the shipped level" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let shipped = std.sys.Fs.read_text("$LEVELS/$LEVEL")?
+        let path = dir.join(LEVEL)?
+        std.sys.Fs.write_atomic(path,shipped)?
+        let app = open_game(path)?
+        for _i in 0..2 {
+            hold(mut app,[.W],30)
+            app.world.save_scene()?
+            assert std.sys.Fs.read_text(path)? == shipped
+            app.world.load_scene(path,rules)?
+        }
+    }
+}

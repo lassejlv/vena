@@ -8,6 +8,7 @@ priv struct Options {
     time: f32 = 0.0,
     frames: u64 = 0,
     bench: bool = false,
+    cycle: u64 = 0,
     width: u64 = 1280,
     height: u64 = 720,
 }
@@ -36,7 +37,8 @@ priv fn parse(args: [str]) -> Options fails { vena.EngineError } {
                 }
             } else {
                 let n = std.num.parse_u64(arg) ?? 0
-                if flag == "--frames" && n > 0 && n <= 1000000 { cfg.frames = n }
+                if flag == "--cycle" && n > 0 && n <= 100000 { cfg.cycle = n }
+                else if flag == "--frames" && n > 0 && n <= 1000000 { cfg.frames = n }
                 else if flag == "--width" && n >= 360 && n <= 4096 { cfg.width = n }
                 else if flag == "--height" && n >= 240 && n <= 4096 { cfg.height = n }
                 else { fail vena.EngineError { message: "Invalid option $flag $arg" } }
@@ -55,6 +57,7 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env }
         }
     } else { levels.push(cfg.level.clone()) }
     let app = game(cfg.autoplay, levels[0])?
+    if cfg.cycle != 0 { return cycle(mut app, levels, cfg.cycle)? }
     app.world.set_levels(move levels)
     app.world.audio.muted = cfg.mute
     let input = vena.Input.new()
@@ -77,10 +80,30 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env }
     "Relay / ${app.game.state.phase} / ${app.game.state.gates} gates"
 }
 
+// Load the levels in turn through one renderer. After the first round, live
+// buffers and textures must repeat exactly and memory must level off.
+priv fn cycle(mut app: vena.App<Race>, levels: [str], loads: u64) -> str needs { vena.Platform, std.sys.Fs } fails { vena.EngineError } {
+    let samples = vena.cycle_levels(mut app, relay_rules, levels, loads, width: 640, height: 360)?
+    let out = ""
+    for i in 0..samples.len() {
+        let s = samples[i]
+        let round = i%levels.len()
+        if s.gpu != samples[round].gpu || s.entities != samples[round].entities {
+            fail vena.EngineError { message: "Load ${i+1} holds ${s.gpu}, but load ${round+1} held ${samples[round].gpu}" }
+        }
+        if i < levels.len() || (i+1)%20 == 0 {
+            let memory = if s.memory is .Some(bytes) { "${bytes/1024} KiB" } else { "unknown" }
+            out.push("load ${i+1}: ${s.gpu.buffers} buffers, ${s.gpu.textures} textures, ${s.entities} entities, $memory resident\n")
+        }
+    }
+    out.push("$loads loads, live GPU handles repeat exactly")
+    out
+}
+
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let args = std.os.args()
     if args.contains("--help") {
-        std.sys.Stdio.eprintln("Relay | Space starts and boosts, A/D steer, S brakes, P pauses, M mutes, R restarts, Esc quits.\nH shows the level keys. Paused, G moves the next gate to your lane.\n--level FILE --demo --mute --snapshot FILE --time SECONDS --bench --frames N --width W --height H")
+        std.sys.Stdio.eprintln("Relay | Space starts and boosts, A/D steer, S brakes, P pauses, M mutes, R restarts, Esc quits.\nH shows the level keys. Paused, G moves the next gate to your lane.\n--level FILE --demo --mute --snapshot FILE --time SECONDS --bench --cycle LOADS --frames N --width W --height H")
         return 0
     }
     provide { vena.Platform } {
