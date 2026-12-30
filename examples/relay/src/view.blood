@@ -53,7 +53,6 @@ priv fn game(autoplay: bool, level: str) -> vena.App<Race> needs { std.sys.Fs } 
     craft(mut app.world,mut app.game)
     build_track(mut app.world,mut app.game)
     install_sounds(mut app.world,mut app.game)
-    app.add_system(.Update,level_system)
     app.add_system(.Update,playback)
     app.add_system(.Update,camera)
     app.add_system(.PostUpdate,interface)

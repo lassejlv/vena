@@ -1,0 +1,235 @@
+namespace relay
+
+priv const LEVELS: str = "examples/relay/assets/levels/relay"
+
+priv fn copy_levels(to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for file in std.sys.Fs.list(LEVELS)? {
+        std.sys.Fs.write_atomic(std.path.join(to,file.name),std.sys.Fs.read(std.path.join(LEVELS,file.name))?)?
+    }
+}
+
+priv fn poll(mut app: vena.App<Race>) -> bool needs { std.sys.Fs } {
+    let first = app.world.poll_scene(relay_rules)
+    app.world.poll_scene(relay_rules) || first
+}
+
+priv fn drive_until(mut app: vena.App<Race>, gates: u64) {
+    for _i in 0..9000 {
+        app.step(1.0/60.0)
+        let s: view Progress = app.game.state
+        if s.gates >= gates || s.phase == .Won || s.phase == .Lost { return }
+    }
+}
+
+priv fn edit_file(path: str, edit: (mut vena.Scene) -> () from {}) needs { std.sys.Fs } fails { vena.EngineError } {
+    let doc = vena.Scene.load(path)?
+    edit(mut doc)
+    doc.save(path)?
+}
+
+priv fn shift(mut doc: vena.Scene, id: str, lanes: f32) {
+    if doc.find(id) is .Some(i) { doc.objects[i].position.x += lanes*LANE }
+}
+
+test "moving a gate mid-race keeps the ship, clock and score, and the race follows the new lane" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir) catch { std.sys.IoError { .. } => {} }
+        copy_levels(dir.path())?
+        let path = dir.join("solar-pass.level.json")?
+        let app = simulation(true,path)?
+        drive_until(mut app,6)
+        let before = app.game.state.clone()
+        let row = next_gate(app.game.course)
+        assert row == 6 && before.phase == .Running && before.seconds > 3.0
+        let .Some(gate) = app.world.scene_entity("gate-08") else { assert false; return }
+        edit_file(path) { doc =>
+            shift(mut doc,"gate-08",1.0)
+            shift(mut doc,"barrier-08a",-1.0)
+        }?
+        assert poll(mut app)
+        app.step(0.0)
+        let after: view Progress = app.game.state
+        assert after.pilot.distance == before.pilot.distance && after.pilot.x == before.pilot.x && after.pilot.speed == before.pilot.speed
+        assert after.seconds == before.seconds && after.gates == 6 && after.combo == before.combo
+        assert after.charge == before.charge && after.shields == 3 && after.miss == 0.0
+        assert app.world.scene_entity("gate-08") == .Some(gate) && next_gate(app.game.course) == row
+        assert app.game.course.gates[7].id == "gate-08" && app.game.course.gates[7].at.x == 0.0
+        drive_until(mut app,99)
+        assert app.game.state.phase == .Won && app.game.state.gates == 24 && app.game.state.shields == 3
+    }
+}
+
+test "a broken edit leaves the race playable and a correction takes effect" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir) catch { std.sys.IoError { .. } => {} }
+        copy_levels(dir.path())?
+        let path = dir.join("solar-pass.level.json")?
+        let app = simulation(true,path)?
+        drive_until(mut app,3)
+        let good = std.sys.Fs.read_text(path)?
+        let revision = app.world.scene_revision()
+        std.sys.Fs.write_atomic(path,good[..good.len()-40].clone())?
+        assert !poll(mut app) && app.world.scene_problem().contains("line")
+        drive_until(mut app,5)
+        assert app.game.state.gates == 5 && app.game.state.phase == .Running
+        // Valid JSON that breaks one of the game's own rules.
+        std.sys.Fs.write_atomic(path,good)?
+        edit_file(path) { doc => shift(mut doc,"gate-09",1.0) }?
+        assert !poll(mut app)
+        assert app.world.scene_problem().contains("barrier-09a") && app.world.scene_problem().contains("gate-09")
+        assert app.world.scene_revision() == revision
+        drive_until(mut app,7)
+        assert app.game.state.gates == 7
+        edit_file(path) { doc => shift(mut doc,"barrier-09a",-1.0) }?
+        assert poll(mut app) && app.world.scene_problem().is_empty()
+        drive_until(mut app,99)
+        assert app.game.state.phase == .Won && app.game.state.gates == 24
+    }
+}
+
+test "textures and prefabs reload during a race without touching it" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir) catch { std.sys.IoError { .. } => {} }
+        copy_levels(dir.path())?
+        let app = simulation(true,dir.join("canyon-sprint.level.json")?)?
+        drive_until(mut app,4)
+        let seconds = app.game.state.seconds
+        let count = app.world.len()
+        let generation = app.world.assets.scene_generation()
+        assert app.world.assets.texture_count() == 1
+        std.sys.Fs.write_atomic(dir.join("hazard-stripes.png")?,vena.png_bgra(2,2,[200;16]))?
+        assert poll(mut app) && app.world.assets.scene_generation() != generation
+        assert app.world.len() == count && app.world.assets.texture_count() == 1
+        let text = std.sys.Fs.read_text(dir.join("gate.prefab.json")?)?
+        let parts = std.json.decode<vena.PartFile>(text)?
+        let removed = parts.parts.pop()?
+        assert removed.mesh == "block"
+        std.sys.Fs.write_atomic(dir.join("gate.prefab.json")?,std.json.encode(parts))?
+        assert poll(mut app)
+        // One part in each of 14 gates is a node and a mesh.
+        assert app.world.len() == count-28
+        app.step(0.0)
+        assert app.game.state.seconds == seconds && app.game.state.gates == 4
+        drive_until(mut app,99)
+        assert app.game.state.phase == .Won && app.game.state.gates == 14
+    }
+}
+
+test "gates that counted never count again and one added behind the ship is not a miss" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir) catch { std.sys.IoError { .. } => {} }
+        copy_levels(dir.path())?
+        let path = dir.join("solar-pass.level.json")?
+        let app = simulation(true,path)?
+        drive_until(mut app,3)
+        edit_file(path) { doc =>
+            // Put a gate that was taken in front of the ship, and a new one behind it.
+            let s: f32 = 157.0
+            if doc.find("gate-01") is .Some(i) {
+                let extra = doc.objects[i].clone()
+                extra.id = "gate-extra"
+                extra.position = course(20.0).add(v(0.0,0.95,0.0))
+                doc.objects[i].position = course(s).add(v(0.0,0.95,0.0))
+                doc.objects.push(extra)
+            }
+        }?
+        assert poll(mut app)
+        app.step(0.0)
+        assert app.game.course.gates.len() == 25 && app.game.state.miss == 0.0 && app.game.state.combo == 3
+        assert app.game.course.gates[next_gate(app.game.course)].id == "gate-04"
+        drive_until(mut app,99)
+        assert app.game.state.phase == .Won && app.game.state.gates == 24
+    }
+}
+
+test "switching levels starts a new race with its own gates, goal and finish" {
+    provide { std.sys.Host } {
+        let app = simulation(true)?
+        drive_until(mut app,5)
+        let entities = app.world.len()
+        app.game.auto_drive = false
+        for _i in 0..2 {
+            app.world.load_scene("$LEVELS/canyon-sprint.level.json",relay_rules)?
+            app.step(0.0)
+            assert app.game.state.phase == .Ready && app.game.state.gates == 0 && app.game.state.pilot.distance == 20.0
+            assert app.game.course.gates.len() == 14 && app.game.course.required == 10
+            app.world.load_scene(SOLAR_PASS,relay_rules)?
+            app.step(0.0)
+            assert app.game.course.gates.len() == 24 && app.world.len() == entities && app.game.markers.len() == 58
+        }
+        app.world.load_scene("$LEVELS/canyon-sprint.level.json",relay_rules)?
+        app.game.auto_drive = true
+        drive_until(mut app,99)
+        assert app.game.state.phase == .Won && app.game.state.gates == 14 && app.game.state.shields == 3
+    }
+}
+
+test "while paused G moves the next gate to the ship's lane, as an edit that can be saved" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir) catch { std.sys.IoError { .. } => {} }
+        copy_levels(dir.path())?
+        let path = dir.join("solar-pass.level.json")?
+        let app = simulation(true,path)?
+        drive_until(mut app,1)
+        let input = vena.Input.new()
+        input.set(.P,true)
+        app.step(1.0/60.0,input)
+        input.clear_edges()
+        input.set(.G,true)
+        app.step(1.0/60.0,input)
+        input.clear_edges()
+        app.step(1.0/60.0,input)
+        assert app.world.scene_unsaved() && app.game.state.phase == .Paused && app.game.state.gates == 1
+        assert app.game.course.gates[1].at.x.abs() < 0.01 && app.game.course.hazards[0].at.x > 3.8
+        app.world.save_scene()?
+        assert read_course(vena.Scene.load(path)?)?.gates[1].at.x.abs() < 0.01
+        assert !poll(mut app)
+    }
+}
+
+test "level rules name the object and the field" {
+    provide { std.sys.Host } {
+        let doc = vena.Scene.load(SOLAR_PASS)?
+        assert relay_rules(doc) is .None
+        for change in 0..7 {
+            let bad = doc.clone()
+            let words = match change {
+                0 => {
+                    bad.settings[0].value = 25.0
+                    ["solar-pass","gates_required"]
+                },
+                1 => {
+                    shift(mut bad,"gate-02",3.0)
+                    ["gate-02","position.x"]
+                },
+                2 => {
+                    if bad.find("gate-02") is .Some(i) { bad.objects[i].position.y += 4.0 }
+                    ["gate-02","position.y"]
+                },
+                3 => {
+                    if bad.find("gate-02") is .Some(i) { bad.objects[i].body = .None }
+                    ["gate-02","body"]
+                },
+                4 => {
+                    if bad.find("barrier-02a") is .Some(i) { bad.objects[i].target = "" }
+                    ["barrier-02a","target"]
+                },
+                5 => {
+                    if bad.find("spawn") is .Some(i) { bad.objects[i].role = "start" }
+                    ["spawn","role"]
+                },
+                _ => {
+                    if bad.find("finish") is .Some(i) { bad.objects[i].position = course(2000.0) }
+                    ["solar-pass","finish"]
+                },
+            }
+            let answer = relay_rules(bad)
+            assert answer is .Some(e) && e.message.contains(words[0]) && e.message.contains(words[1])
+        }
+    }
+}

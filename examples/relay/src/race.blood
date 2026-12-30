@@ -66,6 +66,7 @@ priv fn simulation(autoplay: bool, level: str = SOLAR_PASS) -> vena.App<Race> ne
     app.add_system(.FixedUpdate, level_system)
     app.add_system(.FixedUpdate, drive)
     app.add_system(.AfterPhysics, collect)
+    app.add_system(.Update, level_system)
     app
 }
 
