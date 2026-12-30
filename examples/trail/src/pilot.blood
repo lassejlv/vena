@@ -34,7 +34,7 @@ priv fn dock(o: vena.SceneObject, to: vena.Vec3) -> vena.Vec3 {
     if a.sub(to).length() < b.sub(to).length() { a } else { b }
 }
 
-pub fn Pilot.steer(mut p: Pilot, w: vena.World, player: vena.Entity, c: Course, follow: Follow, grounded: bool) -> vena.Input {
+pub fn Pilot.steer(mut p: Pilot, w: vena.World, player: vena.Entity, c: Course, follow: vena.Follow, grounded: bool) -> vena.Input {
     let keys = p.keys
     keys.clear_edges()
     p.hold = if p.hold > 0 { p.hold-1 } else { 0 }

@@ -30,6 +30,13 @@ pub fn level_path(file: str, home: LevelHome) -> str needs { Platform, std.sys.F
     std.path.join(folder,file)
 }
 
+/// Where a game keeps a file of its own for this player, such as bindings.
+/// Nothing is created here. None means the system names no home folder.
+pub fn player_path(file: str, name: str) -> Option<str> needs { std.sys.Env } {
+    let .Some(data) = player_folder(std.os.target()) else { return .None }
+    .Some(std.path.join(data,"Vena/$name/$file"))
+}
+
 priv fn player_folder(system: std.os.Os) -> Option<str> needs { std.sys.Env } {
     let found = match system {
         .MacOs => std.sys.Env.var_non_empty("HOME").map { move h => std.path.join(h,"Library/Application Support") },

@@ -7,6 +7,8 @@ priv struct Options {
     demo: bool = false,
     mute: bool = false,
     output: str = "",
+    record: str = "",
+    replay: str = "",
     level: str = "",
     time: f32 = 0.0,
     frames: u64 = 0,
@@ -27,6 +29,8 @@ priv fn parse(args: [str]) -> Options fails { vena.EngineError } {
             let arg: view str = args[i]
             i += 1
             if flag == "--snapshot" { cfg.output = arg.to_owned() }
+            else if flag == "--record" { cfg.record = arg.to_owned() }
+            else if flag == "--replay" { cfg.replay = arg.to_owned() }
             else if flag == "--level" { cfg.level = arg.to_owned() }
             else if flag == "--time" {
                 cfg.time = std.num.parse_f32(arg) ?? -1.0
@@ -42,6 +46,9 @@ priv fn parse(args: [str]) -> Options fails { vena.EngineError } {
             }
         }
     }
+    if cfg.demo && !(cfg.record.is_empty() && cfg.replay.is_empty()) {
+        fail vena.EngineError { message: "--demo does not go with --record or --replay" }
+    }
     cfg
 }
 
@@ -54,6 +61,13 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env }
     let path = if cfg.level.is_empty() { vena.level_path(LEVEL,name: "trail",source: LEVELS)? } else { cfg.level.clone() }
     let app = game(path,cfg.demo)?
     app.world.audio.muted = cfg.mute
+    // Recordings use the default controls, so they play back for everyone.
+    let own = !cfg.demo && cfg.record.is_empty() && cfg.replay.is_empty() && cfg.output.is_empty()
+    let bindings = if own { vena.player_path("controls.txt","trail") ?? "" } else { "" }
+    let problem = ""
+    load_bindings(mut app.game.actions,bindings) catch { vena.EngineError { message } => problem = message.clone() }
+    if !cfg.record.is_empty() { app.record()? }
+    if !cfg.replay.is_empty() { app.play(vena.Replay.load(cfg.replay)?)? }
     let input = vena.Input.new()
     input.aspect = cfg.width.to_f32()/cfg.height.to_f32()
     app.step(0.0,input)
@@ -63,14 +77,19 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env }
         std.sys.Fs.write_atomic(cfg.output,png)?
         return "Trail / ${summary(app.game)} / ${cfg.output}"
     }
-    vena.run_live(mut app,trail_rules,title: "Trail",width: cfg.width,height: cfg.height,frame_limit: cfg.frames,show_stats: false)?
-    "Trail / ${summary(app.game)}"
+    // The game handles Escape itself, except in a replay, where it hears only the recording.
+    let result = try vena.run_live(mut app,trail_rules,title: "Trail",width: cfg.width,height: cfg.height,frame_limit: cfg.frames,
+        show_stats: false,exit_on_escape: !cfg.replay.is_empty())
+    if app.game.menu.changed && !bindings.is_empty() { save_bindings(app.game.actions,bindings)? }
+    if !cfg.record.is_empty() { app.stop_recording()?.save(cfg.record)? }
+    result?
+    "Trail / ${summary(app.game)}${if problem.is_empty() { "" } else { "\nUsed the default controls. $problem" }}"
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let args = std.os.args()
     if args.contains("--help") {
-        std.sys.Stdio.eprintln("Trail | WASD runs, Space jumps, drag the mouse or use the arrow keys to look, R starts again, Esc quits.\nH shows the level keys.\n--level FILE --demo --mute --snapshot FILE --time SECONDS --frames N --width W --height H")
+        std.sys.Stdio.eprintln("Trail | WASD runs, Space jumps, drag the mouse or use the arrow keys to look, R starts again, Esc quits.\nOn a controller the sticks run and look, A jumps and Y starts again. C or Menu changes the controls.\nH shows the level keys.\n--level FILE --demo --record FILE --replay FILE --mute --snapshot FILE --time SECONDS --frames N --width W --height H")
         return 0
     }
     provide { vena.Platform } {
