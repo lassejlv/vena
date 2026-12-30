@@ -94,6 +94,7 @@ pub fn App.step<G: std.Storable>(mut a: App<G>, delta: f64, input: Input = Input
             time: Time { delta: a.fixed_dt.to_f32(), elapsed: a.fixed_clock.to_f32(), tick: a.tick, frame: a.frame },
             input: replay_tape_input(mut a.tape,a.tick,a.pending),
         }
+        a.world.keep_poses()
         a.world.advance_scene(a.fixed_dt)
         dispatch(mut a, .FixedUpdate, tick)
         a.world.physics.step(mut a.world.transforms, tick.time.delta)
@@ -119,6 +120,7 @@ pub fn App.step<G: std.Storable>(mut a: App<G>, delta: f64, input: Input = Input
         // A finished playback rests on its last tick, not on the one before.
         alpha: if holding { 1.0 } else { (a.carry / a.fixed_dt).to_f32() },
     }
+    a.world.blend = time.alpha
     let frame = Frame { time, input: replay_tape_frame_input(a.tape,input) }
     dispatch(mut a, .Update, frame)
     dispatch(mut a, .PostUpdate, frame)

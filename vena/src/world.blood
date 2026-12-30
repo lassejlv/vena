@@ -73,6 +73,10 @@ pub struct World {
     priv globals: Vec<Mat4>,
     priv resolved: Vec<bool>,
     priv hidden: Components<bool>,
+    /// Draw moving bodies between their last two ticks. Off by default.
+    blend_motion: bool = false,
+    priv earlier: Components<Transform>,
+    priv blend: f32 = 1.0,
     priv hidden_tree: Vec<bool>,
     priv path: Vec<u64>,
     exit_requested: bool = false,
@@ -90,7 +94,7 @@ pub struct World {
 pub fn World.new() -> World {
     World {
         entities: Entities.new(), transforms: Components.new(), renderables: Components.new(),
-        skins: Components.new(), lights: Components.new(), parents: Components.new(), globals: [], resolved: [], hidden: Components.new(), hidden_tree: [], path: [],
+        skins: Components.new(), lights: Components.new(), earlier: Components.new(), parents: Components.new(), globals: [], resolved: [], hidden: Components.new(), hidden_tree: [], path: [],
         commands: Commands.new(), audio: Audio.new(), hud: Hud.new(), physics: Physics.new(), assets: Assets.new(),
 
     }
@@ -125,6 +129,7 @@ pub fn World.despawn(mut w: World, e: Entity) -> bool {
     let _ = w.physics.remove_body(e)
     let _ = w.parents.remove(e)
     let _ = w.hidden.remove(e)
+    let _ = w.earlier.remove(e)
     // Detach immediate children, keeping their local transforms.
     let i: u64 = 0
     while i < w.parents.len() {
@@ -166,6 +171,16 @@ pub fn World.visible(w: World, e: Entity) -> bool {
     i < w.hidden_tree.len() && !w.hidden_tree[i]
 }
 
+/// Remember where every moving body starts this tick.
+pub fn World.keep_poses(mut w: World) {
+    if !w.blend_motion { return }
+    for i in 0..w.physics.bodies.len() {
+        if w.physics.bodies.values[i].motion == .Static { continue }
+        let e = w.physics.bodies.owners[i]
+        if w.transforms.get(e) is .Some(t) { put(mut w.earlier,e,t) }
+    }
+}
+
 /// Resolve even reverse-ordered chains without recursion. Each local transform
 /// is converted once and each edge is followed at most once per pass.
 pub fn World.propagate(mut w: World) {
@@ -173,6 +188,21 @@ pub fn World.propagate(mut w: World) {
     w.globals.clear()
     w.globals.reserve(n)
     for t in w.transforms.values { w.globals.push(t.matrix()) }
+    if w.blend_motion && w.blend < 1.0 {
+        for i in 0..w.earlier.len() {
+            let e = w.earlier.owners[i]
+            if !w.physics.bodies.contains(e) { continue }
+            let .Some(row) = w.transforms.row(e) else { continue }
+            let a = w.earlier.values[i]
+            let b = w.transforms.values[row]
+            // A jump this long is a respawn, not motion.
+            if b.translation.sub(a.translation).length() > 2.0 { continue }
+            w.globals[row] = Transform {
+                translation: a.translation.lerp(b.translation,w.blend),
+                rotation: a.rotation.slerp(b.rotation,w.blend),scale: b.scale,
+            }.matrix()
+        }
+    }
     w.hidden_tree.clear()
     if w.hidden.len() != 0 {
         w.hidden_tree.reserve(n)

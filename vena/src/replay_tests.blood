@@ -54,7 +54,7 @@ priv fn replay_play_live(mut app: App<ReplayPawn>, seed: u64, frames: u64) {
 test "every field of Input is written to a recording" {
     // If this size changed, Input has a new field. Add it to REPLAY_MASKS or
     // REPLAY_VALUES and to the get and set functions below them.
-    assert std.mem.size_of<Input>() == 56
+    assert std.mem.size_of<Input>() == 96
     for i in 0..REPLAY_MASKS.len() {
         let input = Input {}
         set_replay_mask(mut input,i,5)
@@ -66,6 +66,30 @@ test "every field of Input is written to a recording" {
         set_replay_value(mut input,i,1.0)
         for k in 0..REPLAY_VALUES.len() { assert replay_value(input,k) == (if k == i { 1.0f32 } else { 0.0 }) }
     }
+}
+
+test "a recording keeps a controller's sticks, buttons and the device last used" {
+    let r = Replay {fixed_dt:1.0/60.0}
+    let input = Input {}
+    input.pad.connected = true
+    input.pad.move_axis(.LeftY,0.75)
+    input.pad.move_axis(.RightX,-0.125)
+    input.pad.set(.South,true)
+    input.device = .Gamepad
+    replay_append(mut r,input)
+    input.clear_edges()
+    replay_append(mut r,input)
+    input.pad.set(.South,false)
+    replay_append(mut r,input)
+    let text = "vena-replay 1\ntick 0.016666666666666666\nlevel none\n0 pad_held=10001 pad_pressed=10001 pad=1.0 ly=0.75 rx=-0.125 device=2.0\n2 pad_held=10000 pad_released=1\nend 3\n"
+    assert r.encode() == text
+    let back = Replay.decode(text)?
+    assert back.encode() == text
+    let first = back.input(0)
+    assert first.pad.connected && first.pad.just_pressed(.South) && first.pad.just_pressed(.LeftStickUp) && first.pad.left_y == 0.75
+    assert first.device == .Gamepad
+    assert back.input(1).pad.down(.South) && !back.input(1).pad.just_pressed(.South)
+    assert back.input(2).pad.just_released(.South) && !back.input(2).pad.down(.South) && back.input(2).device == .Gamepad
 }
 
 test "the text of a small recording, which old files depend on" {
@@ -83,7 +107,10 @@ test "the text of a small recording, which old files depend on" {
     input.set(.A,false)
     input.focused = false
     replay_append(mut r,input)
-    let text = "vena-replay 1\ntick 0.016666666666666666\nlevel 00ff yard\n1 held=800000000001 pressed=800000000001 dx=-0.25 aspect=1.7777778\n4 held=800000000000 released=1 focused=0.0\nend 5\n"
+    let old = "vena-replay 1\ntick 0.016666666666666666\nlevel 00ff yard\n1 held=800000000001 pressed=800000000001 dx=-0.25 aspect=1.7777778\n4 held=800000000000 released=1 focused=0.0\nend 5\n"
+    // Files from before the device was recorded still load, and encode as they were.
+    assert Replay.decode(old)?.encode() == old
+    let text = std.text.replace(old,"aspect=1.7777778","aspect=1.7777778 device=1.0")
     assert r.encode() == text
     let back = Replay.decode(text)?
     assert back.encode() == text && back.ticks == 5 && back.level == "yard" && back.fixed_dt == 1.0/60.0

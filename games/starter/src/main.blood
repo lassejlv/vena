@@ -171,9 +171,13 @@ priv fn ride(w: vena.World, mut g: Game, ground: Option<vena.Entity>, dt: f32) {
     g.carry = if same { vena.v3(moved.x,0.0,moved.z) } else { vena.Vec3 {} }
 }
 
-priv fn draw(mut w: vena.World, mut g: Game, frame: vena.Frame) {
+// A coin is a sensor, so its rotation belongs to the simulation.
+priv fn spin_coins(mut w: vena.World, mut g: Game, frame: vena.Frame) {
     let spin = vena.Quat.y_rotation(frame.time.elapsed*2.2).mul(vena.Quat.x_rotation(std.f32.HALF_PI))
     for coin in g.coins { let _ = w.transforms.edit(coin.entity) { t => t.rotation = spin } }
+}
+
+priv fn draw(mut w: vena.World, mut g: Game, frame: vena.Frame) {
     if w.transforms.get(g.player) is .Some(t) {
         let blend = 1.0-std.f32.exp(-6.0*frame.time.delta)
         w.camera.target = w.camera.target.lerp(t.translation.add(AHEAD),blend)
@@ -203,6 +207,7 @@ priv fn open_game(path: str) -> vena.App<Game> needs { std.sys.Fs } fails { vena
     app.world = move w
     app.add_system(.FixedUpdate,follow_level)
     app.add_system(.FixedUpdate,drive)
+    app.add_system(.FixedUpdate,spin_coins)
     app.add_system(.AfterPhysics,touch)
     app.add_system(.Update,follow_level)
     app.add_system(.Update,draw)

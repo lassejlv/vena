@@ -88,6 +88,6 @@ end 603
 
 The header has the format version, the seconds per tick, and the hash and ID of the level, or `level none`. The hash covers the level as it was loaded, not how the file was formatted. It does not cover the textures and prefabs the level names.
 
-Then comes a line for each tick whose input changed, with the fields that changed. `held`, `x`, `y`, `aspect` and `focused` stay until the next change. `pressed`, `released`, `dx`, `dy` and `scroll` last for one tick. Keys are hexadecimal bits in the order of `vena.Key`, so new keys have to go at the end of it. The last line gives the number of ticks.
+Then comes a line for each tick whose input changed, with the fields that changed. `held`, `x`, `y`, `aspect` and `focused` stay until the next change. `pressed`, `released`, `dx`, `dy` and `scroll` last for one tick. A controller adds `pad` (connected), `lx`, `ly`, `rx`, `ry`, `lt`, `rt` and `pad_held`, which stay, and `pad_pressed` and `pad_released`, which last for one tick. `device` is 0 for the keyboard, 1 for the mouse and 2 for a controller. Keys and buttons are hexadecimal bits in the order of `vena.Key` and `vena.PadButton`, so new ones have to go at the end. The last line gives the number of ticks.
 
 A file is refused if it is cut off, has another version or holds a field this Vena does not know. Playback is refused if the tick rate, the level or its contents differ.
