@@ -81,6 +81,7 @@ pub struct Physics {
     priv targets: Components<Transform>,
     priv states: Vec<Rigid>, priv intervals: Vec<Interval>, priv pairs: Vec<Candidate>,
     priv previous: Vec<Contact>, priv rows: Vec<Constraint>, priv history: Vec<Constraint>,
+    priv trace: Trace = Trace {},
     priv warm_factor: f32 = 0.0, priv last_dt: f32 = 0.0,
 }
 
@@ -221,4 +222,5 @@ pub fn Physics.step(mut p: Physics, mut poses: Components<Transform>, dt: f32) {
     }
     finish_tick(mut p,mut poses,dt)
     finish_contacts(mut p)
+    if p.trace.on { record_tick(mut p,dt) }
 }
