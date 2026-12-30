@@ -77,6 +77,18 @@ test "an elevator carries the walker up and down without a gap" {
     }
 }
 
+test "ground that the game moves by its transform carries the walker too" {
+    let t = walker_trial(0.5,0.0,0.0)
+    let e = walker_block(mut t,v3(-2.0,-1.0,-2.0),v3(2.0,0.0,2.0))
+    for _i in 0..2 { let _ = walker_tick(mut t) }
+    for i in 1..=300 {
+        let x = 2.0*std.f32.sin(i.to_f32()/40.0)
+        assert t.w.transforms.edit(e,{ pose => pose.translation.x = x })
+        let _ = walker_tick(mut t)
+        assert t.p.grounded && walker_near(walker_feet(t).x-x,0.5,0.00001)
+    }
+}
+
 test "walking on a moving platform is the same as walking on the ground" {
     let still = walker_trial(-2.0,0.0,0.0)
     let ship = walker_trial(-2.0,0.0,0.0)
