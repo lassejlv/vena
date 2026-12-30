@@ -76,6 +76,9 @@ pub struct World {
     /// Draw moving bodies between their last two ticks. Off by default.
     blend_motion: bool = false,
     priv earlier: Components<Transform>,
+    // The same for the nodes that animators move, in their parent's space.
+    priv bones: Components<Transform>,
+    priv anims: Vec<AnimRig>,
     priv blend: f32 = 1.0,
     priv hidden_tree: Vec<bool>,
     priv path: Vec<u64>,
@@ -97,7 +100,7 @@ pub struct World {
 pub fn World.new() -> World {
     World {
         entities: Entities.new(), transforms: Components.new(), renderables: Components.new(),
-        skins: Components.new(), lights: Components.new(), earlier: Components.new(), parents: Components.new(), globals: [], resolved: [], hidden: Components.new(), hidden_tree: [], path: [],
+        skins: Components.new(), lights: Components.new(), earlier: Components.new(), bones: Components.new(), anims: [], parents: Components.new(), globals: [], resolved: [], hidden: Components.new(), hidden_tree: [], path: [],
         commands: Commands.new(), audio: Audio.new(), hud: Hud.new(), physics: Physics.new(), assets: Assets.new(),
 
     }
@@ -133,6 +136,7 @@ pub fn World.despawn(mut w: World, e: Entity) -> bool {
     let _ = w.parents.remove(e)
     let _ = w.hidden.remove(e)
     let _ = w.earlier.remove(e)
+    let _ = w.bones.remove(e)
     // Detach immediate children, keeping their local transforms.
     let i: u64 = 0
     while i < w.parents.len() {
@@ -182,6 +186,9 @@ pub fn World.keep_poses(mut w: World) {
         let e = w.physics.bodies.owners[i]
         if w.transforms.get(e) is .Some(t) { put(mut w.earlier,e,t) }
     }
+    for i in 0..w.bones.len() {
+        if w.transforms.get(w.bones.owners[i]) is .Some(t) { w.bones.values[i] = t }
+    }
 }
 
 /// Resolve even reverse-ordered chains without recursion. Each local transform
@@ -204,6 +211,10 @@ pub fn World.propagate(mut w: World) {
                 translation: a.translation.lerp(b.translation,w.blend),
                 rotation: a.rotation.slerp(b.rotation,w.blend),scale: b.scale,
             }.matrix()
+        }
+        for i in 0..w.bones.len() {
+            let .Some(row) = w.transforms.row(w.bones.owners[i]) else { continue }
+            w.globals[row] = anim_mix(w.bones.values[i],w.transforms.values[row],w.blend).matrix()
         }
     }
     w.hidden_tree.clear()

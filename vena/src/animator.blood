@@ -1,0 +1,294 @@
+namespace vena
+
+@derive(Copy, Eq)
+pub enum AnimCurve { Linear, Smooth, EaseOut }
+
+/// What the root bone's motion does to the body.
+@derive(Copy, Eq)
+pub enum AnimRoot {
+    /// Nothing. The bone moves inside the model as it was authored.
+    None,
+    /// Horizontal travel leaves the pose and comes back in AnimTick.root.
+    Move,
+    /// Turning about the vertical axis as well, in AnimTick.turn.
+    MoveAndTurn,
+}
+
+/// One clip of a state that follows Animator.speed.
+pub struct AnimGait {
+    clip: str,
+    /// Metres per second at which the feet of this clip do not slide.
+    pace: f32,
+}
+
+pub struct AnimState {
+    name: str,
+    /// Leave empty when the clip has the state's name.
+    clip: str = "",
+    /// Clips blended by Animator.speed, slowest first. Each has to start on the
+    /// same foot. Replaces clip. Markers come from the first one.
+    gaits: Vec<AnimGait> = [],
+    /// A one-shot holds its last pose in the base layer and leaves any other.
+    looping: bool = true,
+    /// Playback speed. 1 is as authored.
+    speed: f32 = 1.0,
+    /// Seconds to fade in, and for a one-shot in a layer to fade out again.
+    fade: f32 = 0.15,
+    curve: AnimCurve = .Smooth,
+    /// Only states in the base layer move the body.
+    root: AnimRoot = .None,
+    /// Time constant that spreads a sudden change of speed over the gaits.
+    settle: f32 = 0.08,
+}
+
+/// Plays over the base layer, and over the layers before it.
+pub struct AnimLayer {
+    name: str,
+    /// Bones it moves, each with everything below it. Empty means all.
+    bones: Vec<str> = [],
+    /// Add to the pose instead of replacing it. A clip adds its difference from
+    /// its first frame, and a clip of zero length its difference from rest.
+    additive: bool = false,
+}
+
+pub struct AnimSet {
+    states: Vec<AnimState>,
+    layers: Vec<AnimLayer> = [],
+    /// The bone that carries root motion.
+    root: str = "hips",
+}
+
+/// Belongs to the world that made it, like a MeshId.
+@derive(Copy, Eq, Show)
+pub struct AnimSetId { priv index: u64 }
+
+pub struct AnimTick {
+    /// Names of the markers crossed in this tick, in playback order per layer.
+    events: Vec<str> = [],
+    /// Horizontal movement in the model's own space, before turn is applied.
+    root: Vec3 = Vec3 {},
+    /// Radians about the vertical axis.
+    turn: f32 = 0.0,
+}
+
+/// How to start a state. Write the fields as arguments: play(w,"swing",layer: "upper").
+pub struct AnimPlay {
+    /// The empty name is the base layer.
+    layer: str = "",
+    /// Seconds, instead of the state's own fade.
+    fade: Option<f32> = .None,
+    /// Start over if the state is playing already.
+    restart: bool = false,
+}
+
+/// Playback of one character. Plain data: a copy is a checkpoint.
+pub struct Animator {
+    /// Ground speed in metres per second, for states with gaits.
+    speed: f32 = 0.0,
+    /// Playback speed of every clip. Fades keep their own time.
+    rate: f32 = 1.0,
+    priv set: AnimSetId,
+    priv layers: Vec<AnimLayerState>,
+}
+
+/// One clip playing or fading. No state means the layer is letting go.
+priv struct AnimEntry {
+    name: str = "",
+    state: Option<u64> = .None,
+    time: f32 = 0.0,
+    // Nothing at the exact start time has been reported yet.
+    fresh: bool = true,
+    done: bool = false,
+    age: f32 = 0.0,
+    fade: f32 = 0.0,
+    curve: AnimCurve = .Smooth,
+    // Smoothed speed that picks the gait.
+    pace: Option<f32> = .None,
+}
+
+/// Oldest first. Each entry fades in over everything before it, so starting
+/// another one at any moment never moves a bone at once.
+priv struct AnimLayerState {
+    name: str,
+    weight: f32 = 1.0,
+    entries: Vec<AnimEntry> = [],
+    // The oldest fades, frozen, when a game switches faster than they finish.
+    still: Vec<Transform> = [],
+}
+
+priv struct AnimRigState { spec: AnimState, clips: Vec<u64> }
+priv struct AnimRigLayer { additive: bool, mask: Vec<bool> }
+
+/// Shared by every animator of one model.
+priv struct AnimRig {
+    states: Vec<AnimRigState>,
+    layers: Vec<AnimRigLayer>,
+    names: Vec<str>,
+    clips: Vec<Clip>,
+    first: Vec<Vec<Transform>>,
+    rest: Vec<Transform>,
+    root: u64,
+    // From the space of the root bone to the model's.
+    above: Transform,
+}
+
+priv fn anim_error(why: str) -> EngineError { EngineError { message: "Animation: $why" } }
+
+/// Prepare a model's clips for its animators. Markers added to the model
+/// afterwards are not seen. Names are checked here, once.
+pub fn World.add_animations(mut w: World, model: Prefab, set: AnimSet) -> AnimSetId fails { EngineError } {
+    let count = model.nodes.len()
+    let rig = AnimRig { states: [], layers: [], names: [""], clips: [], first: [], rest: [n.transform for n in model.nodes],
+        root: count, above: Transform {} }
+    if model.find(set.root) is .Some(root) {
+        rig.root = root
+        let up = model.nodes[root].parent
+        while up is .Some(i) {
+            rig.above = anim_under(model.nodes[i].transform,rig.above)
+            up = model.nodes[i].parent
+        }
+    }
+    for i in 0..set.states.len() {
+        let s: view AnimState = set.states[i]
+        for j in 0..i { if set.states[j].name == s.name { fail anim_error("two states are called '${s.name}'") } }
+        if s.name.is_empty() { fail anim_error("a state has no name") }
+        if !(s.speed >= 0.0 && s.speed.is_finite() && s.fade >= 0.0 && s.fade.is_finite() && s.settle >= 0.0) {
+            fail anim_error("state '${s.name}' has a negative or unusable speed, fade or settle time")
+        }
+        if s.root != .None && rig.root == count { fail anim_error("state '${s.name}' needs a bone called '${set.root}'") }
+        let names: Vec<str> = []
+        let last: f32 = 0.0
+        for g in s.gaits {
+            if !(g.pace > last && g.pace.is_finite()) || !s.looping { fail anim_error("state '${s.name}' needs looping gaits with a rising pace above zero") }
+            last = g.pace
+            names.push(g.clip.clone())
+        }
+        if names.is_empty() { names.push(if s.clip.is_empty() { s.name.clone() } else { s.clip.clone() }) }
+        let clips: Vec<u64> = []
+        for name in names {
+            let id = anim_clip(mut rig,model,name)?
+            if !s.gaits.is_empty() && rig.clips[id].duration <= 0.0 { fail anim_error("gait '$name' has no length") }
+            clips.push(id)
+        }
+        rig.states.push(AnimRigState { spec: set.states[i].clone(), clips: move clips })
+    }
+    rig.layers.push(AnimRigLayer { additive: false, mask: Vec.filled(count,true) })
+    for l in set.layers {
+        if rig.names.contains(l.name) { fail anim_error("a layer needs a name of its own, not '${l.name}'") }
+        let mask = Vec.filled(count,l.bones.is_empty())
+        for bone in l.bones {
+            let .Some(top) = model.find(bone) else { fail anim_error("layer '${l.name}' names a missing bone '$bone'") }
+            for i in 0..count {
+                let at: Option<u64> = .Some(i)
+                while at is .Some(n) {
+                    if n == top { mask[i] = true }
+                    at = model.nodes[n].parent
+                }
+            }
+        }
+        rig.names.push(l.name.clone())
+        rig.layers.push(AnimRigLayer { additive: l.additive, mask: move mask })
+    }
+    let id = AnimSetId { index: w.anims.len() }
+    w.anims.push(move rig)
+    id
+}
+
+priv fn anim_clip(mut rig: AnimRig, model: Prefab, name: str) -> u64 fails { EngineError } {
+    for i in 0..rig.clips.len() { if rig.clips[i].name == name { return i } }
+    for source in model.clips {
+        if source.name != name { continue }
+        let clip = source.clone()
+        for t in clip.tracks { if t.node >= rig.rest.len() { fail anim_error("clip '$name' moves a node the model does not have") } }
+        clip.markers.sort_by { a, b => if a.at < b.at { .Less } else if a.at > b.at { .Greater } else { .Equal } }
+        let first = rig.rest.clone()
+        if clip.duration > 0.0 { anim_sample(clip,0.0,Vec.filled(rig.rest.len(),true),mut first) }
+        rig.first.push(move first)
+        rig.clips.push(move clip)
+        return rig.clips.len()-1
+    }
+    fail anim_error("there is no clip called '$name'")
+}
+
+pub fn Animator.new(w: World, set: AnimSetId) -> Animator {
+    Animator { set, layers: [AnimLayerState { name: name.clone() } for name in w.anims[set.index].names] }
+}
+
+priv fn Animator.layer(a: Animator, name: str) -> u64 {
+    let i: u64 = 0
+    // Stops the program on a layer the set does not have.
+    while a.layers[i].name != name { i += 1 }
+    i
+}
+
+/// Fade to a state. Asking for the one that is playing does nothing, so a game
+/// can call this every tick. A state or layer that the set does not have stops
+/// the program.
+pub fn Animator.play(mut a: Animator, w: World, state: str, how: AnimPlay = AnimPlay {}) {
+    let id = a.layer(how.layer)
+    let states: view Vec<AnimRigState> = w.anims[a.set.index].states
+    let i: u64 = 0
+    while states[i].spec.name != state { i += 1 }
+    anim_unstarted(mut a.layers[id])
+    let n = a.layers[id].entries.len()
+    if !how.restart && n > 0 {
+        let top: view AnimEntry = a.layers[id].entries[n-1]
+        if top.state == .Some(i) && (id == 0 || !top.done) { return }
+    }
+    let time = (how.fade ?? states[i].spec.fade).max(0.0)
+    if id == 0 && n == 0 { time = 0.0 }
+    a.layers[id].entries.push(AnimEntry { name: state.clone(), state: .Some(i), fade: time, curve: states[i].spec.curve })
+}
+
+/// Let a layer fade out. The base layer always plays something.
+pub fn Animator.stop(mut a: Animator, layer: str, fade: f32 = 0.15) {
+    let id = a.layer(layer)
+    assert id != 0
+    anim_unstarted(mut a.layers[id])
+    let n = a.layers[id].entries.len()
+    if n > 0 && a.layers[id].entries[n-1].state is .Some(_) { a.layers[id].entries.push(AnimEntry { fade: fade.max(0.0) }) }
+}
+
+/// Forget what was asked for since the last tick and never shown.
+priv fn anim_unstarted(mut l: AnimLayerState) {
+    while !l.entries.is_empty() && l.entries[l.entries.len()-1].age == 0.0 && l.entries[l.entries.len()-1].fresh { l.entries.truncate(l.entries.len()-1) }
+}
+
+/// How much of a layer shows, 0 to 1. An additive layer also takes -1 to 0,
+/// which adds the opposite. It applies at once, so change it gradually.
+pub fn Animator.weigh(mut a: Animator, layer: str, weight: f32) {
+    let id = a.layer(layer)
+    assert id != 0 && weight.is_finite()
+    a.layers[id].weight = weight.clamp(-1.0,1.0)
+}
+
+/// The state asked for last, or an empty name when the layer has let go.
+pub fn Animator.state(a: Animator, layer: str = "") -> view str {
+    let l: view AnimLayerState = a.layers[a.layer(layer)]
+    if l.entries.is_empty() { "" } else { l.entries[l.entries.len()-1].name }
+}
+
+/// A one-shot has reached its end, or the layer plays nothing.
+pub fn Animator.finished(a: Animator, layer: str = "") -> bool {
+    let l: view AnimLayerState = a.layers[a.layer(layer)]
+    if l.entries.is_empty() { return true }
+    let top: view AnimEntry = l.entries[l.entries.len()-1]
+    top.done || top.state is .None
+}
+
+/// Advance by one fixed tick and pose the model. Call it in .AfterPhysics with
+/// the nodes of the instance. Every node is written, so change bones after it.
+pub fn Animator.tick(mut a: Animator, mut w: World, targets: [Entity], dt: f32) -> AnimTick {
+    let out = AnimTick {}
+    if !dt.is_finite() || dt < 0.0 { return out }
+    let rig: view AnimRig = w.anims[a.set.index]
+    assert targets.len() == rig.rest.len()
+    let pose = rig.rest.clone()
+    for i in 0..a.layers.len() { anim_layer(rig,i,mut a.layers[i],a.speed,a.rate,dt,mut pose,mut out) }
+    for i in 0..pose.len() {
+        let .Some(row) = w.transforms.row(targets[i]) else { continue }
+        if w.blend_motion && !w.bones.contains(targets[i]) { put(mut w.bones,targets[i],w.transforms.values[row]) }
+        w.transforms.values[row] = pose[i]
+    }
+    out
+}
