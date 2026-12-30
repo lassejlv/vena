@@ -230,9 +230,16 @@ priv fn settle_stacks(mut p: Physics) {
 }
 
 priv fn solve(mut p: Physics) {
+    std.mem.swap(mut p.joint_history,mut p.joint_rows)
     p.joint_rows.clear()
-    for k in 0..p.joints.len() { prepare_joint(mut p,k,p.last_dt) }
+    let recalled: u64 = 0
+    for k in 0..p.joints.len() {
+        let first = p.joint_rows.len()
+        prepare_joint(mut p,k,p.last_dt)
+        recalled = recall_joint(mut p,k,first,recalled)
+    }
     resolve_islands(mut p)
+    warm_joints(mut p.states,p.joint_rows)
     warm_contacts(mut p.states,p.rows)
     for it in 0..p.velocity_iterations {
         for k in 0..p.joint_rows.len() { solve_joint(mut p.states,mut p.joint_rows[k],false) }
