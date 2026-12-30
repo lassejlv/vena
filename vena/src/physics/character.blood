@@ -2,11 +2,15 @@ namespace vena
 
 @derive(Copy)
 pub struct Character {
+    /// Gap kept between the body and every surface, in metres.
     skin: f32 = 0.002,
     step_height: f32 = 0.32,
     ground_snap: f32 = 0.10,
     max_slope: f32 = 0.7853982,
     slides: u64 = 5,
+    /// Keep hold of the ground even when delta points up a slope. Set it while
+    /// walking and clear it for a jump.
+    stick: bool = false,
 }
 
 @derive(Copy)
@@ -18,33 +22,145 @@ pub struct Movement {
     stepped: bool = false,
     ground_normal: Vec3 = Vec3 {},
     ground: Option<Entity> = .None,
+    /// The last wall or steep slope that took away motion. Zero when none did.
+    wall_normal: Vec3 = Vec3 {},
+    /// The wall met before that one in the same move, as in a corner.
+    corner_normal: Vec3 = Vec3 {},
+    /// Height gained or lost on a stair, already included in translation.
+    step: f32 = 0.0,
 }
+
+@derive(Copy)
+priv struct Foothold { entity: Entity, normal: Vec3, drop: f32 }
 
 priv fn walk_cast(w: World, g: Geometry, motion: Vec3, query: Query) -> Option<Hit> {
     sweep_world(w,g,motion.unit(),motion.length(),query,true)
 }
 
+priv fn walk_ray(w: World, origin: Vec3, reach: f32, query: Query) -> Option<Hit> {
+    w.cast(Ray {origin,direction:v3(0.0,-1.0,0.0)},distance:reach,mask:query.mask,ignore:query.ignore)
+}
+
+priv fn walk_round(g: Geometry) -> Option<f32> {
+    match g.shape {
+        .Capsule {radius,..} => .Some(radius),
+        .Sphere(radius) => .Some(radius),
+        .Box | .Plane => .None,
+    }
+}
+
+/// Distance to travel toward a hit that leaves a skin's width along its normal.
+priv fn walk_approach(hit: Hit, dir: Vec3, skin: f32) -> f32 {
+    (hit.distance-skin/(-dir.dot(hit.normal)).max(0.05)).max(0.0)
+}
+
+/// Take the part of v that runs into a surface away. A steep slope never turns
+/// sideways motion into height, so it cannot be climbed by running at it.
+priv fn walk_deflect(v: Vec3, n: Vec3, floor_y: f32) -> Vec3 {
+    let out = v.sub(n.mul(v.dot(n).min(0.0)))
+    if n.y <= 0.0 || n.y >= floor_y || out.y <= v.y.max(0.0) { return out }
+    let side = v3(n.x,0.0,n.z).unit()
+    let held = v.sub(side.mul(v.dot(side).min(0.0)))
+    held.sub(n.mul(held.dot(n).min(0.0)))
+}
+
+/// The horizontal direction of v turned along a walkable surface, over a given
+/// length.
+priv fn walk_along(v: Vec3, n: Vec3, length: f32) -> Vec3 {
+    v3(v.x,-(v.x*n.x+v.z*n.z)/n.y,v.z).unit().mul(length)
+}
+
+/// Follow the second of two surfaces without re-entering the first.
+priv fn walk_crease(motion: Vec3, next: Vec3, n: Vec3, prev: Vec3) -> Vec3 {
+    if next.dot(prev) >= -0.0000001 { return next }
+    let edge = prev.cross(n).unit()
+    edge.mul(motion.dot(edge))
+}
+
+/// The top of a drop-off touched by the side of a round body: walkable beyond
+/// the point, nothing walkable on the body's side of it. The hit it returns
+/// has the height of the top at that point.
+priv fn walk_ledge(w: World, center: Vec3, point: Vec3, floor_y: f32, query: Query) -> Option<Hit> {
+    let out = v3(point.x-center.x,0.0,point.z-center.z).unit()
+    if out.dot(out) < 0.5 { return .None }
+    let reach: f32 = 0.005
+    let above = point.add(v3(0.0,0.02,0.0))
+    let .Some(top) = walk_ray(w,above.add(out.mul(reach)),0.04,query) else { return .None }
+    if top.normal.y < floor_y { return .None }
+    if walk_ray(w,above.sub(out.mul(reach)),0.04,query) is .Some(near) && near.normal.y >= floor_y { return .None }
+    top.position.y += reach*top.normal.dot(out)/top.normal.y
+    .Some(top)
+}
+
+/// Find the walkable surface within reach below a body and how far down to
+/// move onto it. A round body stands level on a ledge until its side leaves it.
+priv fn walk_floor(w: World, g: Geometry, reach: f32, cfg: Character, query: Query) -> Option<Foothold> {
+    let skin = cfg.skin.max(0.00001)
+    // The round side of a body touches a ledge up to a radius lower than its top.
+    let deep = v3(0.0,-reach-(walk_round(g) ?? 0.0),0.0)
+    let .Some(hit) = walk_cast(w,g,deep,query) else { return .None }
+    if walk_foothold(w,g,hit,cfg,query) is .Some(found) {
+        return if found.drop <= reach { .Some(found) } else { .None }
+    }
+    // Something steep may touch the side before the ground touches the foot,
+    // like the next riser on a stair. Look again from a hair farther away.
+    let side = v3(hit.normal.x,0.0,hit.normal.z).unit()
+    let clear = g
+    clear.center = g.center.add(side.mul(4.0*skin))
+    let .Some(next) = walk_cast(w,clear,deep,query) else { return .None }
+    let .Some(found) = walk_foothold(w,clear,next,cfg,query) else { return .None }
+    // Ground that the body cannot sink to past that side holds nothing up.
+    if found.drop > reach || found.drop > hit.distance+2.0*skin { return .None }
+    .Some(Foothold { drop:found.drop.min(hit.distance),..found })
+}
+
+priv fn walk_foothold(w: World, g: Geometry, hit: Hit, cfg: Character, query: Query) -> Option<Foothold> {
+    let floor_y = std.f32.cos(cfg.max_slope)
+    let skin = cfg.skin.max(0.00001)
+    let n = hit.normal
+    let plain = Foothold { entity:hit.entity,normal:n,drop:hit.distance-skin/n.y.max(0.1) }
+    let .Some(radius) = walk_round(g) else { return if n.y >= floor_y { .Some(plain) } else { .None } }
+    if n.y > 0.99999 { return .Some(plain) }
+    let foot = g.center.y-geometry_bounds(g).lo.y
+    if walk_ray(w,g.center,foot+hit.distance+radius,query) is .Some(under) && under.normal.y >= floor_y {
+        // How far the foot is from resting on this plane. If it touches the
+        // plane and an edge beside it, the plane is the better ground.
+        let drop = under.distance-foot-((radius+skin)/under.normal.y-radius)
+        if drop.abs() <= 2.0*skin && hit.distance <= drop+4.0*skin {
+            return .Some(Foothold { entity:under.entity,normal:under.normal,drop:drop.min(hit.distance) })
+        }
+    }
+    if walk_ledge(w,g.center,hit.point,floor_y,query) is .Some(top) {
+        let rise = top.position.y+skin-(g.center.y-foot)
+        if rise <= 3.0*skin || (n.y >= floor_y && rise <= cfg.step_height) {
+            return .Some(Foothold { entity:top.entity,normal:top.normal,drop:-rise })
+        }
+    }
+    if n.y >= floor_y { .Some(plain) } else { .None }
+}
+
+/// Lift as far as the step height and the ceiling allow, go forward, and come
+/// down on something walkable. Every leg is swept.
 priv fn try_step(w: World, g: Geometry, remaining: Vec3, cfg: Character, query: Query) -> Option<Vec3> {
     let horizontal = v3(remaining.x,0.0,remaining.z)
     if cfg.step_height <= 0.0 || horizontal.length() < 0.00001 { return .None }
-    let lift = v3(0.0,cfg.step_height+cfg.skin,0.0)
-    if walk_cast(w,g,lift,query) is .Some(_) { return .None }
+    let skin = cfg.skin.max(0.00001)
+    let lift = cfg.step_height+skin
+    if walk_cast(w,g,v3(0.0,lift+skin,0.0),query) is .Some(roof) { lift = lift.min(roof.distance-skin) }
+    if lift <= 2.0*skin { return .None }
     let raised = g
-    raised.center = g.center.add(lift)
-    // A round foot moving one short tick would otherwise probe the steep
-    // corner, even when there is a flat, walkable tread just past it.
-    let reach = match g.shape {
-        .Capsule {radius,..} | .Sphere(radius) => radius+2.0*cfg.skin,
-        _ => 0.0,
-    }
-    let probe = horizontal.unit().mul(horizontal.length().max(reach))
-    if walk_cast(w,raised,probe,query) is .Some(_) { return .None }
-    raised.center = raised.center.add(probe)
-    let .Some(landing) = walk_cast(w,raised,lift.negated().sub(v3(0.0,cfg.skin,0.0)),query) else { return .None }
-    if landing.normal.y < std.f32.cos(cfg.max_slope) { return .None }
-    let target = landing.position.add(v3(0.0,cfg.skin,0.0))
-    if target.y <= g.center.y+cfg.skin || target.y > g.center.y+cfg.step_height+2.0*cfg.skin { return .None }
-    .Some(v3(g.center.x+horizontal.x,target.y,g.center.z+horizontal.z))
+    raised.center.y += lift
+    // Reach past the gap the skin keeps, or a slow walker never gets onto it.
+    let ahead = horizontal.length().max(4.0*skin)
+    let dir = horizontal.unit()
+    if walk_cast(w,raised,dir.mul(ahead),query) is .Some(wall) { ahead = ahead.min(walk_approach(wall,dir,skin)) }
+    if ahead < 3.0*skin { return .None }
+    raised.center = raised.center.add(dir.mul(ahead))
+    let .Some(tread) = walk_floor(w,raised,lift,cfg,query) else { return .None }
+    let rise = lift-tread.drop
+    if rise <= 2.0*skin || rise > cfg.step_height+0.5*skin { return .None }
+    raised.center.y -= tread.drop
+    .Some(raised.center)
 }
 
 /// Move a kinematic body immediately with sweep-and-slide, step-up clearance
@@ -59,9 +175,11 @@ pub fn World.move_character(mut w: World, entity: Entity, delta: Vec3, cfg: Char
     let from = g.center
     let floor_y = std.f32.cos(cfg.max_slope)
     let skin = cfg.skin.max(0.00001)
-    let down = v3(0.0,-(skin*3.0+cfg.ground_snap.max(0.0)),0.0)
-    let supported = walk_cast(w,g,down,query) is .Some(contact) && contact.normal.y >= floor_y
+    let reach = skin*3.0+cfg.ground_snap.max(0.0)
+    let holding = cfg.stick || delta.y <= 0.0
+    let supported = holding && walk_floor(w,g,reach,cfg,query) is .Some(_)
     let remaining = delta
+    let prev = Vec3 {}
     for _i in 0..cfg.slides {
         let dist = remaining.length()
         if dist <= 0.000001 { break }
@@ -69,35 +187,138 @@ pub fn World.move_character(mut w: World, entity: Entity, delta: Vec3, cfg: Char
             g.center = g.center.add(remaining)
             break
         }
-        let move_by = remaining.mul((hit.distance-skin).max(0.0)/dist)
-        g.center = g.center.add(move_by)
-        remaining = remaining.sub(move_by)
+        let dir = remaining.mul(1.0/dist)
+        let travel = walk_approach(hit,dir,skin).min(dist)
+        g.center = g.center.add(dir.mul(travel))
+        remaining = dir.mul(dist-travel)
         let n = hit.normal
-        if n.y >= floor_y {
+        let curb = supported && n.y >= floor_y && n.y < 0.99999 && walk_round(g) is .Some(_)
+            && walk_ledge(w,g.center,hit.point,floor_y,query) is .Some(_)
+        if n.y >= floor_y && !curb {
             result.grounded = true
             result.ground_normal = n
             result.ground = .Some(hit.entity)
-        } else if n.y < -0.5 { result.ceiling = true }
-        else {
-            result.wall = true
-            if supported && delta.y <= 0.0 && try_step(w,g,remaining,cfg,query) is .Some(target) {
-                g.center = target
-                result.stepped = true
-                result.grounded = true
-                break
+            let flat = v3(remaining.x,0.0,remaining.z)
+            if cfg.stick { remaining = walk_along(flat,n,remaining.length()) }
+            else if holding {
+                // Landing on a slope must not turn the fall into a slide, nor
+                // carry a downhill run straight off the surface.
+                let down = -flat.dot(n)/n.y
+                remaining = v3(flat.x,down.min(0.0),flat.z)
             }
-            if n.y > 0.0 { n = v3(n.x,0.0,n.z).unit() }
+        } else {
+            if n.y < -0.5 { result.ceiling = true }
+            else {
+                result.wall = true
+                if supported && try_step(w,g,remaining,cfg,query) is .Some(target) {
+                    result.step += target.y-g.center.y
+                    g.center = target
+                    result.stepped = true
+                    result.grounded = true
+                    break
+                }
+            }
+            // On foot, a leaning surface is a wall: it neither lifts nor presses down.
+            let side = v3(n.x,0.0,n.z)
+            if supported && side.length() > 0.01 { n = side.unit() }
+            if hit.normal.y >= -0.5 {
+                if result.wall_normal.dot(n) < 0.999 { result.corner_normal = result.wall_normal }
+                result.wall_normal = n
+            }
         }
-        remaining = remaining.sub(n.mul(remaining.dot(n).min(0.0)))
+        let next = walk_deflect(remaining,n,floor_y)
+        remaining = walk_crease(remaining,next,n,prev)
+        prev = n
     }
-    if delta.y <= 0.0 && walk_cast(w,g,down,query) is .Some(ground) && ground.normal.y >= floor_y {
-        g.center = g.center.add(v3(0.0,skin-ground.distance,0.0))
-        result.grounded = true
-        result.ground = .Some(ground.entity)
-        result.ground_normal = ground.normal
+    if holding {
+        result.grounded = result.stepped
+        if walk_floor(w,g,reach,cfg,query) is .Some(floor) {
+            let drop = floor.drop
+            if drop < 0.0 && walk_cast(w,g,v3(0.0,skin-drop,0.0),query) is .Some(roof) {
+                drop = drop.max(-(roof.distance-skin).max(0.0))
+            }
+            // Within this band the body is already resting. Leaving it alone
+            // keeps a still body bit for bit where it was.
+            if drop.abs() > 0.05*skin {
+                g.center.y -= drop
+                let moved = g.center.sub(from)
+                let slope = v3(moved.x,0.0,moved.z).length()*std.f32.tan(cfg.max_slope)+4.0*skin
+                if drop.abs() > slope { result.step -= drop }
+            }
+            result.grounded = true
+            result.ground = .Some(floor.entity)
+            result.ground_normal = floor.normal
+        }
     }
     result.translation = g.center.sub(from)
     let start = w.transforms.values[row].translation
     w.transforms.values[row].translation = start.add(result.translation)
     result
+}
+
+/// Sweep a kinematic body along with whatever carries it, sliding along the
+/// rest of the world. The carrier has already moved, so it is left out.
+priv fn shift_character(mut w: World, entity: Entity, motion: Vec3, carrier: Option<Entity>, skin: f32) -> Vec3 {
+    let .Some(i) = w.physics.bodies.row(entity) else { return Vec3 {} }
+    let .Some(row) = w.transforms.row(entity) else { return Vec3 {} }
+    let body = w.physics.bodies.values[i]
+    let query = Query { mask:body.mask,ignore:if carrier is .Some(_) { carrier } else { .Some(entity) } }
+    let g = body_geometry(body,w.transforms.values[row])
+    let moved = Vec3 {}
+    let remaining = motion
+    let prev = Vec3 {}
+    // A query ignores one entity. Switch the body itself off for the sweeps.
+    w.physics.bodies.values[i].active = false
+    for _i in 0..5 {
+        let dist = remaining.length()
+        if dist <= 0.0000001 { break }
+        let .Some(hit) = walk_cast(w,g,remaining,query) else {
+            moved = moved.add(remaining)
+            break
+        }
+        let dir = remaining.mul(1.0/dist)
+        let travel = walk_approach(hit,dir,skin).min(dist)
+        g.center = g.center.add(dir.mul(travel))
+        moved = moved.add(dir.mul(travel))
+        remaining = dir.mul(dist-travel)
+        let next = remaining.sub(hit.normal.mul(remaining.dot(hit.normal).min(0.0)))
+        remaining = walk_crease(remaining,next,hit.normal,prev)
+        prev = hit.normal
+    }
+    w.physics.bodies.values[i].active = true
+    w.transforms.values[row].translation = w.transforms.values[row].translation.add(moved)
+    moved
+}
+
+/// Move a body out of anything that was driven into it. Dynamic bodies are the
+/// solver's job, and triangle meshes are static.
+priv fn eject_character(mut w: World, entity: Entity, skin: f32) -> Vec3 {
+    let total = Vec3 {}
+    let .Some(body) = w.physics.bodies.get(entity) else { return total }
+    let query = Query { mask:body.mask,ignore:.Some(entity) }
+    for _i in 0..3 {
+        let .Some(pose) = w.transforms.get(entity) else { break }
+        let g = body_geometry(body,pose)
+        let bounds = geometry_bounds(g)
+        let depth = 0.05*skin
+        let push = Vec3 {}
+        for i in 0..w.physics.bodies.len() {
+            if !eligible(w,i,query) || w.physics.bodies.values[i].motion == .Dynamic { continue }
+            let other = w.physics.bodies.owners[i]
+            if w.physics.surfaces.contains(other) { continue }
+            let .Some(t) = w.transforms.get(other) else { continue }
+            let base = body_geometry(w.physics.bodies.values[i],t)
+            if !overlaps_box(bounds,geometry_bounds(base)) { continue }
+            for k in 0..part_count(w.physics,other) {
+                let patch = collide(g,world_shape(w.physics,other,base,k),0.0)
+                if -patch.gap > depth {
+                    depth = -patch.gap
+                    push = patch.normal.mul(depth+skin)
+                }
+            }
+        }
+        if push.dot(push) == 0.0 { break }
+        total = total.add(shift_character(mut w,entity,push,.None,skin))
+    }
+    total
 }
