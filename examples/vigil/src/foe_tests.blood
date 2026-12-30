@@ -227,9 +227,12 @@ test "it blocks from the front only while it fights" {
     let front = vena.v3(0.0,0.8,-1.5)
     let near = FoeView { at,target: .Some(front) }
     let covered: u64 = 0
+    // Ticks since it last stood open. Its weapon needs a quarter of a second to come up.
+    let since: u64 = 100
     for _i in 0..900 {
         let _ = foe.decide(near,YARD_DT)
-        assert foe.blocks(front) == (foe.state is .Chase | .Windup | .Strike)
+        since = if foe.state == .Recover { 0 } else { since+1 }
+        assert foe.blocks(front) == (foe.state is .Chase | .Windup | .Strike && since > 15)
         assert !foe.blocks(vena.v3(0.0,0.8,1.5))
         if foe.blocks(front) { covered += 1 }
     }

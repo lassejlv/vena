@@ -59,6 +59,8 @@ pub struct FoeSettings {
     standoff: f32 = 2.8,
     rest_min: f32 = 0.4,
     rest_max: f32 = 1.1,
+    /// Ticks after an opening until its weapon is up and covers its front again.
+    raise: u64 = 15,
     /// Chasing a runner this long at lunging distance, it stops hoping for a sweep.
     patience: f32 = 1.5,
     /// Ticks that a hit stops the guard. Keep it longer than the stagger in combat.
@@ -125,6 +127,8 @@ pub struct Foe {
     priv side: f32 = 1.0,
     /// Seconds until it may attack.
     priv rest: f32 = 0.0,
+    /// Ticks until its weapon is up again.
+    priv bare: u64 = 0,
     // How it moved last tick, and how long it has been getting nowhere.
     priv was: vena.Vec3 = vena.Vec3 {},
     priv motion: vena.Vec3 = vena.Vec3 {},
@@ -174,9 +178,9 @@ pub fn Foe.attack(f: Foe, move_: FoeMove) -> FoeAttack {
 }
 
 /// True when a hit from there should glance off. The guard covers its front while
-/// it fights, not after a swing, while staggered, or before it is sure of anyone.
+/// it fights, not after a swing or before its weapon is up again, while staggered, or before it is sure of anyone.
 pub fn Foe.blocks(f: Foe, from: vena.Vec3) -> bool {
-    if !(f.state is .Chase | .Windup | .Strike) { return false }
+    if !(f.state is .Chase | .Windup | .Strike) || f.bare > 0 { return false }
     foe_flat(from.sub(f.was)).unit().dot(f.forward()) > 0.35
 }
 
@@ -392,6 +396,7 @@ pub fn Foe.decide(mut f: Foe, v: FoeView, dt: f32) -> FoeIntent {
     f.time += dt
     f.age += 1
     f.rest = (f.rest-dt).max(0.0)
+    if f.bare > 0 { f.bare -= 1 }
     // It got nowhere if it wanted to walk and is still close to the last mark.
     if !f.going || foe_flat(at.sub(f.mark)).length() > 0.25 {
         f.mark = at
@@ -432,7 +437,7 @@ pub fn Foe.decide(mut f: Foe, v: FoeView, dt: f32) -> FoeIntent {
             let a = f.attack(f.plan)
             if f.age < a.strike { if f.age < a.carry { i.step = f.forward().mul(a.advance) } } else { foe_enter(mut f,.Recover,.Opening) }
         },
-        .Recover => if f.age >= f.attack(f.plan).opening { foe_regroup(mut f,.Sure) },
+        .Recover => if f.age >= f.attack(f.plan).opening { foe_regroup(mut f,.Sure); f.bare = f.settings.raise },
         .Search => on_search(mut f,mut i,at,dt),
         .Stagger => if f.age >= f.settings.stagger { foe_regroup(mut f,.WasHit) },
     }
