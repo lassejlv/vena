@@ -202,6 +202,7 @@ pub fn World.walk(mut w: World, entity: Entity, mut walker: Walker, intent: Walk
     // Ticks add up in floating point, so allow a hair more than the setting.
     let slack: f32 = 0.0001
     if intent.jump_pressed { walker.press_age = 0.0 }
+    let rode = walker.grounded
     let may_jump = walker.may_jump && (walker.grounded || walker.air_time <= s.coyote_time+slack)
     if may_jump && walker.press_age <= s.jump_buffer+slack {
         walker.velocity.y = (2.0*s.gravity*s.jump_height).max(0.0).sqrt()+walker.lift
@@ -236,8 +237,9 @@ pub fn World.walk(mut w: World, entity: Entity, mut walker: Walker, intent: Walk
         let n = walker.ground_normal
         if n.y > 0.0 { delta = walk_along(travel,n,travel.length()) }
     } else {
-        delta = travel.add(walker_flat(walker.carry).mul(dt))
         delta.y = walker_fall(mut walker,dt)
+        // At takeoff the ground has already moved the walker for this tick.
+        if rode { delta.y -= walker.lift*dt } else { delta = delta.add(walker_flat(walker.carry).mul(dt)) }
     }
     let m = w.move_character(entity,delta,cfg)
     walker_collide(mut walker,m,floor_y)
