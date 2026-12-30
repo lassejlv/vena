@@ -34,7 +34,7 @@ priv fn shift(mut doc: vena.Scene, id: str, lanes: f32) {
 test "moving a gate mid-race keeps the ship, clock and score, and the race follows the new lane" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
-        defer std.r#test.TempDir.close(move dir) catch { std.sys.IoError { .. } => {} }
+        defer std.r#test.TempDir.close(move dir)?
         copy_levels(dir.path())?
         let path = dir.join("solar-pass.level.json")?
         let app = simulation(true,path)?
@@ -63,7 +63,7 @@ test "moving a gate mid-race keeps the ship, clock and score, and the race follo
 test "a broken edit leaves the race playable and a correction takes effect" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
-        defer std.r#test.TempDir.close(move dir) catch { std.sys.IoError { .. } => {} }
+        defer std.r#test.TempDir.close(move dir)?
         copy_levels(dir.path())?
         let path = dir.join("solar-pass.level.json")?
         let app = simulation(true,path)?
@@ -92,7 +92,7 @@ test "a broken edit leaves the race playable and a correction takes effect" {
 test "textures and prefabs reload during a race without touching it" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
-        defer std.r#test.TempDir.close(move dir) catch { std.sys.IoError { .. } => {} }
+        defer std.r#test.TempDir.close(move dir)?
         copy_levels(dir.path())?
         let app = simulation(true,dir.join("canyon-sprint.level.json")?)?
         drive_until(mut app,4)
@@ -121,7 +121,7 @@ test "textures and prefabs reload during a race without touching it" {
 test "gates that counted never count again and one added behind the ship is not a miss" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
-        defer std.r#test.TempDir.close(move dir) catch { std.sys.IoError { .. } => {} }
+        defer std.r#test.TempDir.close(move dir)?
         copy_levels(dir.path())?
         let path = dir.join("solar-pass.level.json")?
         let app = simulation(true,path)?
@@ -171,7 +171,7 @@ test "switching levels starts a new race with its own gates, goal and finish" {
 test "while paused G moves the next gate to the ship's lane, as an edit that can be saved" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
-        defer std.r#test.TempDir.close(move dir) catch { std.sys.IoError { .. } => {} }
+        defer std.r#test.TempDir.close(move dir)?
         copy_levels(dir.path())?
         let path = dir.join("solar-pass.level.json")?
         let app = simulation(true,path)?

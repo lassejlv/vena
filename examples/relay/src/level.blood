@@ -172,13 +172,13 @@ priv fn pull_gate(mut w: vena.World, g: Race) {
     let to = std.f32.round(g.state.pilot.x/LANE).clamp(-1.0,1.0)
     if from == to { return }
     let id = gate.id.clone()
-    // Lanes are far enough apart that a swap always passes the rules.
-    let _ = try w.edit_scene(relay_rules) { doc =>
+    // A refused edit is reported by the engine and changes nothing here.
+    w.edit_scene(relay_rules) { doc =>
         for o in mut doc.objects {
             let lane = std.f32.round(spot(o).x/LANE)
             let shift = if o.id == id { to-lane }
                 else if o.role == "hazard" && o.target == id && lane == to { from-lane } else { 0.0 }
             o.position.x += shift*LANE
         }
-    }
+    } catch { vena.EngineError { .. } => return }
 }
