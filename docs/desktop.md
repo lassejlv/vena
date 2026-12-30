@@ -12,7 +12,7 @@ Vena has one Blood game API, `vena.run`. The host is selected in [desktop.blood]
 
 The Windows and Linux packages include an SDL 3.4.22 runtime and its license. Keep it beside the executables. Install a working Vulkan driver for the GPU. The packaged Linux SDL build uses X11, including XWayland on Wayland desktops, and dynamically loads PulseAudio or ALSA. It targets glibc 2.31 or newer. The Mac app uses system frameworks only. Mac builds are locally ad-hoc signed. The packages are developer builds without public distribution signing or notarization.
 
-No runtime needs the Blood compiler, a web browser, Blender, Python, Zig, or internet access. Extract the entire package before launching. The viewer expects `assets/beacon.glb` in the bundle or next to its executable.
+No runtime needs the Blood compiler, a web browser, Blender, Python, Zig, or internet access. Extract the entire package before launching. The viewer expects `assets/beacon.glb` in the bundle or next to its executable. Relay and Starter expect `assets/levels` there and copy it to the player's folder on first start. See [levels](levels.md#where-levels-live).
 
 ## Build on the target machine
 
@@ -87,6 +87,13 @@ Use matching SDL3 releases for both targets and an x86-64 Linux shared object. I
 
 ## What was verified
 
-The native Mac build ran on an M4. The Windows x64 executables ran under Wine 11 on macOS. The Linux x64 executables ran in a network-disabled QEMU VM with a Debian kernel, Xvfb and Mesa lavapipe. The VM loaded its bundled SDL3 shared library. Tests included the four headless lab replays, offscreen captures, the animated model, and windowed rendering. Lab replay summaries agreed across the three builds.
+This applies to the version with level files.
 
-Physical Windows and Linux hardware, non-Apple GPU drivers, native PowerShell compilation, and native Linux compilation remain separate validation targets. Neither Wine nor software Vulkan is a hardware performance test.
+| Target | How | Result |
+|---|---|---|
+| Linux x64, native build | Ubuntu 24.04, Clang 18, SDL 3.4.22 built from source, Xvfb and Mesa lavapipe | Tests, smoke captures, 200 level loads, and windowed play with live edits |
+| Linux x64, cross-built package | Extracted in a Debian 12 container with no network and a read-only file system | Lab replays, a full Relay race, 100 level loads, windowed Starter with a live edit |
+| Windows x64, cross-built package | Wine 9 on Linux with the same software Vulkan | Lab replays, a full Relay race, 20 level loads, windowed Starter with a live edit and a refused one |
+| macOS arm64 | Relay and Starter compiled to object files from Linux | Not linked, signed or run |
+
+An earlier version ran natively on an M4 Mac. The Metal renderer, the app bundles and level reload on macOS need a new run there. Wine is a compatibility check, and software Vulkan is not a hardware performance test. `scripts/windows.ps1` was parsed by PowerShell 7.7 and run with a stand-in compiler to check what it copies. A native Windows compile, physical Windows and Linux GPUs, and real audio output remain untested.

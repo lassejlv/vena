@@ -13,7 +13,7 @@ Vena is an early, code-first engine. The Blood workspace includes a reusable lib
 | Runtime | Generational entities, dense component stores, typed game resources, plugins, queued changes and fixed ticks | Systems execute serially. Custom stores need explicit cleanup |
 | Physics | Rigid bodies, mesh and compound colliders, multi-point contacts, joints, motors, sensors, sleeping, sweeps and character movement | Finite iteration budgets. Large and complex levels still need stress testing |
 | Graphics | Metal on macOS, SDL3 GPU with Vulkan on Windows and Linux, instancing, shadows, HDR, bloom and GPU skinning | One camera, one directional shadow map and four point lights |
-| Content | Binary glTF meshes, skeletons, textures, animation clips and a Blender source asset | Levels are assembled in code. The loader implements a glTF subset |
+| Content | Level files with live reload and saving, binary glTF meshes, skeletons, textures, animation clips and a Blender source asset | Levels load on the main thread. The loader implements a glTF subset |
 | Player experience | Keyboard, mouse, sound effects, a HUD and a playable race | No shared action map, gamepad layer, save system or accessibility menu |
 | Distribution | Native desktop executables, offline tests and a local game generator | Signed public releases, installer upgrades and physical device coverage are future work |
 
@@ -21,7 +21,9 @@ Vena is an early, code-first engine. The Blood workspace includes a reusable lib
 
 **First milestone** — Open a saved level, play it, move a platform in the level data, and play again without recompiling. A model change must preserve gameplay references.
 
-Relay's course, spawn rules, and visuals currently live in separate functions. The starter and the traversal station both assemble their geometry and rules in Blood. Stable authored levels would let designers iterate without editing systems and give physics, rendering, audio and tooling the same test case.
+**Status** — Built, and verified on Linux. The starter and both Relay courses are [level files](docs/levels.md) that reload while you play. The milestone stays open until the same check passes on a Mac and on a physical Windows PC.
+
+Before this, Relay's course, spawn rules, and visuals lived in separate functions, and the starter assembled its geometry and rules in Blood. The traversal station still does. Stable authored levels would let designers iterate without editing systems and give physics, rendering, audio and tooling the same test case.
 
 **First three actions**
 
@@ -35,13 +37,15 @@ Relay's course, spawn rules, and visuals currently live in separate functions. T
 
 ### 1 · Author and reload a level
 
-**Outcome** — A content pipeline shared by gameplay and tools. Start here because both current games embed level construction in source. It builds on the existing ECS, asset store and physics API.
+**Outcome** — A content pipeline shared by gameplay and tools. It came first because both games embedded level construction in source. It builds on the existing ECS, asset store and physics API.
 
-- [ ] Ship the versioned scene loader and the starter level above.
-- [ ] Resolve asset paths from the game root or package, keep GPU resources shared, and unload assets when a level closes.
-- [ ] Add change detection and staged prefab, texture and scene reload. Preserve live state for unchanged entities.
+- [x] Ship the versioned scene loader and the starter level above.
+- [x] Resolve asset paths from the game root or package, keep GPU resources shared, and unload assets when a level closes. Verified with Vulkan. The Metal path compiles but has not been run.
+- [x] Add change detection and staged prefab, texture and scene reload. Preserve live state for unchanged entities. Verified in windows on Linux and under Wine.
 
 **Exit test** — Meet the first milestone and cycle between two levels 100 times. Live GPU buffers, texture counts and resident memory must plateau. Run the same scene fixtures from a clean distribution folder.
+
+**Exit test status** — Passed on Linux x64 with Mesa's software Vulkan, from source and from a clean, offline, read-only package. Still to run: native macOS with Metal, and Windows and Linux on physical GPUs.
 
 ### 2 · Make movement and camera control feel good
 
@@ -132,7 +136,8 @@ Relay's course, spawn rules, and visuals currently live in separate functions. T
 - `vena/src/physics.blood`, `vena/src/physics/` and `vena/src/ray.blood` contain the solver, collision queries, controller and their tests.
 - `vena/src/desktop.blood`, `vena/src/renderer.blood`, `vena/src/vulkan/`, `vena/src/render_plan.blood` and `vena/src/uniforms.blood` show the platform split, draw paths and light limits.
 - `vena/src/glb.blood`, `vena/src/animation.blood`, `vena/src/audio.blood` and `vena/src/hud.blood` show current content and presentation features.
-- `games/starter/src/main.blood`, `examples/relay/src/course.blood`, `examples/relay/src/race_tests.blood` and `src/gallery_tests.blood` provide gameplay and asset regression cases.
+- `vena/src/scene/` holds the level format, reload, file watching and their tests.
+- `games/starter/src/`, `examples/relay/src/level_tests.blood`, `examples/relay/src/race_tests.blood` and `src/gallery_tests.blood` provide gameplay and asset regression cases.
 
 - `examples/lab/src`, `docs/physics.md` and `docs/desktop.md` show the verified physics stations and the native test environments.
-- `make test` and `blood test --asan --release --offline` passed 71 tests. `Lab --verify` exercised all four stations in the macOS binary, the Windows binary under Wine and the Linux binary inside Debian. Hardware-specific validation remains open.
+- `make test` and `blood test --asan --release --offline` passed 105 tests on Linux x64. `Lab --verify` exercised all four stations in the Windows binary under Wine and the Linux binary inside Debian. macOS has not been rerun since levels were added. Hardware-specific validation remains open.
