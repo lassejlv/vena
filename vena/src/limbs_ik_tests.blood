@@ -96,11 +96,14 @@ test "bones do not roll while a target circles" {
     let arm = limb_doll_limb(mut w)
     let from = limb_pose(w,arm.upper).translation
     let was = Quat {}
+    let most: f32 = 0.0
     for i in 0..720 {
         let (s,c) = std.f32.sin_cos(i.to_f32()*std.f32.PI/180.0)
         w.reach(arm,from.add(v3(0.5*c,-0.2,0.5*s)),v3(0.0,-1.0,0.0))
         let now = limb_pose(w,arm.upper).rotation
-        if i > 0 { assert rotation_vector(now.mul(was.conjugate())).length() < 0.03 }
+        if i > 0 { most = most.max(rotation_vector(now.mul(was.conjugate())).length()) }
         was = now
     }
+    // The target moves by 0.017 radians at a time.
+    assert most > 0.01 && most < 0.03
 }

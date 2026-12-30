@@ -275,6 +275,22 @@ test "standing on stairs and slopes in any direction puts both feet flat on the 
     }
 }
 
+test "feet follow a triangle mesh and a body made of parts" {
+    let p = limb_doll(-2.0,0.0,0.0,speed:1.8)
+    walker_floor(mut p.t)
+    walker_bump(mut p.t)
+    for i in 0..500 { limb_doll_tick(mut p,if i > 60 && i < 160 { Vec3 {} } else { v3(1.0,0.0,0.0) }) }
+    assert walker_feet(p.t).x > 9.0 && p.steps > 20
+    assert p.slide < 0.002 && p.height < 0.006 && p.sunk < 0.02
+    let q = limb_doll(0.0,0.0,0.0)
+    let e = q.t.w.spawn()
+    assert q.t.w.add_compound(e,[
+        Collider { half:v3(0.5,0.5,2.0),offset:v3(-0.5,-0.5,0.0) },Collider { half:v3(0.5,0.5,2.0),offset:v3(0.5,-0.4,0.0) },
+    ])
+    for _i in 0..60 { limb_doll_tick(mut q) }
+    assert walker_near(limb_doll_sole(q,1).y-limb_doll_sole(q,0).y,0.1,0.001)
+}
+
 test "on a flat floor the animation is left alone" {
     let p = limb_doll(0.0,0.0,0.0)
     walker_floor(mut p.t)
