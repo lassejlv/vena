@@ -381,3 +381,29 @@ test "the state can be printed for every tick" {
     }
     assert log.starts_with("1 ") && log.contains("notice") && log.contains("saw something") && log.contains("swing sweep")
 }
+
+// What the guard is up to in one tick, in words. Print it when a test or the tuning puzzles you.
+priv fn foe_place(v: Option<vena.Vec3>) -> str {
+    let .Some(p) = v else { return "-" }
+    "${std.text.fmt_f32_fixed(p.x,2)},${std.text.fmt_f32_fixed(p.y,2)},${std.text.fmt_f32_fixed(p.z,2)}"
+}
+priv fn foe_name(m: Option<FoeMove>) -> str {
+    match m { .None => "-", .Some(.Sweep) => "sweep", .Some(.Lunge) => "lunge" }
+}
+
+/// One line for one tick: state, reason, what it knew and what it wants.
+pub fn Foe.line(f: Foe, v: FoeView, i: FoeIntent) -> str {
+    let state = match f.state {
+        .Patrol => "patrol", .Notice => "notice", .Investigate => "investigate", .Chase => "chase", .Windup => "windup",
+        .Strike => "strike", .Recover => "recover", .Search => "search", .Stagger => "stagger",
+    }
+    let why = match f.why {
+        .Rounds => "on its rounds", .WayBlocked => "no way to that post, trying the next", .GaveUp => "gave up", .Saw => "saw something",
+        .Heard => "heard something", .Glimpse => "caught a glimpse", .Sure => "sure of the target", .WasHit => "was hit",
+        .ToLastSeen => "lost sight, going where it was", .NoWay => "sees it but cannot get there", .Waiting => "waiting between attacks",
+        .InRange => "in range", .Swung => "committed", .Opening => "open after the swing", .LostSight => "searching where it was lost",
+        .NewSpot => "searching nearby",
+    }
+    let known = foe_place(f.memory.at)
+    "${f.tick} $state ${std.text.fmt_f32_fixed(f.time,2)}s ($why) | alert ${std.text.fmt_f32_fixed(f.alert,2)} sees ${foe_place(v.target)} hears ${foe_place(v.noise)} hurt ${foe_place(v.hurt)} remembers $known ${std.text.fmt_f32_fixed(f.memory.age,2)}s | at ${foe_place(.Some(v.at))} yaw ${std.text.fmt_f32_fixed(i.yaw,2)} | go ${foe_place(i.go)} at ${std.text.fmt_f32_fixed(i.speed,1)} tell ${foe_name(i.tell)} swing ${foe_name(i.swing)}"
+}

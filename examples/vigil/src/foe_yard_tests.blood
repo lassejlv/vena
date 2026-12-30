@@ -1,7 +1,8 @@
 namespace vigil
 
-// A small yard to fight in. YardMesh, YardAgent and YardCombat stand in
-// for vena.NavMesh, vena.NavAgent and vena.Combat until those are joined.
+// A small yard to fight in, to test the guard's mind by itself. YardMesh, YardAgent
+// and YardCombat are plain versions of what it works with. The real navigation,
+// combat and models are in vigil_tests.blood.
 
 priv const YARD_DT: f32 = 1.0/60.0
 priv const YARD_CELL: f32 = 0.5
