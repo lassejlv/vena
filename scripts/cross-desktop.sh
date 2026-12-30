@@ -17,7 +17,7 @@ cp -L "$SDL3_LINUX_LIBRARY" "$linux/libSDL3.so.0"
 for dir in "$windows" "$linux"; do
     cp "$SDL3_WINDOWS_SDK/LICENSE.txt" "$dir/SDL-LICENSE.txt"
     cp assets/beacon.glb "$dir/assets/"
-    cp -R examples/relay/assets/. games/starter/assets/. "$dir/assets/"
+    cp -R examples/relay/assets/. examples/trail/assets/. games/starter/assets/. "$dir/assets/"
 done
 
 build_target() {
@@ -48,6 +48,13 @@ build_target() {
 for platform in windows linux; do
     build_target lab.main Lab "$platform"
     build_target relay.main Relay "$platform"
+    build_target trail.main Trail "$platform"
     build_target gallery.main Vena "$platform"
     build_target game_starter.main Starter "$platform"
 done
+./scripts/notices.sh "$windows"
+./scripts/notices.sh "$linux"
+# Zig links its own runtime and the MinGW-w64 one into the Windows programs.
+zig_lib=$("$zig" env | sed -n 's/.*lib_dir[" ]*[=:] *"\([^"]*\)".*/\1/p')
+cp "$zig_lib/libc/mingw/COPYING" "$windows/MINGW-W64-LICENSE.txt"
+cp "$(dirname "$zig_lib")/LICENSE" "$windows/ZIG-LICENSE.txt"

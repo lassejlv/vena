@@ -35,20 +35,22 @@ PLIST
     if [ "$id" = gallery ]; then
         mkdir -p "$root/Resources/assets"
         cp assets/beacon.glb "$root/Resources/assets/"
-    elif [ "$id" = relay ]; then
-        ditto examples/relay/assets "$root/Resources/assets"
+    elif [ "$id" = relay ] || [ "$id" = trail ]; then
+        ditto "examples/$id/assets" "$root/Resources/assets"
     elif [ -d "games/$name/assets" ]; then
         ditto "games/$name/assets" "$root/Resources/assets"
     fi
+    ./scripts/notices.sh "$root/Resources"
     plutil -lint "$root/Info.plist"
     codesign --force --sign - "build/$name.app"
     codesign --verify --strict "build/$name.app"
 }
 case "${1:-all}" in
     relay) bundle Relay relay.main relay ;;
+    trail) bundle Trail trail.main trail ;;
     vena) bundle Vena gallery.main gallery ;;
     lab) bundle "Vena Lab" lab.main lab ;;
-    all) bundle "Vena Lab" lab.main lab; bundle Relay relay.main relay; bundle Vena gallery.main gallery ;;
+    all) bundle "Vena Lab" lab.main lab; bundle Relay relay.main relay; bundle Trail trail.main trail; bundle Vena gallery.main gallery ;;
     game)
         name=${2:-}
         case "$name" in ''|[!a-z]*|*[!a-z0-9_]*) echo "Select a game in games/" >&2; exit 2 ;; esac
@@ -56,5 +58,5 @@ case "${1:-all}" in
         id=$(printf '%s' "$name" | tr '_' '-')
         bundle "$name" "game_$name.main" "game.$id"
         ;;
-    *) echo "Use scripts/bundle.sh [relay|vena|lab|all|game NAME]" >&2; exit 2 ;;
+    *) echo "Use scripts/bundle.sh [relay|trail|vena|lab|all|game NAME]" >&2; exit 2 ;;
 esac

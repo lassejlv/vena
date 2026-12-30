@@ -6,13 +6,27 @@ Vena has one Blood game API, `vena.run`. The host is selected in [desktop.blood]
 
 | Platform | Graphics | Start |
 |---|---|---|
-| macOS 15+ on Apple silicon | AppKit and native Metal | Open Vena Lab.app, Vena.app, or Relay.app |
-| Windows x64 | SDL3 GPU and Vulkan | Extract the whole ZIP. Run Lab.exe, Vena.exe, Relay.exe, or Starter.exe |
-| Linux x86-64 with glibc | SDL3 GPU and Vulkan | Extract the tarball. Run `./Lab`, `./Vena`, `./Relay`, or `./Starter` from its folder |
+| macOS 15+ on Apple silicon | AppKit and native Metal | Open Vena Lab.app, Vena.app, Relay.app, or Trail.app |
+| Windows x64 | SDL3 GPU and Vulkan | Extract the whole ZIP. Run Lab.exe, Vena.exe, Relay.exe, Trail.exe, or Starter.exe |
+| Linux x86-64 with glibc | SDL3 GPU and Vulkan | Extract the tarball. Run `./Lab`, `./Vena`, `./Relay`, `./Trail`, or `./Starter` from its folder |
 
 The Windows and Linux packages include an SDL 3.4.22 runtime and its license. Keep it beside the executables. Install a working Vulkan driver for the GPU. The packaged Linux SDL build uses X11, including XWayland on Wayland desktops, and dynamically loads PulseAudio or ALSA. It targets glibc 2.31 or newer. The Mac app uses system frameworks only. Mac builds are locally ad-hoc signed. The packages are developer builds without public distribution signing or notarization.
 
-No runtime needs the Blood compiler, a web browser, Blender, Python, Zig, or internet access. Extract the entire package before launching. The viewer expects `assets/beacon.glb` in the bundle or next to its executable. Relay and Starter expect `assets/levels` there and copy it to the player's folder on first start. See [levels](levels.md#where-levels-live).
+No runtime needs the Blood compiler, a web browser, Blender, Python, Zig, or internet access. Extract the entire package before launching. The viewer expects `assets/beacon.glb` in the bundle or next to its executable. Relay, Trail and Starter expect `assets/levels` there and copy it to the player's folder on first start. See [levels](levels.md#where-levels-live).
+
+### License notices
+
+Every game contains parts of Blood's standard library. The package scripts copy these notices next to the executables, or into `Contents/Resources` on macOS, and stop if one is missing. Keep them in anything you hand out.
+
+| File | Covers | Packages |
+|---|---|---|
+| `BLOOD-LICENSE.txt` | Blood's runtime and standard library | All |
+| `BLOOD-THIRD-PARTY-NOTICES.md` | Work the standard library derives from, including FDLIBM math, Zstandard and libdeflate compression, and number formatting | All |
+| `UNICODE-LICENSE.txt` | Unicode tables in the standard library | All |
+| `SDL-LICENSE.txt` | The bundled SDL3 runtime | Windows, cross-built Linux |
+| `MINGW-W64-LICENSE.txt`, `ZIG-LICENSE.txt` | The runtime code Zig links into the programs | Cross-built Windows |
+
+The Blood notices come from the installed toolchain that `workspace.blood` pins, so they follow it when the pin changes.
 
 ## Build on the target machine
 
@@ -62,7 +76,7 @@ blood test --release --offline
 .\scripts\windows.ps1 -SdlRoot $sdk -Game orbit
 ```
 
-The native Windows script uses the SDK's import library and copies the runtime and license. No global installation of SDL3 is necessary.
+The native Windows script uses the SDK's import library and copies the runtime and licenses. No global installation of SDL3 is necessary.
 
 ## Optional distribution build from macOS
 
@@ -75,7 +89,7 @@ export SDL3_LINUX_LIBRARY=/absolute/path/to/libSDL3.so.0
 ./scripts/cross-desktop.sh
 ```
 
-Use matching SDL3 releases for both targets and an x86-64 Linux shared object. If you substitute an SDL runtime, include its actual license and dependencies. Output goes into `build/windows-x64` and `build/linux-x64`. Intermediate IR lives in `build/ir`. Cross-builds explicitly select a generic x64 CPU. The normal Mac build does not depend on SDL3 or Zig.
+Use matching SDL3 releases for both targets and an x86-64 Linux shared object. If you substitute an SDL runtime, include its actual license and dependencies. Build the Linux library against glibc 2.31 or older, for example in an Ubuntu 20.04 container. Linking fails with undefined `GLIBC_` references if it needs a newer one. Output goes into `build/windows-x64` and `build/linux-x64`. Intermediate IR lives in `build/ir`. Cross-builds explicitly select a generic x64 CPU. The normal Mac build does not depend on SDL3 or Zig.
 
 ## Platform details
 

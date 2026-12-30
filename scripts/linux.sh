@@ -8,6 +8,7 @@ case "${1:-all}" in
     vena) blood build gallery.main --release --opt 3 -o "$dest/Vena"; cp assets/beacon.glb "$dest/assets/" ;;
     lab) blood build lab.main --release --opt 3 -o "$dest/Lab" ;;
     relay) blood build relay.main --release --opt 3 -o "$dest/Relay"; cp -R examples/relay/assets/. "$dest/assets/" ;;
+    trail) blood build trail.main --release --opt 3 -o "$dest/Trail"; cp -R examples/trail/assets/. "$dest/assets/" ;;
     game)
         name=${2:-}
         case "$name" in ''|[!a-z]*|*[!a-z0-9_]*) echo 'Invalid game name' >&2; exit 2 ;; esac
@@ -18,14 +19,17 @@ case "${1:-all}" in
             mkdir -p "$dest/game_$name/assets"
             cp -R "games/$name/assets/." "$dest/game_$name/assets/"
         fi
+        dest="$dest/game_$name"
         ;;
     all)
         ./scripts/linux.sh vena
         ./scripts/linux.sh relay
+        ./scripts/linux.sh trail
         ./scripts/linux.sh lab
         blood build game_starter.main --release --opt 3 -o "$dest/Starter"
         cp -R games/starter/assets/. "$dest/assets/"
         "$dest/Lab" --verify
         ;;
-    *) echo 'Use scripts/linux.sh [relay|vena|lab|all|game NAME]' >&2; exit 2 ;;
+    *) echo 'Use scripts/linux.sh [relay|trail|vena|lab|all|game NAME]' >&2; exit 2 ;;
 esac
+./scripts/notices.sh "$dest"
