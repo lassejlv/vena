@@ -140,4 +140,4 @@ Before this, Relay's course, spawn rules, and visuals lived in separate function
 - `games/starter/src/`, `examples/relay/src/level_tests.blood`, `examples/relay/src/race_tests.blood` and `src/gallery_tests.blood` provide gameplay and asset regression cases.
 
 - `examples/lab/src`, `docs/physics.md` and `docs/desktop.md` show the verified physics stations and the native test environments.
-- `make test` and `blood test --asan --release --offline` passed 105 tests on Linux x64. `Lab --verify` exercised all four stations in the Windows binary under Wine and the Linux binary inside Debian. macOS has not been rerun since levels were added. Hardware-specific validation remains open.
+- `make test` and `blood test --asan --release --offline` passed 106 tests on Linux x64. `Lab --verify` exercised all four stations in the Windows binary under Wine and the Linux binary inside Debian. macOS has not been rerun since levels were added. Hardware-specific validation remains open.

@@ -51,7 +51,7 @@ priv fn scene_keys(mut w: World, rules: fn(Scene) -> Option<EngineError>, input:
         else {
             let result = try w.save_scene(shift)
             if result is .Ok(_) { scene_note(mut w,"Level saved",now) }
-            else if result is .Err(e) && !w.scene.files.conflict { w.scene.files.problem = e.message.clone() }
+            else if result is .Err(e) && !w.scene.files.conflict { report_refusal(mut w,e.message) }
         }
     }
     if input.just_pressed(.L) { next_level(mut w,rules,now) }

@@ -338,7 +338,7 @@ pub fn World.edit_scene(mut w: World, rules: fn(Scene) -> Option<EngineError>, e
     if doc == m.doc { return }
     let next = stage_edit(w,move doc,rules) catch {
         EngineError {message} => {
-            if w.scene.files.problem.is_empty() { w.scene.files.problem = message.clone() }
+            if w.scene.files.problem.is_empty() { report_refusal(mut w,message) }
             fail EngineError {message}
         },
     }

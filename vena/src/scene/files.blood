@@ -144,10 +144,16 @@ pub fn World.load_scene(mut w: World, file: str, rules: fn(Scene) -> Option<Engi
         settle_files(mut w.scene.files,.Some(mark))
     } catch {
         EngineError {message} => {
-            w.scene.files.problem = message.clone()
+            report_refusal(mut w,message)
             fail EngineError {message}
         },
     }
+}
+
+// A refusal replaces whatever success was still on screen.
+priv fn report_refusal(mut w: World, message: str) {
+    w.scene.files.problem = message.clone()
+    w.scene.screen.note = ""
 }
 
 priv fn settle_files(mut files: SceneFiles, mark: Option<FileMark>) {
@@ -180,7 +186,7 @@ priv fn refresh_scene(mut w: World, rules: fn(Scene) -> Option<EngineError>, dis
 priv fn try_refresh(mut w: World, rules: fn(Scene) -> Option<EngineError>, discard: bool) needs { std.sys.Fs } fails { EngineError } {
     refresh_scene(mut w,rules,discard) catch {
         EngineError {message} => {
-            w.scene.files.problem = message.clone()
+            report_refusal(mut w,message)
             fail EngineError {message}
         },
     }

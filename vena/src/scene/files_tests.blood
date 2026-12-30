@@ -273,3 +273,36 @@ test "a change is not lost when a second file is still being written" {
         assert poll_twice(mut w) && texture_at(w.assets,0).rgba[0] == 41
     }
 }
+
+priv fn on_screen(mut w: World, text: str) -> bool {
+    draw_scene_notices(mut w,1.6)
+    for op in w.hud.notices { if op is .Text {text:shown,..} && shown == text { return true } }
+    false
+}
+
+test "a refused edit replaces the success message and a correction replaces the error" {
+    provide { std.sys.MemFs } {
+        write_yard()?
+        let path = "levels/yard.level.json"
+        let w = World.new()
+        w.load_scene(path,any_scene)?
+        let now: u64 = 10000000000
+        let doc = yard()
+        for round in 0..2 {
+            doc.objects[2].position.x = 5.0+round.to_f32()
+            doc.save(path)?
+            for _i in 0..2 {
+                now += POLL_NS
+                scene_frame(mut w,any_scene,Input.new(),true,now)
+            }
+            assert on_screen(mut w,"Level updated") && !on_screen(mut w,"Level not updated")
+            // Well inside the time the success message would still be showing.
+            std.sys.Fs.write_atomic(path,"{ broken")?
+            for _i in 0..2 {
+                now += POLL_NS
+                scene_frame(mut w,any_scene,Input.new(),true,now)
+            }
+            assert on_screen(mut w,"Level not updated") && !on_screen(mut w,"Level updated")
+        }
+    }
+}
