@@ -17,11 +17,20 @@ pub struct Studio {
     priv until: Vec<u64>,
     priv serial: Vec<u64>,
     priv paused: u64 = 0,
+    /// Collects a notification each time macOS reconfigures the engine.
+    priv changes: Id,
+    /// The route when the studio opened, paused or last dropped its sounds.
+    priv route: Route = Route {},
     /// Turns false after pause, and when macOS stops the engine because the
     /// output device changed. Call start again. A device change drops every
-    /// sound and makes its Take stale, so start loops again too.
+    /// sound, also during a pause, so ask live which loops to play again.
     running: bool = false,
 }
+
+/// How often macOS reconfigured the engine, and the device it plays on. The count
+/// catches a device that came and went, the device a change nobody reported.
+@derive(Copy, Eq)
+priv struct Route { changes: u64 = 0, device: u32 = 0 }
 
 @derive(Copy)
 pub struct Take { priv voice: u64, priv serial: u64 }
@@ -94,6 +103,12 @@ priv fn mac_studio(voices: u64) -> Studio needs { Platform } fails { EngineError
             let _ = Platform.set_parameter(unit,p.0,0,0,p.1,0)
         }
     } else { Platform.connect_node(engine,bus,Platform.main_mixer(engine),.Some(format)) }
+    // The array is the observer, so counting changes needs no callback.
+    let changes = Platform.create(Platform.list_class())
+    // Its name is a string AVFAudio exports. RTLD_DEFAULT is -2 on macOS.
+    let name: [u64; 1] = [0u64]
+    let _ = Platform.read_words(mut name,Platform.symbol(std.u64.MAX-1,c"AVAudioEngineConfigurationChangeNotification"),8)
+    Platform.observe(Platform.default_center(Platform.center_class()),changes,Platform.selector(c"addObject:"),Id { raw: name[0] },engine)
     let nodes: Vec<Id> = []
     for _i in 0..voices {
         let node = Platform.create(Platform.node_class())
@@ -101,14 +116,20 @@ priv fn mac_studio(voices: u64) -> Studio needs { Platform } fails { EngineError
         Platform.connect_node(engine,node,bus,.Some(format))
         nodes.push(node)
     }
-    Studio { engine, bus, format, voices: move nodes, until: Vec.filled(voices,0), serial: Vec.filled(voices,0) }
+    let s = Studio { engine, bus, format, changes, voices: move nodes, until: Vec.filled(voices,0), serial: Vec.filled(voices,0) }
+    s.route = current_route(s)
+    s
 }
 
 /// Start or resume. Returns false when the Mac has no working output device.
+/// Sounds go on after a pause, unless the output device changed. Then they are
+/// gone and live returns false for them.
 pub fn Studio.start(mut s: Studio) -> bool needs { Platform } {
     if s.active() { return true }
     let err: u64 = 0
     s.running = Platform.start_engine(s.engine,mut err)
+    // The engine may move to a new device only as it starts.
+    if !s.running || current_route(s) != s.route { s.drop_voices() }
     if s.running {
         for v in s.voices { Platform.play_node(v) }
         // Resuming repeats up to 35 ms of what already played.
@@ -119,17 +140,41 @@ pub fn Studio.start(mut s: Studio) -> bool needs { Platform } {
 
 /// Playing a node while its engine is stopped raises an Objective-C exception.
 priv fn Studio.active(mut s: Studio) -> bool needs { Platform } {
-    if s.running && !Platform.engine_running(s.engine) {
-        // Voices left as they are would stay silent on the new device.
-        for i in 0..s.voices.len() {
-            Platform.stop_node(s.voices[i])
-            s.until[i] = 0
-            s.serial[i] += 1
-        }
+    // A paused engine is not running either, so there only the route can tell.
+    let lost = if s.running { !Platform.engine_running(s.engine) } else { current_route(s) != s.route }
+    if lost {
+        s.drop_voices()
         s.running = false
-        s.paused = std.perf.now_ns()
     }
     s.running
+}
+
+priv fn current_route(s: Studio) -> Route needs { Platform } {
+    let device: u32 = 0
+    let size: u32 = 4
+    // kAudioOutputUnitProperty_CurrentDevice
+    let unit = Platform.audio_unit(Platform.output_node(s.engine))
+    if unit != 0 { let _ = Platform.unit_property(unit,2000,0,0,mut device,mut size) }
+    Route { changes: Platform.change_count(s.changes), device }
+}
+
+/// Voices left as they are would stay silent on the new device.
+priv fn Studio.drop_voices(mut s: Studio) needs { Platform } {
+    s.route = current_route(s)
+    for v in s.voices { Platform.stop_node(v) }
+    forget_voices(mut s.until,mut s.serial)
+}
+
+/// Every voice is free again, and every Take handed out so far is stale.
+priv fn forget_voices(mut until: Vec<u64>, mut serial: Vec<u64>) {
+    for i in 0..until.len() {
+        until[i] = 0
+        serial[i] += 1
+    }
+}
+
+priv fn holds(until: [u64], serial: [u64], take: Take, at: u64) -> bool {
+    serial[take.voice] == take.serial && until[take.voice] > at
 }
 
 /// Voices that were busy at `paused` stay busy for as long as the pause lasted.
@@ -150,12 +195,14 @@ priv fn pick_voice(until: [u64], now: u64) -> Option<u64> {
 }
 /// Freeze every voice where it is.
 pub fn Studio.pause(mut s: Studio) needs { Platform } {
+    let route = current_route(s)
     if !s.active() { return }
     // A voice that is not paused itself skips ahead by the length of the pause.
     for v in s.voices { Platform.pause_node(v) }
     Platform.pause_engine(s.engine)
     s.running = false
     s.paused = std.perf.now_ns()
+    s.route = route
 }
 pub fn Studio.volume(s: Studio, value: f32) needs { Platform } { Platform.mixer_volume(s.bus,value) }
 
@@ -200,12 +247,21 @@ pub fn Studio.stop(mut s: Studio, take: Take) needs { Platform } {
     if s.active() { Platform.play_node(s.voices[take.voice]) }
     s.until[take.voice] = 0
 }
+/// Whether a sound is still playing, looping or held by a pause. False once it
+/// has finished, was stopped or replaced, or was dropped by a device change. A
+/// finished sound may count as live for a few hundredths of a second longer.
+pub fn Studio.live(mut s: Studio, take: Take) -> bool needs { Platform } {
+    let at = if s.active() { std.perf.now_ns() } else { s.paused }
+    holds(s.until,s.serial,take,at)
+}
 /// Silence every voice and release the engine. The studio cannot be used again.
 pub fn Studio.close(mut s: Studio) needs { Platform } {
+    Platform.unobserve(Platform.default_center(Platform.center_class()),s.changes)
     Platform.stop_engine(s.engine)
     s.running = false
     for v in s.voices { Platform.release(v) }
     Platform.release(s.bus)
     Platform.release(s.format)
+    Platform.release(s.changes)
     Platform.release(s.engine)
 }

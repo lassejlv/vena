@@ -33,7 +33,7 @@ priv fn open_window(device: Id, options: Window) -> Desktop needs { Platform } f
     Platform.release_on_close(win, false)
     // Quit in the Dock and logging out would end the process in the middle of the
     // event pump ('aevt', 'quit'). Close the window instead, so the game can save.
-    Platform.on_message(Platform.messages(Platform.messages_class()), win, Platform.selector(ns("close")), 0x61657674, 0x71756974)
+    Platform.on_message(Platform.messages(Platform.messages_class()), win, Platform.named_selector(ns("close")), 0x61657674, 0x71756974)
     let _ = Platform.auto(win)
     Platform.mouse_events(win, true)
     Platform.min_size(win, Size { width: 360.0, height: 240.0 })

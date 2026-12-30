@@ -14,6 +14,27 @@ test "a pause does not count towards a voice's playing time" {
     assert until == [90,100,450,std.u64.MAX]
 }
 
+test "a take is live until its voice ends, stops, is replaced or is dropped" {
+    let until: Vec<u64> = [100,std.u64.MAX,0]
+    let serial: Vec<u64> = [1,4,2]
+    let shot = Take { voice: 0, serial: 1 }
+    let tune = Take { voice: 1, serial: 4 }
+    assert holds(until,serial,shot,99) && !holds(until,serial,shot,100)
+    assert holds(until,serial,tune,1000000)
+    assert !holds(until,serial,Take { voice: 1, serial: 3 },0)
+    assert !holds(until,serial,Take { voice: 2, serial: 2 },0)
+    // Paused at 60 and resumed at 500, the shot has as much left as before.
+    extend_voices(mut until,60,500)
+    assert holds(until,serial,shot,539) && !holds(until,serial,shot,540)
+    forget_voices(mut until,mut serial)
+    assert !holds(until,serial,shot,0) && !holds(until,serial,tune,0)
+    assert pick_voice(until,1) == .Some(0)
+    // A new sound on the same voice does not bring the old take back.
+    until[1] = std.u64.MAX
+    serial[1] += 1
+    assert holds(until,serial,Take { voice: 1, serial: 6 },7) && !holds(until,serial,tune,7)
+}
+
 /// Runs with and without an output device. Without one, start returns false.
 priv fn exercise_studio() needs { Platform } fails { EngineError } {
     let scope = open_scope()
@@ -33,13 +54,17 @@ priv fn exercise_studio() needs { Platform } fails { EngineError } {
     s.follow(first,quiet,quiet)
     let .Some(second) = s.play(quiet,quiet,true) else { assert false; return }
     assert first.voice != second.voice
+    assert s.live(first) && s.live(second)
     assert s.play(quiet,quiet) is .None
     s.pause()
     assert !s.running && s.play(quiet,quiet) is .None
+    assert s.live(first) && s.live(second)
     s.stop(first)
+    assert !s.live(first)
     assert s.start()
     let .Some(third) = s.play(quiet,quiet) else { assert false; return }
     assert third.voice == first.voice
+    assert s.live(third) && !s.live(first) && s.live(second)
     // The first take is stale now and must leave its replacement alone.
     s.stop(first)
     s.follow(first,quiet,quiet)
@@ -47,12 +72,144 @@ priv fn exercise_studio() needs { Platform } fails { EngineError } {
     s.stop(third)
     s.stop(second)
     assert s.until == [0u64,0]
+    assert !s.live(second) && !s.live(third)
 }
 
 test "a studio starts, plays, follows, pauses and stops, and stays silent without a device" {
     provide { Platform } {
         if std.os.target() is .MacOs { exercise_studio()? }
         else { assert (try open_studio(2)) is .Err(e) && e.message.contains("open_studio is only available on macOS") }
+    }
+}
+
+@repr(C) @derive(Copy)
+priv struct AudioProperty { selector: u32, scope: u32, element: u32 = 0 }
+
+/// What the device test needs from Core Audio, and Studio does not.
+extern service AudioTest {
+    fn property_size(object: u32, address: AudioProperty, extra: u32, data: u64, mut size: u32) -> i32 = "AudioObjectGetPropertyDataSize"
+    fn read_property(object: u32, address: AudioProperty, extra: u32, data: u64, mut size: u32, @ptr mut out: [u32]) -> i32 = "AudioObjectGetPropertyData"
+    fn set_unit(unit: u64, id: u32, scope: u32, element: u32, @ptr value: [u32], size: u32) -> i32 = "AudioUnitSetProperty"
+    fn read_parameter(unit: u64, id: u32, scope: u32, element: u32, mut value: f32) -> i32 = "AudioUnitGetParameter"
+    @objc("inputConnectionPointForNode:inputBus:") fn input_of(engine: Id, node: Id, bus: u64) -> Id
+    @objc("node") fn source(point: Id) -> Id
+}
+
+/// Every device that has an output stream.
+priv fn output_devices() -> Vec<u32> needs { AudioTest } {
+    // kAudioHardwarePropertyDevices, and kAudioDevicePropertyStreams for output.
+    let all = AudioProperty { selector: 0x64657623, scope: 0x676c6f62 }
+    let streams = AudioProperty { selector: 0x73746d23, scope: 0x6f757470 }
+    let size: u32 = 0
+    if AudioTest.property_size(1,all,0,0,mut size) != 0 || size == 0 { return [] }
+    let ids: Vec<u32> = Vec.filled((size/4).to_u64(),0)
+    if AudioTest.read_property(1,all,0,0,mut size,mut ids) != 0 { return [] }
+    ids.filter { id =>
+        let bytes: u32 = 0
+        AudioTest.property_size(id,streams,0,0,mut bytes) == 0 && bytes > 0
+    }
+}
+
+/// Move this studio alone to another device. The Mac's sound settings stay as they are.
+priv fn switch_device(s: Studio, device: u32) -> i32 needs { Platform, AudioTest } {
+    AudioTest.set_unit(Platform.audio_unit(Platform.output_node(s.engine)),2000,0,0,[device],4)
+}
+
+/// Whether sound leaves the limiter, which comes before the muted speakers. The
+/// test tone keeps changing in volume, so a meter that has stopped is not sound.
+priv fn audible(s: Studio) -> bool needs { Platform, AudioTest, std.sys.Clock } {
+    let unit = Platform.audio_unit(AudioTest.source(AudioTest.input_of(s.engine,Platform.main_mixer(s.engine),0)))
+    std.time.sleep(std.time.millis(300))
+    let loud = false
+    let moves = false
+    let last: f32 = 0.0
+    for i in 0..10 {
+        let level: f32 = 0.0
+        // kDynamicsProcessorParam_OutputAmplitude, in dB.
+        assert AudioTest.read_parameter(unit,3000,0,0,mut level) == 0
+        loud = loud || level > -40.0
+        moves = moves || (i > 0 && level != last)
+        last = level
+        std.time.sleep(std.time.millis(30))
+    }
+    loud && moves
+}
+
+priv fn change_devices() needs { Platform, AudioTest, std.sys.Clock, std.sys.Stdio } fails { EngineError } {
+    let scope = open_scope()
+    defer scope.close()
+    let s = open_studio(4)?
+    defer s.close()
+    Platform.mixer_volume(Platform.main_mixer(s.engine),0.0)
+    if !s.start() {
+        std.sys.Stdio.eprintln("Not run: this Mac has no output device")
+        return
+    }
+    let tone: Vec<f32> = []
+    for i in 0..48000 { tone.push((i.to_f32()*0.0575959).sin()*(0.1+i.to_f32()/120000.0)) }
+    // The meter has to tell sound from silence before it can prove anything.
+    assert !audible(s)
+    let .Some(tune) = s.play(tone,tone,true) else { assert false; return }
+    let .Some(shot) = s.play(tone[0..4800],tone[0..4800]) else { assert false; return }
+    assert s.live(tune) && s.live(shot)
+
+    // A pause without a change keeps the loop.
+    s.pause()
+    std.time.sleep(std.time.millis(500))
+    assert s.live(tune) && s.live(shot)
+    assert s.start()
+    assert s.live(tune)
+    assert audible(s) && s.live(tune) && !s.live(shot)
+
+    let home = current_route(s).device
+    let others = output_devices().filter { id => id != home }
+    if others.is_empty() {
+        std.sys.Stdio.eprintln("Not run: a device change needs a second output device")
+        return
+    }
+    let away = others[0]
+    std.sys.Stdio.eprintln("Changing from output device $home to $away and back")
+
+    // Change once during a pause: the loop is gone, and a new one can be heard.
+    s.pause()
+    assert switch_device(s,away) == 0
+    assert s.start()
+    assert !s.live(tune)
+    assert !audible(s)
+    let .Some(second) = s.play(tone,tone,true) else { assert false; return }
+    assert audible(s) && s.live(second) && !s.live(tune)
+
+    // Change and change back. Whatever survives, live has to match what is heard.
+    s.pause()
+    assert switch_device(s,home) == 0
+    std.time.sleep(std.time.millis(500))
+    assert switch_device(s,away) == 0
+    std.time.sleep(std.time.millis(500))
+    assert s.start()
+    let kept = s.live(second)
+    let reports = current_route(s).changes
+    std.sys.Stdio.eprintln("After a change and back, loop kept: $kept, notifications so far: $reports")
+    assert audible(s) == kept && s.live(second) == kept
+    s.stop(second)
+    let .Some(third) = s.play(tone,tone,true) else { assert false; return }
+    assert audible(s) && s.live(third)
+
+    // Change while playing. macOS may refuse this one, and then nothing changes.
+    let refused = switch_device(s,home)
+    std.time.sleep(std.time.millis(500))
+    if s.live(third) { assert audible(s) } else {
+        assert !s.running && s.start()
+        let .Some(last) = s.play(tone,tone,true) else { assert false; return }
+        assert audible(s) && s.live(last)
+    }
+    std.sys.Stdio.eprintln("The change while playing returned $refused")
+}
+
+@timeout(ms: 60000)
+test "a studio plays on after its output device changes, and live tells which sounds it lost" {
+    provide { std.sys.Host, Platform, AudioTest } {
+        if std.os.target() is .MacOs { change_devices()? }
+        else { assert (try open_studio(4)) is .Err(_) }
     }
 }
 

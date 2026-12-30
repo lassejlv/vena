@@ -240,7 +240,7 @@ pub extern service Platform {
     @objc("setArgument:atIndex:") fn argument_f32(invocation: Id, mut value: f32, index: i64)
     @objc("setArgument:atIndex:") fn argument_f64(invocation: Id, mut value: f64, index: i64)
     @objc("setArgument:atIndex:") fn argument_i64(invocation: Id, mut value: i64, index: i64)
-    fn selector(name: Id) -> Id = "NSSelectorFromString"
+    fn named_selector(name: Id) -> Id = "NSSelectorFromString"
 
     fn image_source(data: Id, options: u64) -> Option<Id> = "CGImageSourceCreateWithData"
     fn image_at(source: Id, index: u64, options: u64) -> Option<Id> = "CGImageSourceCreateImageAtIndex"
@@ -334,6 +334,16 @@ pub extern service Platform {
     @objc("initWithAudioComponentDescription:") fn init_effect(obj: Id, move description: EffectKind) -> Option<Id>
     @objc("audioUnit") fn audio_unit(node: Id) -> u64
     fn set_parameter(unit: u64, id: u32, scope: u32, element: u32, value: f32, offset: u32) -> i32 = "AudioUnitSetParameter"
+    fn unit_property(unit: u64, id: u32, scope: u32, element: u32, mut value: u32, mut size: u32) -> i32 = "AudioUnitGetProperty"
+    @objc("outputNode") fn output_node(engine: Id) -> Id
+    @objc_class("NSNotificationCenter") fn center_class() -> Id
+    @objc("defaultCenter") fn default_center(cls: Id) -> Id
+    @objc("addObserver:selector:name:object:") fn observe(center: Id, observer: Id, selector: u64, name: Id, object: Id)
+    @objc("removeObserver:") fn unobserve(center: Id, observer: Id)
+    fn selector(name: std.ffi.CStr) -> u64 = "sel_registerName"
+    fn symbol(library: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    @objc_class("NSMutableArray") fn list_class() -> Id
+    @objc("count") fn change_count(list: Id) -> u64
     fn write_samples(dst: u64, @ptr data: [f32], size: u64) -> u64 = "memcpy"
     fn read_samples(@ptr mut dst: [f32], src: u64, size: u64) -> u64 = "memcpy"
     fn read_words(@ptr mut dst: [u64], src: u64, size: u64) -> u64 = "memcpy"

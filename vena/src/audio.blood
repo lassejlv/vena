@@ -114,7 +114,7 @@ priv fn open_audio() -> Mixer needs { Platform } {
 }
 
 priv fn queue_call(m: Mixer, player: Id, call: PlayerCall) needs { Platform } {
-    let selector = Platform.selector(ns(match call {
+    let selector = Platform.named_selector(ns(match call {
         .Volume(_) => "setVolume:", .Pan(_) => "setPan:", .Rate(_) => "setRate:", .Loops(_) => "setNumberOfLoops:",
         .Seek(_) => "setCurrentTime:", .Play => "play", .Pause => "pause", .Stop => "stop",
     }))

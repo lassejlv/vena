@@ -2,9 +2,12 @@ Package {
     name: "vena"
     version: "0.2.0"
     caps: []
-    test_caps: [.Fs, .Env]
+    test_caps: [.Fs, .Env, .Clock, .Stdio]
     ffi: Ffi {
         symbols: [
+            // Studio device changes. The AudioObject calls and the ones after them are for its test.
+            "AudioUnitGetProperty", "NSMutableArray", "NSNotificationCenter", "addObserver:selector:name:object:", "count", "defaultCenter", "dlsym", "outputNode", "removeObserver:", "sel_registerName",
+            "AudioObjectGetPropertyData", "AudioObjectGetPropertyDataSize", "AudioUnitGetParameter", "AudioUnitSetProperty", "inputConnectionPointForNode:inputBus:", "node",
             // Custom renderers
             "setArrayLength:", "replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:", "setViewport:", "setClearColor:", "setFragmentBuffer:offset:atIndex:", "CGColorSpaceCreateWithName", "setColorspace:", "CGAssociateMouseAndMouseCursorPosition", "NSCursor", "hide", "unhide", "CGImageGetDataProvider", "CGDataProviderCopyData", "CGImageGetAlphaInfo", "CGImageGetBitmapInfo", "CGImageGetBitsPerPixel", "CGImageGetColorSpace", "CGColorSpaceGetModel", "CGImageGetBytesPerRow", "CGDataProviderCreateWithCFData", "CGFontCreateWithDataProvider", "CTFontCreateWithGraphicsFont", "CTFontCopyGraphicsFont",
             "AVAudioEngine", "AVAudioFile", "AVAudioFormat", "AVAudioMixerNode", "AVAudioPCMBuffer", "AVAudioPlayerNode", "AVAudioUnitEffect", "AudioUnitSetParameter", "CFAttributedStringCreate", "CGContextSetTextPosition", "CTFontCopyFontDescriptor", "CTFontCreateWithFontDescriptor", "CTFontDescriptorCreateCopyWithFeature", "CTLineCreateWithAttributedString", "CTLineDraw", "CTLineGetTypographicBounds", "NSMutableDictionary", "NSNumber", "NSURL", "arrowCursor", "attachNode:", "audioUnit", "channelCount", "connect:to:format:", "fileURLWithPath:", "floatChannelData", "frameLength", "initForReading:error:", "initStandardFormatWithSampleRate:channels:", "initWithAudioComponentDescription:", "initWithPCMFormat:frameCapacity:", "isRunning", "mainMixerNode", "numberWithDouble:", "numberWithInt:", "pointingHandCursor", "processingFormat", "readIntoBuffer:error:", "sampleRate", "scheduleBuffer:atTime:options:completionHandler:", "set", "setFrameLength:", "setObject:forKey:", "setOutputVolume:", "startAndReturnError:",
@@ -95,6 +98,6 @@ Package {
         ]
         linux: Link { libs: ["SDL3"] }
         windows: Link { libs: ["SDL3"] }
-        macos: Link { frameworks: ["AppKit", "Foundation", "QuartzCore", "Metal", "CoreText", "CoreGraphics", "AVFAudio", "AudioToolbox", "ImageIO", "GameController"] }
+        macos: Link { frameworks: ["AppKit", "Foundation", "QuartzCore", "Metal", "CoreText", "CoreGraphics", "AVFAudio", "AudioToolbox", "CoreAudio", "ImageIO", "GameController"] }
     }
 }
