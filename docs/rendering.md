@@ -147,9 +147,18 @@ Open and close scopes between frames, after `present` or `skip` and before the n
 
 - `start` returns false when there is no output device. `play` then returns `.None` and the game continues in silence.
 - `pause` keeps every sound where it is, and `start` carries on from there. About 20 ms repeat.
-- macOS stops the engine when the output device changes. `studio.running` turns false at the next call, and `start` turns sound back on. **Sounds that were playing are gone,** so start your loops again.
+- macOS stops the engine when the output device changes. `studio.running` turns false at the next call, and `start` turns sound back on. **Sounds that were playing are gone,** also when the device changed during a pause.
+- `studio.live(take)` is true while a sound plays, loops or is held by a pause. It is false once the sound has finished, was stopped or replaced, or was lost with its device. **After `start`, ask it for each loop** and play the ones that are gone, as below.
 - `load_recording` does not resample. Check `Recording.rate`, because `Studio` plays everything at 48 kHz.
 - `load_recording` does not trim either. Apple's decoder leaves 576 extra samples at the start of mono MP3s. Drop them yourself if a loop or a cue must be exact, or use WAV.
+
+```blood
+// Every frame outside the pause menu. `music` is an Option<vena.Take>.
+if studio.start() {
+    let playing = if music is .Some(take) { studio.live(take) } else { false }
+    if !playing { music = studio.play(left, right, true) }
+}
+```
 
 ## Other limits
 
