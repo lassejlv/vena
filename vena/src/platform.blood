@@ -267,6 +267,12 @@ pub extern service Platform {
     @objc_class("NSCursor") fn cursor_class() -> Id
     @objc("hide") fn hide_cursor(cls: Id)
     @objc("unhide") fn show_cursor(cls: Id)
+    @objc_class("NSEvent") fn event_class() -> Id
+    @objc("pressedMouseButtons") fn pressed_buttons(cls: Id) -> u64
+    @objc("convertPointToScreen:") fn to_screen(win: Id, move point: Point) -> Point
+    fn main_display() -> u32 = "CGMainDisplayID"
+    fn display_bounds(display: u32) -> Rect = "CGDisplayBounds"
+    fn warp_cursor(move point: Point) -> i32 = "CGWarpMouseCursorPosition"
 
     fn image_provider(image: Id) -> Option<Id> = "CGImageGetDataProvider"
     fn image_data(provider: Id) -> Option<Id> = "CGDataProviderCopyData"
@@ -362,6 +368,9 @@ pub extern service Platform {
     fn sdl_title(win: u64, @ptr title: [u8]) -> bool = "SDL_SetWindowTitle"
     fn sdl_event(@ptr mut event: [u8]) -> bool = "SDL_PollEvent"
     fn mouse_position(mut x: f32, mut y: f32) -> u32 = "SDL_GetMouseState"
+    fn mouse_buttons(mut x: f32, mut y: f32) -> u32 = "SDL_GetGlobalMouseState"
+    fn hold_mouse(win: u64, enabled: bool) -> bool = "SDL_SetWindowRelativeMouseMode"
+    fn place_mouse(win: u64, x: f32, y: f32) = "SDL_WarpMouseInWindow"
     fn window_size(win: u64, mut w: i32, mut h: i32) -> bool = "SDL_GetWindowSize"
     fn open_gamepad(id: u32) -> u64 = "SDL_OpenGamepad"
     fn close_gamepad(pad: u64) = "SDL_CloseGamepad"

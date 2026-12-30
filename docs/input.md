@@ -79,6 +79,24 @@ Travel below `inner` reads as zero, travel beyond `outer` as full, and the rest 
 
 When the window loses focus, every key, button, stick and trigger is released, with release edges. Controllers are ignored until focus returns. A controller button that is still held then reads as down without a new press.
 
+## Hold the pointer
+
+For mouse look, set `world.capture_pointer`. The window hides the pointer and holds it, and movement keeps arriving as `input.dx` and `input.dy`, also past the edge of the screen. `input.x` and `input.y` stay where the pointer was taken, and it comes back there.
+
+```blood
+world.capture_pointer = !game.menu_open
+```
+
+Set it from a system on any tick. It works in `vena.run` and `vena.run_live` and is off by default. A game can also hold the pointer only while a button is down.
+
+- The host lets go when the window loses focus, when the game sets it to `false`, and when the window closes or the run fails. The game does not have to watch the focus.
+- When focus returns, the host takes the pointer again once every mouse button is up. The click that brought the window back never reaches the game, so it cannot fire a shot, and a title bar can still be dragged.
+- While the game asks but the window does not have the pointer, movement reads as zero, so the view does not jump.
+- A playback of a recording never takes the pointer. A recording holds input only, so set `capture_pointer` from game state in a fixed tick.
+- While the pointer is held, `dx` and `dy` are the mouse's own counts on Windows and Linux, without the system's acceleration. On macOS they are accelerated like the pointer. Offer a sensitivity setting.
+
+A game with its own renderer uses `Canvas.capture` on macOS and lets go itself when `input.focused` turns false. See [Trail](../examples/trail/src/game.blood) for free look with a setting that goes back to dragging.
+
 ## Rebind
 
 Wait for the next control with `input.capture()`, then bind it. The capture reports keys, mouse buttons and controller buttons, never mouse movement.

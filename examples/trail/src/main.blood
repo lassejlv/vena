@@ -66,6 +66,7 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env }
     let bindings = if own { vena.player_path("controls.txt","trail") ?? "" } else { "" }
     let problem = ""
     load_bindings(mut app.game.actions,bindings) catch { vena.EngineError { message } => problem = message.clone() }
+    app.game.free_look = !cfg.demo && cfg.record.is_empty() && cfg.replay.is_empty() && load_free_look(bindings)
     if !cfg.record.is_empty() { app.record()? }
     if !cfg.replay.is_empty() { app.play(vena.Replay.load(cfg.replay)?)? }
     let input = vena.Input.new()
@@ -80,7 +81,7 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env }
     // The game handles Escape itself, except in a replay, where it hears only the recording.
     let result = try vena.run_live(mut app,trail_rules,title: "Trail",width: cfg.width,height: cfg.height,frame_limit: cfg.frames,
         show_stats: false,exit_on_escape: !cfg.replay.is_empty())
-    if app.game.menu.changed && !bindings.is_empty() { save_bindings(app.game.actions,bindings)? }
+    if app.game.menu.changed && !bindings.is_empty() { save_bindings(app.game.actions,bindings,app.game.free_look)? }
     if !cfg.record.is_empty() { app.stop_recording()?.save(cfg.record)? }
     result?
     "Trail / ${summary(app.game)}${if problem.is_empty() { "" } else { "\nUsed the default controls. $problem" }}"
@@ -89,7 +90,7 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env }
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let args = std.os.args()
     if args.contains("--help") {
-        std.sys.Stdio.eprintln("Trail | WASD runs, Space jumps, drag the mouse or use the arrow keys to look, R starts again, Esc quits.\nOn a controller the sticks run and look, A jumps and Y starts again. C or Menu changes the controls.\nH shows the level keys.\n--level FILE --demo --record FILE --replay FILE --mute --snapshot FILE --time SECONDS --frames N --width W --height H")
+        std.sys.Stdio.eprintln("Trail | WASD runs, Space jumps, the mouse or the arrow keys look, R starts again, Esc quits.\nOn a controller the sticks run and look, A jumps and Y starts again. C or Menu changes the controls, and there the mouse can look by dragging instead. A recording starts with dragging.\nH shows the level keys.\n--level FILE --demo --record FILE --replay FILE --mute --snapshot FILE --time SECONDS --frames N --width W --height H")
         return 0
     }
     provide { vena.Platform } {

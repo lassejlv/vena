@@ -12,6 +12,8 @@ priv const LOOK: f32 = 0.005
 priv const TURN: f32 = 2.6
 priv const TILT: f32 = 1.8
 priv const DRIFT: f32 = 1.1
+// Ticks after a free look before the camera drifts again.
+priv const REST: u64 = 90
 
 // Camera distance in the open and between walls.
 priv const FAR: f32 = 5.6
@@ -24,6 +26,10 @@ pub struct Hike {
     follow: vena.Follow = vena.Follow {},
     actions: vena.Actions = default_actions(),
     menu: Menu = Menu {},
+    /// The mouse looks without a button. A recording starts with dragging, as
+    /// the first ones did, and a change on the controls screen is part of it.
+    free_look: bool = false,
+    rest: u64 = 0,
     movement: vena.Movement = vena.Movement {},
     phase: Phase = .Ready,
     /// Where a fall returns to.
@@ -105,21 +111,26 @@ priv fn fall(mut w: vena.World, mut g: Hike) {
 priv fn look_around(mut g: Hike, keys: vena.Input, side: f32, dt: f32) {
     let turn = g.actions.axis_value(keys,"turn")*TURN*dt
     let tilt = g.actions.axis_value(keys,"tilt")*TILT*dt
-    if g.actions.down(keys,"drag") {
-        let drag = g.actions.stick_motion(keys,"look")
-        turn += drag.x*LOOK
-        tilt += drag.y*LOOK
-    } else if turn == 0.0 && tilt == 0.0 { turn = side*DRIFT*dt }
+    if g.rest > 0 { g.rest -= 1 }
+    let dragging = g.actions.down(keys,"drag")
+    if dragging || g.free_look {
+        let by = g.actions.stick_motion(keys,"look")
+        turn += by.x*LOOK
+        tilt += by.y*LOOK
+        if !dragging && (by.x != 0.0 || by.y != 0.0) { g.rest = REST }
+    }
+    if !dragging && g.rest == 0 && turn == 0.0 && tilt == 0.0 { turn = side*DRIFT*dt }
     g.follow.look(-turn,-tilt)
 }
 
 priv fn screens(mut w: vena.World, mut g: Hike, frame: vena.Frame) {
     let keys = if g.demo { g.feed } else { frame.input }
-    if g.menu.open { navigate(mut g.menu,mut g.actions,keys) }
+    if g.menu.open { navigate(mut g.menu,mut g.actions,mut g.free_look,keys) }
     else if g.actions.pressed(keys,"controls") { g.menu = Menu { open: true, changed: g.menu.changed } }
     else if g.actions.pressed(frame.input,"back") { w.exit_requested = true }
     // The platforms wait too, so nobody comes back to an empty quay.
     w.physics.paused = g.menu.open
+    w.capture_pointer = g.free_look && !g.menu.open
 }
 
 // Runs after physics, so platforms have already moved and carry the walker

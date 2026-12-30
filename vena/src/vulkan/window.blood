@@ -91,10 +91,42 @@ priv fn sdl_apply(mut input: Input, mut pads: PadPorts, event: [u8], options: Wi
     true
 }
 
-priv fn sdl_poll(win: u64, mut input: Input, mut pads: PadPorts, options: Window) -> bool needs { Platform } {
+/// Returns false for a click or a movement that is not for the game.
+priv fn sdl_pointer_event(mut pointer: PointerHold, kind: u32, now: u64) -> bool {
+    match kind {
+        526 | 527 => pointer_focus(mut pointer,kind == 526,now),
+        1024 => return pointer_moves(pointer,now),
+        1025 => return pointer_clicks(pointer),
+        _ => {},
+    }
+    true
+}
+
+/// SDL drops the movement still in its queue here, and moves the pointer without
+/// reporting it, so the view does not jump.
+priv fn sdl_hold_pointer(win: u64, pointer: PointerHold, on: bool, input: Input) needs { Platform } {
+    let width: i32 = 0
+    let height: i32 = 0
+    // Back to where it was taken. Without focus it belongs to another window.
+    if !on && pointer.focused && Platform.window_size(win,mut width,mut height) {
+        Platform.place_mouse(win,input.x*width.to_f32(),input.y*height.to_f32())
+    }
+    let _ = Platform.hold_mouse(win,on)
+}
+
+priv fn sdl_pointer(win: u64, mut pointer: PointerHold, input: Input) needs { Platform } {
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    let buttons = pointer.returning && Platform.mouse_buttons(mut x,mut y) != 0
+    if pointer_update(mut pointer,buttons,std.perf.now_ns()) { sdl_hold_pointer(win,pointer,pointer.held,input) }
+}
+
+priv fn sdl_poll(win: u64, mut input: Input, mut pads: PadPorts, mut pointer: PointerHold, options: Window) -> bool needs { Platform } {
     let event: [u8;128] = [0;128]
     while Platform.sdl_event(mut event) {
-        match std.bytes.load_u32_le(event,0) {
+        let kind = std.bytes.load_u32_le(event,0)
+        if !sdl_pointer_event(mut pointer,kind,std.perf.now_ns()) { continue }
+        match kind {
             0x653 => {
                 let id = std.bytes.load_u32_le(event,16)
                 let handle = Platform.open_gamepad(id)
@@ -108,14 +140,17 @@ priv fn sdl_poll(win: u64, mut input: Input, mut pads: PadPorts, options: Window
             _ => if !sdl_apply(mut input,mut pads,event,options) { return false },
         }
     }
+    sdl_pointer(win,mut pointer,input)
     let width: i32 = 0
     let height: i32 = 0
     if Platform.window_size(win,mut width,mut height) && width > 0 && height > 0 {
-        let x: f32 = 0.0
-        let y: f32 = 0.0
-        let _ = Platform.mouse_position(mut x,mut y)
-        input.x = x/width.to_f32()
-        input.y = y/height.to_f32()
+        if !pointer.held {
+            let x: f32 = 0.0
+            let y: f32 = 0.0
+            let _ = Platform.mouse_position(mut x,mut y)
+            input.x = x/width.to_f32()
+            input.y = y/height.to_f32()
+        }
         input.aspect = width.to_f32()/height.to_f32()
     }
     true
@@ -143,6 +178,8 @@ priv fn vk_run<G: std.Storable>(mut app: App<G>, options: Window, between: (mut 
     let plan = RenderPlan.new()
     let input = Input.new()
     let pads = PadPorts {}
+    let pointer = PointerHold {}
+    defer { if pointer.held { sdl_hold_pointer(win,pointer,false,input) } }
     let stats = options.show_stats
     let sound = PortableMixer {}
     defer end_stream(sound)
@@ -153,7 +190,8 @@ priv fn vk_run<G: std.Storable>(mut app: App<G>, options: Window, between: (mut 
     let frames: u64 = 0
     let shown: u64 = 0
     while !app.world.exit_requested && (options.frame_limit == 0 || shown < options.frame_limit) {
-        if !sdl_poll(win,mut input,mut pads,options) { break }
+        pointer.asked = wants_pointer(app)
+        if !sdl_poll(win,mut input,mut pads,mut pointer,options) { break }
         let cmd = vk_need(Platform.begin_gpu(device),"Acquire Vulkan command buffer")?
         let target: u64 = 0
         let width: u32 = 0
