@@ -1,0 +1,107 @@
+namespace trail
+
+/// Plays the level's waypoints with the keys and mouse a player has. It reads
+/// the world and returns input, so a recording of it is an ordinary recording.
+pub struct Pilot {
+    next: u64 = 0,
+    riding: bool = false,
+    gap: f32 = 1000.0,
+    hold: u64 = 0,
+    keys: vena.Input = vena.Input.new(),
+}
+
+/// Start again from the waypoint nearest to a checkpoint.
+pub fn Pilot.resume(mut p: Pilot, c: Course, at: vena.Vec3) {
+    let next: u64 = 0
+    let nearest = std.f32.INFINITY
+    for i in 0..c.route.len() {
+        let gap = c.route[i].at.sub(at).length()
+        if gap < nearest {
+            nearest = gap
+            next = i
+        }
+    }
+    p = Pilot { next, keys: p.keys }
+}
+
+priv fn flat(v: vena.Vec3) -> vena.Vec3 { vena.v3(v.x,0.0,v.z) }
+
+/// The end of a platform's travel that is nearest to a point.
+priv fn dock(o: vena.SceneObject, to: vena.Vec3) -> vena.Vec3 {
+    let .Some(path) = o.travel else { return o.position }
+    let a = o.position.add(path.delta)
+    let b = o.position.sub(path.delta)
+    if a.sub(to).length() < b.sub(to).length() { a } else { b }
+}
+
+pub fn Pilot.steer(mut p: Pilot, w: vena.World, player: vena.Entity, c: Course, follow: Follow, grounded: bool) -> vena.Input {
+    let keys = p.keys
+    keys.clear_edges()
+    p.hold = if p.hold > 0 { p.hold-1 } else { 0 }
+    let here = if w.transforms.get(player) is .Some(t) { t.translation } else { vena.Vec3 {} }
+    let goal = p.aim(w,c,here,grounded)
+    keys.set(.Space,p.hold > 0)
+    let away = if goal is .Some(to) { flat(to.sub(here)) } else { vena.Vec3 {} }
+    let distance = away.length()
+    let moving = distance > 0.12
+    // Eight directions, like the keys. The camera makes up the rest.
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    if moving {
+        let way = away.mul(1.0/distance)
+        let side = way.dot(follow.heading(1.0,0.0))
+        let ahead = way.dot(follow.heading(0.0,1.0))
+        if side.abs() > 0.3827 { x = side }
+        if ahead.abs() > 0.3827 { y = ahead }
+        let turn = if distance > 0.9 { std.f32.atan2(side,ahead) } else { 0.0 }
+        keys.dx = std.f32.round((turn*0.16/LOOK).clamp(-14.0,14.0))
+    }
+    keys.set(.MouseRight,true)
+    keys.set(.D,x > 0.0)
+    keys.set(.A,x < 0.0)
+    keys.set(.W,y > 0.0)
+    keys.set(.S,y < 0.0)
+    p.keys = keys
+    keys
+}
+
+// Where to go now, or nothing when it is time to stand still.
+pub fn Pilot.aim(mut p: Pilot, w: vena.World, c: Course, here: vena.Vec3, grounded: bool) -> Option<vena.Vec3> {
+    if p.next >= c.route.len() { return .None }
+    let point: view Waypoint = c.route[p.next]
+    let gap = flat(point.at.sub(here)).length()
+    match point.act {
+        .Go => if gap < 0.35 && grounded { p.next += 1 },
+        .Leap => if gap < 0.35 && grounded {
+            p.next += 1
+            p.hold = 24
+        },
+        .Ride => return p.ride(w,c,point,gap),
+    }
+    if p.next < c.route.len() { .Some(c.route[p.next].at) } else { .None }
+}
+
+pub fn Pilot.ride(mut p: Pilot, w: vena.World, c: Course, point: Waypoint, gap: f32) -> Option<vena.Vec3> {
+    let .Some(doc) = w.scene_doc() else { return .None }
+    let .Some(i) = doc.find(point.target) else { return .None }
+    let .Some(e) = w.scene_entity(point.target) else { return .None }
+    let .Some(t) = w.transforms.get(e) else { return .None }
+    if !p.riding && gap > 0.35 { return .Some(point.at) }
+    // Step across while the platform is still slowing down for its stop.
+    // The rules make sure that a ride is never the last waypoint.
+    let exit = c.route[p.next+1].at
+    let stop = dock(doc.objects[i],if p.riding { exit } else { point.at })
+    let left = t.translation.sub(stop).length()
+    let arriving = left < p.gap && left < 0.35
+    p.gap = left
+    if arriving {
+        p.gap = 1000.0
+        if p.riding {
+            p.riding = false
+            p.next += 1
+            return .Some(exit)
+        }
+        p.riding = true
+    }
+    if p.riding { .Some(t.translation) } else { .None }
+}
