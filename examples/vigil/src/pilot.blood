@@ -32,7 +32,7 @@ pub fn Pilot.steer(mut p: Pilot, w: vena.World, g: Vigil) -> vena.Input {
     keys.dy = 0.0
     if look.length() > 0.0 {
         let turn = wrap(yaw_to(look)-g.now.follow.yaw)
-        let tilt = (if plan.aim { -std.f32.atan2(look.y,flat(look).length()) } else { 0.24 })-g.now.follow.pitch
+        let tilt = (if plan.aim { -std.f32.atan2(look.y,flat(look).length()) } else { 0.28 })-g.now.follow.pitch
         keys.dx = std.f32.round((-turn*0.22/LOOK).clamp(-34.0,34.0))
         keys.dy = std.f32.round((tilt*0.22/LOOK).clamp(-20.0,20.0))
         // The last bit of a turn is less than one unit.
@@ -116,7 +116,7 @@ priv fn sight(w: vena.World, g: Vigil, guard: vena.Vec3) -> bool {
 }
 
 pub fn Pilot.shoot(mut p: Pilot, w: vena.World, g: Vigil, at: vena.Vec3, guard: vena.Vec3) -> Plan {
-    let from = at.add(v(0.0,HIP+g.now.follow.height,0.0))
+    let from = at.add(v(0.0,HIP+g.now.follow.height,0.0)).add(g.now.follow.heading(1.0,0.0).mul(g.tuning.shoulder))
     // A little ahead of a guard on the move.
     let lead = g.now.guard.walker.velocity.mul(guard.sub(from).length()/g.tuning.bolt.speed+0.12)
     let look = guard.add(v(0.0,0.25,0.0)).add(lead).sub(from)

@@ -19,6 +19,8 @@ pub struct Vigil {
     cues: Vec<Cue> = [],
     actions: vena.Actions = default_actions(),
     menu: Menu = Menu {},
+    /// The mouse should belong to the game. World.capture_pointer takes this.
+    pointer: bool = false,
     revision: u64 = 0,
     demo: bool = false,
     pilot: Pilot = Pilot {},
@@ -103,9 +105,6 @@ priv fn autopilot(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
     g.pilot = move pilot
 }
 
-/// Whether the mouse should belong to the game now.
-pub fn Vigil.wants_pointer(g: Vigil) -> bool { !g.menu.open && g.now.phase == .Playing }
-
 priv fn screens(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     g.cues.clear()
     let keys = if g.demo { g.feed } else { frame.input }
@@ -113,6 +112,7 @@ priv fn screens(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     else if g.actions.pressed(keys,"controls") { g.menu.open = true; g.menu.note = "" }
     else if g.actions.pressed(frame.input,"back") { w.exit_requested = true }
     w.physics.paused = g.menu.open
+    g.pointer = !g.menu.open && g.now.phase == .Playing
 }
 
 // Before physics: read the input, turn the camera, and let the guard decide.
@@ -180,7 +180,7 @@ priv fn rouse(w: vena.World, mut g: Vigil, dt: f32) {
 /// guard is almost there.
 priv fn aim_point(w: vena.World, g: Vigil) -> vena.Vec3 {
     let f: view vena.Follow = g.now.follow
-    let from = middle(w,g.now.player.body).add(v(0.0,f.height,0.0))
+    let from = middle(w,g.now.player.body).add(v(0.0,f.height,0.0)).add(f.heading(1.0,0.0).mul(g.tuning.shoulder))
     let (rise,level) = std.f32.sin_cos(f.pitch)
     let ahead = forward_of(f.yaw).mul(level).add(v(0.0,-rise,0.0))
     if g.now.guard.up() {
@@ -425,7 +425,7 @@ priv fn exchange(w: vena.World, mut g: Vigil, dt: f32) {
             },
             .Staggered { entity, on } => {
                 let act: Act = if on { .Hurt } else { .Free }
-                if entity == him { g.now.guard.begin(act) } else { g.now.player.begin(act) }
+                if entity == him { if g.now.guard.up() { g.now.guard.begin(act) } } else if g.now.player.up() { g.now.player.begin(act) }
             },
             .Defeated { entity, .. } => if entity == him {
                 g.now.guard.begin(.Down)
@@ -443,7 +443,7 @@ priv fn exchange(w: vena.World, mut g: Vigil, dt: f32) {
                 let front = forward_of(g.now.guard.facing).mul(0.55)
                 g.cues.push(.Blocked { at: middle(w,him).add(front).add(v(0.0,0.35,0.0)), bolt })
             },
-            .Swung { .. } | .Fired { .. } | .Hit(_) => {},
+            .Swung { .. } | .Fired { .. } | .Hit(_) | .Protected { .. } | .Ready { .. } => {},
         }
     }
     // The blow is over and the player is not where it fell.

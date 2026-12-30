@@ -290,17 +290,18 @@ priv fn pose_of(clip: str, time: f32, heavy: bool, stride: f32, pace: f32, tilt:
             staff = 0.4*hit
         },
         "defeat" => {
-            // Down on both knees, and leaning on the weapon.
+            // Down on both knees, bent over to one side.
             let down = ease(0.0,0.55,time)
-            for leg in [LEG_L,LEG_R] { p.turns[leg] = v(0.42*down,0.0,if leg == LEG_L { -0.10 } else { 0.10 }) }
-            for shin in [SHIN_L,SHIN_R] { p.turns[shin] = v(-1.85*down,0.0,0.0) }
-            p.turns[CHEST] = v(-0.55*down,0.0,0.0)
-            p.turns[HEAD] = v(-0.50*down,0.0,0.0)
-            p.turns[ARM_L] = v(0.35*down,0.0,-0.10)
-            p.turns[ARM_R] = v(0.9*down,0.0,0.10)
-            p.turns[FOREARM_R] = v(0.6,0.0,0.0)
-            p.sink = 0.42*down
-            staff = -0.05
+            for leg in [LEG_L,LEG_R] { p.turns[leg] = v(0.30*down,0.0,if leg == LEG_L { -0.16 } else { 0.16 }) }
+            for shin in [SHIN_L,SHIN_R] { p.turns[shin] = v(-1.80*down,0.0,0.0) }
+            p.turns[HIPS] = v(0.0,0.0,0.18*down)
+            p.turns[CHEST] = v(-0.75*down,0.35*down,0.42*down)
+            p.turns[HEAD] = v(-0.60*down,0.0,0.25*down)
+            p.turns[ARM_L] = v(0.75*down,0.0,-0.35*down)
+            p.turns[ARM_R] = v(0.9*down,0.0,0.75*down)
+            p.turns[FOREARM_R] = v(0.3,0.0,0.0)
+            p.sink = 0.44*down
+            staff = -0.55*down
         },
         _ => {},
     }

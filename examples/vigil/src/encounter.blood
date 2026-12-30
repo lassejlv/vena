@@ -116,6 +116,8 @@ pub struct Tuning {
     /// Height of the camera's pivot above the hips.
     high: f32 = 1.0,
     higher: f32 = 1.24,
+    /// How far the camera stands to the right, so the player does not hide the guard.
+    shoulder: f32 = 0.62,
     wide: f32 = 0.98,
     narrow: f32 = 0.76,
 }
@@ -156,12 +158,14 @@ priv fn new_encounter(w: vena.World, c: Course, t: Tuning, player: vena.Entity, 
     walker.settings.jump_height = c.jump_height
     let foe = Foe.new(c.patrol,7,c.post_yaw)
     foe.settings.run = c.guard_speed
+    // Long enough to walk round to the other gate and look there.
+    foe.settings.search = 22.0
     Encounter {
         player: Actor { body: player, heavy: false, walker, facing: c.start_yaw },
         guard: Actor { body: guard, heavy: true, walker: foe.walker(), facing: c.post_yaw },
         foe: move foe,
         combat: move combat,
-        follow: vena.Follow { yaw: c.start_yaw, height: t.high, distance: t.far, fov: t.wide, pitch: 0.24, max_pitch: 1.0 },
+        follow: vena.Follow { yaw: c.start_yaw, height: t.high, distance: t.far, fov: t.wide, pitch: 0.28, max_pitch: 1.0 },
         gates: Vec.filled(c.gates.len(),0.0),
     }
 }

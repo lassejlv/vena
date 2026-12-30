@@ -55,6 +55,9 @@ pub enum CombatEvent {
     Hit(CombatHit),
     /// Would have been a hit without protection.
     Evaded { attacker: vena.Entity, victim: vena.Entity, swing: u64 },
+    /// These two are never sent here.
+    Protected { entity: vena.Entity, on: bool },
+    Ready { entity: vena.Entity, name: str },
     Staggered { entity: vena.Entity, on: bool },
     Defeated { entity: vena.Entity, by: vena.Entity },
 }

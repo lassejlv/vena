@@ -7,7 +7,7 @@
     {"key": "jump_height", "value": 1.2},
     {"key": "guard_speed", "value": 4.4},
     {"key": "player_health", "value": 100.0},
-    {"key": "guard_health", "value": 120.0}
+    {"key": "guard_health", "value": 110.0}
   ],
   "meshes": [
     {"id": "box-120-2-130", "primitive": "box", "size": {"x":120.0,"y":2.0,"z":130.0}},

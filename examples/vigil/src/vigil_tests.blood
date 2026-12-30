@@ -135,7 +135,7 @@ test "a guard that hunts finds the other way round when the gate shuts in front 
         put_at(mut app,player,v(0.0,0.2,5.0),0.0)
         app.game.now.noises.push(Noise { at: v(0.0,0.2,5.0), reach: 50.0 })
         let through = false
-        for _i in 0..900 {
+        for _i in 0..1500 {
             // The player stays alive to be found.
             hold(mut app,[],1)
             let p = him(app)
@@ -295,7 +295,7 @@ test "a checkpoint heals, and waits while the guard is at the player's heels" {
         hold(mut app,[],10)
         assert app.game.now.reached.is_empty()
         alone(mut app)
-        app.game.now.foe.enter(.Patrol)
+        app.game.now.foe.state = .Patrol
         app.game.now.foe.alert = 0.0
         hold(mut app,[],5)
         assert app.game.now.reached == ["checkpoint-1"] && app.game.now.health(player) == 1.0
@@ -309,7 +309,7 @@ test "the guard stops hits from the front while it fights, and nothing from behi
             let app = open()?
             let (player,guard) = (app.game.now.player.body,app.game.now.guard.body)
             face_off(mut app,1.5)
-            app.game.now.foe.enter(.Chase)
+            app.game.now.foe.state = .Chase
             app.game.now.foe.alert = 1.0
             if !front { app.game.now.foe.yaw = 0.0 }
             let (hits,blocked): (u64,u64) = (0,0)
@@ -317,7 +317,7 @@ test "the guard stops hits from the front while it fights, and nothing from behi
             input.set(.MouseLeft,true)
             for _i in 0..16 {
                 // Hold the guard in its stance. This is about where a hit comes from.
-                app.game.now.foe.enter(.Chase)
+                app.game.now.foe.state = .Chase
                 app.game.now.foe.yaw = if front { std.f32.PI } else { 0.0 }
                 put_at(mut app,guard,v(0.0,0.0,10.5),app.game.now.foe.yaw)
                 app.step(TICK,input)
@@ -398,7 +398,7 @@ test "the controls screen binds, refuses, turns the shake off and resets, and th
         let app = open()?
         face_off(mut app,6.0)
         tap(mut app,.C)
-        assert app.game.menu.open && !app.game.wants_pointer()
+        assert app.game.menu.open && !app.game.pointer
         let still = state_of(app)
         for _i in 0..5 { tap(mut app,.Down) }
         assert ROWS[app.game.menu.row].0 == "jump"
@@ -417,7 +417,7 @@ test "the controls screen binds, refuses, turns the shake off and resets, and th
         hold(mut app,[],60)
         assert state_of(app) == still
         tap(mut app,.Escape)
-        assert !app.game.menu.open && app.game.wants_pointer() && !app.world.exit_requested
+        assert !app.game.menu.open && app.game.pointer && !app.world.exit_requested
         hold(mut app,[.Escape],1)
         assert app.world.exit_requested
     }

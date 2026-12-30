@@ -22,6 +22,9 @@ pub struct FoeSettings {
     walk: f32 = 1.5,
     hurry: f32 = 2.8,
     run: f32 = 4.4,
+    /// Seconds spent on a noise, and on a search.
+    curious: f32 = 14.0,
+    search: f32 = 12.0,
     stagger: u64 = 27,
     sweep: FoeAttack = FoeAttack { near: 0.0, far: 1.9, tell: 36, lock: 7, strike: 15, opening: 54, advance: 1.0 },
     lunge: FoeAttack = FoeAttack { near: 2.2, far: 3.4, tell: 48, lock: 12, strike: 21, opening: 72, advance: 8.0 },
@@ -148,7 +151,7 @@ pub fn Foe.decide(mut f: Foe, view: FoeView, dt: f32) -> FoeIntent {
         .Investigate | .Search => {
             let place = f.last
             if f.walk_to(mut i,place,f.settings.hurry,motion,dt) { f.yaw = wrap(f.yaw+1.6*dt) }
-            if f.time > 14.0 { f.enter(.Patrol) }
+            if f.time > (if f.state == .Search { f.settings.search } else { f.settings.curious }) { f.enter(.Patrol) }
         },
         .Chase => f.chase(mut i,seen,motion,dt),
         .Windup => {
