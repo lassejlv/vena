@@ -1,0 +1,97 @@
+namespace vigil
+
+@derive(Copy, Eq)
+priv enum Effect {
+    Step, Tread, Jump, Land, Swing, Heavy, Windup, Hit, Block, Hurt, Clang, Cast, Burst, Fizzle,
+    Pull, Gate, Notice, Saved, Refuse, Defeat, Down, Lit,
+}
+
+priv const EFFECTS: [Effect; 22] = [
+    .Step, .Tread, .Jump, .Land, .Swing, .Heavy, .Windup, .Hit, .Block, .Hurt, .Clang, .Cast, .Burst, .Fizzle,
+    .Pull, .Gate, .Notice, .Saved, .Refuse, .Defeat, .Down, .Lit,
+]
+
+/// Noise through a filter, and up to four struck notes one after the other.
+/// The filter opens or closes from the first value to the second.
+@derive(Copy)
+priv struct Recipe {
+    seconds: f32,
+    noise: f32 = 0.0, low: f32 = 0.1, high: f32 = 0.1,
+    /// Rises for this share of the time, then falls.
+    swell: f32 = 0.02,
+    note: f32 = 0.0, bend: f32 = 1.0, ring: f32 = 8.0, rough: f32 = 0.0,
+    chord: vena.Vec3 = vena.Vec3 {}, gap: f32 = 0.0,
+    voices: u64 = 2,
+}
+
+priv fn recipe(kind: Effect) -> Recipe {
+    match kind {
+        .Step => Recipe { seconds: 0.07, noise: 1.5, low: 0.18, high: 0.10, voices: 3 },
+        .Tread => Recipe { seconds: 0.16, noise: 1.6, low: 0.10, high: 0.04, note: 74.0, bend: 0.7, ring: 22.0, voices: 3 },
+        .Jump => Recipe { seconds: 0.19, noise: 1.3, low: 0.06, high: 0.18, swell: 0.3 },
+        .Land => Recipe { seconds: 0.20, noise: 1.6, low: 0.12, high: 0.05, note: 92.0, bend: 0.6, ring: 24.0 },
+        .Swing => Recipe { seconds: 0.24, noise: 1.5, low: 0.10, high: 0.42, swell: 0.55 },
+        .Heavy => Recipe { seconds: 0.34, noise: 2.2, low: 0.04, high: 0.16, swell: 0.5 },
+        .Windup => Recipe { seconds: 0.55, noise: 0.35, low: 0.03, high: 0.10, swell: 0.8, note: 118.0, bend: 1.55, ring: 1.6, rough: 0.3 },
+        .Hit => Recipe { seconds: 0.22, noise: 1.9, low: 0.40, high: 0.08, note: 168.0, bend: 0.5, ring: 17.0, rough: 0.5 },
+        .Block => Recipe { seconds: 0.55, noise: 0.5, low: 0.8, high: 0.5, note: 1240.0, ring: 7.5, rough: 0.7, chord: v(1873.0,2790.0,0.0) },
+        .Hurt => Recipe { seconds: 0.32, noise: 1.9, low: 0.22, high: 0.05, note: 118.0, bend: 0.45, ring: 11.0, rough: 0.7 },
+        .Clang => Recipe { seconds: 0.36, noise: 0.9, low: 0.6, high: 0.3, note: 410.0, ring: 13.0, rough: 0.9, chord: v(1137.0,0.0,0.0) },
+        .Cast => Recipe { seconds: 0.40, noise: 0.7, low: 0.5, high: 0.1, note: 330.0, bend: 2.1, ring: 9.0, rough: 0.2 },
+        .Burst => Recipe { seconds: 0.30, noise: 1.6, low: 0.5, high: 0.06, note: 210.0, bend: 0.5, ring: 15.0 },
+        .Fizzle => Recipe { seconds: 0.22, noise: 0.8, low: 0.8, high: 0.2, note: 150.0, bend: 0.8, ring: 20.0 },
+        .Pull => Recipe { seconds: 0.42, noise: 1.2, low: 0.25, high: 0.08, note: 132.0, bend: 0.8, ring: 13.0, rough: 0.8, chord: v(196.0,0.0,0.0), gap: 0.13 },
+        .Gate => Recipe { seconds: 1.0, noise: 1.7, low: 0.05, high: 0.05, note: 43.0, ring: 0.0, rough: 0.6, voices: 1 },
+        .Notice => Recipe { seconds: 0.62, note: 196.0, ring: 5.5, rough: 0.5, chord: v(277.2,0.0,0.0), gap: 0.13 },
+        .Saved => Recipe { seconds: 1.1, note: 523.25, ring: 4.6, chord: v(783.99,0.0,0.0), gap: 0.12 },
+        .Refuse => Recipe { seconds: 0.26, note: 132.0, bend: 0.85, ring: 17.0, rough: 0.4, chord: v(112.0,0.0,0.0), gap: 0.09 },
+        .Defeat => Recipe { seconds: 1.3, note: 220.0, ring: 3.4, rough: 0.2, chord: v(185.0,146.8,0.0), gap: 0.2 },
+        .Down => Recipe { seconds: 1.0, noise: 1.4, low: 0.10, high: 0.02, note: 98.0, bend: 0.6, ring: 5.0, rough: 0.4 },
+        .Lit => Recipe { seconds: 2.4, noise: 0.5, low: 0.04, high: 0.14, swell: 0.3, note: 392.0, ring: 2.6, chord: v(523.25,659.26,1046.5), gap: 0.14 },
+    }
+}
+
+priv fn render(r: Recipe) -> Vec<u8> {
+    let count = (r.seconds*48000.0).to_u64()
+    let samples: Vec<f32> = Vec.with_capacity(count)
+    let state: u32 = 24036583
+    let low: f32 = 0.0
+    let notes = [r.note,r.chord.x,r.chord.y,r.chord.z]
+    let phase = [0.0f32,0.0,0.0,0.0]
+    for i in 0..count {
+        let t = i.to_f32()/48000.0
+        let u = i.to_f32()/count.to_f32()
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223)
+        low += ((state >> 8).to_f32()/8388608.0-1.0-low)*std.f32.lerp(r.low,r.high,u)
+        // The gate loops, so it neither starts nor ends.
+        let level = if r.ring == 0.0 { 0.6 } else if u < r.swell { u/r.swell } else { let left = (1.0-u)/(1.0-r.swell); left*left }
+        let sum = low*r.noise*level
+        for k in 0..4 {
+            let since = t-r.gap*k.to_f32()
+            if notes[k] == 0.0 || since < 0.0 { continue }
+            phase[k] += std.f32.TAU*notes[k]*std.f32.lerp(1.0,r.bend,u)/48000.0
+            let tone = std.f32.sin(phase[k])+r.rough*std.f32.sin(phase[k]*2.76)*std.f32.exp(-2.0*r.ring*since)
+            sum += 0.36*tone*std.f32.exp(-r.ring*since)*(since*500.0).min(1.0)*(if r.ring == 0.0 { 1.0 } else { ((1.0-u)*12.0).min(1.0) })
+        }
+        samples.push(sum*0.8)
+    }
+    vena.wav(samples)
+}
+
+pub struct Sounds { ids: Vec<vena.SoundId>, gate: Option<vena.Voice> = .None, serial: u64 = 0 }
+
+pub fn Sounds.new(mut w: vena.World) -> Sounds {
+    let s = Sounds { ids: [] }
+    for kind in EFFECTS {
+        let r = recipe(kind)
+        s.ids.push(w.audio.add(render(r),r.voices))
+    }
+    s
+}
+
+pub fn Sounds.play(mut s: Sounds, mut w: vena.World, kind: Effect, volume: f32, pan: f32 = 0.0) -> Option<vena.Voice> {
+    let .Some(i) = EFFECTS.find_index({ e => e == kind }) else { return .None }
+    s.serial += 1
+    let looping = kind == .Gate
+    .Some(w.audio.play(s.ids[i],volume: volume,pan: pan,looping: looping,rate: if looping || recipe(kind).seconds > 0.5 { 1.0 } else { 0.94+0.12*noise(s.serial) }))
+}

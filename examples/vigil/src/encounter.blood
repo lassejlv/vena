@@ -1,0 +1,217 @@
+namespace vigil
+
+@derive(Copy, Eq, Show)
+pub enum Phase { Playing, Defeated, Won }
+
+@derive(Copy, Eq, Show)
+pub enum Act { Free, Swing, Cast, Use, Hurt, Down }
+
+/// Things that happened in a tick, for the eyes and ears. Nothing in the
+/// encounter reads them back.
+@derive(Copy)
+pub enum Cue {
+    Swing { heavy: bool }, Windup, Jump, Land(f32), Cast(vena.Vec3),
+    Hit(CombatHit), Blocked { at: vena.Vec3, bolt: bool }, Dodged(vena.Vec3), Clang { at: vena.Vec3, normal: vena.Vec3, bolt: bool },
+    NotReady(vena.Vec3), NotYet, Pull, Noticed, Saved, Defeated, Resumed, GuardDown, Lit,
+}
+
+// Both characters are 1.75 m tall. The middle of the capsule is HIP above the feet.
+priv const RADIUS: f32 = 0.35
+priv const HIP: f32 = 0.875
+
+/// Faster than this is a run, in metres per second.
+priv const RUNS: f32 = 2.6
+
+/// A character with a body: the player or the guard. Health, swings and
+/// staggering belong to Combat.
+pub struct Actor {
+    body: vena.Entity,
+    /// The guard hits harder and takes longer about it.
+    heavy: bool,
+    walker: vena.Walker,
+    facing: f32 = 0.0,
+    act: Act = .Free,
+    acting: Acting = Acting {},
+    /// The parts of the swing that runs, for its clip.
+    beats: Beats = Beats {},
+    /// Fastest fall since leaving the ground.
+    drop: f32 = 0.0,
+}
+
+/// Ticks before a weapon hits, while it does, and afterwards.
+@derive(Copy)
+pub struct Beats { windup: u64 = 1, active: u64 = 1, recovery: u64 = 1 }
+
+/// What the player asked for in this tick.
+@derive(Copy)
+pub struct Wish {
+    walk: vena.WalkIntent = vena.WalkIntent {},
+    aiming: bool = false,
+    use: bool = false,
+}
+
+/// What the player has done so far. The HUD teaches the rest.
+@derive(Copy, Eq, Show)
+pub struct Learned { walk: bool = false, jump: bool = false, pull: bool = false, cast: bool = false, swing: bool = false }
+
+/// Everything the simulation depends on, apart from where the two bodies are.
+/// A checkpoint is a copy of this.
+pub struct Encounter {
+    player: Actor,
+    guard: Actor,
+    foe: Foe,
+    intent: FoeIntent = FoeIntent {},
+    way: NavAgent = NavAgent {},
+    /// What there was to hear since the guard listened last, and where a hit on it came from.
+    noises: Vec<Noise> = [],
+    hurt: Option<vena.Vec3> = .None,
+    wish: Wish = Wish {},
+    combat: Combat,
+    follow: vena.Follow,
+    /// How far up each gate is, 0 to 1, and which one the lever wants up.
+    gates: Vec<f32>,
+    raised: Option<u64> = .None,
+    aim: vena.Vec3 = vena.Vec3 {},
+    /// The guard's weapon is out and has hit nobody.
+    missing: bool = false,
+    /// Since attack was pressed. A press during another move still counts for a moment.
+    pressed: f32 = 1.0,
+    phase: Phase = .Playing,
+    /// Time in this phase.
+    since: f32 = 0.0,
+    ticks: u64 = 0,
+    reached: Vec<str> = [],
+    learned: Learned = Learned {},
+}
+
+/// How it plays. Plain numbers in metres, seconds and radians, and moves in ticks.
+pub struct Tuning {
+    /// The guard stops hits from the front while it fights, so all of these are
+    /// for its openings and for shots that it does not see coming.
+    swing: Swing = Swing { windup: 9, active: 9, recovery: 16, damage: 24.0, push: 3.0, stagger: 18 },
+    bolt: Bolt = Bolt { speed: 24.0, cooldown: 66, damage: 20.0, push: 1.5, stagger: 18 },
+    /// The guard's two attacks. Their times come from Foe.attack.
+    sweep: Swing = Swing { damage: 28.0, push: 6.0, stagger: 22 },
+    lunge: Swing = Swing { damage: 34.0, push: 7.0, stagger: 26 },
+    /// Ticks without damage after the player is hit.
+    grace: u64 = 45,
+    buffer: f32 = 0.18,
+    walk: f32 = 0.42,
+    /// How far the guard hears a run, a landing, a bolt on stone and the lever.
+    /// A wall takes half away. Walking is silent.
+    steps: f32 = 7.0,
+    landing: f32 = 9.0,
+    impact: f32 = 13.0,
+    lever: f32 = 50.0,
+    /// Seconds for a gate to go up and to come down.
+    lift: f32 = 1.8,
+    fall: f32 = 1.2,
+    /// From the player to a lever or a brazier.
+    hand: f32 = 1.9,
+    /// Time on the ground before the last checkpoint comes back.
+    defeat: f32 = 1.9,
+    /// Camera distance and field of view, free and aiming.
+    far: f32 = 4.7,
+    close: f32 = 2.4,
+    /// Height of the camera's pivot above the hips.
+    high: f32 = 1.0,
+    higher: f32 = 1.24,
+    wide: f32 = 0.98,
+    narrow: f32 = 0.76,
+}
+
+/// What there is to use within reach.
+@derive(Copy, Eq)
+pub enum Usable { Lever, Brazier }
+
+/// Where a body is: the middle of a character, or the place of anything else.
+priv fn middle(w: vena.World, e: vena.Entity) -> vena.Vec3 {
+    if w.transforms.get(e) is .Some(t) { t.translation } else { vena.Vec3 {} }
+}
+
+priv fn forward_of(yaw: f32) -> vena.Vec3 {
+    let (s,c) = std.f32.sin_cos(yaw)
+    v(-s,0.0,-c)
+}
+priv fn yaw_to(d: vena.Vec3) -> f32 { std.f32.atan2(-d.x,-d.z) }
+priv fn wrap(a: f32) -> f32 { a-std.f32.TAU*std.f32.floor((a+std.f32.PI)/std.f32.TAU) }
+
+// On the body until the rigs have bones for them.
+priv fn hurtbox(body: vena.Entity) -> HitVolume { HitVolume { node: body, shape: .Capsule { radius: RADIUS, half_length: HIP-RADIUS } } }
+/// A box in front of the body: how far it reaches, and half its width.
+priv fn weapon(body: vena.Entity, reach: f32, wide: f32) -> HitVolume {
+    HitVolume { node: body, shape: .Box, half: v(wide,0.55,0.5*reach), offset: v(0.0,0.0,-0.5*reach) }
+}
+
+priv fn enlist(mut c: Combat, w: vena.World, body: vena.Entity, health: f32, team: u32, grace: u64) {
+    assert c.add(w,body,[hurtbox(body)],health: health,team: team,grace: grace)
+}
+
+priv fn new_encounter(w: vena.World, c: Course, t: Tuning, player: vena.Entity, guard: vena.Entity) -> Encounter {
+    let combat = Combat.new()
+    enlist(mut combat,w,player,c.player_health,1,t.grace)
+    enlist(mut combat,w,guard,c.guard_health,2,0)
+    let walker = vena.Walker.new(coyote_time: 0.12,jump_buffer: 0.14,step_smoothing: 0.08)
+    walker.settings.speed = c.speed
+    walker.settings.jump_height = c.jump_height
+    let foe = Foe.new(c.patrol,7,c.post_yaw)
+    foe.settings.run = c.guard_speed
+    Encounter {
+        player: Actor { body: player, heavy: false, walker, facing: c.start_yaw },
+        guard: Actor { body: guard, heavy: true, walker: foe.walker(), facing: c.post_yaw },
+        foe: move foe,
+        combat: move combat,
+        follow: vena.Follow { yaw: c.start_yaw, height: t.high, distance: t.far, fov: t.wide, pitch: 0.24, max_pitch: 1.0 },
+        gates: Vec.filled(c.gates.len(),0.0),
+    }
+}
+
+/// Health from 0 to 1.
+pub fn Encounter.health(e: Encounter, who: vena.Entity) -> f32 {
+    if e.combat.state(who) is .Some(s) { s.health/s.max_health } else { 0.0 }
+}
+
+/// Where the guard is in its blow, if there is one.
+pub fn Encounter.blow(e: Encounter) -> Option<SwingPhase> {
+    if e.combat.state(e.guard.body) is .Some(s) && s.swing is .Some(x) { .Some(x.phase) } else { .None }
+}
+
+pub fn Actor.up(f: Actor) -> bool { f.act != .Down }
+
+pub fn Actor.speed(f: Actor) -> f32 { flat(f.walker.velocity).length() }
+
+pub fn Actor.begin(mut f: Actor, act: Act) {
+    f.act = act
+    f.acting.start(match act { .Free => "idle", .Swing => "swing", .Cast => "cast", .Use => "interact", .Hurt => "hurt", .Down => "defeat" })
+}
+
+pub fn Actor.turn(mut f: Actor, to: f32, rate: f32, dt: f32) {
+    let gap = wrap(to-f.facing)
+    f.facing = wrap(f.facing+gap.clamp(-rate*dt,rate*dt))
+}
+
+/// Walk one tick, turn the body, and pick the clip for a free character.
+pub fn Actor.travel(mut f: Actor, mut w: vena.World, intent: vena.WalkIntent, aiming: bool, dt: f32, mut cues: Vec<Cue>) {
+    let grounded = f.walker.grounded
+    let was = f.speed()
+    if !grounded { f.drop = f.drop.max(-f.walker.velocity.y) }
+    let body = f.body
+    let yaw = vena.Quat.y_rotation(f.facing)
+    let _ = w.transforms.edit(body) { t => t.rotation = yaw }
+    let _ = w.walk(body,mut f.walker,intent,dt)
+    if f.walker.jumping && grounded && !f.heavy { cues.push(.Jump) }
+    let landed = f.walker.grounded && !grounded && f.drop > 2.5
+    if landed && !f.heavy { cues.push(.Land(f.drop)) }
+    if f.walker.grounded { f.drop = 0.0 }
+    if f.act != .Free { return }
+    let speed = f.speed()
+    let settled = f.acting.over(f.heavy)
+    if !f.walker.grounded {
+        if f.walker.jumping && f.walker.velocity.y > 1.5 { f.acting.hold("jump") } else if f.walker.air_time > 0.08 { f.acting.hold("fall") }
+    } else if aiming { f.acting.hold("aim") }
+    else if speed > RUNS { f.acting.hold("run") }
+    else if landed { f.acting.start("land") }
+    else if speed > 0.25 && intent.direction.length() > 0.0 { f.acting.hold("walk") }
+    else if was > RUNS && speed < was { f.acting.start("stop") }
+    else if (f.acting.clip != "stop" && f.acting.clip != "land") || settled { f.acting.hold("idle") }
+}

@@ -1,0 +1,235 @@
+namespace vigil
+
+// Stand-in for vena.Combat, from docs/combat.md on p3/combat. The names, fields
+// and times are the same, so integration deletes this file and writes vena. in
+// front of its types. What it leaves out: teams, sweeps along the weapon's arc,
+// and hurtboxes of their own. A fighter is hit on its body.
+
+@derive(Copy)
+pub struct HitVolume {
+    node: vena.Entity,
+    shape: vena.Shape = .Capsule { radius: 0.3, half_length: 0.5 },
+    half: vena.Vec3 = vena.Vec3 { x: 0.5, y: 0.5, z: 0.5 },
+    offset: vena.Vec3 = vena.Vec3 {},
+}
+
+@derive(Copy)
+pub struct Fighter { health: f32 = 100.0, team: u32 = 0, grace: u64 = 0 }
+
+/// One melee move. All times are fixed ticks.
+pub struct Swing {
+    name: str = "swing",
+    volumes: Vec<HitVolume> = [],
+    windup: u64 = 14,
+    active: u64 = 8,
+    recovery: u64 = 16,
+    damage: f32 = 25.0,
+    push: f32 = 4.0,
+    stagger: u64 = 18,
+}
+
+pub struct Bolt { name: str = "bolt", speed: f32 = 22.0, radius: f32 = 0.08, life: u64 = 150, cooldown: u64 = 45, damage: f32 = 20.0, push: f32 = 2.5, stagger: u64 = 12 }
+
+@derive(Copy, Eq, Show)
+pub enum SwingPhase { Windup, Active, Recovery }
+
+@derive(Copy, Eq, Show)
+pub struct SwingState { id: u64, phase: SwingPhase, age: u64, total: u64 }
+
+@derive(Copy, Show)
+pub struct FighterState { health: f32, max_health: f32, stagger: u64, defeated: bool, swing: Option<SwingState> }
+
+@derive(Copy, Show)
+pub struct CombatHit {
+    attacker: vena.Entity, victim: vena.Entity, swing: u64, damage: f32, at: vena.Vec3, direction: vena.Vec3,
+    push: f32, stagger: u64, bolt: bool, defeated: bool,
+}
+
+@derive(Show)
+pub enum CombatEvent {
+    Swung { attacker: vena.Entity, swing: u64 },
+    Opened { attacker: vena.Entity, swing: u64 },
+    Finished { attacker: vena.Entity, swing: u64, cancelled: bool },
+    Fired { attacker: vena.Entity, bolt: u64 },
+    Stopped { bolt: u64, at: vena.Vec3, normal: vena.Vec3, entity: Option<vena.Entity> },
+    Hit(CombatHit),
+    /// Would have been a hit without protection.
+    Evaded { attacker: vena.Entity, victim: vena.Entity, swing: u64 },
+    Staggered { entity: vena.Entity, on: bool },
+    Defeated { entity: vena.Entity, by: vena.Entity },
+}
+
+pub struct LiveBolt { id: u64, owner: vena.Entity, position: vena.Vec3, velocity: vena.Vec3, priv plan: Bolt, priv age: u64 = 0, priv evaded: bool = false }
+
+priv struct Contender { entity: vena.Entity, settings: Fighter, health: f32, until: u64 = 0, staggered: bool = false, ready: u64 = 0, safe: u64 = 0 }
+priv struct Move { id: u64, attacker: vena.Entity, plan: Swing, age: u64 = 0, struck: Vec<vena.Entity> = [], evaded: bool = false }
+
+pub struct Combat {
+    events: Vec<CombatEvent> = [],
+    bolts: Vec<LiveBolt> = [],
+    priv fighters: Vec<Contender> = [],
+    priv moves: Vec<Move> = [],
+    priv pending: Vec<CombatEvent> = [],
+    priv now: u64 = 0,
+    priv made: u64 = 0,
+}
+
+pub fn Combat.new() -> Combat { Combat {} }
+
+pub fn Combat.row(c: Combat, e: vena.Entity) -> Option<u64> { c.fighters.find_index { f => f.entity == e } }
+
+pub fn Combat.add(mut c: Combat, _w: vena.World, entity: vena.Entity, _hurtboxes: [HitVolume], fighter: Fighter = Fighter {}) -> bool {
+    c.moves.retain { m => m.attacker != entity }
+    c.fighters.retain { f => f.entity != entity }
+    c.fighters.push(Contender { entity, settings: fighter, health: fighter.health })
+    true
+}
+
+pub fn Combat.state(c: Combat, entity: vena.Entity) -> Option<FighterState> {
+    let .Some(i) = c.row(entity) else { return .None }
+    let f: view Contender = c.fighters[i]
+    let swing: Option<SwingState> = .None
+    for m in c.moves {
+        if m.attacker != entity { continue }
+        let phase: SwingPhase = if m.age <= m.plan.windup { .Windup } else if m.age <= m.plan.windup+m.plan.active { .Active } else { .Recovery }
+        swing = .Some(SwingState { id: m.id, phase, age: m.age, total: m.plan.windup+m.plan.active+m.plan.recovery })
+    }
+    .Some(FighterState { health: f.health, max_health: f.settings.health, stagger: if f.until > c.now { f.until-c.now } else { 0 }, defeated: f.health <= 0.0, swing })
+}
+
+pub fn Combat.cooldown(c: Combat, entity: vena.Entity, _name: str) -> u64 {
+    let .Some(i) = c.row(entity) else { return 0 }
+    if c.fighters[i].ready > c.now { c.fighters[i].ready-c.now } else { 0 }
+}
+
+pub fn Combat.can_act(c: Combat, entity: vena.Entity) -> bool {
+    c.state(entity) is .Some(s) && !s.defeated && s.stagger == 0 && s.swing is .None
+}
+
+pub fn Combat.swing(mut c: Combat, attacker: vena.Entity, plan: Swing = Swing {}) -> Option<u64> {
+    if !c.can_act(attacker) { return .None }
+    c.made += 1
+    let id = c.made
+    c.moves.push(Move { id, attacker, plan: plan.clone() })
+    c.pending.push(.Swung { attacker, swing: id })
+    .Some(id)
+}
+
+/// Break off the current swing.
+pub fn Combat.cancel(mut c: Combat, attacker: vena.Entity) -> bool {
+    let .Some(i) = c.moves.find_index({ m => m.attacker == attacker }) else { return false }
+    c.pending.push(.Finished { attacker, swing: c.moves[i].id, cancelled: true })
+    c.moves.retain { m => m.attacker != attacker }
+    true
+}
+
+/// No damage for a number of ticks, starting with the next one.
+pub fn Combat.protect(mut c: Combat, entity: vena.Entity, ticks: u64) -> bool {
+    let .Some(i) = c.row(entity) else { return false }
+    c.fighters[i].safe = std.num.max(c.fighters[i].safe,c.now+ticks)
+    true
+}
+
+pub fn Combat.shoot(mut c: Combat, owner: vena.Entity, origin: vena.Vec3, direction: vena.Vec3, plan: Bolt = Bolt {}) -> Option<u64> {
+    if !c.can_act(owner) || c.cooldown(owner,plan.name) > 0 { return .None }
+    let .Some(i) = c.row(owner) else { return .None }
+    c.fighters[i].ready = c.now+plan.cooldown
+    c.made += 1
+    let id = c.made
+    c.bolts.push(LiveBolt { id, owner, position: origin, velocity: direction.unit().mul(plan.speed), plan: plan.clone() })
+    c.pending.push(.Fired { attacker: owner, bolt: id })
+    .Some(id)
+}
+
+pub fn Combat.tick(mut c: Combat, w: vena.World, dt: f32) -> Vec<CombatHit> {
+    std.mem.swap(mut c.events,mut c.pending)
+    c.pending.clear()
+    c.now += 1
+    for f in mut c.fighters {
+        if f.staggered && f.until <= c.now {
+            f.staggered = false
+            c.events.push(.Staggered { entity: f.entity, on: false })
+        }
+    }
+    let hits: Vec<CombatHit> = []
+    let found: Vec<vena.Entity> = []
+    for m in mut c.moves {
+        let first = m.plan.windup
+        if m.age == first { c.events.push(.Opened { attacker: m.attacker, swing: m.id }) }
+        if m.age < first || m.age >= first+m.plan.active { continue }
+        let .Some(pose) = w.transforms.get(m.attacker) else { continue }
+        for volume in m.plan.volumes {
+            let at = pose.translation.add(pose.rotation.rotate(volume.offset))
+            w.overlaps(vena.Body { shape: volume.shape, half: volume.half },vena.Transform { translation: at, rotation: pose.rotation },mut found,ignore: .Some(m.attacker))
+            for f in c.fighters {
+                let victim = f.entity
+                if victim == m.attacker || f.health <= 0.0 || m.struck.contains(victim) || !found.contains(victim) { continue }
+                let there = middle(w,victim)
+                let away = there.sub(pose.translation)
+                // Not through a wall or a gate.
+                if !(w.cast(vena.Ray { origin: pose.translation, direction: away },distance: away.length(),ignore: .Some(m.attacker)) is .Some(x) && x.entity == victim) { continue }
+                if f.safe >= c.now {
+                    if !m.evaded { c.events.push(.Evaded { attacker: m.attacker, victim, swing: m.id }) }
+                    m.evaded = true
+                    continue
+                }
+                m.struck.push(victim)
+                let direction = flat(away).unit()
+                hits.push(CombatHit { attacker: m.attacker, victim, swing: m.id, damage: m.plan.damage, at: there.sub(direction.mul(0.34)).add(v(0.0,0.3,0.0)),
+                    direction, push: m.plan.push, stagger: m.plan.stagger, bolt: false, defeated: false })
+            }
+        }
+    }
+    for b in mut c.bolts {
+        let way = b.velocity.mul(dt)
+        let probe = vena.Body { shape: .Sphere(b.plan.radius) }
+        b.age += 1
+        let met = w.sweep(probe,vena.Transform { translation: b.position },way,ignore: .Some(b.owner))
+        if met is .Some(x) && (c.fighters.any { f => f.entity == x.entity && f.safe >= c.now }) {
+            // It passes through whoever is protected.
+            if !b.evaded { c.events.push(.Evaded { attacker: b.owner, victim: x.entity, swing: b.id }) }
+            b.evaded = true
+            met = .None
+        }
+        b.position = if met is .Some(x) { x.position } else { b.position.add(way) }
+        if met is .Some(x) {
+            c.events.push(.Stopped { bolt: b.id, at: x.point, normal: x.normal, entity: .Some(x.entity) })
+            if (c.fighters.any { f => f.entity == x.entity && f.health > 0.0 }) {
+                hits.push(CombatHit { attacker: b.owner, victim: x.entity, swing: b.id, damage: b.plan.damage, at: x.point,
+                    direction: b.velocity.unit(), push: b.plan.push, stagger: b.plan.stagger, bolt: true, defeated: false })
+            }
+            b.age = b.plan.life
+        } else if b.age >= b.plan.life { c.events.push(.Stopped { bolt: b.id, at: b.position, normal: vena.Vec3 {}, entity: .None }) }
+    }
+    c.bolts.retain { b => b.age < b.plan.life }
+    for h in mut hits { c.land(mut h) }
+    let done: Vec<CombatEvent> = []
+    for m in mut c.moves {
+        m.age += 1
+        if m.age >= m.plan.windup+m.plan.active+m.plan.recovery { done.push(.Finished { attacker: m.attacker, swing: m.id, cancelled: false }) }
+    }
+    c.moves.retain { m => m.age < m.plan.windup+m.plan.active+m.plan.recovery }
+    for e in done { c.events.push(e.clone()) }
+    hits
+}
+
+pub fn Combat.land(mut c: Combat, mut h: CombatHit) {
+    let .Some(i) = c.row(h.victim) else { return }
+    let stood = c.fighters[i].health > 0.0
+    let victim = h.victim
+    c.fighters[i].health = (c.fighters[i].health-h.damage).max(0.0)
+    h.defeated = c.fighters[i].health <= 0.0
+    c.events.push(.Hit(h))
+    if !stood { return }
+    c.fighters[i].safe = c.now+c.fighters[i].settings.grace
+    if h.defeated || h.stagger > 0 {
+        for m in c.moves { if m.attacker == victim { c.events.push(.Finished { attacker: victim, swing: m.id, cancelled: true }) } }
+        c.moves.retain { m => m.attacker != victim }
+    }
+    if h.defeated { c.events.push(.Defeated { entity: victim, by: h.attacker }) }
+    else if h.stagger > 0 {
+        c.fighters[i].until = std.num.max(c.fighters[i].until,c.now+h.stagger)
+        if !c.fighters[i].staggered { c.events.push(.Staggered { entity: victim, on: true }) }
+        c.fighters[i].staggered = true
+    }
+}

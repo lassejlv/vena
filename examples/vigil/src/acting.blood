@@ -1,0 +1,60 @@
+namespace vigil
+
+// Stand-in for the animator. The game picks a clip and hears back when a
+// marker passes, as it does from Animator.tick. figure.blood draws the poses.
+
+/// The clip a character plays, and how far into it.
+pub struct Acting { clip: str = "idle", time: f32 = 0.0 }
+
+/// Seconds from the start of the clip. One at 0 is never reported.
+priv struct Mark { at: f32 = 0.0, name: str = "" }
+priv struct Timing { length: f32, loops: bool = false, marks: [Mark; 2] = [Mark {},Mark {}] }
+
+priv fn mark(at: f32, name: str) -> Mark { Mark { at, name: name.clone() } }
+
+/// The guard is heavy: a long wind-up, and a long time to recover.
+priv fn timing(clip: str, heavy: bool) -> Timing {
+    match clip {
+        // Combat keeps the time of a swing. See Acting.place.
+        "swing" => Timing { length: if heavy { 1.35 } else { 0.567 } },
+        "cast" => Timing { length: 0.40, marks: [mark(0.12,"cast_release"),Mark {}] },
+        "interact" => Timing { length: 0.80, marks: [mark(0.42,"interact_use"),Mark {}] },
+        "hurt" => Timing { length: 0.40 },
+        "stop" => Timing { length: 0.24 },
+        "land" => Timing { length: 0.20 },
+        "jump" => Timing { length: 0.30 },
+        "defeat" => Timing { length: 0.90 },
+        _ => Timing { length: 1.0, loops: true },
+    }
+}
+
+/// Start a clip from its beginning, also when it is playing already.
+pub fn Acting.start(mut a: Acting, clip: str) { a = Acting { clip: clip.clone() } }
+
+/// Play a clip, and carry on if it is playing already.
+pub fn Acting.hold(mut a: Acting, clip: str) { if a.clip != clip { a.start(clip) } }
+
+/// Move on by one tick. Returns the markers that passed, in order.
+pub fn Acting.tick(mut a: Acting, heavy: bool, dt: f32) -> Vec<str> {
+    let t = timing(a.clip,heavy)
+    let from = a.time
+    a.time += dt
+    let passed: Vec<str> = []
+    for m in t.marks { if m.at > 0.0 && from < m.at && a.time >= m.at { passed.push(m.name.clone()) } }
+    if t.loops && a.time >= t.length { a.time -= t.length }
+    passed
+}
+
+/// Put the clip of a swing where Combat is in it. The clip hits from its first
+/// mark to its second, whatever lengths the parts of the swing have.
+pub fn Acting.place(mut a: Acting, heavy: bool, age: u64, b: Beats) {
+    let (from,to,end): (f32,f32,f32) = if heavy { (0.60,0.76,1.35) } else { (0.15,0.31,0.567) }
+    let n = age.to_f32()
+    let (w,h,r) = (b.windup.to_f32(),b.active.to_f32(),b.recovery.to_f32())
+    a.time = if n < w { from*n/w } else if n < w+h { from+(to-from)*(n-w)/h } else { to+(end-to)*(n-w-h)/r.max(1.0) }
+}
+
+pub fn Acting.over(a: Acting, heavy: bool) -> bool {
+    let t = timing(a.clip,heavy)
+    !t.loops && a.time >= t.length
+}
