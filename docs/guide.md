@@ -56,9 +56,9 @@ Register systems individually or group them in a plugin, a function taking `mut 
 | `.Update` | Once per frame | Animate models and move cameras |
 | `.PostUpdate` | Once per frame | Draw HUD and finalize presentation |
 
-The default tick is 1/60 s. Set `app.fixed_dt = 1.0/120.0` for a faster simulation. The scheduler clamps large wall-clock deltas to 250 ms, runs up to `app.max_steps` ticks and counts remaining discarded whole ticks in `dropped_ticks`. Use `frame.time.alpha` to blend previous and current fixed poses on the render path. Relay's [chase camera](../examples/relay/src/view.blood) does this.
+The default tick is 1/60 s. Set `app.fixed_dt = 1.0/120.0` for a faster simulation. The scheduler clamps large wall-clock deltas to 250 ms, runs up to `app.max_steps` ticks and counts remaining discarded whole ticks in `dropped_ticks`. Between ticks, bodies are drawn where the last tick left them. Set `world.blend_motion = true` to draw every moving body, and what is attached to it, between its last two ticks instead. It only changes the picture: transforms and physics stay on the tick. Pass `frame.time.alpha` to the follow camera at the same time, as [Trail](../examples/trail/src/look.blood) does. Relay blends its ship by hand in its [chase camera](../examples/relay/src/view.blood), so it leaves this off.
 
-For test replays, call `app.step(seconds, input)`. The renderer is independent. A call to `world.propagate()` refreshes world matrices outside the renderer. A system can request a clean exit by setting `world.exit_requested = true`. To reserve F and Tab for gameplay or handle Escape yourself, set `debug_keys: false` or `exit_on_escape: false` in `vena.Window`.
+For tests, call `app.step(seconds, input)`. To record a run and play it back at any frame rate, see [replays](replay.md). The renderer is independent. A call to `world.propagate()` refreshes world matrices outside the renderer. A system can request a clean exit by setting `world.exit_requested = true`. To reserve F and Tab for gameplay or handle Escape yourself, set `debug_keys: false` or `exit_on_escape: false` in `vena.Window`.
 
 ## Components and entities
 
@@ -89,7 +89,7 @@ For typed notifications put `vena.Events<T>` and one `vena.Reader` per consumer 
 
 ## Input and physics
 
-`frame.input.down`, `just_pressed` and `just_released` support letters, numbers, arrows, Space, Shift, Return, Tab and mouse buttons. The fixed loop carries edges across frames with zero ticks and consumes them once on catch-up. `x` and `y` are normalized with a top-left origin. `dx`, `dy`, `scroll`, `focused` and `aspect` support camera and UI behavior. In tests, construct `vena.Input.new()`, call `set`, then `clear_edges` between frames.
+`frame.input.down`, `just_pressed` and `just_released` support letters, numbers, arrows, punctuation, Space, Shift, Control, Alt, Return, Tab, Backspace and mouse buttons. `frame.input.pad` is the controller. Name your actions with `vena.Actions` to give each one keys, mouse and controller buttons that a player can rebind. See [input](input.md). The fixed loop carries edges across frames with zero ticks and consumes them once on catch-up. `x` and `y` are normalized with a top-left origin. `dx`, `dy`, `scroll`, `focused` and `aspect` support camera and UI behavior. In tests, construct `vena.Input.new()`, call `set`, then `clear_edges` between frames.
 
 ```blood
 let player = world.spawn(vena.at(0.0, 2.0, 0.0))
@@ -98,7 +98,7 @@ let ray = world.camera.ray(frame.input.x, frame.input.y, frame.input.aspect)
 let hit = world.cast(ray, distance: 25.0, ignore: .Some(player))
 ```
 
-Physics runs in pure Blood on the fixed clock. Rigid bodies rotate, so give a character or top-down pawn `lock_rotation: true` if it must remain upright. Box dimensions are half-extents. Gravity, inertia, friction and restitution apply to dynamic bodies. Read overlap and collision events in AfterPhysics. See [physics](physics.md) for sensors, joints, casts, swept movement and terrain. The [interactive lab](../examples/lab/src) contains working examples.
+Physics runs in pure Blood on the fixed clock. Rigid bodies rotate, so give a character or top-down pawn `lock_rotation: true` if it must remain upright. Box dimensions are half-extents. Gravity, inertia, friction and restitution apply to dynamic bodies. Read overlap and collision events in AfterPhysics. See [physics](physics.md) for sensors, joints, casts, swept movement and terrain. For someone who walks, jumps, climbs stairs and rides platforms, use `vena.Walker` as described in [characters](character.md). `vena.Follow` keeps the [camera](camera.md) behind them and out of the walls. The [interactive lab](../examples/lab/src) contains working examples.
 
 ## HUD and sound
 

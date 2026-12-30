@@ -81,4 +81,4 @@ Set `follow.fov`, or `world.camera.fov_y` without a follow camera. The renderers
 
 Bodies move in fixed ticks, 60 a second by default. On a 144 Hz display a tick lasts two or three frames. By default `update` shows the last tick, so the character stays steady in view while the world behind it moves at 60 steps a second.
 
-Passing `frame.time.alpha` to `update` moves the camera every frame. Do that only if the character is drawn between ticks too. Otherwise the character shakes against a smooth background.
+For smooth motion, set `world.blend_motion = true` and pass `frame.time.alpha` to `update`. The first draws moving bodies between ticks and the second does the same for the camera. Use both or neither. With only one, the character shakes against the background.

@@ -1,0 +1,75 @@
+namespace trail
+
+// A whole run, played in a window with the keyboard and the mouse. After a
+// change to the level or to movement, record it again:
+//   trail --record examples/trail/assets/replays/quarry.replay
+priv const ROUTE: str = "examples/trail/assets/replays/quarry.replay"
+
+priv fn watch_hike(w: vena.World, g: Hike, mut t: vena.RunTrace) {
+    t.pose("player",w,g.player)
+    for id in ["ferry","lift"] { if w.scene_entity(id) is .Some(e) { t.pose(id,w,e) } }
+    for id in g.reached { t.reach(id) }
+    if g.phase == .Finished { t.reach("finish") }
+    if g.falls > 0 { t.reach("a fall") }
+    // More than a centimetre deep in anything solid.
+    let thin = vena.Body { shape: .Capsule { radius: RADIUS-0.01, half_length: HIP-RADIUS } }
+    let found: Vec<vena.Entity> = []
+    w.overlaps(thin,vena.Transform { translation: at_player(w,g) },mut found,ignore: .Some(g.player))
+    if !found.is_empty() { t.reach("inside a solid") }
+    let .Some(ground) = g.walker.ground else { return }
+    let .Some(doc) = w.scene_doc() else { return }
+    for o in doc.objects {
+        if o.id.contains("-step-") && w.scene_entity(o.id) == .Some(ground) { t.reach(o.id) }
+    }
+}
+
+test "the recorded route reaches the same places in the same ticks at any frame rate, clear of every wall and over every stair" {
+    provide { std.sys.SystemFs } {
+        let route = vena.Replay.load(ROUTE)?
+        let first = open()?
+        first.watch(watch_hike)
+        first.replay(route,[TICK])?
+        let g: view Hike = first.game
+        assert g.phase == .Finished && g.falls == 0
+        assert g.reached == [c.id.clone() for c in g.course.checkpoints]
+        assert first.trace.reached_at("finish") is .Some(_)
+        assert first.trace.reached_at("a fall") is .None && first.trace.reached_at("inside a solid") is .None
+        let .Some(doc) = first.world.scene_doc() else { assert false; return }
+        let steps: u64 = 0
+        for o in doc.objects {
+            if !o.id.contains("-step-") { continue }
+            steps += 1
+            assert first.trace.reached_at(o.id) is .Some(_)
+        }
+        assert steps == 18
+        for frames in [[1.0f64/30.0,1.0/30.0,1.0/30.0,1.0/30.0],[1.0/144.0,1.0/144.0,1.0/144.0,1.0/144.0],[0.041,0.003,0.019,0.0071]] {
+            let app = open()?
+            app.watch(watch_hike)
+            app.replay(route,frames)?
+            assert first.trace.difference(app.trace) == .None
+            assert app.trace.reached == first.trace.reached
+            assert app.trace.digest() == first.trace.digest() && app.game.splits == g.splits
+        }
+        // The version with a camera, a HUD and sounds plays the same run.
+        let full = game("$LEVELS/$LEVEL",false)?
+        full.watch(watch_hike)
+        full.replay(route,[1.0/144.0])?
+        assert first.trace.difference(full.trace) == .None
+    }
+}
+
+test "one different tick in the route is noticed" {
+    provide { std.sys.SystemFs } {
+        let route = vena.Replay.load(ROUTE)?
+        let first = open()?
+        first.watch(watch_hike)
+        first.replay(route,[TICK])?
+        let .Some(middle) = first.trace.reached_at("checkpoint-4") else { assert false; return }
+        let input = route.input(middle)
+        input.set(.S,!input.down(.S))
+        let app = open()?
+        app.watch(watch_hike)
+        app.replay(route.with_input(middle,input),[1.0/144.0])?
+        assert first.trace.difference(app.trace) is .Some(d) && d.entity == "player" && d.tick >= middle && d.tick <= middle+1
+    }
+}

@@ -113,7 +113,7 @@ if world.cast(ray, distance: 25.0) is .Some(hit) {
 - `world.overlaps(body, pose, mut results)` fills a reusable vector. All query methods accept an optional `Query` with `mask`, `ignore`, and `sensors`. Query masks test a target's layer. Pair collision requires both bodies' masks to accept the other layer.
 - Read `world.physics.contacts` during `.AfterPhysics`. A contact reports a representative point, normal pointing from B to A, penetration, manifold point count and accumulated normal impulse. Multiple contributions to the same body pair share one summary. `contact.other(entity)` recovers the opposite handle.
 - Read `world.physics.events` for `.Started` and `.Stopped` edges. A sensor reports contact without an impulse. A trigger crossed inside a continuous collision slice appears for that tick, then stops on the next tick without overlap.
-- For a kinematic capsule, pass this tick's **displacement** to `world.move_character`. It performs sweep-and-slide, bounded step-up with clearance, slope checks and a downward grounding probe. Use its returned `Movement` for floor, wall and ceiling status. The game supplies jump speed, gravity and input. See [Traverse](../examples/lab/src/traverse.blood).
+- For a kinematic capsule, pass this tick's **displacement** to `world.move_character`. It performs sweep-and-slide, bounded step-up with clearance, slope checks and a downward grounding probe. Use its returned `Movement` for floor, wall and ceiling status. The game supplies jump speed, gravity and input. `vena.Walker` does all of that for a person on foot, see [characters](character.md). For the bare call, see [Traverse](../examples/lab/src/traverse.blood).
 
 ## Stability and profiling
 
