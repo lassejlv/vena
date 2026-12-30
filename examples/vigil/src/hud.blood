@@ -46,10 +46,16 @@ priv fn advice(w: vena.World, g: Vigil, pad: bool) -> (str,str) {
     let did = g.now.learned
     if !did.walk { return (key.go.clone(),"Run") }
     let at = middle(w,g.now.player.body)
-    if !did.jump {
-        for p in g.course.route { if p.step == .Leap && flat(p.at.sub(at)).length() < 3.6 && (at.y-p.at.y).abs() < 1.6 { return (key.jump.clone(),"Jump") } }
+    for p in g.course.route {
+        if p.step != .Leap || flat(p.at.sub(at)).length() > 3.6 { continue }
+        // Short of the far side, a wall is all there is to see from below.
+        if at.y < p.at.y { return ("","Climb out by the steps") }
+        if !did.jump && at.y-p.at.y < 1.6 { return (key.jump.clone(),"Jump") }
     }
-    if !g.now.guard.up() || g.now.raised is .None { return ("","") }
+    if !g.now.guard.up() { return ("","Light the brazier in the far court") }
+    if g.now.raised is .None { return ("",if g.now.reached.is_empty() { "" } else { "Open a gate with the lever" }) }
+    // Told once a blow has rung off its weapon, until one lands.
+    if !did.swing && g.look.warned > 0.0 { return ("","It guards its front. Swing after its blow") }
     let away = middle(w,g.now.guard.body).sub(at)
     // Only in an opening. From the front the guard stops everything else.
     if !did.swing && away.length() < 4.5 && g.now.foe.state is .Recover | .Stagger { return (key.attack.clone(),"Swing") }

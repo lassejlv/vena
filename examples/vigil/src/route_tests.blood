@@ -8,6 +8,9 @@ priv const ROUTE: str = "examples/vigil/assets/replays/ruin.replay"
 priv fn watch_vigil(w: vena.World, g: Vigil, mut t: vena.RunTrace) {
     t.pose("player",w,g.now.player.body)
     t.pose("guard",w,g.now.guard.body)
+    // Every bone, so the fingerprint covers the animation and the limbs as well.
+    for i in 0..g.warden.nodes.len() { t.pose("warden-$i",w,g.warden.nodes[i]) }
+    for i in 0..g.sentry.nodes.len() { t.pose("sentry-$i",w,g.sentry.nodes[i]) }
     for gate in g.course.gates { if w.scene_entity(gate.id) is .Some(e) { t.pose(gate.id,w,e) } }
     for id in g.now.reached { t.reach(id) }
     if g.now.raised is .Some(i) { t.reach("${g.course.gates[i].id} called") }
@@ -32,6 +35,8 @@ test "the recorded run ends the same in every tick at any frame rate, with and w
         for name in ["checkpoint-1","gate-west called","checkpoint-2","gate-east called","guard down","lit"] {
             assert first.trace.reached_at(name) is .Some(_)
         }
+        // The run as it was recorded. If this changes, so did the way Vigil plays.
+        assert first.trace.digest() == 11132505812314770249
         assert first.trace.reached_at("a defeat") is .None && first.trace.reached_at("inside a solid") is .None
         for frames in [[1.0f64/30.0,1.0/30.0,1.0/30.0,1.0/30.0],[1.0/144.0,1.0/144.0,1.0/144.0,1.0/144.0],[0.041,0.003,0.019,0.0071]] {
             let app = open()?

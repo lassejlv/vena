@@ -98,7 +98,30 @@ let ray = world.camera.ray(frame.input.x, frame.input.y, frame.input.aspect)
 let hit = world.cast(ray, distance: 25.0, ignore: .Some(player))
 ```
 
-Physics runs in pure Blood on the fixed clock. Rigid bodies rotate, so give a character or top-down pawn `lock_rotation: true` if it must remain upright. Box dimensions are half-extents. Gravity, inertia, friction and restitution apply to dynamic bodies. Read overlap and collision events in AfterPhysics. See [physics](physics.md) for sensors, joints, casts, swept movement and terrain. For someone who walks, jumps, climbs stairs and rides platforms, use `vena.Walker` as described in [characters](character.md). `vena.Follow` keeps the [camera](camera.md) behind them and out of the walls. The [interactive lab](../examples/lab/src) contains working examples.
+Physics runs in pure Blood on the fixed clock. Rigid bodies rotate, so give a character or top-down pawn `lock_rotation: true` if it must remain upright. Box dimensions are half-extents. Gravity, inertia, friction and restitution apply to dynamic bodies. Read overlap and collision events in AfterPhysics. See [physics](physics.md) for sensors, joints, casts, swept movement and terrain. For someone who walks, jumps, climbs stairs and rides platforms, use `vena.Walker` as described in [characters](character.md). `vena.Follow` keeps the [camera](camera.md) behind them and out of the walls. The [next section](#a-character-who-fights) adds a body, a weapon and an opponent. The [interactive lab](../examples/lab/src) contains working examples.
+
+## A character who fights
+
+[Vigil](../examples/vigil/src) puts these parts together. Each has a guide of its own and works without the others.
+
+| Part | What it does |
+|---|---|
+| [`vena.Animator`](animation.md) | Plays and blends the clips of a model, and reports markers |
+| [`vena.Limbs`](limbs.md) | Puts feet on the ground and turns the upper body toward a point |
+| [`vena.Combat`](combat.md) | Swings, bolts, health, protection and stagger. One swing hurts each victim once |
+| [`vena.NavMesh`, `vena.NavAgent`](navigation.md) | Finds a way over the floor of a level, around gates that move |
+| `World.sees`, `World.hears`, `vena.Memory` | What an opponent notices, and what it remembers of it |
+
+Run them in one order, once per fixed tick:
+
+1. In `.FixedUpdate`, read the input and let the opponent decide.
+2. In `.AfterPhysics`, call `NavMesh.track` with everything that can block the way.
+3. For each character: `World.walk`, then the height and the turn of the model, `Animator.tick`, `Limbs.tick`.
+4. `Combat.tick`, which finds the weapons where the bones are now. Then the camera.
+
+Give characters a physics layer of their own and leave it out of `limbs.feet.mask`, or feet step onto other characters. Match the ticks of a swing to its clip. In Vigil, `48 + 9 + 78` ticks are the 2.25 seconds of the Sentry's sweep.
+
+All of this is plain data. A checkpoint is a copy of the game's state and of the transforms that it moves, bones included. [Vigil's](../examples/vigil/src/game.blood) is in `remember` and `resume`.
 
 ## Your own renderer
 
@@ -106,6 +129,6 @@ On macOS a game can replace the built-in renderer, HUD and sound with its own sh
 
 ## HUD and sound
 
-Clear `world.hud` before rebuilding an overlay. `rect`, `fade`, and `text` use a top-left canvas with a default height of 720 and width `height * frame.input.aspect`. Text positions use a baseline. On macOS, Core Text rasterizes printable ASCII from local system fonts. The SDL host supplies a pixel font with uppercase letters. See [Relay's HUD](../examples/relay/src/hud.blood).
+Clear `world.hud` before rebuilding an overlay. `rect`, `fade`, and `text` use a top-left canvas with a default height of 720 and width `height * frame.input.aspect`. Text positions use a baseline. On macOS, Core Text rasterizes printable ASCII from local system fonts. The SDL host supplies a pixel font with every printable ASCII character. See [Relay's HUD](../examples/relay/src/hud.blood).
 
 `world.audio.add` accepts encoded audio bytes and an optional voice count. `vena.wav` encodes mono or interleaved stereo PCM in Blood. Play with `audio.play(sound, volume: 0.3, looping: true)`, then use the returned voice handle with `adjust` or `stop`. The player pool reuses voices in order. A stale voice cannot stop its replacement. The window loop uses AVAudioPlayer on macOS and a Blood PCM mixer with SDL3 on Linux and Windows. Use 16-bit PCM WAV for portable sound. Headless simulation and snapshots are silent. See [Relay's sound system](../examples/relay/src/sound.blood) for procedural effects.

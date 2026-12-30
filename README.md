@@ -1,8 +1,8 @@
 # Vena
 
-Vena is a code-first 3D game engine in **Blood 0.0.26**. It runs natively on macOS, Windows, and Linux. It includes a typed ECS, a pure Blood rigid-body solver, a walking character with a follow camera, controller support, input replays, two GPU backends, two playable games, and a starter you can turn into your own game.
+Vena is a code-first 3D game engine in **Blood 0.0.26**. It runs natively on macOS, Windows, and Linux. It includes a typed ECS, a pure Blood rigid-body solver, a walking character with a follow camera, blended animation with foot placement, melee and ranged combat, navigation, controller support, input replays, two GPU backends, three playable games, and a starter you can turn into your own game.
 
-[Roadmap](ROADMAP.md) · [Desktop setup](docs/desktop.md) · [Game programming](docs/guide.md) · [Levels](docs/levels.md) · [Input](docs/input.md) · [Characters](docs/character.md) · [Cameras](docs/camera.md) · [Physics](docs/physics.md) · [Replays](docs/replay.md) · [Rendering](docs/rendering.md) · [Benchmarks](docs/performance.md)
+[Roadmap](ROADMAP.md) · [Desktop setup](docs/desktop.md) · [Game programming](docs/guide.md) · [Levels](docs/levels.md) · [Input](docs/input.md) · [Characters](docs/character.md) · [Cameras](docs/camera.md) · [Animation](docs/animation.md) · [Limbs](docs/limbs.md) · [Combat](docs/combat.md) · [Navigation](docs/navigation.md) · [Physics](docs/physics.md) · [Replays](docs/replay.md) · [Rendering](docs/rendering.md) · [Benchmarks](docs/performance.md)
 
 ![A fast sphere knocks crates out of a wall in Vena Lab](docs/impact.png)
 
@@ -71,11 +71,37 @@ Follow the white and red marks from the trailhead to the flag, over stairs, gaps
 |---|---|---|
 | Run | WASD | Left stick |
 | Jump, higher if held | Space | A or Cross |
-| Look | Drag the mouse, or left and right arrow | Right stick |
+| Look | Move the mouse, or left and right arrow | Right stick |
 | Start again | R | Y or Triangle |
 | Change the controls | C | Menu |
 
-Escape quits. Your controls are saved when you close the game. The course is a [level file](examples/trail/assets/levels/trail) that you can edit while you play. No physical controller has been tested yet.
+Escape quits. In the controls screen, Mouse look can be set to dragging with a button held. Your controls are saved when you close the game. The course is a [level file](examples/trail/assets/levels/trail) that you can edit while you play. No physical controller has been tested yet.
+
+## Play Vigil
+
+![The Warden faces the Sentry as it raises its maul](docs/vigil.png)
+
+```sh
+blood run vigil.main --release
+blood run vigil.main --release -- --demo   # watch the autopilot
+```
+
+One guard, a staff and a lever. Get past the guard and light the brazier in the far court. The lever raises one gate and drops the other, so the guard has to go round. Lanterns heal you and are where you come back.
+
+| Action | Keyboard and mouse | Controller |
+|---|---|---|
+| Run, or walk quietly | WASD, hold Shift to walk | Left stick, half way to walk |
+| Look | Move the mouse, or left and right arrow | Right stick |
+| Jump | Space | A or Cross |
+| Swing the staff | Left click | Right trigger |
+| Aim, then cast | Hold right click, then left click | Hold left trigger, then right trigger |
+| Use the lever or the brazier | E | X or Square |
+| Start again | R | View |
+| Change the controls | C | Menu |
+
+The guard stops hits from the front while it hunts. Wait for its blow. When the maul goes out to the side, step back. When it goes up, step aside. Then it stands open.
+
+The ruin is a [level file](examples/vigil/assets/levels/vigil) that you can edit while you play. The two characters are [built from Python](assets/rigs) by Blender.
 
 ## Explore the renderer
 
@@ -97,9 +123,9 @@ The [Blender scene](assets/Beacon.blend) and [runtime GLB](assets/beacon.glb) ar
 | Command | Result |
 |---|---|
 | `make test` | Check and lint all supplied packages and run uncached release tests |
-| `make build` | Build the viewer, Relay, Trail and the lab |
+| `make build` | Build the viewer, Relay, Trail, Vigil and the lab |
 | `make apps` | Package macOS apps or Linux executables |
-| `make smoke` | Capture 16 frames, play Trail's recorded route, verify the game and physics runs and cycle levels 100 times |
+| `make smoke` | Capture 20 frames, play the recorded runs of Trail and Vigil, verify the game and physics runs and cycle levels 100 times |
 | `make bench` | Measure CPU physics, render extraction and offscreen graphics |
 | `blood run lab.main --release -- --verify` | Exercise four physics scenes without a GPU or a window |
 | `blood run lab.main --release -- --bench 1000` | Profile 1,000 awake dynamic bodies |
@@ -119,6 +145,8 @@ On Windows, use [scripts/windows.ps1](scripts/windows.ps1). The [desktop guide](
 | [examples/lab](examples/lab) | Interactive physics stations and headless replays |
 | [examples/relay](examples/relay) | Complete arcade hover racer |
 | [examples/trail](examples/trail) | Third-person traversal course with a recorded route |
+| [examples/vigil](examples/vigil) | Third-person fight with one guard, two gates and a recorded run |
+| [assets/rigs](assets/rigs) | Sources of the two characters |
 | [games/starter](games/starter) | Small platform level used by the generator |
 
 Vena is early. Systems run serially, levels load on the main thread, and the asset importer covers a glTF subset. The [roadmap](ROADMAP.md) lists what comes next.

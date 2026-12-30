@@ -16,6 +16,8 @@ priv struct Look {
     wake: f32 = 0.0,
     /// Fades after the guard stops a hit.
     block: f32 = 0.0,
+    /// Seconds left to say why a hit did nothing.
+    warned: f32 = 0.0,
     warded: vena.Vec3 = vena.Vec3 {},
     /// How far the camera stands to the side now.
     aside: f32 = 0.0,
@@ -307,6 +309,7 @@ priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
                 let _ = s.sounds.play(mut w,.Block,near_volume(w,g,at,0.7),side_of(g,w,at))
                 burst(mut g.look,.Pale,18,at,forward_of(g.now.guard.facing).mul(1.6).add(v(0.0,1.2,0.0)),4.6,0.042,0.36,6.0)
                 g.look.block = 1.0
+                g.look.warned = 4.0
                 g.look.warded = at
                 g.now.follow.shake(if bolt { 0.05 } else { 0.20 })
             },
@@ -406,9 +409,10 @@ priv fn dress(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     let winding = g.now.blow() == .Some(.Windup)
     let state = g.now.foe.state
     if !g.now.guard.up() || state is .Recover | .Stagger { relight(mut w,s.guard.light,0x2c6355,0.25) }
-    else if state is .Chase | .Windup | .Strike { relight(mut w,s.guard.light,0xff4a1c,if winding { 2.2+6.0*ease(0.05,0.6,g.now.guard.acting.time) } else { 2.2 }) }
+    else if state is .Chase | .Windup | .Strike { relight(mut w,s.guard.light,0xff2406,if winding { 2.2+6.0*ease(0.05,0.6,g.now.guard.acting.time) } else { 2.2 }) }
     else { relight(mut w,s.guard.light,if g.now.foe.alert > 0.02 { 0xffb347 } else { 0x58c9ae },0.8+1.6*g.now.foe.alert) }
     g.look.block *= std.f32.exp(-9.0*dt)
+    g.look.warned = (g.look.warned-dt).max(0.0)
     s.player.fade(mut w,dt)
     s.guard.fade(mut w,dt)
 

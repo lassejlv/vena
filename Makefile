@@ -1,6 +1,6 @@
 SHELL := /bin/sh
 
-.PHONY: all build run play trail lab starter new apps check test bench smoke
+.PHONY: all build run play trail vigil lab starter new apps check test bench smoke
 
 all: build
 
@@ -9,6 +9,7 @@ build:
 	blood build gallery.main --release --opt 3 -o build/vena
 	blood build relay.main --release --opt 3 -o build/relay
 	blood build trail.main --release --opt 3 -o build/trail
+	blood build vigil.main --release --opt 3 -o build/vigil
 	blood build lab.main --release --opt 3 -o build/lab
 
 lab:
@@ -22,6 +23,9 @@ play:
 
 trail:
 	blood run trail.main --release
+
+vigil:
+	blood run vigil.main --release
 
 starter:
 	blood run game_starter.main --release
@@ -39,6 +43,7 @@ check:
 	blood lint lab
 	blood lint relay
 	blood lint trail
+	blood lint vigil
 	blood lint spin
 	blood lint custom
 	blood lint game_starter

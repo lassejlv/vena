@@ -16,8 +16,8 @@ cp "$SDL3_WINDOWS_SDK/lib/x64/SDL3.dll" "$windows/SDL3.dll"
 cp -L "$SDL3_LINUX_LIBRARY" "$linux/libSDL3.so.0"
 for dir in "$windows" "$linux"; do
     cp "$SDL3_WINDOWS_SDK/LICENSE.txt" "$dir/SDL-LICENSE.txt"
-    cp assets/beacon.glb "$dir/assets/"
-    cp -R examples/relay/assets/. examples/trail/assets/. games/starter/assets/. "$dir/assets/"
+    cp assets/beacon.glb assets/warden.glb assets/sentry.glb "$dir/assets/"
+    cp -R examples/relay/assets/. examples/trail/assets/. examples/vigil/assets/. games/starter/assets/. "$dir/assets/"
 done
 
 build_target() {
@@ -49,6 +49,7 @@ for platform in windows linux; do
     build_target lab.main Lab "$platform"
     build_target relay.main Relay "$platform"
     build_target trail.main Trail "$platform"
+    build_target vigil.main Vigil "$platform"
     build_target gallery.main Vena "$platform"
     build_target game_starter.main Starter "$platform"
 done

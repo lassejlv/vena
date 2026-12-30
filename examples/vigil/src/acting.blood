@@ -83,6 +83,8 @@ priv fn load_puppet(mut w: vena.World, body: vena.Entity, heavy: bool) -> Puppet
     let animator = vena.Animator.new(w,set)
     let limbs = vena.Limbs.new(model.limb_rig(w,it,tip: "weapon_tip")?)
     limbs.feet.mask = GROUND_LAYER
+    // Held feet are for walking. Both runs keep their feet by themselves.
+    limbs.feet.plant_below = 0.5*(gait.0+gait.1)
     if !w.set_parent(it.root,body) { fail vena.EngineError { message: "The model has no body" } }
     let _ = w.transforms.edit(it.root) { t => t.translation = v(0.0,-HIP,0.0) }
     let weapon = bone(model,it,"weapon")

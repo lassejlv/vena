@@ -25,11 +25,16 @@ grep -F 'Phase.Won / 14 gates' build/review/canyon.txt
 ./build/trail --demo --time 21.5 --snapshot build/review/trail-ferry.png
 ./build/trail --replay examples/trail/assets/replays/quarry.replay --time 120 --snapshot build/review/trail-finish.png > build/review/trail.txt
 grep -F 'Phase.Finished / 8 checkpoints / 0 falls' build/review/trail.txt
+./build/vigil --snapshot build/review/vigil-start.png
+./build/vigil --demo --time 14 --snapshot build/review/vigil-bolt.png
+./build/vigil --demo --time 33.6 --snapshot build/review/vigil-fight.png
+./build/vigil --replay examples/vigil/assets/replays/ruin.replay --time 90 --snapshot build/review/vigil-fire.png > build/review/vigil.txt
+grep -F 'Phase.Won / 2 checkpoints / 0 defeats' build/review/vigil.txt
 if cmp -s build/review/beacon-rest.png build/review/beacon-wave.png; then
     echo "Expected the animation to change the rendered pose" >&2
     exit 1
 fi
-for scene in impact cradle motor traverse beacon-rest beacon-wave instances materials ready race finish canyon trail-start trail-gaps trail-ferry trail-finish; do
+for scene in impact cradle motor traverse beacon-rest beacon-wave instances materials ready race finish canyon trail-start trail-gaps trail-ferry trail-finish vigil-start vigil-bolt vigil-fight vigil-fire; do
     frame="build/review/$scene.png"
     test -s "$frame"
     dimensions=$(od -An -tx1 -j16 -N8 "$frame" | tr -d '[:space:]')

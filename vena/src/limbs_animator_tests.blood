@@ -72,7 +72,7 @@ priv fn limb_doll_show(kind: u64) -> LimbShow fails { EngineError } {
         if i == 60 { a.play(t.w,"aim",layer:"arm") }
         if i == 200 { a.stop("arm") }
         let _ = a.tick(mut t.w,body.nodes,t.dt)
-        let was = limbs.state.feet.feet.clone()
+        let was = limbs.state.feet.feet
         limbs.tick(mut t.w,LimbGoal { grounded:t.p.grounded,speed:a.speed,aim:if i >= 60 && i < 200 { .Some(target) } else { .None } },t.dt)
         if i > 120 && i < 200 {
             // A socket read in this tick sees the aimed arm.
