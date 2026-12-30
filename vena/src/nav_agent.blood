@@ -285,8 +285,11 @@ priv fn nav_onward(s: NavSheet, spot: NavSpot, route: [Vec3], mut next: u64) -> 
         if nav_line(s,spot.poly,spot.at,nav_point(route[next+1])) is .Some(_)
             || nav_gap(spot.at,nav_point(route[next])) < 0.05 { next += 1 } else { break }
     }
-    if nav_line(s,spot.poly,spot.at,nav_point(route[next])) is .Some(_) { return true }
-    // Carried past a corner, the one before it leads back.
+    nav_line(s,spot.poly,spot.at,nav_point(route[next])) is .Some(_)
+}
+
+/// Carried past a corner, the one before it leads back.
+priv fn nav_backward(s: NavSheet, spot: NavSpot, route: [Vec3], mut next: u64) -> bool {
     if next == 0 || nav_gap(spot.at,nav_point(route[next-1])) > 1.0
         || nav_line(s,spot.poly,spot.at,nav_point(route[next-1])) is .None { return false }
     next -= 1
@@ -464,6 +467,7 @@ priv fn nav_follow(mut a: NavAgent, s: NavSheet, spot: NavSpot, at: Vec3, dt: f3
     if !seen {
         // Pushed round a corner. Carry on along the way until there is a new one.
         a.stale = true
+        a.leads = false
         if !nav_near_route(a,spot) { a.route = [] }
         if a.route.is_empty() { return nav_stop(mut a,.Searching) }
     }
@@ -562,7 +566,7 @@ priv fn nav_make_room(mut a: NavAgent, s: NavSheet, spot: NavSpot, dt: f32) -> V
         }
     }
     let next = way.next
-    let seen = nav_onward(s,spot,way.route,mut next)
+    let seen = nav_onward(s,spot,way.route,mut next) || nav_backward(s,spot,way.route,mut next)
     way.next = next
     let rest = nav_rest(way.route,next,spot.at)
     let to = nav_point(way.route[next])

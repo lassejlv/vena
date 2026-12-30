@@ -285,3 +285,29 @@ test "nav: the debug view draws the mesh and routes, keeps to its limit and chan
     c.w.debug_nav(1.6,c.n,c.agents,max_lines:7)
     assert c.w.hud.ops.len() == 7
 }
+
+test "nav: a closing gate sends two agents to a door that two others use" {
+    let w = World.new()
+    let _ = nav_slab(mut w,v3(-9.0,-1.0,-7.0),v3(9.0,0.0,7.0))
+    let _ = nav_slab(mut w,v3(-0.3,0.0,-7.0),v3(0.3,1.8,-4.4))
+    let _ = nav_slab(mut w,v3(-0.3,0.0,-3.0),v3(0.3,1.8,3.0))
+    let _ = nav_slab(mut w,v3(-0.3,0.0,4.4),v3(0.3,1.8,7.0))
+    let _ = nav_slab(mut w,v3(-5.5,0.0,-1.0),v3(-4.0,1.2,1.5))
+    let _ = nav_slab(mut w,v3(5.0,0.0,-2.0),v3(9.0,1.5,2.0))
+    for i in 0..5u64 {
+        let x = 5.0-0.35*(5-i).to_f32()
+        let _ = nav_slab(mut w,v3(x,0.0,-1.0),v3(x+0.35,0.25*(i+1).to_f32(),1.0))
+    }
+    let gate = nav_gate(mut w,v3(-0.2,3.0,-4.4),v3(0.2,5.0,-3.0))
+    let c = nav_crowd(move w,[v3(-7.0,0.0,-4.0),v3(-7.5,0.0,1.0),v3(7.0,0.0,-4.5),v3(6.5,0.0,4.5)])?
+    c.gates = [gate]
+    for (i,x,z) in [(0u64,8.0f32,0.5f32),(1,6.5,-0.8),(2,-7.0,-5.0),(3,-7.0,4.0)] {
+        c.agents[i].go(v3(x,if x > 0.0 { 1.5 } else { 0.0 },z))
+        c.agents[i].settings.speed = 4.0
+        c.walkers[i].settings.speed = 4.0
+    }
+    for _i in 0..60 { nav_tick(mut c) }
+    nav_lift(mut c,gate,1.0)
+    let ticks = nav_run(mut c,900) ?? 0
+    assert ticks > 0 && ticks < 500 && c.closest > 0.699
+}

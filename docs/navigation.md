@@ -75,7 +75,13 @@ Someone who stands still in a doorway is waited for. An agent that has arrived d
 
 On a cloud x64 machine, with a mesh of 2,070 triangles full of pillars:
 
-NUMBERS
+| | |
+|---|---:|
+| Load the file and prepare one radius | 14 ms |
+| 20 agents crossing the level, per tick | 0.23 ms, 1.4 ms at p99, 2.3 ms at most |
+| 20 agents chasing one that never stops, per tick | 0.71 ms, 1.4 ms at p99, 2.4 ms at most |
+| One whole `path`, average and worst of 200 | 0.47 ms, 12 ms |
+| `track` when a gate moved, at most, and when nothing did | 0.34 ms, 0.0002 ms |
 
 ## See it
 
