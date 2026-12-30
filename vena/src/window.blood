@@ -19,7 +19,7 @@ pub struct Window {
 priv struct Desktop {
     app: Id, window: Id, layer_id: Id, mode: Id,
     last_width: f64 = 0.0, last_height: f64 = 0.0, last_scale: f64 = 0.0,
-    stats: bool, quit: bool = false, wire: bool,
+    stats: bool, quit: bool = false, wire: bool, pointer: PointerHold = PointerHold {},
 }
 
 priv fn open_window(device: Id, options: Window) -> Desktop needs { Platform } fails { EngineError } {
@@ -97,10 +97,10 @@ priv fn process_event(mut d: Desktop, mut input: Input, event: Id, options: Wind
             input.set(.Control, (flags & 0x40000) != 0)
             input.set(.Alt, (flags & 0x80000) != 0)
         },
-        1 | 2 => input.set(.MouseLeft, kind == 1),
-        3 | 4 => input.set(.MouseRight, kind == 3),
-        25 | 26 => input.set(.MouseMiddle, kind == 25),
-        5 | 6 | 7 | 27 => {
+        1 | 2 => input.set(.MouseLeft, kind == 1 && pointer_clicks(d.pointer)),
+        3 | 4 => input.set(.MouseRight, kind == 3 && pointer_clicks(d.pointer)),
+        25 | 26 => input.set(.MouseMiddle, kind == 25 && pointer_clicks(d.pointer)),
+        5 | 6 | 7 | 27 => if pointer_moves(d.pointer, std.perf.now_ns()) {
             input_drag(mut input, Platform.dx(event).to_f32(), Platform.dy(event).to_f32())
         },
         22 => {
@@ -163,6 +163,35 @@ priv fn poll_gamepads(mut ports: PadPorts, mut input: Input) needs { Platform } 
     for id in gone { let _ = pads_remove(mut ports, mut input, id) }
 }
 
+/// Hide the pointer and stop it moving. Movement still arrives in the events.
+/// AppKit counts hides, so every hold needs one release.
+priv fn mac_hold_pointer(on: bool) needs { Platform } {
+    let _ = Platform.associate_mouse(!on)
+    let cursor = Platform.cursor_class()
+    if on { Platform.hide_cursor(cursor) } else { Platform.show_cursor(cursor) }
+}
+
+// A held pointer still clicks where it stands, so bring it inside the window.
+priv fn mac_pointer_inside(mut d: Desktop, now: u64) needs { Platform } {
+    let size = Platform.bounds(Platform.content(d.window))
+    let at = Platform.cursor(d.window)
+    if at.x >= 0.0 && at.y >= 0.0 && at.x < size.width && at.y < size.height { return }
+    let middle = Platform.to_screen(d.window, Point { x: size.width*0.5, y: size.height*0.5 })
+    // AppKit counts up from the bottom of the main display, CoreGraphics down from its top.
+    let top = Platform.display_bounds(Platform.main_display()).height
+    let _ = Platform.warp_cursor(Point { x: middle.x, y: top - middle.y })
+    d.pointer.still = now + 50000000
+}
+
+priv fn mac_pointer(mut d: Desktop, focused: bool) needs { Platform } {
+    let now = std.perf.now_ns()
+    if focused != d.pointer.focused { pointer_focus(mut d.pointer, focused, now) }
+    let buttons = Platform.pressed_buttons(Platform.event_class()) != 0
+    if !pointer_update(mut d.pointer, buttons, now) { return }
+    if d.pointer.held { mac_pointer_inside(mut d, now) }
+    mac_hold_pointer(d.pointer.held)
+}
+
 priv fn poll_window(mut d: Desktop, mut input: Input, mut ports: PadPorts, options: Window) -> bool needs { Platform } {
     let past = Platform.past(Platform.date_class())
     let until = if Platform.minimized(d.window) { Platform.after(Platform.date_class(), 0.05) } else { past }
@@ -174,6 +203,7 @@ priv fn poll_window(mut d: Desktop, mut input: Input, mut ports: PadPorts, optio
     }
     Platform.update_windows(d.app)
     let focused = Platform.focused(d.window)
+    mac_pointer(mut d, focused)
     if !focused {
         pads_focus(mut ports, mut input, false)
         input.release_all()
@@ -232,6 +262,7 @@ priv fn metal_run<G: std.Storable>(mut app: App<G>, options: Window, between: (m
     defer close_renderer(mut r)
     let desktop = open_window(device, options)?
     defer Platform.close(desktop.window)
+    defer { if desktop.pointer.held { mac_hold_pointer(false) } }
     let input = Input {}
     let ports = PadPorts {}
     let plan = RenderPlan.new()
@@ -246,6 +277,7 @@ priv fn metal_run<G: std.Storable>(mut app: App<G>, options: Window, between: (m
     while !desktop.quit && !app.world.exit_requested && (options.frame_limit == 0 || shown < options.frame_limit) {
         let frame_pool = pool()
         defer Platform.drain(frame_pool)
+        desktop.pointer.asked = wants_pointer(app)
         if !poll_window(mut desktop, mut input, mut ports, options) {
             sync_audio(mut mixer,app.world.audio,false)?
             last = std.perf.now_ns()

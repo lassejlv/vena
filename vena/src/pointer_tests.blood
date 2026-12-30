@@ -1,0 +1,71 @@
+namespace vena
+
+priv const MS: u64 = 1000000
+
+test "the pointer is held while the game asks and the window has focus" {
+    let p = PointerHold {}
+    pointer_focus(mut p,true,0)
+    assert !pointer_update(mut p,false,0) && pointer_moves(p,0) && pointer_clicks(p)
+    p.asked = true
+    // Movement of the desktop's pointer does not turn the view.
+    assert !pointer_moves(p,MS)
+    // Asking while a button is down holds at once, for a game that looks while it is held.
+    assert pointer_update(mut p,true,MS) && p.held && pointer_moves(p,MS)
+    assert !pointer_update(mut p,true,2*MS) && p.held
+    p.asked = false
+    assert pointer_update(mut p,false,3*MS) && !p.held && pointer_moves(p,3*MS) && pointer_clicks(p)
+}
+
+test "losing focus lets go, and the click that brings it back is not for the game" {
+    let p = PointerHold {asked:true}
+    pointer_focus(mut p,true,0)
+    assert pointer_update(mut p,false,200*MS) && p.held && pointer_clicks(p)
+    pointer_focus(mut p,false,300*MS)
+    assert pointer_update(mut p,false,300*MS) && !p.held && !pointer_moves(p,300*MS)
+    // The click can arrive before the focus, with it, or a frame later.
+    assert !pointer_clicks(p)
+    pointer_focus(mut p,true,500*MS)
+    assert !pointer_clicks(p) && !pointer_update(mut p,false,500*MS) && !pointer_clicks(p)
+    // It stays free until the button is up, so a title bar can be dragged.
+    assert !pointer_update(mut p,true,900*MS) && !pointer_clicks(p) && !pointer_moves(p,900*MS)
+    assert pointer_update(mut p,false,901*MS) && p.held && pointer_clicks(p) && pointer_moves(p,901*MS)
+}
+
+test "a game that never asks sees every click and movement" {
+    let p = PointerHold {}
+    for focused in [true,false,true] {
+        pointer_focus(mut p,focused,0)
+        assert !pointer_update(mut p,true,0) && pointer_clicks(p) && pointer_moves(p,0)
+    }
+}
+
+test "SDL sends the return click to nobody, and a held key still works" {
+    let p = PointerHold {asked:true}
+    for step in [(526u32,true),(527,true),(1024,false),(1025,false),(526,true),(1024,false),(1025,false),(1026,true),(768,true)] {
+        assert sdl_pointer_event(mut p,step.0,0) == step.1
+    }
+    let _ = pointer_update(mut p,false,150*MS)
+    assert p.held && sdl_pointer_event(mut p,1025,150*MS) && sdl_pointer_event(mut p,1024,150*MS)
+}
+
+priv fn pointer_game() -> App<bool> {
+    let app = App.new(false)
+    app.add_system(.FixedUpdate) { w, _g, f => w.capture_pointer = f.input.down(.Space) }
+    app
+}
+
+test "a playback never takes the viewer's pointer" {
+    let live = pointer_game()
+    live.record()?
+    let input = Input.new()
+    input.set(.Space,true)
+    for _i in 0..5 { live.step(1.0/60.0,input) }
+    assert wants_pointer(live)
+    let tape = live.stop_recording()?
+    let again = pointer_game()
+    again.play(tape)?
+    for _i in 0..5 { again.step(1.0/60.0) }
+    assert again.world.capture_pointer && !wants_pointer(again)
+    again.stop_playing()?
+    assert wants_pointer(again)
+}

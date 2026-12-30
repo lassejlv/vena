@@ -13,6 +13,9 @@ priv fn run_host<G: std.Storable>(mut app: App<G>, options: Window, between: (mu
     else { vk_run(mut app,options,between)? }
 }
 
+/// A playback reads the recording, so whoever watches it keeps their pointer.
+priv fn wants_pointer<G>(app: App<G>) -> bool { app.world.capture_pointer && !app.tape.playing }
+
 pub fn snapshot(mut w: World, width: u64, height: u64, graphics: Graphics = Graphics {}) -> Vec<u8>
     needs { Platform } fails { EngineError } {
     if std.os.target() is .MacOs { metal_snapshot(mut w,width,height,graphics)? }

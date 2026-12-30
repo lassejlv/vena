@@ -369,3 +369,59 @@ test "a player who stops on a ramp stays exactly there" {
         }
     }
 }
+
+test "free look turns without a button and holds the pointer, and dragging needs the button" {
+    provide { std.sys.SystemFs } {
+        for free in [true,false] {
+            let app = open()?
+            app.game.free_look = free
+            hold(mut app,[],5)
+            assert app.world.capture_pointer == free
+            let yaw = app.game.follow.yaw
+            let input = vena.Input.new()
+            input.dx = 40.0
+            app.step(TICK,input)
+            assert app.game.follow.yaw == (if free { yaw-40.0*LOOK } else { yaw })
+            // The camera drifts behind a player who runs sideways, but not right after a look.
+            yaw = app.game.follow.yaw
+            hold(mut app,[.D],60)
+            assert (app.game.follow.yaw == yaw) == free
+            hold(mut app,[.D],60)
+            assert app.game.follow.yaw < yaw-0.1
+            yaw = app.game.follow.yaw
+            input.set(.MouseRight,true)
+            app.step(TICK,input)
+            assert app.game.follow.yaw == yaw-40.0*LOOK
+        }
+    }
+}
+
+test "the controls screen gives the pointer back, and its choice of mouse look is kept" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = dir.join("controls.txt")?
+        assert load_free_look(path)
+        let app = open()?
+        app.game.free_look = true
+        tap(mut app,.C)
+        assert !app.world.capture_pointer
+        tap(mut app,.Up)
+        assert app.game.menu.row == LOOK_ROW
+        tap(mut app,.Return)
+        assert !app.game.free_look && app.game.menu.changed && !app.game.menu.listening
+        save_bindings(app.game.actions,path,app.game.free_look)?
+        assert !load_free_look(path)
+        let actions = default_actions()
+        load_bindings(mut actions,path)?
+        assert actions.save() == default_actions().save()
+        tap(mut app,.Escape)
+        assert !app.game.menu.open && !app.world.capture_pointer
+        tap(mut app,.C)
+        tap(mut app,.Backspace)
+        tap(mut app,.C)
+        assert app.game.free_look && app.world.capture_pointer
+        save_bindings(app.game.actions,path)?
+        assert load_free_look(path)
+    }
+}

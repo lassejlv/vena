@@ -80,6 +80,9 @@ pub struct World {
     priv hidden_tree: Vec<bool>,
     priv path: Vec<u64>,
     exit_requested: bool = false,
+    /// Hide the pointer and hold it while the window has focus. Movement keeps
+    /// arriving as input.dx and dy, and input.x and y stay where they were.
+    capture_pointer: bool = false,
     commands: Commands,
     audio: Audio,
     hud: Hud,
