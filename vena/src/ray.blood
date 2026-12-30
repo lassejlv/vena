@@ -15,7 +15,7 @@ pub fn Camera.ray(camera: Camera, x: f32, y: f32, aspect: f32) -> Ray {
     if camera.ortho_height > 0.0 {
         return Ray { origin: camera.eye.add(offset.mul(camera.ortho_height*0.5)), direction: dir }
     }
-    let scale = std.f32.tan(camera.fov_y*0.5)
+    let scale = std.f32.tan(camera.fov()*0.5)
     Ray { origin: camera.eye, direction: dir.add(offset.mul(scale)).unit() }
 }
 

@@ -12,10 +12,14 @@ pub struct Camera {
     ortho_height: f32 = 0.0,
 }
 
+/// Vertical field of view in radians, held between about 3 and 160 degrees. Drawing,
+/// culling and picking all read this, so they cannot disagree about a bad value.
+pub fn Camera.fov(c: Camera) -> f32 { if c.fov_y.is_finite() { c.fov_y.clamp(0.05,2.8) } else { 0.88 } }
+
 pub fn Camera.clip(c: Camera, aspect: f32) -> Mat4 {
     let proj = if c.ortho_height > 0.0 {
         orthographic(c.ortho_height * aspect * 0.5, c.ortho_height * 0.5, c.near, c.far)
-    } else { perspective(c.fov_y, aspect, c.near, c.far) }
+    } else { perspective(c.fov(), aspect, c.near, c.far) }
     proj.mul(look_at(c.eye, c.target, c.up))
 }
 
