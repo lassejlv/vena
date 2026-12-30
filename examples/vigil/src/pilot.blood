@@ -9,7 +9,7 @@ pub struct Pilot {
     hold: u64 = 0,
     /// Ticks until the next click, so that every click is a press of its own.
     wait: u64 = 0,
-    way: NavAgent = NavAgent {},
+    way: vena.NavAgent = vena.NavAgent.new(stop: 0.05),
     keys: vena.Input = vena.Input.new(),
 }
 
@@ -125,7 +125,7 @@ pub fn Pilot.shoot(mut p: Pilot, w: vena.World, g: Vigil, at: vena.Vec3, guard: 
 }
 
 pub fn Pilot.toward(mut p: Pilot, g: Vigil, at: vena.Vec3, goal: vena.Vec3) -> vena.Vec3 {
-    p.way.goal = goal
+    p.way.go(goal)
     p.way.steer(g.mesh,at,[],1.0/60.0)
 }
 

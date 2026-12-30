@@ -14,8 +14,7 @@ priv struct Look {
     /// Red edges after a hit, and black after a defeat.
     hurt: f32 = 0.0,
     wake: f32 = 0.0,
-    /// The guard holds its weapon across, and lifts it when it stops a hit.
-    cover: f32 = 0.0,
+    /// Fades after the guard stops a hit.
     block: f32 = 0.0,
     warded: vena.Vec3 = vena.Vec3 {},
     /// How far the camera stands to the side now.
@@ -23,9 +22,9 @@ priv struct Look {
     arm: f32 = 0.0,
     fire: f32 = 0.0,
     ready: f32 = 1.0,
-    /// Steps taken by the player and by the guard.
-    mine_steps: u64 = 0,
-    his_steps: u64 = 0,
+    /// Where both weapons have been in the last ticks, the newest last.
+    my_trail: Vec<vena.Vec3> = [],
+    his_trail: Vec<vena.Vec3> = [],
     moving: bool = false,
     // For the HUD.
     mine: f32 = 1.0,
@@ -38,11 +37,12 @@ priv struct Look {
 
 /// What the look has put in the world.
 priv struct Scenery {
-    player: Figure,
-    guard: Figure,
+    player: Skin,
+    guard: Skin,
     sounds: Sounds,
     bolts: Vec<vena.Entity>,
-    arcs: (vena.Entity,vena.Entity),
+    /// Links of the trail behind each weapon.
+    trails: (Vec<vena.Entity>,Vec<vena.Entity>),
     marker: vena.Entity,
     /// A ring that opens where the guard stops a hit.
     ward: vena.Entity,
@@ -152,20 +152,20 @@ priv fn build(mut w: vena.World, g: Vigil) -> (Scenery,Vec<Spark>) {
     for i in 0..7 { flames.push(w.spawn_mesh(bead,if i%2 == 0 { warm } else { pale })) }
     let lights: Vec<vena.Entity> = []
     for _i in 0..4 { lights.push(w.spawn_light(v(0.0,-50.0,0.0),vena.PointLight { light: vena.Vec3 {}, range: 0.0 })) }
-    let ring = w.assets.add_mesh(vena.torus(1.42,0.035,40,8,1.5))
-    let heavy = w.assets.add_mesh(vena.torus(1.75,0.055,40,8,1.3))
-    let arcs = (w.spawn_mesh(ring,pale),w.spawn_mesh(heavy,warm))
-    assert w.set_parent(arcs.0,g.now.player.body) && w.set_parent(arcs.1,g.now.guard.body)
+    let link = w.assets.add_mesh(vena.sphere(0.5,8,6))
+    let trails = ([w.spawn_mesh(link,pale) for _i in 0..TRAIL-1],[w.spawn_mesh(link,warm) for _i in 0..TRAIL-1])
     let hoop = w.assets.add_mesh(vena.torus(1.0,0.07,36,8))
     let ward = w.spawn_mesh(hoop,pale)
     w.set_visible(ward,false)
     for s in sparks { w.set_visible(s.entity,false) }
     for e in bolts { w.set_visible(e,false) }
     for e in flames { w.set_visible(e,false) }
-    for e in [arcs.0,arcs.1,marker] { w.set_visible(e,false) }
+    for e in trails.0 { w.set_visible(e,false) }
+    for e in trails.1 { w.set_visible(e,false) }
+    w.set_visible(marker,false)
     let s = Scenery {
-        player: Figure.new(mut w,g.now.player.body,false), guard: Figure.new(mut w,g.now.guard.body,true),
-        sounds: Sounds.new(mut w), bolts: move bolts, arcs, marker, ward, flames: move flames,
+        player: Skin.new(w,g.warden), guard: Skin.new(w,g.sentry),
+        sounds: Sounds.new(mut w), bolts: move bolts, trails: move trails, marker, ward, flames: move flames,
         block: w.assets.add_mesh(vena.cuboid(v(1.0,1.0,1.0))), stone: paint(mut w,0xaba596,0.9), paving: paint(mut w,0x98917f,0.92),
         lit: glow(mut w,0xffb45e,7.0), glass: paint(mut w,0x8d8571,0.35), lights: move lights,
     }
@@ -269,6 +269,10 @@ priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
     let up = v(0.0,1.6,0.0)
     for cue in g.cues.clone() {
         match cue {
+            .Step { heavy, running } => {
+                let _ = if heavy { s.sounds.play(mut w,.Tread,near_volume(w,g,guard,if running { 0.5 } else { 0.3 }),side_of(g,w,guard)) }
+                    else { s.sounds.play(mut w,.Step,if running { 0.10 } else { 0.03 }) }
+            },
             .Swing { heavy } => { let _ = if heavy { s.sounds.play(mut w,.Heavy,near_volume(w,g,guard,0.7),side_of(g,w,guard)) } else { s.sounds.play(mut w,.Swing,0.34) } },
             .Windup => { let _ = s.sounds.play(mut w,.Windup,near_volume(w,g,guard,0.55),side_of(g,w,guard)) },
             .Jump => { let _ = s.sounds.play(mut w,.Jump,0.22) },
@@ -356,6 +360,8 @@ priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
             },
         }
     }
+    trace(mut g.look.my_trail,g.now.player,w,g.now.combat)
+    trace(mut g.look.his_trail,g.now.guard,w,g.now.combat)
     // The gates rumble for as long as one of them moves.
     let moving = g.now.raised is .Some(r) && !g.menu.open && (g.now.gates[r] < 1.0 || g.now.gates[(r+1)%GATES] > 0.0)
     if moving != g.look.moving {
@@ -395,18 +401,16 @@ priv fn dress(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     // The light of the staff says when it is ready to cast again.
     let ready: f32 = if g.now.combat.cooldown(g.now.player.body,g.tuning.bolt.name) == 0 { 1.0 } else { 0.0 }
     g.look.ready += (ready-g.look.ready)*(1.0-std.f32.exp(-(if ready > 0.5 { 16.0f32 } else { 30.0 })*dt))
-    relight(mut w,s.player.tip,0xffd9a0,0.1+(if g.now.wish.aiming { 6.0 } else { 1.3 })*g.look.ready)
-    // The guard's eyes say what it knows, and its weapon says what comes next.
-    let g_up = g.now.guard.up()
+    relight(mut w,s.player.light,0xffd9a0,0.1+(if g.now.wish.aiming { 6.0 } else { 1.3 })*g.look.ready)
+    // The light in the guard says what it knows, and flares before a blow.
     let winding = g.now.blow() == .Some(.Windup)
     let state = g.now.foe.state
-    let fights = state is .Chase | .Windup | .Strike
-    if !g_up || state is .Recover | .Stagger { relight(mut w,s.guard.eye,0x3a1a10,0.4) }
-    else if fights { relight(mut w,s.guard.eye,0xff4a1c,if winding { 16.0 } else { 8.0 }) }
-    else { relight(mut w,s.guard.eye,0xffb347,1.5+5.0*g.now.foe.alert) }
-    relight(mut w,s.guard.tip,0xff6a2a,if winding { 4.5*ease(0.05,0.5,g.now.guard.acting.time) } else { 0.0 })
-    g.look.cover += ((if g_up && state == .Chase { 1.0f32 } else { 0.0 })-g.look.cover)*(1.0-std.f32.exp(-12.0*dt))
+    if !g.now.guard.up() || state is .Recover | .Stagger { relight(mut w,s.guard.light,0x2c6355,0.25) }
+    else if state is .Chase | .Windup | .Strike { relight(mut w,s.guard.light,0xff4a1c,if winding { 5.0+13.0*ease(0.05,0.6,g.now.guard.acting.time) } else { 5.0 }) }
+    else { relight(mut w,s.guard.light,if g.now.foe.alert > 0.02 { 0xffb347 } else { 0x58c9ae },1.2+5.0*g.now.foe.alert) }
     g.look.block *= std.f32.exp(-9.0*dt)
+    s.player.fade(mut w,dt)
+    s.guard.fade(mut w,dt)
 
     if g.look.block > 0.12 {
         let size = 0.12+0.62*(1.0-g.look.block)
@@ -417,26 +421,16 @@ priv fn dress(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
         let _ = w.transforms.edit(s.ward) { t => t = vena.Transform { translation: at, rotation: turn, scale: v(size,thin,size) } }
     } else { w.set_visible(s.ward,false) }
 
-    let tilt = if g.now.wish.aiming { g.now.follow.pitch*0.9 } else { 0.0 }
-    s.player.draw(mut w,g.now.player,tilt,0.0,dt,ahead)
-    let thrust = g.now.foe.plan == .Lunge
-    s.guard.draw(mut w,g.now.guard,if thrust { 1.0 } else { 0.0 },g.look.cover+0.5*g.look.block,dt,ahead)
-    footsteps(mut w,mut g,mut s)
-    for pair in [(s.player.root,g.now.player.walker.step_offset),(s.guard.root,g.now.guard.walker.step_offset)] {
-        let _ = w.transforms.edit(pair.0) { t => t.translation.y = -HIP+pair.1 }
-    }
-
-    for a in [(s.arcs.0,false,0.13f32,0.33f32),(s.arcs.1,true,0.59,0.78)] {
-        let who: view Actor = if a.1 { g.now.guard } else { g.now.player }
-        let t = who.acting.time+ahead
-        let on = who.act == .Swing && t > a.2 && t < a.3 && !(a.1 && g.now.foe.plan == .Lunge)
-        w.set_visible(a.0,on)
-        if !on { continue }
-        let u = (t-a.2)/(a.3-a.2)
-        let turn = vena.Quat.y_rotation(-0.6+2.0*u)
-        let thin = 1.0-0.8*u
-        let height = if a.1 { 0.18f32 } else { 0.32 }
-        let _ = w.transforms.edit(a.0) { x => x = vena.Transform { translation: v(0.0,height,0.0), rotation: turn, scale: v(1.0,thin,1.0) } }
+    for pair in [(s.trails.0.clone(),g.look.my_trail.clone(),0.05f32),(s.trails.1.clone(),g.look.his_trail.clone(),0.10)] {
+        for i in 0..pair.0.len() {
+            if i+1 >= pair.1.len() || pair.1[i].sub(pair.1[i+1]).length() < 0.02 { w.set_visible(pair.0[i],false); continue }
+            let (a,b) = (pair.1[i],pair.1[i+1])
+            let along = b.sub(a)
+            let thin = pair.2*(i+1).to_f32()/TRAIL.to_f32()
+            w.set_visible(pair.0[i],true)
+            let turn = vena.Quat.y_rotation(yaw_to(along)).mul(vena.Quat.x_rotation(std.f32.atan2(along.y,flat(along).length())))
+            let _ = w.transforms.edit(pair.0[i]) { t => t = vena.Transform { translation: a.lerp(b,0.5), rotation: turn, scale: v(thin,thin,along.length()*1.25) } }
+        }
     }
 
     // Bolts are drawn between ticks, like the bodies.
@@ -482,7 +476,7 @@ priv fn dress(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     }
     if g.look.fire > 0.2 && dt > 0.0 && chance(mut g.look) > 0.55 { burst(mut g.look,.Warm,1,bowl.add(v(0.0,0.5,0.0)),v(0.2,1.8,0.0),0.5,0.03,1.4,-0.6) }
     shine(mut w,s.lights[2],bowl.add(v(0.0,0.9,0.0)),0xff9340,g.look.fire*(34.0+5.0*std.f32.sin(now*11.0)),16.0)
-    let hand = middle(w,g.now.player.body).add(forward_of(g.now.player.facing).mul(0.7)).add(v(0.0,0.6,0.0))
+    let hand = g.now.player.acting.tip(w)
     let at = if g.now.combat.bolts.is_empty() { hand } else { g.now.combat.bolts[0].position }
     shine(mut w,s.lights[3],at,0xffd9a0,if g.now.combat.bolts.is_empty() { if g.now.wish.aiming { 1.6*g.look.ready } else { 0.0 } } else { 7.0 },6.0)
 
@@ -503,7 +497,7 @@ priv fn dress(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     g.now.follow.update(mut w,player,frame.time.delta,frame.time.alpha)
     step_aside(mut w,mut g,frame.time.delta)
     // With its back to a wall the camera is inside the hood.
-    w.set_visible(s.player.root,g.now.follow.gap() > 0.75)
+    w.set_visible(g.warden.root,g.now.follow.gap() > 0.75)
     w.sun.shadow_center = middle(w,player).add(g.now.follow.heading(0.0,8.0))
     g.look.on = .Some(move s)
 }
@@ -526,22 +520,65 @@ priv fn step_aside(mut w: vena.World, mut g: Vigil, dt: f32) {
     w.camera.target = w.camera.target.add(shift)
 }
 
-/// A step each time a foot comes down.
-priv fn footsteps(mut w: vena.World, mut g: Vigil, mut s: Scenery) {
-    let mine = (s.player.stride/std.f32.PI).to_u64()
-    if mine != g.look.mine_steps {
-        g.look.mine_steps = mine
-        if s.player.pace > 0.8 { let _ = s.sounds.play(mut w,.Step,if s.player.pace > 2.6 { 0.10 } else { 0.03 }) }
-    }
-    let his = (s.guard.stride/std.f32.PI).to_u64()
-    if his != g.look.his_steps {
-        g.look.his_steps = his
-        let at = middle(w,g.now.guard.body)
-        if s.guard.pace > 0.5 { let _ = s.sounds.play(mut w,.Tread,near_volume(w,g,at,if s.guard.pace > 2.0 { 0.5 } else { 0.3 }),side_of(g,w,at)) }
+/// How many ticks a weapon's trail lasts.
+priv const TRAIL: u64 = 9
+
+/// Remember where a weapon went while it hits, and let go of it afterwards.
+priv fn trace(mut trail: Vec<vena.Vec3>, a: Actor, w: vena.World, c: vena.Combat) {
+    let hits = c.state(a.body) is .Some(s) && s.swing is .Some(x) && x.phase == .Active
+    if hits { trail.push(a.acting.tip(w)) }
+    if !trail.is_empty() && (!hits || trail.len() > TRAIL) { trail = trail.view_of()[1..].to_vec() }
+}
+
+/// The materials of a model that change while it plays.
+priv struct Skin {
+    /// Everything but the light, and how it glows by itself.
+    paints: Vec<vena.MaterialId>,
+    light: vena.MaterialId,
+    /// Lit up for a moment when it is hit.
+    flash: f32 = 0.0,
+    shown: f32 = 0.0,
+}
+
+priv fn Skin.new(w: vena.World, p: Puppet) -> Skin {
+    let light = p.paints[0]
+    for m in p.paints { if w.assets.material(m).emission.length() > 0.0 { light = m } }
+    Skin { paints: [m for m in p.paints if m != light], light }
+}
+
+priv fn Skin.fade(mut s: Skin, mut w: vena.World, dt: f32) {
+    s.flash *= std.f32.exp(-13.0*dt)
+    let glow = if s.flash > 0.01 { 0.5*s.flash } else { 0.0 }
+    if glow == s.shown { return }
+    s.shown = glow
+    for id in s.paints {
+        let m = w.assets.material(id)
+        m.emission = vena.splat(glow)
+        w.assets.set_material(id,m)
     }
 }
 
-priv fn game(level: str, demo: bool) -> vena.App<Vigil> needs { std.sys.Fs } fails { vena.EngineError } {
+priv fn paint(mut w: vena.World, rgb: u32, rough: f32, metal: f32 = 0.0) -> vena.MaterialId {
+    w.assets.add_material(vena.Material { color: vena.srgb(rgb), roughness: rough, metallic: metal })
+}
+
+priv fn glow(mut w: vena.World, rgb: u32, strength: f32) -> vena.MaterialId {
+    w.assets.add_material(vena.Material { color: vena.srgb(rgb), emission: vena.srgb(rgb).mul(strength) })
+}
+
+/// Change the light of the guard or of the staff.
+priv fn relight(mut w: vena.World, id: vena.MaterialId, rgb: u32, strength: f32) {
+    let m = w.assets.material(id)
+    m.emission = vena.srgb(rgb).mul(strength)
+    w.assets.set_material(id,m)
+}
+
+priv fn ease(from: f32, to: f32, t: f32) -> f32 {
+    let u = ((t-from)/(to-from)).clamp(0.0,1.0)
+    u*u*(3.0-2.0*u)
+}
+
+priv fn game(level: str, demo: bool) -> vena.App<Vigil> needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
     let app = simulation(level,demo)?
     let (scenery,sparks) = build(mut app.world,app.game)
     app.game.look.on = .Some(move scenery)

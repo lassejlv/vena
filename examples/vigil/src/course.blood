@@ -38,6 +38,7 @@ pub struct Course {
 }
 
 priv const GATES: u64 = 2
+priv const GATE_LAYER: u32 = 2
 
 // The Warden's left hand in "interact": here when it grips, then down to 0.86 m
 // and 0.44 m ahead. The turning point below keeps the bar in the hand all the way.
@@ -104,7 +105,7 @@ priv fn read_course(doc: vena.Scene) -> Course fails { vena.EngineError } {
             "gate" => {
                 let .Some(b) = o.body else { fail refuse(o.id,"body","expected a kinematic box") }
                 if b.motion != "kinematic" || b.shape != "box" { fail refuse(o.id,"body","expected a kinematic box") }
-                // Navigation looks at layer 1 only, and asks each gate itself.
+                // No foot steps onto a gate, and navigation tracks each one.
                 if b.layer != GATE_LAYER { fail refuse(o.id,"body.layer","expected $GATE_LAYER") }
                 c.gates.push(Gateway { id: o.id.clone(), at: o.position, half: b.half })
             },

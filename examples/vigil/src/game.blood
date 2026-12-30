@@ -6,11 +6,14 @@ priv const TURN: f32 = 2.6
 priv const TILT: f32 = 1.8
 
 /// A copy of the encounter and of everything in the world that it moves.
-pub struct Memory { now: Encounter, poses: Vec<(vena.Entity,vena.Transform)> }
+pub struct Memory { now: Encounter, mesh: vena.NavMesh, poses: Vec<(vena.Entity,vena.Transform)> }
 
 pub struct Vigil {
     course: Course,
-    mesh: NavMesh,
+    mesh: vena.NavMesh,
+    /// Both models as they were loaded.
+    warden: Puppet,
+    sentry: Puppet,
     tuning: Tuning = Tuning {},
     now: Encounter,
     /// Where a defeat resumes from.
@@ -28,17 +31,19 @@ pub struct Vigil {
     look: Look = Look {},
 }
 
-// Everything the encounter moves. A rig that carries a hit volume belongs here too.
+// Everything the encounter moves, down to the bones that carry the weapons.
 priv fn movers(w: vena.World, g: Vigil) -> Vec<vena.Entity> {
     let all: Vec<vena.Entity> = [g.now.player.body,g.now.guard.body]
-    for gate in g.course.gates { if w.scene_entity(gate.id) is .Some(e) { all.push(e) } }
+    for e in gates(w,g.course) { all.push(e) }
+    g.warden.parts(mut all)
+    g.sentry.parts(mut all)
     all
 }
 
 pub fn Vigil.remember(mut g: Vigil, w: vena.World) {
     let poses: Vec<(vena.Entity,vena.Transform)> = []
     for e in movers(w,g) { if w.transforms.get(e) is .Some(t) { poses.push((e,t)) } }
-    g.memory = .Some(Memory { now: g.now.clone(), poses: move poses })
+    g.memory = .Some(Memory { now: g.now.clone(), mesh: g.mesh.clone(), poses: move poses })
 }
 
 /// Put the copy back. The copy stays, so this can be done any number of times.
@@ -46,7 +51,7 @@ pub fn Vigil.resume(mut g: Vigil, mut w: vena.World) {
     let .Some(m) = g.memory.clone() else { return }
     for p in m.poses { let _ = w.transforms.edit(p.0) { t => t = p.1 } }
     g.now = m.now.clone()
-    g.mesh.shut = [up < 0.7 for up in g.now.gates]
+    g.mesh = m.mesh.clone()
     stand_bodies(mut w,g.now)
     g.pilot = Pilot { keys: g.pilot.keys }
 }
@@ -60,14 +65,17 @@ priv fn stand_bodies(mut w: vena.World, now: Encounter) {
 priv fn begin(mut w: vena.World, mut g: Vigil) {
     let player = g.now.player.body
     let guard = g.now.guard.body
-    g.now = new_encounter(w,g.course,g.tuning,player,guard)
+    g.now = new_encounter(w,g.course,g.tuning,(player,g.warden.clone()),(guard,g.sentry.clone()))
     let here = vena.Transform { translation: g.course.start, rotation: vena.Quat.y_rotation(g.course.start_yaw) }
     let there = vena.Transform { translation: g.course.post, rotation: vena.Quat.y_rotation(g.course.post_yaw) }
     let _ = w.transforms.edit(player) { t => t = here }
     let _ = w.transforms.edit(guard) { t => t = there }
     stand_bodies(mut w,g.now)
-    g.mesh.shut = [up < 0.7 for up in g.now.gates]
     place_gates(mut w,g)
+    let _ = g.mesh.track(w,gates(w,g.course))
+    let quiet: Vec<Cue> = []
+    let _ = g.now.player.pose(mut w,.None,false,0.0,mut quiet)
+    let _ = g.now.guard.pose(mut w,.None,false,0.0,mut quiet)
     g.defeats = 0
     g.pilot = Pilot { keys: g.pilot.keys }
     g.remember(w)
@@ -81,7 +89,11 @@ priv fn follow_level(mut w: vena.World, mut g: Vigil) {
     g.revision = w.scene_revision()
     let changed = next.id != g.course.id
     g.course = move next
-    g.mesh = survey(w,g.course)
+    g.mesh = survey(w,g.course) catch { vena.EngineError { .. } => g.mesh.clone() }
+    if g.memory.clone() is .Some(m) {
+        m.mesh = g.mesh.clone()
+        g.memory = .Some(move m)
+    }
     if changed {
         begin(mut w,mut g)
         return
@@ -92,8 +104,18 @@ priv fn follow_level(mut w: vena.World, mut g: Vigil) {
     g.now.foe.settings.run = guard
 }
 
-/// The grid covers everything between the patrol, the lever and the gates.
-priv fn survey(w: vena.World, c: Course) -> NavMesh { NavMesh.new(w,c.gates,v(-14.0,0.0,-26.0),v(14.0,0.0,20.0)) }
+/// The floor of the level, with the gates where they are now.
+priv fn survey(w: vena.World, c: Course) -> vena.NavMesh fails { vena.EngineError } {
+    let mesh = vena.NavMesh.from_colliders(w,mask: GROUND_LAYER)?
+    let _ = mesh.track(w,gates(w,c))
+    mesh
+}
+
+priv fn gates(w: vena.World, c: Course) -> Vec<vena.Entity> {
+    let all: Vec<vena.Entity> = []
+    for gate in c.gates { if w.scene_entity(gate.id) is .Some(e) { all.push(e) } }
+    all
+}
 
 priv fn level_system(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) { follow_level(mut w,mut g) }
 
@@ -165,13 +187,13 @@ priv fn rouse(w: vena.World, mut g: Vigil, dt: f32) {
     if g.now.intent.swing is .Some(m) {
         let a = g.now.foe.attack(m)
         let plan = if m == .Sweep { g.tuning.sweep.clone() } else { g.tuning.lunge.clone() }
-        plan.volumes = [if m == .Sweep { weapon(me,1.7,0.6) } else { weapon(me,1.6,0.32) }]
+        plan.volumes = g.now.guard.acting.puppet.blade.clone()
         plan.windup = a.tell
         plan.active = a.strike
         plan.recovery = a.opening
         if g.now.combat.swing(me,plan) is .Some(_) {
             g.now.guard.begin(.Swing)
-            g.now.guard.beats = Beats { windup: a.tell, active: a.strike, recovery: a.opening }
+            if m == .Lunge { g.now.guard.acting.start("lunge") }
             g.cues.push(.Windup)
         }
     }
@@ -208,7 +230,6 @@ priv fn move_gates(mut w: vena.World, mut g: Vigil, dt: f32) {
         }
         g.now.gates[i] = up
     }
-    g.mesh.shut = [up < 0.7 for up in g.now.gates]
     place_gates(mut w,g)
 }
 
@@ -253,6 +274,7 @@ priv fn play(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     let dt = frame.time.delta
     g.now.ticks += 1
     g.now.since += dt
+    let _ = g.mesh.track(w,gates(w,g.course))
     player_turn(mut w,mut g,dt)
     guard_turn(mut w,mut g,dt)
     exchange(w,mut g,dt)
@@ -267,29 +289,10 @@ priv fn play(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     }
 }
 
-/// Combat keeps the time of a swing, and the clip follows it.
-priv fn follow_swing(mut a: Actor, c: vena.Combat) {
-    if a.act == .Swing && c.state(a.body) is .Some(s) && s.swing is .Some(x) { let beats = a.beats; a.acting.place(a.heavy,x.age,beats) }
-}
-
 priv fn player_turn(mut w: vena.World, mut g: Vigil, dt: f32) {
     let wish = g.now.wish
     let me = g.now.player.body
     let at = middle(w,me)
-    for mark in g.now.player.acting.tick(false,dt) {
-        match mark {
-            "cast_release" => {
-                let from = at.add(v(0.0,0.45,0.0))
-                let away = g.now.aim.sub(from)
-                if away.length() < 1.0 { away = forward_of(g.now.player.facing) }
-                if g.now.combat.shoot(me,from,away,g.tuning.bolt) is .Some(_) { g.cues.push(.Cast(from.add(away.unit().mul(0.9)))) }
-            },
-            "interact_use" => operate(w,mut g),
-            _ => {},
-        }
-    }
-    follow_swing(mut g.now.player,g.now.combat)
-    if (g.now.player.act == .Cast || g.now.player.act == .Use) && g.now.player.acting.over(false) { g.now.player.begin(.Free) }
     if g.now.player.act == .Free && g.now.phase == .Playing { start_act(w,mut g,wish) }
     let intent = wish.walk
     match g.now.player.act {
@@ -316,6 +319,17 @@ priv fn player_turn(mut w: vena.World, mut g: Vigil, dt: f32) {
         if g.cues[i] is .Jump { g.now.learned.jump = true }
         if g.cues[i] is .Land(_) { let reach = g.tuning.landing; g.now.noises.push(vena.Noise { at, reach, source: .Some(me) }) }
     }
+    let aim: Option<vena.Vec3> = if wish.aiming || g.now.player.act == .Cast { .Some(g.now.aim) } else { .None }
+    for mark in g.now.player.pose(mut w,aim,false,dt,mut g.cues) {
+        if mark == "use" { operate(w,mut g) }
+        if mark != "release" { continue }
+        // From the end of the staff, where it is in this tick.
+        let from = g.now.player.acting.tip(w)
+        let away = g.now.aim.sub(from)
+        if away.length() < 0.6 || away.dot(forward_of(g.now.player.facing)) < 0.0 { away = forward_of(g.now.player.facing) }
+        if g.now.combat.shoot(me,from,away,g.tuning.bolt) is .Some(_) { g.cues.push(.Cast(from)) }
+    }
+    if (g.now.player.act == .Cast || g.now.player.act == .Use) && g.now.player.acting.over() { g.now.player.begin(.Free) }
 }
 
 priv fn start_act(w: vena.World, mut g: Vigil, wish: Wish) {
@@ -345,10 +359,9 @@ priv fn start_act(w: vena.World, mut g: Vigil, wish: Wish) {
         if g.now.guard.up() && away.length() < 3.0 && wrap(yaw_to(away)-to).abs() < 1.2 { to = yaw_to(away) }
         g.now.player.facing = to
         let plan = g.tuning.swing.clone()
-        plan.volumes = [weapon(me,1.45,0.85)]
+        plan.volumes = g.now.player.acting.puppet.blade.clone()
         if g.now.combat.swing(me,plan) is .None { return }
         g.now.player.begin(.Swing)
-        g.now.player.beats = Beats { windup: plan.windup, active: plan.active, recovery: plan.recovery }
     }
     g.now.pressed = 1.0
 }
@@ -376,23 +389,29 @@ priv fn operate(w: vena.World, mut g: Vigil) {
 priv fn guard_turn(mut w: vena.World, mut g: Vigil, dt: f32) {
     let me = g.now.guard.body
     let at = middle(w,me)
-    let _ = g.now.guard.acting.tick(true,dt)
-    follow_swing(mut g.now.guard,g.now.combat)
     let intent = vena.WalkIntent {}
     if g.now.guard.up() {
         g.now.guard.facing = g.now.intent.yaw
         let heading = vena.Vec3 {}
+        let blind = if g.now.intent.step.length() > 0.0 { g.now.foe.forward() } else { vena.Vec3 {} }
         if g.now.intent.go is .Some(goal) {
-            // The mind thinks in hips, the grid in feet.
-            g.now.way.goal = goal.sub(v(0.0,HIP,0.0))
-            heading = g.now.way.steer(g.mesh,at.sub(v(0.0,HIP,0.0)),[middle(w,g.now.player.body)],dt)
-        }
+            // On its rounds it makes room. Hunting, it goes for whoever stands in a doorway.
+            let others: Vec<vena.Vec3> = if g.now.foe.state == .Patrol { [middle(w,g.now.player.body)] } else { [] }
+            g.now.way.go(goal)
+            heading = g.now.way.steer(g.mesh,at,others,dt)
+            // The player stands on something. It goes as close as it can.
+            if g.now.way.state is .NoWay | .OffMesh && g.now.foe.memory.seen {
+                heading = flat(goal.sub(at)).unit()
+                blind = heading
+            }
+        } else { g.now.way.halt() }
         intent = g.now.intent.walk(heading,g.now.guard.walker)
-        // A lunge goes straight ahead, so it stops at an edge.
-        let ahead = at.add(g.now.foe.forward().mul(0.8))
-        if g.now.intent.step.length() > 0.0 && w.cast(vena.Ray { origin: ahead, direction: v(0.0,-1.0,0.0) },distance: HIP+0.5,ignore: .Some(me)) is .None { intent = vena.WalkIntent {} }
+        // Navigation did not look at this way, so it ends at an edge.
+        if blind.length() > 0.0 && w.cast(vena.Ray { origin: at.add(blind.mul(0.8)), direction: v(0.0,-1.0,0.0) },distance: HIP+0.5,ignore: .Some(me)) is .None { intent = vena.WalkIntent {} }
     }
     g.now.guard.travel(mut w,intent,false,dt,mut g.cues)
+    let ward = g.now.guard.up() && g.now.foe.state == .Chase
+    let _ = g.now.guard.pose(mut w,.None,ward,dt,mut g.cues)
 }
 
 /// Weapons and bolts move, and both characters answer to what they met.
@@ -481,7 +500,8 @@ priv fn keep(w: vena.World, mut g: Vigil) {
         if d.x > c.half.x || d.y > c.half.y || d.z > c.half.z || g.now.reached.contains(c.id) { continue }
         g.now.reached.push(c.id.clone())
         let body = g.now.player.body
-        enlist(mut g.now.combat,w,body,g.course.player_health,1,g.tuning.grace)
+        let hurt = g.now.player.acting.puppet.hurt.clone()
+        enlist(mut g.now.combat,w,body,hurt,g.course.player_health,1,g.tuning.grace)
         g.remember(w)
         g.cues.push(.Saved)
         return
@@ -489,19 +509,20 @@ priv fn keep(w: vena.World, mut g: Vigil) {
 }
 
 /// The game without a look. Tests and replays run this.
-priv fn simulation(level: str, demo: bool = false) -> vena.App<Vigil> needs { std.sys.Fs } fails { vena.EngineError } {
+priv fn simulation(level: str, demo: bool = false) -> vena.App<Vigil> needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
     let w = vena.World.new()
     w.load_scene(level,vigil_rules)?
     let .Some(doc) = w.scene_doc() else { fail vena.EngineError { message: "No level in $level" } }
     let course = read_course(doc)?
-    let person = vena.Body { shape: .Capsule { radius: RADIUS, half_length: HIP-RADIUS }, motion: .Kinematic }
+    let person = vena.Body { shape: .Capsule { radius: RADIUS, half_length: HIP-RADIUS }, motion: .Kinematic, layer: PEOPLE_LAYER }
     let player = w.spawn(vena.Transform { translation: course.start })
     let guard = w.spawn(vena.Transform { translation: course.post })
     assert w.add_body(player,person)
     assert w.add_body(guard,person)
-    let mesh = survey(w,course)
-    let now = new_encounter(w,course,Tuning {},player,guard)
-    let g = Vigil { course: move course, mesh: move mesh, now: move now, demo, revision: w.scene_revision() }
+    let mesh = survey(w,course)?
+    let (warden,sentry) = (load_puppet(mut w,player,false)?,load_puppet(mut w,guard,true)?)
+    let now = new_encounter(w,course,Tuning {},(player,warden.clone()),(guard,sentry.clone()))
+    let g = Vigil { warden: move warden, sentry: move sentry, course: move course, mesh: move mesh, now: move now, demo, revision: w.scene_revision() }
     begin(mut w,mut g)
     let app = vena.App.new(move g)
     app.world = move w

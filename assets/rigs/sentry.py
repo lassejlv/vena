@@ -13,6 +13,8 @@ IRON, COPPER, CORE = "#4a4e52", "#4f8a78", "#58c9ae"
 
 TIP = 0.72
 MOVING = {"hips", "weapon"}
+# Clips that only this character has.
+EXTRA = ["sweep", "lunge", "ward"]
 WALK, RUN = 1.1, 3.4
 
 ARM = Vector((0.30, 0.0, -0.954)).normalized()
@@ -323,6 +325,79 @@ def swing():
     return keyed(idle(0), T, keys, staff=staff), T
 
 
+def sweep():
+    """Flat and wide, right to left, two hands. The maul goes far out to the side first, so it reads from the front."""
+    T = 1.90
+    staff = Arc([(0, -6.8, -27.5), (0.14, 14, -20), (0.42, 104, 12), (0.60, 128, 20), (0.74, 134, 20), (0.80, 108, 8), (0.855, 40, -6), (0.90, -22, -9), (0.95, -78, -8), (1.02, -104, -14),
+                 (1.14, -108, -36), (1.32, -106, -38), (1.54, -58, -30), (T, -6.8, -27.5)])
+    keys = [
+        (0.14, {"hand.R": (0.440, 0.200, 0.860), "hand_space.R": 0.0, "hold.L": 0.0, "hips_turn": (2, 0, -4), "look": (4, 0, 0)}),
+        (0.32, {"hold.L": 1.0, "reach": -0.26, "slide": 0.08, "curl.L": 74.0}),
+        (0.42, {"hips": (0.030, -0.040, -0.065), "hips_turn": (2, 0, -20), "spine": (3, 0, -9), "chest": (4, 0, -14), "look": (4, 0, 0), "hand.R": (0.430, 0.130, 1.080),
+                "elbow.R": (0.9, -0.6, 0.1), "elbow.L": (-0.7, 0.2, -0.7), "foot.L": (-0.200, 0.120, ANKLE + 0.045), "foot_turn.L": (6, 4, 0), "hold.L": 1.0}),
+        # Wound up as far as it goes, low on the back leg, and a beat to read it.
+        (0.60, {"hips": (0.050, -0.070, -0.105), "hips_turn": (2, 0, -31), "spine": (4, 0, -13), "chest": (5, 0, -19), "look": (3, 0, 0), "hand.R": (0.445, 0.060, 1.100),
+                "foot.L": (-0.200, 0.200, ANKLE), "foot_turn.L": (0, 2, 0), "foot_turn.R": (0, -34, 0)}),
+        (0.74, {"hips": (0.054, -0.080, -0.118), "hips_turn": (2, 0, -34), "chest": (5, 0, -21), "hand.R": (0.440, 0.040, 1.100)}),
+        (0.80, {"hips": (0.030, -0.010, -0.120), "hips_turn": (6, 0, -20), "spine": (5, 0, -7), "chest": (7, 0, -11), "hand.R": (0.450, 0.220, 1.060), "foot.L": (-0.200, 0.280, ANKLE)}),
+        (0.855, {"hips": (0.0, 0.060, -0.130), "hips_turn": (10, 0, 4), "spine": (6, 0, 2), "chest": (9, 0, 4), "look": (6, 0, 0), "hand.R": (0.300, 0.480, 1.010), "foot_turn.R": (-14, -22, 14), "foot.R": (0.210, -0.050, ANKLE + 0.030)}),
+        (0.90, {"hips": (-0.015, 0.070, -0.135), "hips_turn": (11, 0, 20), "spine": (6, 0, 8), "chest": (9, 0, 12), "hand.R": (0.070, 0.550, 0.985)}),
+        (0.95, {"hips": (-0.030, 0.065, -0.140), "hips_turn": (11, 0, 30), "spine": (7, 0, 11), "chest": (10, 0, 18), "look": (8, 0, 6), "hand.R": (-0.130, 0.470, 0.960), "hold.L": 1.0}),
+        # The weight carries it on, and the head drops to the floor beside the guard.
+        (1.02, {"hips": (-0.038, 0.050, -0.150), "hips_turn": (13, 0, 34), "spine": (9, 0, 12), "chest": (13, 0, 20), "hand.R": (-0.200, 0.410, 0.880), "hold.L": 0.4, "hand.L": (-0.500, 0.050, 0.880), "hand_space.L": 0.3}),
+        (1.14, {"hips": (-0.036, 0.040, -0.185), "hips_turn": (17, 0, 33), "spine": (13, 0, 11), "chest": (18, 0, 17), "look": (16, 0, 8), "hand.R": (-0.190, 0.400, 0.640), "hold.L": 0.0, "hand.L": (-0.520, 0.020, 0.840)}),
+        (1.32, {"hips": (-0.034, 0.034, -0.180), "hips_turn": (16, 0, 32), "chest": (17, 0, 16), "look": (13, 0, 6), "hand.R": (-0.180, 0.395, 0.640), "foot.L": (-0.200, 0.280, ANKLE), "foot.R": (0.210, -0.050, ANKLE + 0.030),
+                "foot_turn.R": (-14, -22, 14), "elbow.R": (0.9, -0.6, 0.1), "slide": 0.08}),
+        (1.54, {"hips": (0.0, 0.0, -0.095), "hips_turn": (8, 0, 14), "spine": (6, 0, 5), "chest": (9, 0, 8), "look": (6, 0, 0), "hand.R": (0.220, 0.380, 0.760), "foot.R": (0.210, -0.060, ANKLE), "foot_turn.R": (0, -16, 0)}),
+        (1.66, {"foot.L": (-0.205, 0.150, ANKLE + 0.045), "foot_turn.L": (4, 10, 0), "hand.L": (-0.480, 0.120, 0.835), "hand_space.L": 0.8}),
+        (1.76, {"foot.L": (-0.205, 0.045, ANKLE), "foot_turn.L": (0, 12, 0), "hips": (0.012, -0.012, -0.050), "hand_space.R": 0.8, "hand.R": (0.430, 0.200, 0.845)}),
+    ]
+    return keyed(idle(0), T, keys, staff=staff), T
+
+
+def lunge():
+    """The overhead blow with a leap in it. Straight up first, then long and narrow. The game moves the body."""
+    T = 146 / 60
+    up = {"hold.L": 1.0, "elbow.R": (1.0, 0.0, -0.35), "elbow.L": (-1.0, 0.0, -0.35)}
+    staff = Arc([(0, -6.8, -27.5), (0.12, -12, -12), (0.42, -7, 65), (0.60, 2, 108), (0.84, 2, 116), (0.95, 0, 128), (1.06, 0, 112), (1.12, 0, 66), (1.165, 0, 14), (1.205, 0, -37), (1.25, 0, -34), (1.32, 0, -37),
+                 (1.70, 0, -37), (1.96, -8, -20), (T, -6.8, -27.5)])
+    keys = [
+        (0.12, {"hips": (0.0, 0.010, -0.075), "hips_turn": (7, 0, 2), "chest": (11, 0, 2), "look": (6, 0, 0), "hand.R": (0.400, 0.270, 0.820), "hand_space.R": 0.0, "hold.L": 0.0}),
+        (0.30, {"hold.L": 1.0, "reach": -0.26, "slide": 0.10, "curl.L": 74.0}),
+        (0.42, {"hips": (0.02, -0.050, -0.030), "hips_turn": (-2, 1, -8), "spine": (-2, 0, -3), "chest": (-4, 0, -6), "look": (4, 0, 0), "hand.R": (0.200, 0.330, 1.450), **up}),
+        # As tall as it gets, then down on both legs with the maul still up.
+        (0.60, {"hips": (0.020, -0.070, -0.010), "hips_turn": (-6, 1, -8), "spine": (-5, 0, -3), "chest": (-8, 0, -5), "hand.R": (0.120, 0.170, 1.740), "foot.L": (-0.200, 0.090, ANKLE), "foot_turn.L": (0, 6, 0)}),
+        (0.84, {"hips": (0.020, -0.110, -0.200), "hips_turn": (8, 1, -8), "spine": (-4, 0, -3), "chest": (-9, 0, -5), "look": (0, 0, 0), "hand.R": (0.115, 0.130, 1.560), "foot.R": (0.210, -0.120, ANKLE), "foot_turn.R": (0, -26, 0),
+                "foot.L": (-0.200, 0.090, ANKLE), "foot_turn.L": (0, 6, 0)}),
+        (0.95, {"hips": (0.010, 0.080, -0.050), "hips_turn": (12, 0, -5), "spine": (-3, 0, 0), "chest": (-6, 0, -2), "hand.R": (0.105, 0.200, 1.690), "foot.R": (0.210, -0.300, ANKLE + 0.080), "foot_turn.R": (-38, -20, 22),
+                "foot.L": (-0.190, 0.330, ANKLE + 0.130), "foot_turn.L": (8, 4, 0)}),
+        (1.07, {"hips": (0.0, 0.090, 0.010), "hips_turn": (12, 0, -3), "spine": (2, 0, 0), "chest": (2, 0, 0), "look": (6, 0, 0), "hand.R": (0.095, 0.330, 1.700), "foot.L": (-0.190, 0.440, ANKLE + 0.120), "foot_turn.L": (12, 4, 0),
+                "foot.R": (0.210, -0.330, ANKLE + 0.150), "foot_turn.R": (-44, -20, 12)}),
+        (1.165, {"hips": (0.0, 0.085, -0.150), "hips_turn": (16, 0, 0), "spine": (12, 0, 0), "chest": (14, 0, 0), "look": (12, 0, 0), "hand.R": (0.080, 0.570, 1.080), "foot.L": (-0.190, 0.350, ANKLE), "foot_turn.L": (0, 4, 0),
+                 "foot.R": (0.210, -0.120, ANKLE + 0.050), "foot_turn.R": (-24, -24, 22)}),
+        (1.205, {"hips": (0.0, 0.095, -0.215), "hips_turn": (21, 0, 2), "spine": (15, 0, 0), "chest": (18, 0, 0), "look": (18, 0, 0), "hand.R": (0.070, 0.560, 0.640), "foot.R": (0.210, -0.040, ANKLE + 0.030), "foot_turn.R": (-14, -26, 14)}),
+        (1.25, {"hand.R": (0.070, 0.550, 0.740), "hips": (0.0, 0.090, -0.200), "chest": (15, 0, 0)}),
+        (1.32, {"hand.R": (0.070, 0.555, 0.640), "hips": (0.0, 0.090, -0.230), "hips_turn": (23, 0, 2), "chest": (20, 0, 0)}),
+        # Stuck for a while: this is the player's turn.
+        (1.70, {"hand.R": (0.075, 0.545, 0.642), "hips": (0.0, 0.070, -0.210), "hips_turn": (21, 0, 2), "spine": (14, 0, 0), "chest": (18, 0, 0), "look": (12, 0, 0),
+                "foot.L": (-0.190, 0.350, ANKLE), "foot.R": (0.210, -0.040, ANKLE + 0.030), "foot_turn.R": (-14, -26, 14), "slide": 0.10, "reach": -0.26, **up}),
+        (1.96, {"hips": (0.012, -0.010, -0.110), "hips_turn": (10, 0, 3), "spine": (7, 0, 0), "chest": (9, 0, 0), "look": (6, 0, 0), "hand.R": (0.270, 0.330, 0.790),
+                "foot.R": (0.210, -0.060, ANKLE), "foot_turn.R": (0, -16, 0), "foot.L": (-0.195, 0.300, ANKLE + 0.02), "foot_turn.L": (2, 6, 0), "hold.L": 0.6, "hand.L": (-0.40, 0.26, 0.86)}),
+        (2.12, {"hold.L": 0.0, "slide": 0.04, "foot.L": (-0.205, 0.140, ANKLE + 0.045), "foot_turn.L": (4, 10, 0), "hand.L": (-0.470, 0.150, 0.840)}),
+        (2.24, {"foot.L": (-0.205, 0.045, ANKLE), "foot_turn.L": (0, 12, 0), "hips": (0.012, -0.014, -0.058), "chest": (7, 0, 3), "hand_space.R": 0.7}),
+    ]
+    return keyed(idle(0), T, keys, staff=staff), T
+
+
+def ward(t, T=2.0):
+    """The maul across the chest. For the upper body, over any walk: hits from the front end here."""
+    p = dict(IDLE)
+    b = wave(t, T, 1, 0.3)
+    p.update({"hips": (0.0, -0.010, -0.050), "hips_turn": (3, 0, 0), "spine": (4, 0, 0), "chest": (7 - 0.8 * b, 0, 2), "look": (4, 0, 0), "hand.R": (0.330, 0.440, 0.960 + 0.006 * b), "hand_space.R": 0.0,
+              "staff": (-0.70, 0.22, 0.62), "elbow.R": (0.9, -0.6, -0.2), "hold.L": 1.0, "reach": 0.40, "elbow.L": (-0.9, -0.2, -0.6), "curl.L": 74.0})
+    return p
+
+
 def aim(t, T=4.0):
     p = dict(IDLE)
     p.update(GUARD)
@@ -474,6 +549,7 @@ def timeline():
         "stop": (*stop(), False, 0), "jump": (*jump(), False, 0), "fall": (air, 0.8, True, 0), "land": (*land(), False, 0),
         "swing": (*swing(), False, 0), "aim": (aim, 4.0, True, 0), "cast": (*cast(), False, 0), "interact": (*interact(), False, 0),
         "hurt": (*hurt(), False, 0), "defeat": (*defeat(), False, 0),
+        "sweep": (*sweep(), False, 0), "lunge": (*lunge(), False, 0), "ward": (ward, 2.0, True, 0),
     }
 
 

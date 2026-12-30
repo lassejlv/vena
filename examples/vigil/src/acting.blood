@@ -1,60 +1,186 @@
 namespace vigil
 
-// Stand-in for the animator. The game picks a clip and hears back when a
-// marker passes, as it does from Animator.tick. figure.blood draws the poses.
+// How the two characters move their bodies: which clip plays, where the feet go,
+// and which bones hit and get hit. All of it runs in fixed ticks and is copied
+// with a checkpoint.
 
-/// The clip a character plays, and how far into it.
-pub struct Acting { clip: str = "idle", time: f32 = 0.0 }
+/// The ground speeds that the walk and run clips of each rig are made for.
+priv const WARDEN: (f32,f32) = (1.5,5.0)
+priv const SENTRY: (f32,f32) = (1.1,3.4)
 
-/// Seconds from the start of the clip. One at 0 is never reported.
-priv struct Mark { at: f32 = 0.0, name: str = "" }
-priv struct Timing { length: f32, loops: bool = false, marks: [Mark; 2] = [Mark {},Mark {}] }
+/// Characters have a physics layer of their own, so no foot steps onto one.
+priv const GROUND_LAYER: u32 = 1
+priv const PEOPLE_LAYER: u32 = 4
 
-priv fn mark(at: f32, name: str) -> Mark { Mark { at, name: name.clone() } }
+/// The farthest the hips turn out of the way of an aim, to walk sideways.
+priv const HIP_TURN: f32 = 1.15
 
-/// Lengths and moments of the clips in warden.glb and sentry.glb.
-priv fn timing(clip: str, heavy: bool) -> Timing {
-    match clip {
-        // Combat keeps the time of a swing. See Acting.place.
-        "swing" => Timing { length: if heavy { 1.35 } else { 0.567 } },
-        "cast" => Timing { length: 0.80, marks: [mark(0.283,"cast_release"),Mark {}] },
-        "interact" => Timing { length: 1.45, marks: [mark(0.86,"interact_use"),Mark {}] },
-        "hurt" => Timing { length: if heavy { 0.60 } else { 0.55 } },
-        "stop" => Timing { length: if heavy { 0.75 } else { 0.55 } },
-        "land" => Timing { length: if heavy { 0.70 } else { 0.50 } },
-        "jump" => Timing { length: 0.40 },
-        "defeat" => Timing { length: if heavy { 2.60 } else { 2.20 } },
-        _ => Timing { length: 1.0, loops: true },
-    }
+/// A model in the world, and what the encounter needs to know of its bones.
+pub struct Puppet {
+    root: vena.Entity,
+    nodes: Vec<vena.Entity>,
+    /// The end of the weapon.
+    tip: vena.Entity,
+    /// What the weapon hits with, and where the body can be hit.
+    blade: Vec<vena.HitVolume>,
+    hurt: Vec<vena.HitVolume>,
+    /// Shoulder, elbow and hand on the left.
+    reach: vena.Limb,
+    paints: Vec<vena.MaterialId>,
+    priv animator: vena.Animator,
+    priv limbs: vena.Limbs,
 }
 
+/// What a character is doing with its body.
+pub struct Acting {
+    clip: str = "idle",
+    /// Seconds since it started.
+    time: f32 = 0.0,
+    priv puppet: Puppet,
+    /// Start the clip over in the next tick.
+    priv again: bool = false,
+    /// How far the hips are turned away from where the body faces.
+    priv twist: f32 = 0.0,
+}
+
+/// The rest of what decides a pose in one tick.
+@derive(Copy)
+pub struct Bearing { velocity: vena.Vec3, facing: f32, grounded: bool, lift: f32, aim: Option<vena.Vec3> = .None, ward: bool = false }
+
+priv fn load_puppet(mut w: vena.World, body: vena.Entity, heavy: bool) -> Puppet needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let model = vena.load_glb(mut w.assets,vena.asset_path(if heavy { "assets/sentry.glb" } else { "assets/warden.glb" }))?
+    let gait = if heavy { SENTRY } else { WARDEN }
+    let states: Vec<vena.AnimState> = [
+        vena.AnimState { name: "idle", fade: 0.2 },
+        vena.AnimState { name: "move", fade: 0.12, gaits: [vena.AnimGait { clip: "walk", pace: gait.0 },vena.AnimGait { clip: "run", pace: gait.1 }] },
+        vena.AnimState { name: "fall", fade: 0.12 },
+    ]
+    let once: Vec<(str,f32)> = [("stop",0.08f32),("jump",0.05),("land",0.05),("hurt",0.05),("defeat",0.1)]
+    if heavy {
+        once.push(("sweep",0.12))
+        once.push(("lunge",0.12))
+        states.push(vena.AnimState { name: "ward", fade: 0.14 })
+    } else {
+        model.mark("cast","release",0.283)?
+        model.mark("interact","use",0.86)?
+        once.push(("swing",0.08))
+        once.push(("cast",0.06))
+        once.push(("interact",0.12))
+        states.push(vena.AnimState { name: "aim", fade: 0.12 })
+        model.clips.push(backwards(model,"walk"))
+        states.push(vena.AnimState { name: "back", fade: 0.12, gaits: [vena.AnimGait { clip: "back", pace: gait.0 }] })
+    }
+    // A step is heard when a foot comes down: at the start of the loop and halfway.
+    let stride = length_of(model,"walk")
+    model.mark("walk","step",0.02)?
+    model.mark("walk","step",0.5*stride+0.02)?
+    for (name,fade) in once { states.push(vena.AnimState { name: name.clone(), looping: false, fade }) }
+    let set = w.add_animations(model,vena.AnimSet { states: move states, layers: [vena.AnimLayer { name: "upper", bones: ["spine"] }] })?
+    let it = model.spawn(mut w)
+    let animator = vena.Animator.new(w,set)
+    let limbs = vena.Limbs.new(model.limb_rig(w,it,tip: "weapon_tip")?)
+    limbs.feet.mask = GROUND_LAYER
+    if !w.set_parent(it.root,body) { fail vena.EngineError { message: "The model has no body" } }
+    let _ = w.transforms.edit(it.root) { t => t.translation = v(0.0,-HIP,0.0) }
+    let weapon = bone(model,it,"weapon")
+    let tip = bone(model,it,"weapon_tip")
+    let blade: Vec<vena.HitVolume> = []
+    let hurt: Vec<vena.HitVolume> = []
+    if w.hit_volume(weapon,tip,if heavy { 0.045 } else { 0.10 }) is .Some(x) { blade.push(x) }
+    // The head of the maul, as it is in sentry.py.
+    if heavy { blade.push(vena.HitVolume { node: weapon, shape: .Box, half: v(0.085,0.095,0.175), offset: v(0.0,0.665,0.0) }) }
+    let wide: f32 = if heavy { 0.26 } else { 0.18 }
+    if w.hit_volume(bone(model,it,"hips"),bone(model,it,"neck"),wide) is .Some(x) { hurt.push(x) }
+    hurt.push(vena.HitVolume { node: bone(model,it,"head"), shape: .Sphere(0.14), offset: v(0.0,0.10,0.0) })
+    for (from,to) in [("upper_leg.L","foot.L"),("upper_leg.R","foot.R")] {
+        if w.hit_volume(bone(model,it,from),bone(model,it,to),if heavy { 0.12 } else { 0.09 }) is .Some(x) { hurt.push(x) }
+    }
+    let reach = vena.Limb { upper: bone(model,it,"upper_arm.L"), lower: bone(model,it,"lower_arm.L"), end: bone(model,it,"hand.L") }
+    let paints: Vec<vena.MaterialId> = []
+    for e in it.primitives { if w.renderables.get(e) is .Some(r) && !paints.contains(r.material) { paints.push(r.material) } }
+    Puppet { paints: move paints, root: it.root, nodes: it.nodes.clone(), tip, blade: move blade, hurt: move hurt, reach, animator: move animator, limbs: move limbs }
+}
+
+priv fn bone(model: vena.Prefab, it: vena.ModelInstance, name: str) -> vena.Entity { it.nodes[model.find(name) ?? 0] }
+
+priv fn length_of(model: vena.Prefab, name: str) -> f32 {
+    for c in model.clips { if c.name == name { return c.duration } }
+    1.0
+}
+
+/// The same clip from its end to its start. Walking back is walking, reversed.
+priv fn backwards(model: vena.Prefab, name: str) -> vena.Clip {
+    let out = vena.Clip { name: "back", duration: 0.0, tracks: [] }
+    for c in model.clips {
+        if c.name != name { continue }
+        out = c.clone()
+        out.name = "back"
+        out.markers.clear()
+        for t in mut out.tracks {
+            t.times.reverse()
+            for i in 0..t.times.len() { t.times[i] = c.duration-t.times[i] }
+            t.values.reverse()
+        }
+    }
+    out
+}
+
+pub fn Acting.new(p: Puppet) -> Acting { Acting { puppet: p.clone() } }
+
 /// Start a clip from its beginning, also when it is playing already.
-pub fn Acting.start(mut a: Acting, clip: str) { a = Acting { clip: clip.clone() } }
+pub fn Acting.start(mut a: Acting, clip: str) {
+    a.clip = clip.clone()
+    a.time = 0.0
+    a.again = true
+}
 
 /// Play a clip, and carry on if it is playing already.
 pub fn Acting.hold(mut a: Acting, clip: str) { if a.clip != clip { a.start(clip) } }
 
-/// Move on by one tick. Returns the markers that passed, in order.
-pub fn Acting.tick(mut a: Acting, heavy: bool, dt: f32) -> Vec<str> {
-    let t = timing(a.clip,heavy)
-    let from = a.time
+/// A clip that plays once has come to its end.
+pub fn Acting.over(a: Acting) -> bool { !a.again && a.puppet.animator.finished(if a.clip == "cast" { "upper" } else { "" }) }
+
+/// Where the end of the weapon is in this tick.
+pub fn Acting.tip(a: Acting, w: vena.World) -> vena.Vec3 { (w.socket(a.puppet.tip) ?? vena.Transform {}).translation }
+
+/// Pose the model for one tick. Returns the markers that passed. Hits and
+/// sockets that are read after this see the pose that is drawn.
+pub fn Acting.tick(mut a: Acting, mut w: vena.World, b: Bearing, dt: f32) -> Vec<str> {
+    let speed = b.velocity.length()
+    let aims = a.clip == "aim" || a.clip == "cast"
+    let strides = aims && b.grounded && speed > 0.2
+    // Walking sideways, the hips turn into the way and the chest stays on the target.
+    let off = if strides { wrap(yaw_to(b.velocity)-b.facing) } else { 0.0 }
+    let back = off.abs() > 1.75
+    if back { off = wrap(off+std.f32.PI) }
+    let goal = off.clamp(-HIP_TURN,HIP_TURN)
+    a.twist += (goal-a.twist)*(1.0-std.f32.exp(-14.0*dt))
+    let twist = a.twist
+    let _ = w.transforms.edit(a.puppet.root) { t =>
+        t.translation.y = b.lift-HIP
+        t.rotation = vena.Quat.y_rotation(twist)
+    }
+    let base = match a.clip {
+        "walk" | "run" => "move",
+        "aim" | "cast" => if !strides { "aim" } else if back { "back" } else { "move" },
+        other => other,
+    }
+    a.puppet.animator.speed = speed
+    let again = a.again
+    a.puppet.animator.play(w,base,restart: again && !aims && base != "move")
+    if aims { let clip = a.clip.clone(); a.puppet.animator.play(w,clip,layer: "upper",restart: again && clip == "cast") }
+    else if b.ward { a.puppet.animator.play(w,"ward",layer: "upper") }
+    else { a.puppet.animator.stop("upper",0.12) }
+    a.again = false
     a.time += dt
-    let passed: Vec<str> = []
-    for m in t.marks { if m.at > 0.0 && from < m.at && a.time >= m.at { passed.push(m.name.clone()) } }
-    if t.loops && a.time >= t.length { a.time -= t.length }
-    passed
+    let nodes = a.puppet.nodes.clone()
+    let seen = a.puppet.animator.tick(mut w,nodes,dt)
+    a.puppet.limbs.tick(mut w,vena.LimbGoal { grounded: b.grounded, speed, aim: b.aim },dt)
+    seen.events
 }
 
-/// Put the clip of a swing where Combat is in it. The clip hits from its first
-/// mark to its second, whatever lengths the parts of the swing have.
-pub fn Acting.place(mut a: Acting, heavy: bool, age: u64, b: Beats) {
-    let (from,to,end): (f32,f32,f32) = if heavy { (0.60,0.76,1.35) } else { (0.15,0.31,0.567) }
-    let n = age.to_f32()
-    let (w,h,r) = (b.windup.to_f32(),b.active.to_f32(),b.recovery.to_f32())
-    a.time = if n < w { from*n/w } else if n < w+h { from+(to-from)*(n-w)/h } else { to+(end-to)*(n-w-h)/r.max(1.0) }
-}
-
-pub fn Acting.over(a: Acting, heavy: bool) -> bool {
-    let t = timing(a.clip,heavy)
-    !t.loops && a.time >= t.length
+/// Everything a pose is made of. A checkpoint copies where these are.
+pub fn Puppet.parts(p: Puppet, mut out: Vec<vena.Entity>) {
+    out.push(p.root)
+    for e in p.nodes { out.push(e) }
 }

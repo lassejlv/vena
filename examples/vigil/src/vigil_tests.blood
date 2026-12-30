@@ -2,7 +2,7 @@ namespace vigil
 
 priv const TICK: f64 = 1.0/60.0
 
-priv fn open(demo: bool = false) -> vena.App<Vigil> needs { std.sys.Fs } fails { vena.EngineError } { simulation("$LEVELS/$LEVEL",demo)? }
+priv fn open(demo: bool = false) -> vena.App<Vigil> needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } { simulation("$LEVELS/$LEVEL",demo)? }
 
 priv fn hold(mut app: vena.App<Vigil>, keys: [vena.Key], ticks: u64) {
     let input = vena.Input.new()
@@ -50,7 +50,7 @@ priv fn state_of(app: vena.App<Vigil>) -> str {
 }
 
 test "the autopilot finishes the encounter with the keys and the mouse, at 30, 60 and 144 frames a second" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, vena.Platform } {
         let ticks: u64 = 0
         for rate in [60.0f64,30.0,144.0] {
             let app = open(true)?
@@ -69,7 +69,7 @@ test "the autopilot finishes the encounter with the keys and the mouse, at 30, 6
 }
 
 test "nobody gets to the north court before the lever, and each pull changes which gate is up" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, vena.Platform } {
         let app = open()?
         alone(mut app)
         let player = app.game.now.player.body
@@ -78,7 +78,7 @@ test "nobody gets to the north court before the lever, and each pull changes whi
             hold(mut app,[.W,.Space],200)
             assert me(app).z > 0.4
         }
-        assert app.game.mesh.path(v(0.0,0.0,10.0),v(0.0,0.0,-10.0),0.38) is .None
+        assert app.game.mesh.path(v(0.0,0.0,10.0),v(0.0,0.0,-10.0),0.4) is .None
         let last: Option<u64> = .None
         for round in 0..3 {
             put_at(mut app,player,v(0.0,0.2,5.2),0.0)
@@ -90,7 +90,7 @@ test "nobody gets to the north court before the lever, and each pull changes whi
             if round == 0 { assert raised == app.game.course.first } else { assert last != .Some(raised) }
             last = .Some(raised)
             assert app.game.now.gates[raised] == 1.0 && app.game.now.gates[1-raised] == 0.0
-            let .Some(way) = app.game.mesh.path(v(0.0,0.0,10.0),v(0.0,0.0,-10.0),0.38) else { assert false; return }
+            let .Some(way) = app.game.mesh.path(v(0.0,0.0,10.0),v(0.0,0.0,-10.0),0.4) else { assert false; return }
             assert !way.is_empty()
             put_at(mut app,player,v(app.game.course.gates[raised].at.x,0.0,3.0),0.0)
             hold(mut app,[.W],80)
@@ -100,7 +100,7 @@ test "nobody gets to the north court before the lever, and each pull changes whi
 }
 
 test "the player steps up to the handle, and the bar is where the hand closes" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, vena.Platform } {
         for from in [v(-0.8,0.2,5.7),v(1.0,0.2,5.0),v(0.1,0.2,5.2)] {
             let app = open()?
             alone(mut app)
@@ -122,7 +122,7 @@ test "the player steps up to the handle, and the bar is where the hand closes" {
 }
 
 test "a gate waits for whoever stands under it" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, vena.Platform } {
         let app = open()?
         alone(mut app)
         let player = app.game.now.player.body
@@ -141,7 +141,7 @@ test "a gate waits for whoever stands under it" {
 priv fn Actor.health_is_full(a: Actor, app: vena.App<Vigil>) -> bool { app.game.now.health(a.body) == 1.0 }
 
 test "a guard that hunts finds the other way round when the gate shuts in front of it" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, vena.Platform } {
         let app = open()?
         let (player,guard) = (app.game.now.player.body,app.game.now.guard.body)
         app.game.now.raised = .Some(0)
@@ -169,7 +169,7 @@ test "a guard that hunts finds the other way round when the gate shuts in front 
 }
 
 test "aiming brings the camera in, turns the character with it and slows it down" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, vena.Platform } {
         let app = open()?
         alone(mut app)
         let player = app.game.now.player.body
@@ -192,7 +192,7 @@ test "aiming brings the camera in, turns the character with it and slows it down
 }
 
 test "walk, run, stop, jump, fall, swing, cast, use, hurt and defeat all show" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, vena.Platform } {
         let app = open(true)?
         let clips: Vec<str> = []
         for _i in 0..6000 {
@@ -229,7 +229,7 @@ priv fn count(app: vena.App<Vigil>, wanted: str) -> u64 {
 }
 
 test "a player who stands still loses, and comes back at the lantern as it was, twice the same" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, vena.Platform } {
         let app = open()?
         let pilot = Pilot {}
         // Up to the second lantern, so the copy holds an open gate.
@@ -260,7 +260,7 @@ test "a player who stands still loses, and comes back at the lantern as it was, 
 }
 
 test "a checkpoint in the middle of a fight keeps cooldowns, bolts in flight, a moving gate and the camera" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, vena.Platform } {
         let tape: Vec<vena.Input> = []
         let app = open()?
         let pilot = Pilot {}
@@ -302,7 +302,7 @@ test "a checkpoint in the middle of a fight keeps cooldowns, bolts in flight, a 
 }
 
 test "a checkpoint heals, and waits while the guard is at the player's heels" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, vena.Platform } {
         let app = open()?
         let (player,guard) = (app.game.now.player.body,app.game.now.guard.body)
         face_off(mut app,1.6)
@@ -326,7 +326,7 @@ test "a checkpoint heals, and waits while the guard is at the player's heels" {
 }
 
 test "the guard stops hits from the front while it fights, and nothing from behind" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, vena.Platform } {
         for front in [true,false] {
             let app = open()?
             let (player,guard) = (app.game.now.player.body,app.game.now.guard.body)
@@ -355,7 +355,7 @@ test "the guard stops hits from the front while it fights, and nothing from behi
 }
 
 test "running in and clicking does not win" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, vena.Platform } {
         for gap in [2.0f32,4.0,6.5] {
             let app = open()?
             face_off(mut app,gap)
@@ -375,7 +375,7 @@ test "running in and clicking does not win" {
 }
 
 test "every swing and bolt hurts once at most, over the whole encounter" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, vena.Platform } {
         let app = open(true)?
         let seen: Vec<(u64,vena.Entity)> = []
         while app.game.now.phase != .Won && app.game.now.ticks < 6000 {
@@ -391,7 +391,7 @@ test "every swing and bolt hurts once at most, over the whole encounter" {
 }
 
 test "mistakes answer back: a cast too soon, a swing at a wall, a brazier with the guard still up" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, vena.Platform } {
         let app = open()?
         alone(mut app)
         let player = app.game.now.player.body
@@ -423,7 +423,7 @@ test "mistakes answer back: a cast too soon, a swing at a wall, a brazier with t
 }
 
 test "R starts again with a clean run" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, vena.Platform } {
         let app = open()?
         let fresh = state_of(app)
         let pilot = Pilot {}
@@ -438,7 +438,7 @@ test "R starts again with a clean run" {
 }
 
 test "the controls screen binds, refuses, turns the shake off and resets, and the fight waits for it" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, vena.Platform } {
         let app = open()?
         face_off(mut app,6.0)
         tap(mut app,.C)
@@ -468,7 +468,7 @@ test "the controls screen binds, refuses, turns the shake off and resets, and th
 }
 
 test "the shake setting does not touch the encounter" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, vena.Platform } {
         let runs: Vec<str> = []
         for shake in [true,false] {
             let app = game("$LEVELS/$LEVEL",true)?
@@ -482,7 +482,7 @@ test "the shake setting does not touch the encounter" {
 }
 
 test "choices survive a restart, and a file with a mistake changes nothing" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, vena.Platform } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close(move dir)?
         let (path,settings) = (dir.join("Vena/vigil/controls.txt")?,dir.join("Vena/vigil/settings.txt")?)
@@ -500,7 +500,7 @@ test "choices survive a restart, and a file with a mistake changes nothing" {
 }
 
 test "an edit while playing keeps the encounter, and a broken one keeps the last good level" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, vena.Platform } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close(move dir)?
         let path = dir.join(LEVEL)?
@@ -529,7 +529,7 @@ test "an edit while playing keeps the encounter, and a broken one keeps the last
 }
 
 test "two save cycles keep the shipped level byte for byte" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, vena.Platform } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close(move dir)?
         let shipped = std.sys.Fs.read_text("$LEVELS/$LEVEL")?
@@ -555,7 +555,7 @@ test "options accept Trail's flags and refuse the rest" {
 }
 
 test "a controller runs, looks, aims, casts and swings" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, vena.Platform } {
         let app = open()?
         alone(mut app)
         let player = app.game.now.player.body

@@ -73,7 +73,8 @@ def main():
     mesh = character.body(obj)
     facts = {}
     clips = character.clips(rig)
-    assert list(clips) == CLIPS, list(clips)
+    names = CLIPS + getattr(character, "EXTRA", [])
+    assert list(clips) == names, list(clips)
     for clip, (frames, loop) in clips.items():
         action(obj, clip, rig, frames, character.MOVING, loop)
         facts[clip] = round((len(frames) - 1) / motion.FPS, 4)
@@ -89,7 +90,7 @@ def main():
         export_animations=True, export_animation_mode="ACTIONS", export_force_sampling=True, export_frame_step=1,
         export_optimize_animation_size=False, export_skins=True, export_influence_nb=4, export_morph=False,
         export_rest_position_armature=True, export_extras=False, export_cameras=False, export_lights=False)
-    size = trim.trim(raw, os.path.join(out, f"{name}.glb"), CLIPS, character.MOVING)
+    size = trim.trim(raw, os.path.join(out, f"{name}.glb"), names, character.MOVING)
     os.remove(raw)
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out, f"{title}.blend"), compress=True)
     tris = sum(len(p.vertices) - 2 for p in mesh.data.polygons)

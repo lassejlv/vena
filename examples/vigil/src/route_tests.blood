@@ -24,7 +24,7 @@ priv fn watch_vigil(w: vena.World, g: Vigil, mut t: vena.RunTrace) {
 }
 
 test "the recorded run ends the same in every tick at any frame rate, with and without a look" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, vena.Platform } {
         let route = vena.Replay.load(ROUTE)?
         let first = open()?
         first.watch(watch_vigil)

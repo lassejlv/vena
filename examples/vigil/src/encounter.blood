@@ -10,7 +10,7 @@ pub enum Act { Free, Swing, Cast, Use, Hurt, Down }
 /// encounter reads them back.
 @derive(Copy)
 pub enum Cue {
-    Swing { heavy: bool }, Windup, Jump, Land(f32), Cast(vena.Vec3),
+    Step { heavy: bool, running: bool }, Swing { heavy: bool }, Windup, Jump, Land(f32), Cast(vena.Vec3),
     Hit(vena.CombatHit), Blocked { at: vena.Vec3, bolt: bool }, Dodged(vena.Vec3), Clang { at: vena.Vec3, normal: vena.Vec3, bolt: bool },
     NotReady(vena.Vec3), NotYet, Pull, Noticed, Saved, Defeated, Resumed, GuardDown, Lit,
 }
@@ -31,16 +31,10 @@ pub struct Actor {
     walker: vena.Walker,
     facing: f32 = 0.0,
     act: Act = .Free,
-    acting: Acting = Acting {},
-    /// The parts of the swing that runs, for its clip.
-    beats: Beats = Beats {},
+    acting: Acting,
     /// Fastest fall since leaving the ground.
     drop: f32 = 0.0,
 }
-
-/// Ticks before a weapon hits, while it does, and afterwards.
-@derive(Copy)
-pub struct Beats { windup: u64 = 1, active: u64 = 1, recovery: u64 = 1 }
 
 /// What the player asked for in this tick.
 @derive(Copy)
@@ -61,7 +55,7 @@ pub struct Encounter {
     guard: Actor,
     foe: Foe,
     intent: FoeIntent = FoeIntent {},
-    way: NavAgent = NavAgent {},
+    way: vena.NavAgent,
     /// What there was to hear since the guard listened last, and where a hit on it came from.
     noises: Vec<vena.Noise> = [],
     hurt: Option<vena.Vec3> = .None,
@@ -90,12 +84,12 @@ pub struct Tuning {
     /// for its openings and for shots that it does not see coming.
     swing: vena.Swing = vena.Swing { windup: 21, active: 8, recovery: 31, damage: 24.0, push: 3.0, stagger: 18 },
     bolt: vena.Bolt = vena.Bolt { speed: 24.0, cooldown: 66, damage: 20.0, push: 1.5, stagger: 18 },
-    /// The guard walks and runs at the pace of its clips, and both of its attacks
-    /// take as long as its swing. A lunge needs more time to cover its ground. It
-    /// searches long enough to walk round to the other gate.
+    /// The guard walks and runs at the pace of its clips, and an attack takes as
+    /// long as its clip: 1.9 s and 2.43 s. It searches long enough to walk round
+    /// to the other gate.
     foe: FoeSettings = FoeSettings {
         walk: 1.1, hurry: 3.4, search: 22.0,
-        sweep: FoeAttack { near: 0.0, far: 1.9, tell: 53, lock: 10, strike: 5, opening: 56, advance: 1.0 },
+        sweep: FoeAttack { near: 0.0, far: 1.9, tell: 48, lock: 10, strike: 9, opening: 57, advance: 3.0 },
         lunge: FoeAttack { near: 2.2, far: 3.4, tell: 53, lock: 12, strike: 21, opening: 72, advance: 8.0 },
     },
     sweep: vena.Swing = vena.Swing { damage: 28.0, push: 6.0, stagger: 22 },
@@ -148,29 +142,23 @@ priv fn forward_of(yaw: f32) -> vena.Vec3 {
 priv fn yaw_to(d: vena.Vec3) -> f32 { std.f32.atan2(-d.x,-d.z) }
 priv fn wrap(a: f32) -> f32 { a-std.f32.TAU*std.f32.floor((a+std.f32.PI)/std.f32.TAU) }
 
-// On the body until the rigs have bones for them.
-priv fn hurtbox(body: vena.Entity) -> vena.HitVolume { vena.HitVolume { node: body, shape: .Capsule { radius: RADIUS, half_length: HIP-RADIUS } } }
-/// A box in front of the body: how far it reaches, and half its width.
-priv fn weapon(body: vena.Entity, reach: f32, wide: f32) -> vena.HitVolume {
-    vena.HitVolume { node: body, shape: .Box, half: v(wide,0.55,0.5*reach), offset: v(0.0,0.0,-0.5*reach) }
+priv fn enlist(mut c: vena.Combat, w: vena.World, body: vena.Entity, hurt: [vena.HitVolume], health: f32, team: u32, grace: u64) {
+    assert c.add(w,body,hurt,health: health,team: team,grace: grace)
 }
 
-priv fn enlist(mut c: vena.Combat, w: vena.World, body: vena.Entity, health: f32, team: u32, grace: u64) {
-    assert c.add(w,body,[hurtbox(body)],health: health,team: team,grace: grace)
-}
-
-priv fn new_encounter(w: vena.World, c: Course, t: Tuning, player: vena.Entity, guard: vena.Entity) -> Encounter {
+priv fn new_encounter(w: vena.World, c: Course, t: Tuning, player: (vena.Entity,Puppet), guard: (vena.Entity,Puppet)) -> Encounter {
     let combat = vena.Combat.new()
-    enlist(mut combat,w,player,c.player_health,1,t.grace)
-    enlist(mut combat,w,guard,c.guard_health,2,0)
+    enlist(mut combat,w,player.0,player.1.hurt,c.player_health,1,t.grace)
+    enlist(mut combat,w,guard.0,guard.1.hurt,c.guard_health,2,0)
     let walker = vena.Walker.new(coyote_time: 0.12,jump_buffer: 0.14,step_smoothing: 0.08)
     walker.settings.speed = c.speed
     walker.settings.jump_height = c.jump_height
     let foe = Foe.new(c.patrol,7,c.post_yaw,t.foe)
     foe.settings.run = c.guard_speed
     Encounter {
-        player: Actor { body: player, heavy: false, walker, facing: c.start_yaw },
-        guard: Actor { body: guard, heavy: true, walker: foe.walker(), facing: c.post_yaw },
+        player: Actor { body: player.0, acting: Acting.new(player.1), heavy: false, walker, facing: c.start_yaw },
+        guard: Actor { body: guard.0, acting: Acting.new(guard.1), heavy: true, walker: foe.walker(), facing: c.post_yaw },
+        way: vena.NavAgent.new(speed: foe.settings.run,stop: 0.3),
         foe: move foe,
         combat: move combat,
         follow: vena.Follow { yaw: c.start_yaw, height: t.high, distance: t.far, fov: t.wide, pitch: 0.28, max_pitch: 1.0 },
@@ -194,7 +182,7 @@ pub fn Actor.speed(f: Actor) -> f32 { flat(f.walker.velocity).length() }
 
 pub fn Actor.begin(mut f: Actor, act: Act) {
     f.act = act
-    f.acting.start(match act { .Free => "idle", .Swing => "swing", .Cast => "cast", .Use => "interact", .Hurt => "hurt", .Down => "defeat" })
+    f.acting.start(match act { .Free => "idle", .Swing => if f.heavy { "sweep" } else { "swing" }, .Cast => "cast", .Use => "interact", .Hurt => "hurt", .Down => "defeat" })
 }
 
 pub fn Actor.turn(mut f: Actor, to: f32, rate: f32, dt: f32) {
@@ -217,7 +205,7 @@ pub fn Actor.travel(mut f: Actor, mut w: vena.World, intent: vena.WalkIntent, ai
     if f.walker.grounded { f.drop = 0.0 }
     if f.act != .Free { return }
     let speed = f.speed()
-    let settled = f.acting.over(f.heavy)
+    let settled = f.acting.over()
     if !f.walker.grounded {
         if f.walker.jumping && f.walker.velocity.y > 1.5 { f.acting.hold("jump") } else if f.walker.air_time > 0.08 { f.acting.hold("fall") }
     } else if aiming { f.acting.hold("aim") }
@@ -226,4 +214,12 @@ pub fn Actor.travel(mut f: Actor, mut w: vena.World, intent: vena.WalkIntent, ai
     else if speed > 0.25 && intent.direction.length() > 0.0 { f.acting.hold("walk") }
     else if was > RUNS && speed < was { f.acting.start("stop") }
     else if (f.acting.clip != "stop" && f.acting.clip != "land") || settled { f.acting.hold("idle") }
+}
+
+/// Pose the body for this tick, once it has walked. Returns the markers that passed.
+pub fn Actor.pose(mut f: Actor, mut w: vena.World, aim: Option<vena.Vec3>, ward: bool, dt: f32, mut cues: Vec<Cue>) -> Vec<str> {
+    let b = Bearing { velocity: flat(f.walker.velocity), facing: f.facing, grounded: f.walker.grounded, lift: f.walker.step_offset, aim, ward }
+    let passed = f.acting.tick(mut w,b,dt)
+    if passed.contains("step") { cues.push(.Step { heavy: f.heavy, running: f.speed() > RUNS }) }
+    passed
 }
