@@ -53,7 +53,9 @@ priv struct Scenery {
     stone: vena.MaterialId,
     paving: vena.MaterialId,
     lamps: Vec<(vena.Entity,u64)> = [],
+    /// Points at the gate that is up, and the part that is pulled.
     lever: Option<vena.Entity> = .None,
+    handle: Option<vena.Entity> = .None,
     lit: vena.MaterialId,
     glass: vena.MaterialId,
     /// Two lanterns, the fire, and one that goes with the staff and its bolts.
@@ -175,6 +177,7 @@ priv fn build(mut w: vena.World, g: Vigil) -> (Scenery,Vec<Spark>) {
 priv fn find_parts(mut w: vena.World, mut s: Scenery, c: Course) {
     s.lamps.clear()
     s.lever = .None
+    s.handle = .None
     for e in s.masonry { let _ = w.despawn(e) }
     s.masonry.clear()
     let laid: Vec<(vena.Transform,bool,f32)> = []
@@ -185,6 +188,7 @@ priv fn find_parts(mut w: vena.World, mut s: Scenery, c: Course) {
             let .Some(e) = w.scene_entity(o.id) else { continue }
             if o.role == "lamp" && c.checkpoints.find_index({ x => x.id == o.target }) is .Some(k) { s.lamps.push((e,k)) }
             if o.role == "arm" { s.lever = .Some(e) }
+            if o.role == "handle" { s.handle = .Some(e) }
             let .Some(b) = o.body else { continue }
             if b.shape != "box" || o.rotation is .Some(_) { continue }
             let wall = o.material == "stone" && b.half.y > 0.5
@@ -197,7 +201,11 @@ priv fn find_parts(mut w: vena.World, mut s: Scenery, c: Course) {
     for e in hidden { let _ = w.renderables.edit(e) { r => r.tint = vena.splat(0.52) } }
     for x in laid {
         let e = w.spawn_mesh(s.block,if x.1 { s.stone } else { s.paving },x.0)
-        let _ = w.renderables.edit(e) { r => r.tint = v(x.2*1.01,x.2,x.2*0.98) }
+        let _ = w.renderables.edit(e) { r =>
+            r.tint = v(x.2*1.01,x.2,x.2*0.98)
+            // The box behind them already does.
+            r.casts_shadow = false
+        }
         s.masonry.push(e)
     }
 }
@@ -456,6 +464,11 @@ priv fn dress(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     g.look.arm += (lean-g.look.arm)*(1.0-std.f32.exp(-9.0*dt))
     let arm = vena.Quat.z_rotation(g.look.arm)
     if s.lever is .Some(e) { let _ = w.transforms.edit(e) { t => t.rotation = arm } }
+    let pulls = g.now.player.act == .Use && g.usable(w) == .Some(.Lever)
+    let time = g.now.player.acting.time+ahead
+    let down = if pulls { ease(0.60,0.86,time)*(1.0-ease(1.0,1.4,time)) } else { 0.0 }
+    let bar = vena.Quat.x_rotation(-std.f32.lerp(HANDLE_UP,HANDLE_DOWN,down))
+    if s.handle is .Some(e) { let _ = w.transforms.edit(e) { t => t.rotation = bar } }
 
     g.look.fire += ((if g.now.phase == .Won { 1.0f32 } else { 0.0 })-g.look.fire)*(1.0-std.f32.exp(-2.2*dt))
     let bowl = g.course.brazier.add(v(0.0,0.62,0.0))

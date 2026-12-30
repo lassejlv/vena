@@ -56,7 +56,7 @@ pub fn Pilot.steer(mut p: Pilot, w: vena.World, g: Vigil) -> vena.Input {
 pub fn Pilot.plan(mut p: Pilot, w: vena.World, g: Vigil) -> Plan {
     let feet = v(0.0,-HIP,0.0)
     let at = middle(w,g.now.player.body).add(feet)
-    let lever = v(g.course.lever.x,0.2,g.course.lever.z+0.95)
+    let lever = v(g.course.stand.x,0.2,g.course.stand.z)
     if at.z > 21.0 || at.y < -0.5 { return p.enter(g,at) }
     if g.now.raised is .None { return p.visit(g,at,lever,true) }
     let guard = middle(w,g.now.guard.body)

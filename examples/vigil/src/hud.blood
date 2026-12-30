@@ -130,7 +130,7 @@ priv fn interface(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     g.look.his = if his > g.look.his { his } else { g.look.his+(his-g.look.his)*slow }
     edges(mut w.hud,canvas,0xc03018,0.40*g.look.hurt)
     // Black while a defeat goes back to the lantern.
-    let dark = if g.now.phase == .Defeated { ((g.now.since-1.2)/0.6).clamp(0.0,1.0) } else { g.look.wake }
+    let dark = if g.now.phase == .Defeated { ((g.now.since-g.tuning.defeat+0.7)/0.6).clamp(0.0,1.0) } else { g.look.wake }
     if dark > 0.0 { w.hud.rect(0.0,0.0,canvas,w.hud.height,color: vena.splat(0.0),opacity: dark) }
     if g.menu.open {
         controls_screen(mut w.hud,g,pad,canvas)

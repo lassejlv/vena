@@ -88,15 +88,24 @@ pub struct Encounter {
 pub struct Tuning {
     /// The guard stops hits from the front while it fights, so all of these are
     /// for its openings and for shots that it does not see coming.
-    swing: Swing = Swing { windup: 9, active: 9, recovery: 16, damage: 24.0, push: 3.0, stagger: 18 },
+    swing: Swing = Swing { windup: 21, active: 8, recovery: 31, damage: 24.0, push: 3.0, stagger: 18 },
     bolt: Bolt = Bolt { speed: 24.0, cooldown: 66, damage: 20.0, push: 1.5, stagger: 18 },
-    /// The guard's two attacks. Their times come from Foe.attack.
+    /// The guard walks and runs at the pace of its clips, and both of its attacks
+    /// take as long as its swing. A lunge needs more time to cover its ground. It
+    /// searches long enough to walk round to the other gate.
+    foe: FoeSettings = FoeSettings {
+        walk: 1.1, hurry: 3.4, search: 22.0,
+        sweep: FoeAttack { near: 0.0, far: 1.9, tell: 53, lock: 10, strike: 5, opening: 56, advance: 1.0 },
+        lunge: FoeAttack { near: 2.2, far: 3.4, tell: 53, lock: 12, strike: 21, opening: 72, advance: 8.0 },
+    },
     sweep: Swing = Swing { damage: 28.0, push: 6.0, stagger: 22 },
     lunge: Swing = Swing { damage: 34.0, push: 7.0, stagger: 26 },
     /// Ticks without damage after the player is hit.
     grace: u64 = 45,
     buffer: f32 = 0.18,
-    walk: f32 = 0.42,
+    /// Metres per second. The run is in the level. There is nothing in between,
+    /// because the clips are made for these two.
+    walk: f32 = 1.5,
     /// How far the guard hears a run, a landing, a bolt on stone and the lever.
     /// A wall takes half away. Walking is silent.
     steps: f32 = 7.0,
@@ -106,10 +115,11 @@ pub struct Tuning {
     /// Seconds for a gate to go up and to come down.
     lift: f32 = 1.8,
     fall: f32 = 1.2,
-    /// From the player to a lever or a brazier.
-    hand: f32 = 1.9,
+    /// From the player to the place at the lever, and to the brazier.
+    hand: f32 = 1.3,
+    warm: f32 = 1.9,
     /// Time on the ground before the last checkpoint comes back.
-    defeat: f32 = 1.9,
+    defeat: f32 = 2.6,
     /// Camera distance and field of view, free and aiming.
     far: f32 = 4.7,
     close: f32 = 2.4,
@@ -156,10 +166,8 @@ priv fn new_encounter(w: vena.World, c: Course, t: Tuning, player: vena.Entity, 
     let walker = vena.Walker.new(coyote_time: 0.12,jump_buffer: 0.14,step_smoothing: 0.08)
     walker.settings.speed = c.speed
     walker.settings.jump_height = c.jump_height
-    let foe = Foe.new(c.patrol,7,c.post_yaw)
+    let foe = Foe.new(c.patrol,7,c.post_yaw,t.foe)
     foe.settings.run = c.guard_speed
-    // Long enough to walk round to the other gate and look there.
-    foe.settings.search = 22.0
     Encounter {
         player: Actor { body: player, heavy: false, walker, facing: c.start_yaw },
         guard: Actor { body: guard, heavy: true, walker: foe.walker(), facing: c.post_yaw },

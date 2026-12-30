@@ -12,18 +12,18 @@ priv struct Timing { length: f32, loops: bool = false, marks: [Mark; 2] = [Mark 
 
 priv fn mark(at: f32, name: str) -> Mark { Mark { at, name: name.clone() } }
 
-/// The guard is heavy: a long wind-up, and a long time to recover.
+/// Lengths and moments of the clips in warden.glb and sentry.glb.
 priv fn timing(clip: str, heavy: bool) -> Timing {
     match clip {
         // Combat keeps the time of a swing. See Acting.place.
         "swing" => Timing { length: if heavy { 1.35 } else { 0.567 } },
-        "cast" => Timing { length: 0.40, marks: [mark(0.12,"cast_release"),Mark {}] },
-        "interact" => Timing { length: 0.80, marks: [mark(0.42,"interact_use"),Mark {}] },
-        "hurt" => Timing { length: 0.40 },
-        "stop" => Timing { length: 0.24 },
-        "land" => Timing { length: 0.20 },
-        "jump" => Timing { length: 0.30 },
-        "defeat" => Timing { length: 0.90 },
+        "cast" => Timing { length: 0.80, marks: [mark(0.283,"cast_release"),Mark {}] },
+        "interact" => Timing { length: 1.45, marks: [mark(0.86,"interact_use"),Mark {}] },
+        "hurt" => Timing { length: if heavy { 0.60 } else { 0.55 } },
+        "stop" => Timing { length: if heavy { 0.75 } else { 0.55 } },
+        "land" => Timing { length: if heavy { 0.70 } else { 0.50 } },
+        "jump" => Timing { length: 0.40 },
+        "defeat" => Timing { length: if heavy { 2.60 } else { 2.20 } },
         _ => Timing { length: 1.0, loops: true },
     }
 }

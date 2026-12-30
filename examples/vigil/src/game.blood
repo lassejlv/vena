@@ -132,7 +132,8 @@ priv fn decide(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     g.now.follow.fov = if aiming { t.narrow } else { t.wide }
     g.now.follow.height += ((if aiming { t.higher } else { t.high })-g.now.follow.height)*(1.0-std.f32.exp(-10.0*dt))
     let stick = g.actions.stick_value(keys,"move")
-    let pace: f32 = if aiming || g.actions.down(keys,"walk") { t.walk } else { 1.0 }
+    let far = std.f32.sqrt(stick.x*stick.x+stick.y*stick.y)
+    let pace = (if aiming || g.actions.down(keys,"walk") || far < 0.7 { t.walk/g.course.speed } else { 1.0 })/far.max(0.001)
     let walk = vena.WalkIntent {
         direction: g.now.follow.heading(stick.x,stick.y).mul(pace),
         jump_pressed: !aiming && g.actions.pressed(keys,"jump"), jump_held: g.actions.down(keys,"jump"),
@@ -163,7 +164,7 @@ priv fn rouse(w: vena.World, mut g: Vigil, dt: f32) {
     if g.now.intent.swing is .Some(m) {
         let a = g.now.foe.attack(m)
         let plan = if m == .Sweep { g.tuning.sweep.clone() } else { g.tuning.lunge.clone() }
-        plan.volumes = [if m == .Sweep { weapon(me,1.75,1.0) } else { weapon(me,1.6,0.32) }]
+        plan.volumes = [if m == .Sweep { weapon(me,1.7,0.6) } else { weapon(me,1.6,0.32) }]
         plan.windup = a.tell
         plan.active = a.strike
         plan.recovery = a.opening
@@ -235,12 +236,10 @@ priv fn place_gates(mut w: vena.World, g: Vigil) {
 pub fn Vigil.usable(g: Vigil, w: vena.World) -> Option<Usable> {
     if g.now.phase != .Playing || !g.now.player.walker.grounded { return .None }
     let at = middle(w,g.now.player.body)
-    if flat(g.course.lever.sub(at)).length() < g.tuning.hand { return .Some(.Lever) }
-    if flat(g.course.brazier.sub(at)).length() < g.tuning.hand { return .Some(.Brazier) }
+    if flat(g.course.stand.sub(at)).length() < g.tuning.hand { return .Some(.Lever) }
+    if flat(g.course.brazier.sub(at)).length() < g.tuning.warm { return .Some(.Brazier) }
     .None
 }
-
-priv fn use_place(g: Vigil, u: Usable) -> vena.Vec3 { match u { .Lever => g.course.lever, .Brazier => g.course.brazier } }
 
 // After physics: both characters move, then weapons meet, then what follows from it.
 priv fn play(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
@@ -294,17 +293,19 @@ priv fn player_turn(mut w: vena.World, mut g: Vigil, dt: f32) {
     let intent = wish.walk
     match g.now.player.act {
         .Free => {},
-        // A step into the swing, then nothing until it is over.
-        .Swing => intent = vena.WalkIntent { direction: forward_of(g.now.player.facing).mul(if g.now.player.acting.time < 0.24 { 0.55 } else { 0.0 }) },
+        // A step into the swing as it comes round, and nothing before or after.
+        .Swing => intent = vena.WalkIntent { direction: forward_of(g.now.player.facing).mul(if g.now.player.acting.time > 0.08 && g.now.player.acting.time < 0.24 { 0.55 } else { 0.0 }) },
         .Cast => intent = vena.WalkIntent { direction: wish.walk.direction.mul(0.5) },
-        .Use | .Down | .Hurt => intent = vena.WalkIntent {},
+        // To the spot where the hand meets the handle.
+        .Use => intent = vena.WalkIntent { direction: if g.usable(w) == .Some(.Lever) { flat(g.course.stand.sub(at)).mul(9.0/g.course.speed) } else { vena.Vec3 {} } },
+        .Down | .Hurt => intent = vena.WalkIntent {},
     }
     match g.now.player.act {
         .Free | .Cast => if wish.aiming || g.now.player.act == .Cast {
             let yaw = g.now.follow.yaw
             g.now.player.turn(yaw,18.0,dt)
         } else if intent.direction.length() > 0.05 { g.now.player.turn(yaw_to(intent.direction),13.0,dt) },
-        .Use => if g.usable(w) is .Some(u) { let to = yaw_to(use_place(g,u).sub(at)); g.now.player.turn(to,10.0,dt) },
+        .Use => { let to = if g.usable(w) == .Some(.Lever) { g.course.stand_yaw } else { yaw_to(g.course.brazier.sub(at)) }; g.now.player.turn(to,10.0,dt) },
         .Swing | .Hurt | .Down => {},
     }
     if intent.direction.length() > 0.0 && g.now.player.walker.grounded { g.now.learned.walk = true }
@@ -326,9 +327,12 @@ priv fn start_act(w: vena.World, mut g: Vigil, wish: Wish) {
     let me = g.now.player.body
     if !g.now.combat.can_act(me) { return }
     if wish.aiming {
-        if g.now.combat.cooldown(me,g.tuning.bolt.name) > 0 {
-            // Said once for each press.
-            if g.now.pressed == 0.0 { g.cues.push(.NotReady(at)) }
+        let wait = g.now.combat.cooldown(me,g.tuning.bolt.name).to_f32()/60.0
+        if wait > 0.0 {
+            // Almost ready: the press waits. Otherwise it is refused, and gone.
+            if wait <= g.tuning.buffer-g.now.pressed { return }
+            g.cues.push(.NotReady(at))
+            g.now.pressed = 1.0
             return
         }
         g.now.learned.cast = true
@@ -351,6 +355,7 @@ priv fn start_act(w: vena.World, mut g: Vigil, wish: Wish) {
 /// The hand is on the lever, or at the brazier.
 priv fn operate(w: vena.World, mut g: Vigil) {
     let .Some(u) = g.usable(w) else { return }
+    let at = middle(w,g.now.player.body)
     if u == .Lever {
         let next = if g.now.raised is .Some(i) { (i+1)%g.course.gates.len() } else { g.course.first }
         g.now.raised = .Some(next)
@@ -358,8 +363,8 @@ priv fn operate(w: vena.World, mut g: Vigil) {
         g.cues.push(.Pull)
         // A calm guard thinks nothing of a gate. One that looks for someone knows
         // who stands at the lever.
-        let (at,reach) = (g.course.lever,g.tuning.lever)
-        if g.now.foe.state != .Patrol { g.now.noises.push(Noise { at: at.add(v(0.0,0.0,0.9)), reach }) }
+        let reach = g.tuning.lever
+        if g.now.foe.state != .Patrol { g.now.noises.push(Noise { at, reach }) }
     } else {
         g.now.phase = .Won
         g.now.since = 0.0

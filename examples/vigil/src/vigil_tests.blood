@@ -81,7 +81,7 @@ test "nobody gets to the north court before the lever, and each pull changes whi
         assert app.game.mesh.path(v(0.0,0.0,10.0),v(0.0,0.0,-10.0),0.38) is .None
         let last: Option<u64> = .None
         for round in 0..3 {
-            put_at(mut app,player,v(0.0,0.2,5.0),0.0)
+            put_at(mut app,player,v(0.0,0.2,5.2),0.0)
             hold(mut app,[],3)
             assert app.game.usable(app.world) == .Some(.Lever)
             tap(mut app,.E)
@@ -95,6 +95,28 @@ test "nobody gets to the north court before the lever, and each pull changes whi
             put_at(mut app,player,v(app.game.course.gates[raised].at.x,0.0,3.0),0.0)
             hold(mut app,[.W],80)
             assert me(app).z < -1.5
+        }
+    }
+}
+
+test "the player steps up to the handle, and the bar is where the hand closes" {
+    provide { std.sys.SystemFs } {
+        for from in [v(-0.8,0.2,5.7),v(1.0,0.2,5.0),v(0.1,0.2,5.2)] {
+            let app = open()?
+            alone(mut app)
+            let player = app.game.now.player.body
+            put_at(mut app,player,from,2.0)
+            hold(mut app,[],3)
+            tap(mut app,.E)
+            while app.game.now.player.act == .Use && app.game.now.player.acting.time < 0.5 { hold(mut app,[],1) }
+            assert app.game.now.player.act == .Use
+            let feet = me(app).sub(v(0.0,HIP,0.0))
+            let hand = feet.add(vena.Quat.y_rotation(app.game.now.player.facing).rotate(GRIP))
+            let .Some(doc) = app.world.scene_doc() else { assert false; return }
+            let .Some(i) = doc.find("lever-handle") else { assert false; return }
+            let pivot = app.game.course.lever.add(doc.objects[i].position)
+            let (up,out) = std.f32.sin_cos(HANDLE_UP)
+            assert pivot.add(v(0.0,up,out).mul(0.53)).sub(hand).length() < 0.04
         }
     }
 }
@@ -315,7 +337,7 @@ test "the guard stops hits from the front while it fights, and nothing from behi
             let (hits,blocked): (u64,u64) = (0,0)
             let input = vena.Input.new()
             input.set(.MouseLeft,true)
-            for _i in 0..16 {
+            for _i in 0..32 {
                 // Hold the guard in its stance. This is about where a hit comes from.
                 app.game.now.foe.state = .Chase
                 app.game.now.foe.yaw = if front { std.f32.PI } else { 0.0 }
@@ -328,6 +350,26 @@ test "the guard stops hits from the front while it fights, and nothing from behi
             assert (hits,blocked) == (if front { (0,1) } else { (1,0) })
             assert (app.game.now.health(guard) < 1.0) == !front
             let _ = player
+        }
+    }
+}
+
+test "running in and clicking does not win" {
+    provide { std.sys.SystemFs } {
+        for gap in [2.0f32,4.0,6.5] {
+            let app = open()?
+            face_off(mut app,gap)
+            let input = vena.Input.new()
+            for i in 0..6000 {
+                let away = flat(him(app).sub(me(app)))
+                input.dx = std.f32.round(-wrap(yaw_to(away)-app.game.now.follow.yaw)*0.5/LOOK)
+                input.set(.W,away.length() > 1.4)
+                input.set(.MouseLeft,i%8 < 3)
+                app.step(TICK,input)
+                input.clear_edges()
+                if app.game.now.phase == .Defeated || !app.game.now.guard.up() { break }
+            }
+            assert app.game.now.phase == .Defeated && app.game.now.guard.up()
         }
     }
 }
@@ -358,7 +400,7 @@ test "mistakes answer back: a cast too soon, a swing at a wall, a brazier with t
         hold(mut app,[.MouseRight],10)
         hold(mut app,[.MouseRight,.MouseLeft],1)
         assert app.game.now.player.act == .Cast
-        hold(mut app,[.MouseRight],30)
+        hold(mut app,[.MouseRight],50)
         assert app.game.now.combat.cooldown(player,"bolt") > 0
         hold(mut app,[.MouseRight,.MouseLeft],1)
         assert count(app,"not ready") == 1 && app.game.now.player.act == .Free
@@ -366,13 +408,15 @@ test "mistakes answer back: a cast too soon, a swing at a wall, a brazier with t
         hold(mut app,[],3)
         let rang: u64 = 0
         hold(mut app,[.MouseLeft],1)
+        assert app.game.now.player.act == .Swing
         for _i in 0..30 {
             hold(mut app,[],1)
             rang += count(app,"clang")
         }
         assert rang == 1
         put_at(mut app,player,v(3.5,0.4,-21.2),0.0)
-        hold(mut app,[],3)
+        // The swing has to be over first.
+        hold(mut app,[],40)
         hold(mut app,[.E],1)
         assert count(app,"not yet") == 1 && app.game.now.phase == .Playing && app.game.now.player.act == .Free
     }

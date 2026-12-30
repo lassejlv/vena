@@ -211,7 +211,7 @@ priv fn pose_of(clip: str, time: f32, heavy: bool, stride: f32, pace: f32, tilt:
             p.sink = 0.20
         },
         "aim" | "cast" => {
-            let kick = if clip == "cast" { 1.0-ease(0.10,0.32,time) } else { 0.0f32 }
+            let kick = if clip == "cast" { ease(0.22,0.283,time)*(1.0-ease(0.30,0.62,time)) } else { 0.0f32 }
             p.turns[CHEST] = v(-0.05+0.10*kick,-0.30,0.0)
             p.turns[HEAD] = v(-tilt*0.6,0.30,0.0)
             p.turns[ARM_R] = v(1.15-tilt+0.25*kick,0.0,0.05)
@@ -272,11 +272,13 @@ priv fn pose_of(clip: str, time: f32, heavy: bool, stride: f32, pace: f32, tilt:
             staff = lean*rest-1.50*on
         },
         "interact" => {
-            let push = ease(0.10,0.42,time)*(1.0-ease(0.55,0.80,time))
-            p.turns[CHEST] = v(-0.38*push,0.25*push,0.0)
-            p.turns[ARM_L] = v(0.10+1.25*push,0.0,-0.10)
-            p.turns[FOREARM_L] = v(0.30-0.1*push,0.0,0.0)
-            p.sink = 0.05*push
+            // Reach up, take the bar, pull it down, let go.
+            let reach = ease(0.15,0.50,time)*(1.0-ease(1.0,1.35,time))
+            let pull = ease(0.60,0.86,time)*reach
+            p.turns[CHEST] = v(-0.14*reach-0.24*pull,-0.10*reach,0.0)
+            p.turns[ARM_L] = v(0.10+1.45*reach-0.35*pull,0.0,-0.14+0.20*reach)
+            p.turns[FOREARM_L] = v(0.30-0.05*reach+0.10*pull,0.0,0.0)
+            p.sink = 0.09*pull
         },
         "hurt" => {
             let hit = 1.0-ease(0.08,0.40,time)

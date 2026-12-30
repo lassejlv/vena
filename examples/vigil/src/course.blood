@@ -23,6 +23,9 @@ pub struct Course {
     checkpoints: Vec<Checkpoint> = [],
     gates: Vec<Gateway> = [],
     lever: vena.Vec3 = vena.Vec3 {},
+    /// Where the player stands to pull it, at the floor's x and z, and facing where.
+    stand: vena.Vec3 = vena.Vec3 {},
+    stand_yaw: f32 = 0.0,
     /// The gate that the first pull opens.
     first: u64 = 0,
     brazier: vena.Vec3 = vena.Vec3 {},
@@ -35,6 +38,14 @@ pub struct Course {
 }
 
 priv const GATES: u64 = 2
+
+// The Warden's left hand in "interact": here when it grips, then down to 0.86 m
+// and 0.44 m ahead. The turning point below keeps the bar in the hand all the way.
+priv const GRIP: vena.Vec3 = vena.Vec3 { x: -0.13, y: 1.18, z: -0.57 }
+priv const PIVOT: vena.Vec3 = vena.Vec3 { x: -0.13, y: 0.83, z: -0.97 }
+/// How far the handle points up before the pull and after it, in radians.
+priv const HANDLE_UP: f32 = 0.719
+priv const HANDLE_DOWN: f32 = 0.057
 
 priv fn refuse(id: str, field: str, why: str) -> vena.EngineError { vena.EngineError { message: "$id · $field: $why" } }
 
@@ -77,9 +88,14 @@ priv fn read_course(doc: vena.Scene) -> Course fails { vena.EngineError } {
         guard_speed: number(doc,"guard_speed",0.5,20.0)?,
         player_health: number(doc,"player_health",1.0,10000.0)?, guard_health: number(doc,"guard_health",1.0,10000.0)?,
     }
+    let handle: view vena.SceneObject = doc.objects[one(doc,"handle")?]
+    if role_of(doc,handle.parent) != "lever" { fail refuse(handle.id,"parent","expected the lever") }
+    let pose = doc.objects[lever].pose()
+    c.stand = pose.translation.add(pose.rotation.rotate(handle.position.sub(v(PIVOT.x,0.0,PIVOT.z))))
+    c.stand_yaw = yaw_of(doc.objects[lever])
     for o in doc.objects {
         match o.role {
-            "" | "spawn" | "guard" | "lever" | "brazier" => {},
+            "" | "spawn" | "guard" | "lever" | "handle" | "brazier" => {},
             "checkpoint" => {
                 let .Some(b) = o.body else { fail refuse(o.id,"body","expected a sensor") }
                 if !b.sensor { fail refuse(o.id,"body","expected a sensor") }
@@ -98,7 +114,7 @@ priv fn read_course(doc: vena.Scene) -> Course fails { vena.EngineError } {
             "arm" => if role_of(doc,o.parent) != "lever" { fail refuse(o.id,"parent","expected the lever") },
             "fire" => if role_of(doc,o.parent) != "brazier" { fail refuse(o.id,"parent","expected the brazier") },
             "lamp" => if role_of(doc,o.target) != "checkpoint" { fail refuse(o.id,"target","expected a checkpoint") },
-            _ => fail refuse(o.id,"role","choose spawn, guard, patrol, checkpoint, lamp, gate, lever, arm, brazier, fire, way or leap"),
+            _ => fail refuse(o.id,"role","choose spawn, guard, patrol, checkpoint, lamp, gate, lever, handle, arm, brazier, fire, way or leap"),
         }
     }
     if c.gates.len() != GATES { fail refuse(doc.id,"gate","expected two objects with this role, found ${c.gates.len()}") }
