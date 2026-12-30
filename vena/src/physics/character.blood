@@ -189,8 +189,15 @@ pub fn World.move_character(mut w: World, entity: Entity, delta: Vec3, cfg: Char
     let skin = cfg.skin.max(0.00001)
     let reach = skin*3.0+cfg.ground_snap.max(0.0)
     let holding = cfg.stick || delta.y <= 0.0
-    let supported = holding && walk_floor(w,g,reach,cfg,query) is .Some(_)
+    let supported = false
     let remaining = delta
+    if holding && walk_floor(w,g,reach,cfg,query) is .Some(floor) {
+        supported = true
+        // The ground takes the weight. Sinking past it would only catch the
+        // round side on the edge of a stair.
+        let down = -(delta.x*floor.normal.x+delta.z*floor.normal.z)/floor.normal.y
+        remaining.y = delta.y.max(down.min(0.0))
+    }
     let prev = Vec3 {}
     for _i in 0..cfg.slides {
         let dist = remaining.length()
