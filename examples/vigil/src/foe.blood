@@ -1,0 +1,487 @@
+namespace vigil
+
+@derive(Copy, Eq, Show)
+pub enum FoeState { Patrol, Notice, Investigate, Chase, Windup, Strike, Recover, Search, Stagger }
+
+/// A sweep is wide and short: step back. A lunge is long and narrow: step aside.
+@derive(Copy, Eq, Show)
+pub enum FoeMove { Sweep, Lunge }
+
+/// What made the guard do what it is doing. For debugging and tuning.
+@derive(Copy, Eq, Show)
+pub enum FoeWhy {
+    Rounds, WayBlocked, GaveUp, Saw, Heard, Glimpse, Sure, WasHit, ToLastSeen, NoWay, Waiting, InRange, Swung, Opening, LostSight, NewSpot,
+}
+
+/// One attack. Times are fixed ticks, as in combat: tell, strike and opening are
+/// the wind-up, active and recovery ticks of one swing.
+@derive(Copy)
+pub struct FoeAttack {
+    /// Distance to the target, center to center, at which it may start.
+    near: f32,
+    far: f32,
+    /// Warning before the swing. The guard stands still for all of it.
+    tell: u64,
+    /// The last part of the warning, in which the guard no longer turns.
+    lock: u64,
+    strike: u64,
+    /// How long the guard stands open afterwards.
+    opening: u64,
+    /// Metres per second forward during the strike.
+    advance: f32,
+}
+
+pub struct FoeSettings {
+    sight: vena.Sight = vena.Sight {},
+    hearing: vena.Hearing = vena.Hearing {},
+    /// Height of the eyes above the center of the body.
+    eye: f32 = 0.65,
+    walk: f32 = 1.5,
+    hurry: f32 = 2.8,
+    run: f32 = 4.4,
+    /// Radians per second.
+    turn: f32 = 7.0,
+    /// The same during a warning. Slow enough to run around.
+    aim_turn: f32 = 2.4,
+    /// Seconds in view before a calm guard is sure of what it sees.
+    notice: f32 = 0.5,
+    /// Seconds until an alert guard is calm again.
+    calm: f32 = 4.0,
+    /// How long a chase goes on without seeing the target.
+    blind: f32 = 4.0,
+    /// How long it spends on a noise or a glimpse, and on a search.
+    curious: f32 = 14.0,
+    search: f32 = 12.0,
+    /// How long it looks around in one place.
+    look: f32 = 2.0,
+    /// Distance kept between attacks, and the shortest and longest wait.
+    standoff: f32 = 2.8,
+    rest_min: f32 = 0.4,
+    rest_max: f32 = 1.1,
+    /// Chasing a runner this long at lunging distance, it stops hoping for a sweep.
+    patience: f32 = 1.5,
+    /// Ticks that a hit stops the guard. Keep it longer than the stagger in combat.
+    stagger: u64 = 27,
+    sweep: FoeAttack = FoeAttack { near: 0.0,far: 1.9,tell: 36,lock: 7,strike: 15,opening: 54,advance: 1.0 },
+    lunge: FoeAttack = FoeAttack { near: 2.2,far: 3.4,tell: 48,lock: 12,strike: 21,opening: 72,advance: 8.0 },
+}
+
+/// What the guard knows in one tick. Foe.look fills in all but hurt.
+@derive(Copy)
+pub struct FoeView {
+    at: vena.Vec3,
+    /// Where the target is, only while it is seen.
+    target: Option<vena.Vec3> = .None,
+    /// Where the loudest noise came from.
+    noise: Option<vena.Vec3> = .None,
+    /// Where a hit came from that did damage.
+    hurt: Option<vena.Vec3> = .None,
+}
+
+/// What the guard wants for one tick, like a player's input.
+@derive(Copy)
+pub struct FoeIntent {
+    /// Walk here at this speed. Navigation finds the way.
+    go: Option<vena.Vec3> = .None,
+    speed: f32 = 0.0,
+    /// Move straight at this velocity instead. Only during a strike.
+    step: vena.Vec3 = vena.Vec3 {},
+    /// Face this way, as in Quat.y_rotation.
+    yaw: f32 = 0.0,
+    /// Set through the whole warning. Show it.
+    tell: Option<FoeMove> = .None,
+    /// Start this attack. Set for one tick, the first of the warning.
+    swing: Option<FoeMove> = .None,
+}
+
+/// The guard's mind. Plain data: a copy of it is a checkpoint.
+pub struct Foe {
+    settings: FoeSettings = FoeSettings {},
+    /// Places to walk between. The guard returns to the nearest one.
+    posts: Vec<vena.Vec3> = [],
+    state: FoeState = .Patrol,
+    why: FoeWhy = .Rounds,
+    /// Seconds and ticks in this state.
+    time: f32 = 0.0,
+    age: u64 = 0,
+    tick: u64 = 0,
+    yaw: f32 = 0.0,
+    /// 0 calm, 1 sure. Good for a mark above the head.
+    alert: f32 = 0.0,
+    memory: vena.Memory = vena.Memory {},
+    /// The next attack, or the one that is running.
+    plan: FoeMove = .Sweep,
+    priv seed: u64 = 1,
+    priv post: u64 = 0,
+    /// Where it is walking to look, and the middle of a search.
+    priv place: vena.Vec3 = vena.Vec3 {},
+    priv middle: vena.Vec3 = vena.Vec3 {},
+    priv spots: u64 = 0,
+    /// Seconds spent standing at the place, out of how many.
+    priv dwell: f32 = 0.0,
+    priv pause: f32 = 2.4,
+    priv base: f32 = 0.0,
+    priv side: f32 = 1.0,
+    /// Seconds until it may attack.
+    priv rest: f32 = 0.0,
+    // How it moved last tick, and how long it has been getting nowhere.
+    priv was: vena.Vec3 = vena.Vec3 {},
+    priv motion: vena.Vec3 = vena.Vec3 {},
+    priv going: bool = false,
+    priv mark: vena.Vec3 = vena.Vec3 {},
+    priv idle: f32 = 0.0,
+}
+
+// Closer than this counts as there. Longer than this without getting anywhere
+// counts as stuck.
+priv const FOE_THERE: f32 = 0.6
+priv const FOE_STUCK: f32 = 0.8
+// How long it runs on along the target's last known course.
+priv const FOE_LEAD: f32 = 0.6
+// An attack on a higher or lower floor would miss.
+priv const FOE_LEVEL: f32 = 1.2
+
+/// The same seed makes the same choices.
+pub fn Foe.new(posts: [vena.Vec3], seed: u64, yaw: f32 = 0.0, settings: FoeSettings = FoeSettings {}) -> Foe {
+    // Spread small seeds over all the bits.
+    let mixed = std.u64.wrapping_mul(std.u64.wrapping_add(seed,1),0x9E3779B97F4A7C15)
+    let f = Foe { settings: settings.clone(),posts: posts.to_vec(),yaw,seed: if mixed == 0 { 1 } else { mixed ^ (mixed >> 29) } }
+    f.plan = foe_pick(mut f)
+    f
+}
+
+priv fn foe_random(mut f: Foe) -> f32 {
+    let x = f.seed
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    f.seed = x
+    (x >> 40).to_f32()/16777216.0
+}
+priv fn foe_between(mut f: Foe, low: f32, high: f32) -> f32 { low+(high-low)*foe_random(mut f) }
+priv fn foe_side(mut f: Foe) -> f32 { if foe_random(mut f) < 0.5 { -1.0 } else { 1.0 } }
+priv fn foe_pick(mut f: Foe) -> FoeMove { if foe_random(mut f) < 0.55 { .Sweep } else { .Lunge } }
+
+priv fn foe_flat(v: vena.Vec3) -> vena.Vec3 { vena.v3(v.x,0.0,v.z) }
+priv fn foe_wrap(a: f32) -> f32 { a-std.f32.TAU*std.f32.floor((a+std.f32.PI)/std.f32.TAU) }
+priv fn foe_yaw(way: vena.Vec3) -> f32 { std.f32.atan2(-way.x,-way.z) }
+
+pub fn Foe.forward(f: Foe) -> vena.Vec3 { vena.Quat.y_rotation(f.yaw).rotate(vena.v3(0.0,0.0,-1.0)) }
+
+pub fn Foe.attack(f: Foe, move_: FoeMove) -> FoeAttack {
+    match move_ { .Sweep => f.settings.sweep, .Lunge => f.settings.lunge }
+}
+
+/// True when a hit from there should glance off. The guard covers its front while
+/// it fights, not after a swing, while staggered, or before it is sure of anyone.
+pub fn Foe.blocks(f: Foe, from: vena.Vec3) -> bool {
+    if !(f.state is .Chase | .Windup | .Strike) { return false }
+    foe_flat(from.sub(f.was)).unit().dot(f.forward()) > 0.35
+}
+
+/// What the guard sees and hears from where it stands. Pass no target while the
+/// player is down.
+pub fn Foe.look(f: Foe, w: vena.World, me: vena.Entity, target: Option<vena.Entity>, noises: [vena.Noise]) -> FoeView {
+    let .Some(pose) = w.transforms.get(me) else { return FoeView { at: f.was } }
+    let v = FoeView { at: pose.translation }
+    let eye = v.at.add(vena.v3(0.0,f.settings.eye,0.0))
+    let sight = vena.Sight { ignore: .Some(me),..f.settings.sight }
+    if target is .Some(e) && w.sees(eye,f.forward(),e,sight) && w.transforms.get(e) is .Some(t) { v.target = .Some(t.translation) }
+    let hearing = vena.Hearing { ignore: .Some(me),..f.settings.hearing }
+    let loudest: f32 = 0.0
+    for n in noises {
+        if n.source == .Some(me) { continue }
+        let loud = w.hears(eye,n,hearing)
+        if loud > loudest {
+            loudest = loud
+            v.noise = .Some(n.at)
+        }
+    }
+    v
+}
+
+priv fn foe_enter(mut f: Foe, state: FoeState, why: FoeWhy) {
+    f.state = state
+    f.why = why
+    f.time = 0.0
+    f.age = 0
+    f.dwell = 0.0
+    f.idle = 0.0
+    f.going = false
+}
+
+priv fn foe_turn(mut f: Foe, to: f32, rate: f32, dt: f32) {
+    f.yaw = foe_wrap(f.yaw+foe_wrap(to-f.yaw).clamp(-rate*dt,rate*dt))
+}
+priv fn foe_face(mut f: Foe, at: vena.Vec3, place: vena.Vec3, rate: f32, dt: f32) {
+    let way = foe_flat(place.sub(at))
+    if way.length() > 0.05 { foe_turn(mut f,foe_yaw(way),rate,dt) }
+}
+/// Face the way the feet are going. Around a corner that is not the goal.
+priv fn foe_face_ahead(mut f: Foe, at: vena.Vec3, place: vena.Vec3, dt: f32) {
+    let way = if f.motion.length() > 0.5*dt { f.motion } else { foe_flat(place.sub(at)) }
+    if way.length() > 0.0001 { foe_turn(mut f,foe_yaw(way),f.settings.turn,dt) }
+}
+
+/// Look to one side, to the other and ahead again. True when done.
+priv fn foe_look_around(mut f: Foe, wide: f32, lasts: f32, rate: f32, dt: f32) -> bool {
+    if f.dwell <= 0.0 { f.base = f.yaw }
+    f.dwell += dt
+    let side = if f.dwell < 0.3*lasts { f.side } else if f.dwell < 0.75*lasts { -f.side } else { 0.0 }
+    foe_turn(mut f,f.base+side*wide,rate,dt)
+    f.dwell >= lasts
+}
+
+/// Walk to f.place. True once there, or once it is clear there is no way.
+priv fn foe_go(mut f: Foe, mut i: FoeIntent, at: vena.Vec3, speed: f32, dt: f32) -> bool {
+    if f.dwell > 0.0 || foe_flat(f.place.sub(at)).length() < FOE_THERE || f.idle > FOE_STUCK { return true }
+    i.go = .Some(f.place)
+    i.speed = speed
+    foe_face_ahead(mut f,at,f.place,dt)
+    false
+}
+
+priv fn foe_patrol(mut f: Foe, why: FoeWhy, at: vena.Vec3) {
+    foe_enter(mut f,.Patrol,why)
+    let best = std.f32.INFINITY
+    for k in 0..f.posts.len() {
+        let gap = f.posts[k].sub(at).length()
+        if gap < best {
+            best = gap
+            f.post = k
+        }
+    }
+}
+
+priv fn foe_search(mut f: Foe, at: vena.Vec3) {
+    foe_enter(mut f,.Search,.LostSight)
+    f.place = f.memory.guess(FOE_LEAD) ?? at
+    f.middle = f.place
+    f.spots = 3
+    f.side = foe_side(mut f)
+}
+
+priv fn foe_chase(mut f: Foe, why: FoeWhy) {
+    foe_enter(mut f,.Chase,why)
+    f.alert = 1.0
+}
+
+priv fn on_patrol(mut f: Foe, mut i: FoeIntent, at: vena.Vec3, dt: f32) {
+    if f.posts.is_empty() {
+        if foe_look_around(mut f,0.8,f.pause,1.6,dt) { foe_next_post(mut f,.Rounds) }
+        return
+    }
+    f.place = f.posts[f.post%f.posts.len()]
+    if !foe_go(mut f,mut i,at,f.settings.walk,dt) { return }
+    if f.idle > FOE_STUCK { foe_next_post(mut f,.WayBlocked) }
+    else if foe_look_around(mut f,0.8,f.pause,1.6,dt) { foe_next_post(mut f,.Rounds) }
+}
+priv fn foe_next_post(mut f: Foe, why: FoeWhy) {
+    if !f.posts.is_empty() { f.post = (f.post+1)%f.posts.len() }
+    f.why = why
+    f.dwell = 0.0
+    f.idle = 0.0
+    f.pause = foe_between(mut f,2.2,3.4)
+    f.side = foe_side(mut f)
+}
+
+priv fn on_notice(mut f: Foe, at: vena.Vec3, dt: f32) {
+    foe_face(mut f,at,f.memory.at ?? at,f.settings.turn,dt)
+    if f.alert >= 1.0 {
+        foe_chase(mut f,.Sure)
+        return
+    }
+    f.dwell = if f.memory.seen { 0.0 } else { f.dwell+dt }
+    if f.dwell < f.settings.notice { return }
+    let why: FoeWhy = if f.why == .Heard { .Heard } else { .Glimpse }
+    foe_enter(mut f,.Investigate,why)
+    f.place = f.memory.at ?? at
+    f.side = foe_side(mut f)
+}
+
+priv fn on_investigate(mut f: Foe, mut i: FoeIntent, at: vena.Vec3, dt: f32) {
+    let s: view FoeSettings = f.settings
+    if f.time > s.curious || (foe_go(mut f,mut i,at,s.hurry,dt) && foe_look_around(mut f,1.4,s.look,3.0,dt)) {
+        foe_patrol(mut f,.GaveUp,at)
+        i.go = .None
+    }
+}
+
+priv fn on_chase(mut f: Foe, mut i: FoeIntent, at: vena.Vec3, dt: f32) {
+    let run = f.settings.run
+    f.alert = 1.0
+    if !f.memory.seen {
+        let place = f.memory.guess(FOE_LEAD) ?? at
+        let there = foe_flat(place.sub(at)).length() < FOE_THERE
+        // Someone who slips past gets a turn of the head, not a search.
+        if f.memory.age > FOE_LEAD && (there || f.idle > FOE_STUCK || f.memory.age > f.settings.blind) {
+            foe_search(mut f,at)
+            return
+        }
+        f.why = .ToLastSeen
+        if there || f.memory.age <= FOE_LEAD { foe_face(mut f,at,f.memory.guess(1.0) ?? place,f.settings.turn,dt) }
+        else { foe_face_ahead(mut f,at,place,dt) }
+        if !there {
+            i.go = .Some(place)
+            i.speed = run
+        }
+        return
+    }
+    let target = f.memory.at ?? at
+    let way = foe_flat(target.sub(at))
+    let gap = way.length()
+    foe_face(mut f,at,target,f.settings.turn,dt)
+    if f.plan == .Lunge && gap < f.settings.lunge.near { f.plan = .Sweep }
+    if f.time > f.settings.patience && gap >= f.settings.lunge.near { f.plan = .Lunge }
+    let a = f.attack(f.plan)
+    let level = (target.y-at.y).abs() < FOE_LEVEL
+    if f.rest <= 0.0 && level && gap >= a.near && gap <= a.far && foe_wrap(foe_yaw(way)-f.yaw).abs() < 0.3 {
+        foe_enter(mut f,.Windup,.InRange)
+        i.tell = .Some(f.plan)
+        i.swing = .Some(f.plan)
+        return
+    }
+    if f.rest > 0.0 && level && gap < f.settings.standoff+0.5 {
+        // Between attacks, circle at arm's length and let the player act.
+        f.why = .Waiting
+        let out = if gap > 0.05 { way.mul(-1.0/gap) } else { f.forward().mul(-1.0) }
+        let turned = vena.Quat.y_rotation(0.5*f.side).rotate(out)
+        i.go = .Some(target.add(turned.mul(f.settings.standoff)))
+        i.speed = f.settings.walk
+        return
+    }
+    f.why = if f.idle > FOE_STUCK { .NoWay } else { .Sure }
+    i.go = .Some(target)
+    i.speed = run
+}
+
+priv fn on_windup(mut f: Foe, mut i: FoeIntent, at: vena.Vec3, dt: f32) {
+    let a = f.attack(f.plan)
+    if f.age < a.tell {
+        if f.age+a.lock < a.tell { foe_face(mut f,at,f.memory.at ?? at,f.settings.aim_turn,dt) }
+        i.tell = .Some(f.plan)
+        return
+    }
+    foe_enter(mut f,.Strike,.Swung)
+    i.step = f.forward().mul(a.advance)
+}
+
+priv fn on_search(mut f: Foe, mut i: FoeIntent, at: vena.Vec3, dt: f32) {
+    let s: view FoeSettings = f.settings
+    if f.time <= s.search && !(foe_go(mut f,mut i,at,s.hurry,dt) && foe_look_around(mut f,2.2,s.look,5.0,dt)) { return }
+    if f.time > s.search || f.spots <= 1 {
+        foe_patrol(mut f,.GaveUp,at)
+        return
+    }
+    f.spots -= 1
+    let around = vena.Quat.y_rotation(foe_between(mut f,-std.f32.PI,std.f32.PI)).rotate(vena.v3(0.0,0.0,1.0))
+    f.place = f.middle.add(around.mul(foe_between(mut f,2.0,4.5)))
+    f.side = foe_side(mut f)
+    f.why = .NewSpot
+    f.dwell = 0.0
+    f.idle = 0.0
+}
+
+/// Take in one fixed tick and decide. Nothing else changes the guard.
+pub fn Foe.decide(mut f: Foe, v: FoeView, dt: f32) -> FoeIntent {
+    let at = v.at
+    f.motion = if f.tick == 0 { vena.Vec3 {} } else { foe_flat(at.sub(f.was)) }
+    f.was = at
+    f.tick += 1
+    f.time += dt
+    f.age += 1
+    f.rest = (f.rest-dt).max(0.0)
+    // It got nowhere if it wanted to walk and is still close to the last mark.
+    if !f.going || foe_flat(at.sub(f.mark)).length() > 0.25 {
+        f.mark = at
+        f.idle = 0.0
+    } else { f.idle += dt }
+    f.memory.tick(v.target,dt)
+    if v.noise is .Some(n) { f.memory.hint(n) }
+    f.alert = if f.memory.seen { (f.alert+dt/f.settings.notice.max(dt)).min(1.0) } else { (f.alert-dt/f.settings.calm.max(dt)).max(0.0) }
+
+    if v.hurt is .Some(from) {
+        f.memory.hint(from)
+        foe_enter(mut f,.Stagger,.WasHit)
+        f.alert = 1.0
+    }
+    if f.state is .Patrol | .Investigate | .Search {
+        if f.memory.seen { foe_enter(mut f,.Notice,.Saw) }
+        else if v.noise is .Some(n) {
+            if f.state == .Patrol { foe_enter(mut f,.Notice,.Heard) }
+            else {
+                // Already looking: go to the newest noise instead.
+                f.why = .Heard
+                f.place = n
+                f.middle = n
+                f.dwell = 0.0
+                f.idle = 0.0
+            }
+        }
+    }
+
+    let i = FoeIntent {}
+    match f.state {
+        .Patrol => on_patrol(mut f,mut i,at,dt),
+        .Notice => on_notice(mut f,at,dt),
+        .Investigate => on_investigate(mut f,mut i,at,dt),
+        .Chase => on_chase(mut f,mut i,at,dt),
+        .Windup => on_windup(mut f,mut i,at,dt),
+        .Strike => {
+            let a = f.attack(f.plan)
+            if f.age < a.strike { i.step = f.forward().mul(a.advance) } else { foe_enter(mut f,.Recover,.Opening) }
+        },
+        .Recover => if f.age >= f.attack(f.plan).opening { foe_regroup(mut f,.Sure) },
+        .Search => on_search(mut f,mut i,at,dt),
+        .Stagger => if f.age >= f.settings.stagger { foe_regroup(mut f,.WasHit) },
+    }
+    f.going = i.go is .Some(_)
+    i.yaw = f.yaw
+    i
+}
+
+/// Back to the chase with a new plan and a moment before the next attack.
+priv fn foe_regroup(mut f: Foe, why: FoeWhy) {
+    foe_chase(mut f,why)
+    f.rest = foe_between(mut f,f.settings.rest_min,f.settings.rest_max)
+    f.plan = foe_pick(mut f)
+    f.side = foe_side(mut f)
+}
+
+/// A walker fast enough for everything the guard does.
+pub fn Foe.walker(f: Foe) -> vena.Walker {
+    let s: view FoeSettings = f.settings
+    vena.Walker.new(speed: s.run.max(s.sweep.advance).max(s.lunge.advance),jump_height: 0.0)
+}
+
+/// The intent for World.walk. Heading is what NavAgent.steer returned for go.
+pub fn FoeIntent.walk(i: FoeIntent, heading: vena.Vec3, walker: vena.Walker) -> vena.WalkIntent {
+    let top = walker.settings.speed.max(0.01)
+    let direction = if i.go is .Some(_) { heading.mul(i.speed/top) } else { i.step.mul(1.0/top) }
+    vena.WalkIntent { direction }
+}
+
+priv fn foe_place(v: Option<vena.Vec3>) -> str {
+    let .Some(p) = v else { return "-" }
+    "${std.text.fmt_f32_fixed(p.x,2)},${std.text.fmt_f32_fixed(p.y,2)},${std.text.fmt_f32_fixed(p.z,2)}"
+}
+priv fn foe_name(m: Option<FoeMove>) -> str {
+    match m { .None => "-", .Some(.Sweep) => "sweep", .Some(.Lunge) => "lunge" }
+}
+
+/// One line for one tick: state, reason, what it knew and what it wants.
+pub fn Foe.line(f: Foe, v: FoeView, i: FoeIntent) -> str {
+    let state = match f.state {
+        .Patrol => "patrol", .Notice => "notice", .Investigate => "investigate", .Chase => "chase", .Windup => "windup",
+        .Strike => "strike", .Recover => "recover", .Search => "search", .Stagger => "stagger",
+    }
+    let why = match f.why {
+        .Rounds => "on its rounds", .WayBlocked => "no way to that post, trying the next", .GaveUp => "gave up", .Saw => "saw something",
+        .Heard => "heard something", .Glimpse => "caught a glimpse", .Sure => "sure of the target", .WasHit => "was hit",
+        .ToLastSeen => "lost sight, going where it was", .NoWay => "sees it but cannot get there", .Waiting => "waiting between attacks",
+        .InRange => "in range", .Swung => "committed", .Opening => "open after the swing", .LostSight => "searching where it was lost",
+        .NewSpot => "searching nearby",
+    }
+    let known = foe_place(f.memory.at)
+    "${f.tick} $state ${std.text.fmt_f32_fixed(f.time,2)}s ($why) | alert ${std.text.fmt_f32_fixed(f.alert,2)} sees ${foe_place(v.target)} hears ${foe_place(v.noise)} hurt ${foe_place(v.hurt)} remembers $known ${std.text.fmt_f32_fixed(f.memory.age,2)}s | at ${foe_place(.Some(v.at))} yaw ${std.text.fmt_f32_fixed(i.yaw,2)} | go ${foe_place(i.go)} at ${std.text.fmt_f32_fixed(i.speed,1)} tell ${foe_name(i.tell)} swing ${foe_name(i.swing)}"
+}

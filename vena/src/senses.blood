@@ -1,0 +1,146 @@
+namespace vena
+
+/// How far and how wide someone sees. Keep it with the game's data.
+@derive(Copy)
+pub struct Sight {
+    range: f32 = 16.0,
+    /// Radians from the middle of the view to its edge.
+    angle: f32 = 1.05,
+    /// How many of nine points on the target have to be in view, three rows of
+    /// three. With 3, a whole side or the head and shoulders gives someone away,
+    /// and an elbow does not.
+    points: u64 = 3,
+    /// Physics layers that block the view. Sensors never do.
+    mask: u32 = std.u32.MAX,
+    /// The body that is looking, so it does not block its own view.
+    ignore: Option<Entity> = .None,
+}
+
+/// Half the size of a shape along a unit direction.
+priv fn sense_extent(g: Geometry, along: Vec3) -> f32 {
+    let d = g.rotation.inverse_rotate(along).abs()
+    match g.shape {
+        .Box => d.dot(g.half),
+        .Sphere(radius) => radius,
+        .Capsule {radius,half_length} => radius+d.y*half_length,
+        .Plane => 0.0,
+    }
+}
+
+/// Head, middle and shins, each at the center and both sides as seen from eye.
+priv fn sense_points(g: Geometry, eye: Vec3) -> [Vec3; 9] {
+    let up = v3(0.0,1.0,0.0)
+    let side = safe_unit(g.center.sub(eye).cross(up),v3(1.0,0.0,0.0))
+    // Kept inside the silhouette of a capsule and a sphere.
+    let across = side.mul(0.7*sense_extent(g,side))
+    let rise = up.mul(0.7*sense_extent(g,up))
+    let c = g.center
+    let head = c.add(rise)
+    let shin = c.sub(rise)
+    [head,c,shin,head.add(across),head.sub(across),c.add(across),c.sub(across),shin.add(across),shin.sub(across)]
+}
+
+priv fn sense_clear(w: World, eye: Vec3, ahead: Vec3, point: Vec3, target: Entity, sight: Sight) -> bool {
+    let way = point.sub(eye)
+    let gap = way.length()
+    let edge = std.f32.cos(sight.angle.clamp(0.0,std.f32.PI))
+    if gap > sight.range || way.dot(ahead) < edge*gap { return false }
+    if gap < 0.0001 { return true }
+    let hit = w.cast(Ray { origin: eye,direction: way },distance: gap,mask: sight.mask,ignore: sight.ignore)
+    if hit is .Some(h) { h.entity == target } else { true }
+}
+
+/// True when target is in range, inside the view and not behind something solid.
+/// Eye and forward are in the world. A target without a body is a single point.
+pub fn World.sees(w: World, eye: Vec3, forward: Vec3, target: Entity, sight: Sight = Sight {}) -> bool {
+    let ahead = forward.unit()
+    let .Some(pose) = w.transforms.get(target) else { return false }
+    if ahead.dot(ahead) < 0.5 || !finite3(eye) { return false }
+    let .Some(body) = w.physics.bodies.get(target) else { return sense_clear(w,eye,ahead,pose.translation,target,sight) }
+    let need = if sight.points > 9 { 9u64 } else if sight.points == 0 { 1 } else { sight.points }
+    let found: u64 = 0
+    let left: u64 = 9
+    for p in sense_points(body_geometry(body,pose),eye) {
+        if sense_clear(w,eye,ahead,p,target,sight) { found += 1 }
+        left -= 1
+        if found >= need { return true }
+        if found+left < need { return false }
+    }
+    false
+}
+
+/// Something that could be heard this tick: a footstep, a landing, a spell. The
+/// game collects them and hands them to whoever listens.
+@derive(Copy)
+pub struct Noise {
+    at: Vec3,
+    /// How far it carries in the open, in metres.
+    reach: f32,
+    source: Option<Entity> = .None,
+}
+
+@derive(Copy)
+pub struct Hearing {
+    /// Scales how far every noise carries.
+    keenness: f32 = 1.0,
+    /// What is left of the reach when something solid is in between.
+    muffled: f32 = 0.5,
+    mask: u32 = std.u32.MAX,
+    /// The body that is listening.
+    ignore: Option<Entity> = .None,
+}
+
+/// How loud a noise is at the ear: 1 beside it, falling to 0 where it can no
+/// longer be heard.
+pub fn World.hears(w: World, ear: Vec3, noise: Noise, hearing: Hearing = Hearing {}) -> f32 {
+    let way = noise.at.sub(ear)
+    let gap = way.length()
+    let reach = noise.reach*hearing.keenness
+    if !(gap < reach) || !reach.is_finite() { return 0.0 }
+    // Stop short of the noise, because footsteps start on the floor itself.
+    let hit = w.cast(Ray { origin: ear,direction: way },distance: (gap-0.2).max(0.0),mask: hearing.mask,ignore: hearing.ignore)
+    if hit is .Some(h) && noise.source != .Some(h.entity) { reach *= hearing.muffled.clamp(0.0,1.0) }
+    if gap >= reach { 0.0 } else { 1.0-gap/reach }
+}
+
+/// Where a target was last noticed. Plain data, so a checkpoint can copy it.
+@derive(Copy, Eq, Show)
+pub struct Memory {
+    /// In view this tick.
+    seen: bool = false,
+    at: Option<Vec3> = .None,
+    /// How the target moved while it was in view.
+    velocity: Vec3 = Vec3 {},
+    /// Seconds since it was last seen or heard.
+    age: f32 = 0.0,
+}
+
+/// Call once per fixed tick, with the target's position only while it is seen.
+pub fn Memory.tick(mut m: Memory, sighting: Option<Vec3>, dt: f32) {
+    let .Some(now) = sighting else {
+        m.seen = false
+        m.age += dt
+        return
+    }
+    if m.seen && m.at is .Some(before) && dt > 0.0 {
+        m.velocity = m.velocity.lerp(now.sub(before).mul(1.0/dt),0.25)
+    } else { m.velocity = Vec3 {} }
+    m.seen = true
+    m.at = .Some(now)
+    m.age = 0.0
+}
+
+/// A clue other than sight, such as a noise. It does nothing while the target is
+/// in view.
+pub fn Memory.hint(mut m: Memory, place: Vec3) {
+    if m.seen { return }
+    m.at = .Some(place)
+    m.velocity = Vec3 {}
+    m.age = 0.0
+}
+
+/// Where the target would be if it kept going, looking at most lead seconds ahead.
+pub fn Memory.guess(m: Memory, lead: f32) -> Option<Vec3> {
+    let .Some(place) = m.at else { return .None }
+    .Some(place.add(m.velocity.mul(m.age.min(lead))))
+}
