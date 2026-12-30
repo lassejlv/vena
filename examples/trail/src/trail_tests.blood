@@ -252,3 +252,105 @@ test "options accept Relay's flags and refuse the rest" {
     assert (try parse(["--fly","1"])) is .Err(_)
     assert (try parse(["--time","-1"])) is .Err(_)
 }
+
+// One press and release of a key, a tick each.
+priv fn tap(mut app: vena.App<Hike>, key: vena.Key) {
+    hold(mut app,[key],1)
+    hold(mut app,[],1)
+}
+
+test "a controller runs, looks and jumps, and the arrow keys look too" {
+    provide { std.sys.SystemFs } {
+        let app = open()?
+        hold(mut app,[],5)
+        let input = vena.Input.new()
+        input.pad.connected = true
+        input.pad.move_axis(.LeftY,0.5)
+        for _i in 0..30 { app.step(TICK,input) }
+        // Half a stick is less than half speed, because of the dead zone.
+        let pace = app.game.walker.velocity.length()
+        assert pace > 1.5 && pace < 2.6 && app.game.walker.velocity.z < -1.5
+        input.pad.move_axis(.LeftY,0.0)
+        input.pad.move_axis(.RightX,1.0)
+        input.pad.move_axis(.RightY,-1.0)
+        let (yaw,pitch) = (app.game.follow.yaw,app.game.follow.pitch)
+        for _i in 0..20 { app.step(TICK,input) }
+        // Right turns right, and a stick pulled back looks down on the player.
+        assert app.game.follow.yaw < yaw-0.5 && app.game.follow.pitch > pitch+0.3
+        input.pad.move_axis(.RightX,0.0)
+        input.pad.move_axis(.RightY,0.0)
+        input.pad.set(.South,true)
+        let floor = feet(app).y
+        let top = floor
+        for _i in 0..30 {
+            app.step(TICK,input)
+            input.clear_edges()
+            top = top.max(feet(app).y)
+        }
+        assert top > floor+1.0
+        yaw = app.game.follow.yaw
+        hold(mut app,[.Left],20)
+        assert app.game.follow.yaw > yaw+0.5
+    }
+}
+
+test "the controls screen binds, swaps, refuses and resets, and the run waits for it" {
+    provide { std.sys.SystemFs } {
+        let app = open()?
+        put_at(mut app,v(17.7,8.0,-53.0),0.0)
+        hold(mut app,[],30)
+        app.game.phase = .Running
+        let (ticks,place) = (app.game.ticks,at_player(app.world,app.game))
+        tap(mut app,.C)
+        assert app.game.menu.open
+        for _i in 0..4 { tap(mut app,.Down) }
+        assert ROWS[app.game.menu.row].0 == "jump"
+        tap(mut app,.Return)
+        assert app.game.menu.listening
+        // H belongs to the level panel, C and Escape to this screen.
+        tap(mut app,.H)
+        assert app.game.menu.listening && !app.game.menu.note.is_empty() && !app.game.menu.changed
+        tap(mut app,.X)
+        assert !app.game.menu.listening && app.game.menu.changed
+        assert app.game.actions.controls("jump").contains(.Key(.X)) && app.game.actions.controls("jump").contains(.Pad(.South))
+        tap(mut app,.Return)
+        tap(mut app,.R)
+        assert app.game.actions.controls("jump").contains(.Key(.R)) && app.game.actions.controls("restart").contains(.Key(.X))
+        assert app.game.menu.note.contains("Start again")
+        tap(mut app,.Return)
+        tap(mut app,.Escape)
+        assert app.game.menu.open && !app.game.menu.listening && !app.world.exit_requested
+        hold(mut app,[],60)
+        assert at_player(app.world,app.game) == place && app.game.ticks == ticks
+        tap(mut app,.Escape)
+        assert !app.game.menu.open && !app.world.exit_requested
+        hold(mut app,[.R],2)
+        assert app.game.walker.jumping && app.game.phase == .Running
+        tap(mut app,.C)
+        tap(mut app,.Backspace)
+        tap(mut app,.C)
+        assert app.game.actions.save() == default_actions().save()
+        tap(mut app,.Escape)
+        assert app.world.exit_requested
+    }
+}
+
+test "bindings survive a restart, and a file with a mistake changes nothing" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = dir.join("Vena/trail/controls.txt")?
+        let mine = default_actions()
+        load_bindings(mut mine,path)?
+        assert mine.save() == default_actions().save()
+        let _ = mine.rebind("jump",.Key(.X))
+        save_bindings(mine,path)?
+        let next = default_actions()
+        load_bindings(mut next,path)?
+        assert next.save() == mine.save()
+        std.sys.Fs.write_atomic(path,std.text.replace(mine.save(),"jump = PadSouth, X","jump = Hop"))?
+        let fresh = default_actions()
+        assert (try load_bindings(mut fresh,path)) is .Err(e) && e.message.contains("Hop")
+        assert fresh.save() == default_actions().save()
+    }
+}

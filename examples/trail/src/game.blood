@@ -13,6 +13,10 @@ priv const TURN: f32 = 2.6
 priv const TILT: f32 = 1.8
 priv const DRIFT: f32 = 1.1
 
+// Camera distance in the open and between walls.
+priv const FAR: f32 = 5.6
+priv const CLOSE: f32 = 2.8
+
 pub struct Hike {
     player: vena.Entity,
     course: Course,
@@ -148,8 +152,23 @@ priv fn hike(mut w: vena.World, mut g: Hike, frame: vena.Frame) {
     if g.walker.crushed { fall(mut w,mut g) }
 }
 
+/// True between walls that are close on most sides.
+priv fn hemmed_in(w: vena.World, player: vena.Entity, at: vena.Vec3) -> bool {
+    let blocked: u64 = 0
+    let head = at.add(v(0.0,HIP-0.1,0.0))
+    for i in 0..8 {
+        let (s,c) = std.f32.sin_cos(i.to_f32()*std.f32.TAU/8.0)
+        if w.cast(vena.Ray { origin: head, direction: v(s,0.0,c) },distance: 1.6,ignore: .Some(player)) is .Some(_) { blocked += 1 }
+    }
+    blocked >= 5
+}
+
+// A long camera swings far when it turns a corner in a passage, and the walls
+// then push it in by metres at once. So it comes closer before that.
 priv fn track(mut w: vena.World, mut g: Hike, frame: vena.Frame) {
-    if !g.menu.open { g.follow.tick(w,g.player,frame.time.delta) }
+    if g.menu.open { return }
+    g.follow.distance = if hemmed_in(w,g.player,at_player(w,g)) { CLOSE } else { FAR }
+    g.follow.tick(w,g.player,frame.time.delta)
 }
 
 priv fn touch(mut w: vena.World, mut g: Hike, _frame: vena.Frame) {
@@ -198,8 +217,10 @@ priv fn tune(mut walker: vena.Walker, c: Course) {
     walker.settings.jump_height = c.jump_height
 }
 priv fn fresh_walker(c: Course) -> vena.Walker {
-    let walker = vena.Walker.new()
+    // A little more help than the engine's defaults for a jump pressed late or
+    // early, and stairs that are drawn as one climb.
+    let walker = vena.Walker.new(coyote_time: 0.12,jump_buffer: 0.15,step_smoothing: 0.08)
     tune(mut walker,c)
     walker
 }
-priv fn fresh_follow(yaw: f32) -> vena.Follow { vena.Follow { yaw, height: 1.0, distance: 5.6, pitch: 0.34 } }
+priv fn fresh_follow(yaw: f32) -> vena.Follow { vena.Follow { yaw, height: 1.0, distance: FAR, pitch: 0.34 } }
