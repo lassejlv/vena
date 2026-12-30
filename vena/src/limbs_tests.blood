@@ -1,0 +1,518 @@
+namespace vena
+
+// A person 1.75 m tall built from bare nodes. The bones have uneven rest
+// rotations, as a rig from a modelling tool does.
+priv const LIMB_DOLL: [str; 16] = [
+    "hips","spine","chest","head","upper_leg.L","lower_leg.L","foot.L","upper_leg.R","lower_leg.R","foot.R",
+    "upper_arm.L","lower_arm.L","hand.L","upper_arm.R","lower_arm.R","hand.R",
+]
+priv const LIMB_DOLL_PARENT: [u64; 16] = [99,0,1,2,0,4,5,0,7,8,2,10,11,2,13,14]
+
+priv fn limb_doll_joint(i: u64) -> Vec3 {
+    match i {
+        0 => v3(0.0,0.94,0.0), 1 => v3(0.0,1.06,0.0), 2 => v3(0.0,1.24,0.0), 3 => v3(0.0,1.52,0.0),
+        4 => v3(-0.1,0.91,0.0), 5 => v3(-0.1,0.49,-0.01), 6 => v3(-0.1,0.09,0.02),
+        7 => v3(0.1,0.91,0.0), 8 => v3(0.1,0.49,-0.01), 9 => v3(0.1,0.09,0.02),
+        10 => v3(-0.2,1.42,0.0), 11 => v3(-0.22,1.14,0.0), 12 => v3(-0.23,0.88,0.0),
+        13 => v3(0.2,1.42,0.0), 14 => v3(0.22,1.14,0.0), _ => v3(0.23,0.88,0.0),
+    }
+}
+
+priv fn limb_doll_rest(i: u64) -> Quat {
+    let k = i.to_f32()
+    Quat.x_rotation(1.3*k).mul(Quat.z_rotation(0.7*k)).unit()
+}
+
+/// A walking body with a model below it, its limbs and what they did so far.
+priv struct LimbDoll {
+    t: WalkerTrial, model: Entity, nodes: Vec<Entity>, limbs: Limbs, on: bool = true,
+    phase: f32 = 0.0, pace: f32 = 0.0, heel: [f32; 2] = [0.0,0.0], lift: [f32; 2] = [0.0,0.0], facing: f32 = 0.0, stride: f32 = 1.0, aim: Option<Vec3> = .None,
+    marks: [Option<Vec3>; 2] = [.None,.None], ticks: u64 = 0, steps: u64 = 0,
+    slide: f32 = 0.0, shake: f32 = 0.0, height: f32 = 0.0, tilt: f32 = 0.0, jolt: f32 = 0.0,
+    straight: f32 = 0.0, folded: f32 = 7.0, last: [Vec3; 2] = [Vec3 {},Vec3 {}], hips: f32 = 0.0, stance: f32 = 0.0, drawn: [Vec3; 2] = [Vec3 {},Vec3 {}], moved: [Vec3; 2] = [Vec3 {},Vec3 {}], sunk: f32 = 0.0, low: u64 = 0, held: u64 = 0, bob: f32 = 0.0,
+}
+
+priv fn limb_doll_spawn(mut w: World, root: Entity) -> Vec<Entity> {
+    let nodes: Vec<Entity> = []
+    for i in 0..LIMB_DOLL.len() {
+        let p = LIMB_DOLL_PARENT[i]
+        let base = if p == 99 { Transform {} } else { Transform { translation:limb_doll_joint(p),rotation:limb_doll_rest(p) } }
+        let e = w.spawn(Transform {
+            translation:base.rotation.inverse_rotate(limb_doll_joint(i).sub(base.translation)),
+            rotation:base.rotation.conjugate().mul(limb_doll_rest(i)).unit(),
+        })
+        assert w.set_parent(e,if p == 99 { root } else { nodes[p] })
+        nodes.push(e)
+    }
+    nodes
+}
+
+priv fn limb_doll(x: f32, y: f32, z: f32, settings: WalkSettings = WalkSettings {}) -> LimbDoll {
+    let t = walker_trial(x,y,z,settings)
+    let model = t.w.spawn(at(0.0,-0.9,0.0))
+    assert t.w.set_parent(model,t.hero)
+    let nodes = limb_doll_spawn(mut t.w,model)
+    let rig = t.w.limb_rig(model,nodes,LIMB_DOLL) catch { EngineError { .. } => assert false }
+    LimbDoll { t:move t,model,nodes:move nodes,limbs:Limbs.new(move rig) }
+}
+
+/// Turn a bone from its rest pose, in the space of the model.
+priv fn limb_doll_turn(mut p: LimbDoll, i: u64, by: Quat) {
+    let base = limb_pose(p.t.w,p.model)
+    limb_face(mut p.t.w,p.nodes[i],base.rotation.mul(by).mul(limb_doll_rest(i)))
+}
+
+/// Put the ball of a foot ahead and up by this much, with the heel raised by an angle.
+priv fn limb_doll_leg(mut p: LimbDoll, first: u64, forward: f32, lift: f32, heel: f32, hip: f32) {
+    let (sh,ch) = std.f32.sin_cos(heel)
+    let ahead = forward+0.14*(1.0-ch)+0.09*sh
+    let up = lift+0.14*sh-0.09*(1.0-ch)
+    p.heel[if first == 4 { 0 } else { 1 }] = heel
+    let (a,b) = (0.42f32,0.4f32)
+    let rest = limb_doll_joint(first+2)
+    let y = rest.y+up-hip
+    let d = (ahead*ahead+y*y).sqrt().clamp(0.2,0.819)
+    let lean = std.f32.atan2(ahead,-y)
+    let thigh = lean+std.f32.acos((a*a+d*d-b*b)/(2.0*a*d))
+    let shin = thigh-(std.f32.PI-std.f32.acos((a*a+b*b-d*d)/(2.0*a*b)))
+    // The rest pose already leans by these.
+    limb_doll_turn(mut p,first,Quat.x_rotation(thigh-std.f32.atan2(0.01f32,0.42f32)))
+    limb_doll_turn(mut p,first+1,Quat.x_rotation(shin-std.f32.atan2(-0.03f32,0.4f32)))
+    limb_doll_turn(mut p,first+2,Quat.x_rotation(-heel))
+}
+
+/// The animation: a walk whose planted feet move back at the body's speed times
+/// stride, or a stand. It writes every bone's rotation and the height of the hips.
+priv fn limb_doll_animate(mut p: LimbDoll, wanted: f32) {
+    let dt = p.t.dt
+    p.pace += (wanted-p.pace)*limb_ease(0.08,dt)
+    let speed = p.pace
+    let go = limb_ramp(0.05,0.8,speed)
+    for i in 0..4 { limb_doll_turn(mut p,i,Quat {}) }
+    for i in 10..16 { limb_doll_turn(mut p,i,if i >= 13 && p.aim is .Some(_) { Quat.x_rotation(1.2) } else { Quat {} }) }
+    let hip: f32 = 0.905-0.03*go
+    let _ = p.t.w.transforms.edit(p.nodes[0]) { t => t.translation.y = 0.94+hip-0.91 }
+    let length = 0.35+0.22*speed
+    let cycle = length/(0.6*speed.max(0.3))
+    if speed > 0.05 { p.phase += dt/cycle } else { p.phase = 0.0 }
+    for (k,first) in [(0.0f32,4u64),(0.5,7)] {
+        let f = (p.phase+k).rem_euclid(1.0)
+        if f < 0.6 {
+            let s = f/0.6
+            let roll = 0.5*go*limb_ramp(0.75,1.0,s)
+            limb_doll_leg(mut p,first,(0.5-s)*length*p.stride*go,0.0,roll,hip)
+        } else {
+            let s = (f-0.6)/0.4
+            let swing = limb_ramp(0.0,1.0,s)
+            let roll = 0.5*go*(1.0-limb_ramp(0.0,0.6,s))
+            limb_doll_leg(mut p,first,(swing-0.5)*length*p.stride*go,0.09*go*std.f32.sin(s*std.f32.PI),roll,hip)
+        }
+    }
+}
+
+priv fn limb_doll_sole(p: LimbDoll, i: u64) -> Vec3 {
+    let leg = p.limbs.rig.legs[i]
+    let ankle = limb_pose(p.t.w,leg.limb.end)
+    ankle.translation.sub(ankle.rotation.rotate(leg.up).mul(leg.ankle)).add(ankle.rotation.rotate(leg.toe).mul(p.limbs.feet.ball))
+}
+
+/// One fixed tick in the order a game runs it, and a record of how the feet did.
+priv fn limb_doll_tick(mut p: LimbDoll, direction: Vec3 = Vec3 {}, press: bool = false) {
+    let _ = walker_tick(mut p.t,direction,press,true)
+    if direction.length() > 0.0 {
+        let turn = follow_wrap(std.f32.atan2(-direction.x,-direction.z)-p.facing)
+        p.facing += turn.clamp(-12.0*p.t.dt,12.0*p.t.dt)
+    }
+    let facing = p.facing
+    let step = p.t.p.step_offset
+    assert p.t.w.transforms.edit(p.model) { t =>
+        t.translation.y = step-0.9
+        t.rotation = Quat.y_rotation(facing)
+    }
+    let speed = p.t.p.velocity.length()
+    limb_doll_animate(mut p,if p.t.p.grounded { speed } else { 0.0 })
+    let floor = limb_pose(p.t.w,p.model).translation.y
+    p.stance = limb_pose(p.t.w,p.nodes[0]).translation.y
+    for i in 0..2 {
+        p.drawn[i] = limb_doll_sole(p,i)
+        p.lift[i] = p.drawn[i].y-floor
+    }
+    let body = p.t.w.transforms.get(p.t.hero) ?? Transform {}
+    if p.on { p.limbs.tick(mut p.t.w,LimbGoal { grounded:p.t.p.grounded,speed,aim:p.aim },p.t.dt) }
+    let after = p.t.w.transforms.get(p.t.hero) ?? Transform {}
+    assert after.translation == body.translation && after.rotation == body.rotation
+    limb_doll_measure(mut p)
+}
+
+priv fn limb_doll_ground(p: LimbDoll, at: Vec3) -> Option<Hit> {
+    p.t.w.cast(Ray { origin:at.add(v3(0.0,0.3,0.0)),direction:v3(0.0,-1.0,0.0) },distance:1.0,ignore:.Some(p.t.hero))
+}
+
+priv fn limb_doll_measure(mut p: LimbDoll) {
+    p.ticks += 1
+    let hips = limb_pose(p.t.w,p.nodes[0]).translation.y-p.stance
+    if p.ticks > 1 { p.bob = p.bob.max((hips-p.hips).abs()) }
+    p.hips = hips
+    for i in 0..2 {
+        let foot = p.limbs.state.feet.feet[i]
+        let sole = limb_doll_sole(p,i)
+        let leg = p.limbs.rig.legs[i].limb
+        let (hip,knee,ankle) = (limb_pose(p.t.w,leg.upper).translation,limb_pose(p.t.w,leg.lower).translation,limb_pose(p.t.w,leg.end).translation)
+        let bend = std.f32.acos(hip.sub(knee).unit().dot(ankle.sub(knee).unit()).clamp(-1.0,1.0))
+        p.straight = p.straight.max(bend)
+        p.folded = p.folded.min(bend)
+        let ahead = limb_pose(p.t.w,p.model).rotation.rotate(v3(0.0,0.0,-1.0))
+        // The knee is never behind the line from hip to ankle.
+        assert limb_across(knee.sub(hip),ankle.sub(hip).unit()).dot(ahead) > -0.004
+        if !foot.planted { p.marks[i] = .None }
+        let moved = sole.sub(p.drawn[i])
+        if p.ticks > 1 { p.jolt = p.jolt.max(moved.sub(p.moved[i]).length()) }
+        p.moved[i] = moved
+        if limb_doll_ground(p,sole) is .Some(h) { p.sunk = p.sunk.max(h.point.y-sole.y) }
+        if p.lift[i] < 0.01 {
+            p.low += 1
+            if foot.planted { p.held += 1 }
+        }
+        if foot.planted && p.on {
+            let base = limb_foot_base(p.t.w,foot.ground)
+            let here = limb_foot_in(base,sole.sub(v3(0.0,p.lift[i],0.0)))
+            if p.marks[i] is .Some(mark) {
+                p.slide = p.slide.max(walker_flat(base.rotation.rotate(here.sub(mark))).length())
+                p.shake = p.shake.max(here.sub(p.last[i]).length())
+                if limb_doll_ground(p,sole) is .Some(h) {
+                    // A foot across a step stands on the higher part of it.
+                    let y = h.point.y
+                    let heading = limb_foot_out(Transform { rotation:base.rotation },foot.heading)
+                    for k in 1..=14 {
+                        if limb_doll_ground(p,sole.sub(heading.mul(0.01*k.to_f32()))) is .Some(other) && other.normal.y > 0.999 { y = y.max(other.point.y) }
+                    }
+                    p.height = p.height.max((y+p.lift[i]-sole.y).abs())
+                    let up = limb_pose(p.t.w,leg.end).rotation.rotate(p.limbs.rig.legs[i].up)
+                    if p.heel[i] == 0.0 { p.tilt = p.tilt.max(std.f32.acos(up.dot(h.normal).min(1.0))) }
+                }
+            } else {
+                p.marks[i] = .Some(here)
+                p.steps += 1
+            }
+            p.last[i] = here
+        }
+    }
+}
+
+priv fn limb_doll_stairs(mut p: LimbDoll, rise: f32, run: f32, count: u64) {
+    for i in 0..count {
+        let z = -2.0-run*i.to_f32()
+        let _ = walker_block(mut p.t,v3(-3.0,-1.0,z-run),v3(3.0,rise*(i+1).to_f32(),z))
+    }
+    let _ = walker_block(mut p.t,v3(-3.0,-1.0,-2.0-run*count.to_f32()-20.0),v3(3.0,rise*count.to_f32(),-2.0-run*count.to_f32()))
+}
+
+priv fn limb_doll_slope(mut p: LimbDoll, angle: f32) {
+    let q = Quat.x_rotation(angle)
+    let e = p.t.w.spawn(Transform { translation:v3(0.0,0.0,-2.0).add(q.rotate(v3(0.0,-0.5,-8.0))),rotation:q })
+    assert p.t.w.add_body(e,half:v3(5.0,0.5,9.0))
+}
+
+/// Walk and stop on a course, up and back down.
+priv fn limb_doll_course(kind: u64, speed: f32, stride: f32, on: bool = true) -> LimbDoll {
+    let p = limb_doll(0.0,0.0,0.0,speed:speed)
+    p.stride = stride
+    p.on = on
+    walker_floor(mut p.t)
+    if kind == 1 { limb_doll_stairs(mut p,0.17,0.3,12) }
+    if kind == 2 { limb_doll_slope(mut p,0.3) }
+    if kind == 3 { limb_doll_slope(mut p,0.6) }
+    let n = (5.0/speed*60.0).to_u64()
+    for _i in 0..n { limb_doll_tick(mut p,v3(0.0,0.0,-1.0)) }
+    for _i in 0..45 { limb_doll_tick(mut p) }
+    if kind > 0 { assert walker_feet(p.t).y > 0.6 }
+    for _i in 0..n { limb_doll_tick(mut p,v3(0.0,0.0,1.0)) }
+    for _i in 0..45 { limb_doll_tick(mut p) }
+    assert walker_feet(p.t).y < 0.01
+    p
+}
+
+test "planted feet hold still on the ground of a floor, stairs and slopes" {
+    for kind in 0..4 {
+        for speed in [1.0f32,1.8,3.0] {
+            // A stride of 0.85 makes the animation slip backward by 15 %.
+            for stride in [1.0f32,0.85] {
+                let p = limb_doll_course(kind,speed,stride)
+                assert p.steps >= 14 && p.held*100 > p.low*50
+                assert p.slide < 0.002 && p.shake < 0.008 && p.height < 0.006
+                // The knee stays between 40 and 175 degrees and the hips glide.
+                assert p.folded > 0.7 && p.straight < 3.06 && p.bob < 0.0255
+                if kind != 1 { assert p.tilt < 0.2 && p.sunk < 0.01 }
+                if kind == 1 { assert p.tilt < 0.001 && p.sunk < 0.08 }
+            }
+        }
+    }
+}
+
+test "without limbs the same walk puts feet deep in the ground" {
+    assert limb_doll_course(1,1.8,1.0,false).sunk > 0.12
+    assert limb_doll_course(3,1.8,1.0,false).sunk > 0.18
+}
+
+test "standing on stairs and slopes in any direction puts both feet flat on the ground" {
+    for angle in [0.0f32,0.2,0.45,0.6] {
+        for turn in 0..12 {
+            let p = limb_doll(0.0,0.0,0.0)
+            walker_floor(mut p.t)
+            if angle == 0.0 { limb_doll_stairs(mut p,0.17,0.3,12) } else { limb_doll_slope(mut p,angle) }
+            // Part of the way over a step's edge too.
+            for _i in 0..(60+turn) { limb_doll_tick(mut p,v3(0.0,0.0,-0.5)) }
+            p.facing = turn.to_f32()*0.5236
+            for _i in 0..90 { limb_doll_tick(mut p) }
+            p.height = 0.0
+            p.tilt = 0.0
+            p.shake = 0.0
+            for _i in 0..60 { limb_doll_tick(mut p) }
+            for foot in p.limbs.state.feet.feet { assert foot.planted }
+            assert p.height < 0.0005 && p.shake < 0.00001 && p.bob < 0.0255
+            if angle > 0.0 { assert p.tilt < 0.002 }
+        }
+    }
+}
+
+test "feet follow a triangle mesh and a body made of parts" {
+    let p = limb_doll(-2.0,0.0,0.0,speed:1.8)
+    walker_floor(mut p.t)
+    walker_bump(mut p.t)
+    for i in 0..500 { limb_doll_tick(mut p,if i > 60 && i < 160 { Vec3 {} } else { v3(1.0,0.0,0.0) }) }
+    assert walker_feet(p.t).x > 9.0 && p.steps > 20
+    assert p.slide < 0.002 && p.height < 0.006 && p.sunk < 0.02
+    let q = limb_doll(0.0,0.0,0.0)
+    let e = q.t.w.spawn()
+    assert q.t.w.add_compound(e,[
+        Collider { half:v3(0.5,0.5,2.0),offset:v3(-0.5,-0.5,0.0) },Collider { half:v3(0.5,0.5,2.0),offset:v3(0.5,-0.4,0.0) },
+    ])
+    for _i in 0..60 { limb_doll_tick(mut q) }
+    assert walker_near(limb_doll_sole(q,1).y-limb_doll_sole(q,0).y,0.1,0.001)
+}
+
+test "on a flat floor the animation is left alone" {
+    let p = limb_doll(0.0,0.0,0.0)
+    walker_floor(mut p.t)
+    for _i in 0..60 { limb_doll_tick(mut p) }
+    for i in 0..2 { assert limb_doll_sole(p,i).sub(p.drawn[i]).length() < 0.003 }
+    assert (p.hips).abs() < 0.0025
+}
+
+test "feet stay on one spot of a platform that swings, bobs and turns" {
+    let p = limb_doll(1.0,0.5,0.6)
+    let e = walker_platform(mut p.t,0.0,0.5,v3(3.0,0.5,3.0))
+    for i in 0..1200 {
+        assert p.t.w.set_kinematic_target(e,walker_swing(if i < 30 { 0 } else { i-30 }))
+        // The body turns with the platform, and so does the model under it.
+        limb_doll_tick(mut p)
+        if i > 30 { for foot in p.limbs.state.feet.feet { assert foot.planted && foot.ground == .Some(e) } }
+    }
+    assert p.steps == 2 && p.slide < 0.0001 && p.shake < 0.0001 && p.height < 0.003
+}
+
+test "feet tilt with a rocking platform" {
+    let p = limb_doll(0.0,0.0,0.0)
+    let e = walker_platform(mut p.t,0.0,0.0,v3(3.0,0.5,3.0))
+    for i in 0..900 {
+        let rock = Quat.x_rotation(0.25*std.f32.sin(i.to_f32()/30.0)).mul(Quat.z_rotation(0.2*std.f32.sin(i.to_f32()/47.0)))
+        assert p.t.w.set_kinematic_target(e,Transform { translation:rock.rotate(v3(0.0,-0.5,0.0)),rotation:rock })
+        limb_doll_tick(mut p)
+        if i > 30 { assert p.limbs.state.feet.feet[0].planted || p.limbs.state.feet.feet[1].planted }
+    }
+    assert p.slide < 0.001 && p.height < 0.004 && p.tilt < 0.02
+}
+
+test "turning on the spot steps one foot at a time" {
+    let p = limb_doll(0.0,0.0,0.0)
+    walker_floor(mut p.t)
+    for _i in 0..20 { limb_doll_tick(mut p) }
+    for i in 0..240 {
+        p.facing = 0.0262*(i+1).to_f32()
+        limb_doll_tick(mut p)
+        let feet = p.limbs.state.feet.feet
+        assert feet[0].planted || feet[1].planted
+        for k in 0..2 {
+            if feet[k].planted { assert limb_foot_angle(feet[k].heading,limb_pose(p.t.w,p.model).rotation.rotate(v3(0.0,0.0,-1.0))).abs() < 0.95 }
+        }
+    }
+    for _i in 0..30 { limb_doll_tick(mut p) }
+    assert p.steps >= 12 && p.steps < 40 && p.slide < 0.0001
+    for foot in p.limbs.state.feet.feet { assert foot.planted }
+}
+
+/// The largest difference between the drawn bones and the animation's.
+priv fn limb_doll_changed(p: LimbDoll) -> f32 {
+    let most: f32 = 0.0
+    for k in p.limbs.state.touched {
+        if k.before.translation == k.after.translation && k.before.rotation == k.after.rotation { continue }
+        most = most.max(k.before.translation.sub(k.after.translation).length())
+        most = most.max(rotation_vector(k.before.rotation.mul(k.after.rotation.conjugate())).length())
+    }
+    most
+}
+
+test "a jump fades the feet out within a tenth of a second and landing brings them back" {
+    let p = limb_doll(0.0,0.0,0.0)
+    walker_floor(mut p.t)
+    limb_doll_slope(mut p,0.4)
+    for _i in 0..60 { limb_doll_tick(mut p,v3(0.0,0.0,-0.9)) }
+    for _i in 0..30 { limb_doll_tick(mut p) }
+    assert limb_doll_changed(p) > 0.1
+    limb_doll_tick(mut p,Vec3 {},true)
+    let air: u64 = 0
+    while !p.t.p.grounded {
+        air += 1
+        if air >= 7 { assert limb_doll_changed(p) == 0.0 }
+        limb_doll_tick(mut p)
+    }
+    assert air > 30
+    for _i in 0..8 { limb_doll_tick(mut p) }
+    p.height = 0.0
+    for _i in 0..30 { limb_doll_tick(mut p) }
+    for foot in p.limbs.state.feet.feet { assert foot.planted }
+    assert p.height < 0.004 && p.slide < 0.001
+}
+
+test "at speed no foot is planted and very fast feet follow the animation alone" {
+    for (speed,free) in [(5.0f32,false),(8.5,true)] {
+        let p = limb_doll(0.0,0.0,0.0,speed:speed)
+        walker_floor(mut p.t)
+        limb_doll_slope(mut p,0.3)
+        for i in 0..70 {
+            limb_doll_tick(mut p,v3(0.0,0.0,-1.0))
+            if i < 30 { continue }
+            for foot in p.limbs.state.feet.feet { assert !foot.planted }
+            assert (limb_doll_changed(p) == 0.0) == free
+        }
+    }
+}
+
+test "ground that disappears lets go of the foot" {
+    let p = limb_doll(0.0,0.15,0.0)
+    walker_floor(mut p.t)
+    let left = walker_block(mut p.t,v3(-1.0,-1.0,-1.0),v3(0.0,0.15,1.0))
+    let _ = walker_block(mut p.t,v3(0.0,-1.0,-1.0),v3(1.0,0.15,1.0))
+    for _i in 0..30 { limb_doll_tick(mut p) }
+    assert p.limbs.state.feet.feet[0].ground == .Some(left)
+    assert p.t.w.despawn(left)
+    for _i in 0..90 { limb_doll_tick(mut p) }
+    assert p.t.p.grounded && p.limbs.state.feet.feet[0].planted && p.limbs.state.feet.feet[1].planted
+    assert walker_near(limb_doll_sole(p,0).y,0.0,0.002) && walker_near(limb_doll_sole(p,1).y,0.15,0.002)
+}
+
+test "a respawn starts over" {
+    let p = limb_doll(0.0,0.0,0.0)
+    walker_floor(mut p.t)
+    limb_doll_stairs(mut p,0.17,0.3,12)
+    for _i in 0..80 { limb_doll_tick(mut p,v3(0.0,0.0,-1.0)) }
+    assert p.t.w.transforms.edit(p.t.hero,{ t => t.translation = v3(9.0,0.902,9.0) })
+    p.t.p = Walker.new()
+    p.pace = 0.0
+    limb_doll_tick(mut p)
+    for i in 0..2 {
+        assert p.limbs.state.feet.feet[i].planted
+        assert walker_flat(limb_doll_sole(p,i).sub(p.drawn[i])).length() < 0.0001
+    }
+}
+
+test "bones the animation does not write do not build up corrections" {
+    let p = limb_doll(0.0,0.0,0.0)
+    walker_floor(mut p.t)
+    limb_doll_slope(mut p,0.5)
+    for _i in 0..60 { limb_doll_tick(mut p,v3(0.0,0.0,-0.9)) }
+    for _i in 0..60 { limb_doll_tick(mut p) }
+    // From here nothing animates, so each tick starts from the last one's bones.
+    let goal = LimbGoal { aim:.Some(v3(4.0,1.0,-9.0)) }
+    for _i in 0..60 { p.limbs.tick(mut p.t.w,goal,p.t.dt) }
+    let still: Vec<Transform> = []
+    for e in p.nodes { still.push(limb_pose(p.t.w,e)) }
+    for _i in 0..600 { p.limbs.tick(mut p.t.w,goal,p.t.dt) }
+    for i in 0..still.len() { assert limb_pose(p.t.w,p.nodes[i]).translation.sub(still[i].translation).length() < 0.00002 }
+    let before = [k.before for k in p.limbs.state.touched]
+    let bones = [k.entity for k in p.limbs.state.touched]
+    p.limbs.restore(mut p.t.w)
+    for i in 0..bones.len() {
+        let t = p.t.w.transforms.get(bones[i]) ?? Transform {}
+        assert t.translation == before[i].translation && t.rotation == before[i].rotation
+    }
+}
+
+test "a copy of the limbs and the world plays on exactly the same" {
+    let p = limb_doll(0.0,0.0,0.0,speed:2.0)
+    p.aim = .Some(v3(3.0,2.0,-8.0))
+    walker_floor(mut p.t)
+    limb_doll_stairs(mut p,0.17,0.3,12)
+    for _i in 0..70 { limb_doll_tick(mut p,v3(0.0,0.0,-1.0)) }
+    let limbs = p.limbs.clone()
+    let poses = p.t.w.transforms.clone()
+    let walker = p.t.p.clone()
+    let (phase,pace) = (p.phase,p.pace)
+    let ends: Vec<Vec3> = []
+    for round in 0..2 {
+        if round == 1 {
+            p.limbs = limbs.clone()
+            p.t.w.transforms = poses.clone()
+            p.t.p = walker.clone()
+            p.phase = phase
+            p.pace = pace
+        }
+        for i in 0..90 {
+            limb_doll_tick(mut p,v3(0.0,0.0,-1.0))
+            for k in 0..p.nodes.len() {
+                let at = limb_pose(p.t.w,p.nodes[k]).translation
+                if round == 0 { ends.push(at) } else { assert at == ends[i*p.nodes.len()+k] }
+            }
+        }
+    }
+}
+
+test "a rig with other names that faces the other way at another size works the same" {
+    let t = walker_trial(0.0,0.0,0.0)
+    walker_floor(mut t)
+    let _ = walker_block(mut t,v3(0.0,-1.0,-1.0),v3(1.0,0.12,1.0))
+    let model = t.w.spawn(Transform { translation:v3(0.0,-0.9,0.0),scale:splat(0.9) })
+    assert t.w.set_parent(model,t.hero)
+    let turned = t.w.spawn(Transform { rotation:Quat.y_rotation(std.f32.PI) })
+    assert t.w.set_parent(turned,model)
+    let nodes = limb_doll_spawn(mut t.w,turned)
+    let names: Vec<str> = ["bone $i" for i in 0..nodes.len()]
+    let rig = t.w.limb_rig(model,nodes,names,LimbMap {
+        hips:"bone 0",spine:"bone 1",chest:"bone 2",left_leg:["bone 4","bone 5","bone 6"],right_leg:["bone 7","bone 8","bone 9"],
+        arm:"bone 13",tip:"bone 15",forward:v3(0.0,0.0,1.0),
+    })?
+    // The arm hangs down here, so it has further to go.
+    let l = Limbs.new(move rig)
+    l.aim.max_arm = 2.0
+    for _i in 0..120 {
+        let _ = walker_tick(mut t)
+        l.tick(mut t.w,LimbGoal { grounded:t.p.grounded,aim:.Some(v3(1.0,1.2,6.0)) },t.dt)
+    }
+    // Turned round, the left leg is at +x and stands on the block.
+    for (i,y) in [(0u64,0.12f32),(1,0.0)] {
+        assert l.state.feet.feet[i].planted
+        let leg = l.rig.legs[i]
+        let ankle = limb_pose(t.w,leg.limb.end)
+        assert walker_near(ankle.translation.y,y+0.081,0.0005)
+        let knee = limb_pose(t.w,leg.limb.lower).translation
+        assert knee.z > ankle.translation.lerp(limb_pose(t.w,leg.limb.upper).translation,0.5).z-0.002
+    }
+    let arm = limb_pose(t.w,nodes[13]).translation
+    let hand = limb_pose(t.w,nodes[15]).translation
+    assert hand.sub(arm).unit().dot(v3(1.0,1.2,6.0).sub(arm).unit()) > 0.99999
+}
+
+test "a rig that cannot work is refused by name" {
+    let w = World.new()
+    let root = w.spawn()
+    let nodes = limb_doll_spawn(mut w,root)
+    assert (try w.limb_rig(root,nodes,LIMB_DOLL)) is .Ok(_)
+    assert (try w.limb_rig(root,nodes,LIMB_DOLL,LimbMap { hips:"pelvis" })) is .Err(e) && e.message.contains("pelvis")
+    assert (try w.limb_rig(root,nodes,LIMB_DOLL,LimbMap { left_leg:["lower_leg.L","upper_leg.L","foot.L"] })) is .Err(_)
+    assert (try w.limb_rig(root,nodes,LIMB_DOLL,LimbMap { tip:"head" })) is .Err(_)
+    assert (try w.limb_rig(root,nodes,LIMB_DOLL,LimbMap { forward:v3(0.0,1.0,0.0) })) is .Err(_)
+    assert (try w.limb_rig(root,nodes,LIMB_DOLL,LimbMap { spine:"",arm:"",tip:"" })) is .Ok(_)
+    assert (try w.limb_rig(root,nodes,["hips"])) is .Err(_)
+    assert w.transforms.edit(nodes[4],{ t => t.scale = v3(1.0,2.0,1.0) })
+    assert (try w.limb_rig(root,nodes,LIMB_DOLL)) is .Err(_)
+}

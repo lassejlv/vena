@@ -1,0 +1,108 @@
+namespace vena
+
+/// Radians between where the hand points from the shoulder and a target.
+priv fn limb_doll_miss(p: LimbDoll, target: Vec3) -> f32 {
+    let arm = limb_pose(p.t.w,p.nodes[13]).translation
+    let hand = limb_pose(p.t.w,p.nodes[15]).translation
+    std.f32.acos(hand.sub(arm).unit().dot(target.sub(arm).unit()).clamp(-1.0,1.0))
+}
+
+/// How far a bone is turned from its pose in the animation, in the model's space.
+priv fn limb_doll_twist(p: LimbDoll, i: u64) -> f32 {
+    let base = limb_pose(p.t.w,p.model).rotation
+    let turn = base.conjugate().mul(limb_pose(p.t.w,p.nodes[i]).rotation).mul(limb_doll_rest(i).conjugate())
+    rotation_vector(turn.unit()).length()
+}
+
+priv fn limb_doll_archer() -> LimbDoll {
+    let p = limb_doll(0.0,0.0,0.0)
+    walker_floor(mut p.t)
+    for _i in 0..10 { limb_doll_tick(mut p) }
+    p
+}
+
+test "the hand points at a target anywhere within the limits" {
+    for yaw in [-1.2f32,-0.6,0.0,0.6,1.2] {
+        for pitch in [-0.7f32,0.0,0.7] {
+            for distance in [1.5f32,6.0,40.0] {
+                let p = limb_doll_archer()
+                let to = v3(0.0,1.42,0.0).add(limb_aim_turn(v3(0.0,0.0,-1.0),yaw,pitch).rotate(v3(0.0,0.0,-distance)))
+                p.aim = .Some(to)
+                for _i in 0..60 { limb_doll_tick(mut p) }
+                assert limb_doll_miss(p,to) < 0.001
+                // The spine and the chest take their share and no more.
+                let most = 1.05*(yaw.abs()+pitch.abs())+0.001
+                assert limb_doll_twist(p,1) <= 0.3*most+0.001 && limb_doll_twist(p,2) <= 0.7*most+0.001
+                if yaw.abs() > 1.0 { assert limb_doll_twist(p,2) > 0.7 }
+            }
+        }
+    }
+}
+
+test "beyond the limits the body stops turning and holds its side" {
+    let p = limb_doll_archer()
+    let most: f32 = 0.0
+    // A target walks once round the character. It starts ahead and goes left.
+    let turns: u64 = 0
+    let last: f32 = 0.0
+    for i in 0..720 {
+        let a = i.to_f32()*std.f32.TAU/720.0
+        p.aim = .Some(v3(-5.0*std.f32.sin(a),1.4,-5.0*std.f32.cos(a)))
+        limb_doll_tick(mut p)
+        most = most.max(limb_doll_twist(p,2))
+        assert p.limbs.state.aim.yaw.abs() <= 1.3001
+        if p.limbs.state.aim.yaw*last < 0.0 { turns += 1 }
+        last = p.limbs.state.aim.yaw
+        if a > 1.4 && a < 3.2 { assert last > 1.2 }
+    }
+    // One change of side, behind the back.
+    assert turns == 1 && most < 0.7*1.3+0.01
+}
+
+test "the arm turns no further from its animation than its limit" {
+    let p = limb_doll_archer()
+    p.limbs.aim.spine = 0.0
+    p.limbs.aim.chest = 0.0
+    p.limbs.aim.max_arm = 0.4
+    let to = v3(-9.0,1.4,-4.0)
+    p.aim = .Some(to)
+    for _i in 0..60 { limb_doll_tick(mut p) }
+    let base = limb_pose(p.t.w,p.model).rotation
+    let turn = base.conjugate().mul(limb_pose(p.t.w,p.nodes[13]).rotation).mul(limb_doll_rest(13).conjugate()).mul(Quat.x_rotation(-1.2))
+    assert walker_near(rotation_vector(turn.unit()).length(),0.4,0.001)
+}
+
+test "the aim rises, follows and falls without a jump" {
+    let p = limb_doll_archer()
+    let was = limb_pose(p.t.w,p.nodes[2]).rotation
+    let most: f32 = 0.0
+    for i in 0..200 {
+        // The target leaps from one side to the other, then is gone.
+        p.aim = if i < 10 { .None } else if i < 60 { .Some(v3(5.0,2.0,-4.0)) } else if i < 120 { .Some(v3(-5.0,0.5,-4.0)) } else { .None }
+        limb_doll_tick(mut p)
+        let now = limb_pose(p.t.w,p.nodes[2]).rotation
+        most = most.max(rotation_vector(now.mul(was.conjugate())).length())
+        was = now
+    }
+    // The leap is 1.8 radians for the aim. The chest takes a share over several ticks.
+    assert most < 0.4 && most > 0.05
+    assert limb_doll_twist(p,2) == 0.0 || limb_doll_twist(p,2) < 0.00001
+    // On target again two tenths of a second after a new one appears.
+    let to = v3(3.0,1.0,-6.0)
+    p.aim = .Some(to)
+    for _i in 0..12 { limb_doll_tick(mut p) }
+    assert limb_doll_miss(p,to) < 0.01
+}
+
+test "a target inside the body or not a number moves nothing suddenly" {
+    let p = limb_doll_archer()
+    p.aim = .Some(v3(2.0,1.4,-5.0))
+    for _i in 0..60 { limb_doll_tick(mut p) }
+    let was = limb_pose(p.t.w,p.nodes[15]).translation
+    for bad in [v3(0.0,1.42,0.0),v3(0.05,1.4,0.02),v3(std.f32.NAN,0.0,0.0)] {
+        p.aim = .Some(bad)
+        limb_doll_tick(mut p)
+        let now = limb_pose(p.t.w,p.nodes[15]).translation
+        assert finite3(now) && now.sub(was).length() < 0.05
+    }
+}
