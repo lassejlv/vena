@@ -1,0 +1,287 @@
+namespace vena
+
+/// Agents that walk with real bodies, one tick after the other.
+priv struct NavCrowd { w: World, n: NavMesh, bodies: Vec<Entity>, walkers: Vec<Walker>, agents: Vec<NavAgent>, gates: Vec<Entity>, dt: f32 = 0.016666668, closest: f32 = 100.0, turns: Vec<f32>, last: Vec<Vec3> }
+
+priv fn nav_crowd(move w: World, spots: [Vec3], cfg: NavBuild = NavBuild {}) -> NavCrowd fails { EngineError } {
+    let n = NavMesh.from_colliders(w,cfg)?
+    let c = NavCrowd { w:move w,n:move n,bodies:[],walkers:[],agents:[],gates:[],turns:[],last:[] }
+    for p in spots {
+        let e = c.w.spawn(at(p.x,p.y+0.902,p.z))
+        assert c.w.add_body(e,shape:.Capsule { radius:0.35,half_length:0.55 },motion:.Kinematic)
+        c.bodies.push(e)
+        c.walkers.push(Walker.new())
+        c.agents.push(NavAgent.new())
+        c.turns.push(0.0)
+        c.last.push(Vec3 {})
+    }
+    c
+}
+
+priv fn nav_at(c: NavCrowd, i: u64) -> Vec3 {
+    if c.w.transforms.get(c.bodies[i]) is .Some(t) { t.translation.sub(v3(0.0,0.902,0.0)) } else { Vec3 {} }
+}
+
+priv fn nav_tick(mut c: NavCrowd) {
+    c.w.physics.step(mut c.w.transforms,c.dt)
+    let _ = c.n.track(c.w,c.gates)
+    for i in 0..c.agents.len() {
+        let others: Vec<Vec3> = []
+        for k in 0..c.bodies.len() { if k != i { others.push(nav_at(c,k)) } }
+        let here = nav_at(c,i)
+        let way = c.agents[i].steer(c.n,here,others,c.dt)
+        assert way.length() <= 1.001 && way.y == 0.0
+        c.turns[i] += way.sub(c.last[i]).length()
+        c.last[i] = way
+        let _ = c.w.walk(c.bodies[i],mut c.walkers[i],WalkIntent { direction:way },c.dt)
+        for p in others { c.closest = c.closest.min(v3(p.x-here.x,0.0,p.z-here.z).length()) }
+    }
+}
+
+/// Ticks until everyone has arrived.
+priv fn nav_run(mut c: NavCrowd, limit: u64) -> Option<u64> {
+    for k in 0..limit {
+        nav_tick(mut c)
+        let done = true
+        for a in c.agents { if a.state != .Arrived && a.state != .Idle { done = false } }
+        if done { return .Some(k+1) }
+    }
+    .None
+}
+
+/// Two rooms with a wall between them that has a door in it, 1.2 m wide.
+priv fn nav_rooms(thick: f32) -> World {
+    let w = nav_yard(8.0)
+    let _ = nav_slab(mut w,v3(-0.5*thick,0.0,-8.0),v3(0.5*thick,3.0,-0.6))
+    let _ = nav_slab(mut w,v3(-0.5*thick,0.0,0.6),v3(0.5*thick,3.0,8.0))
+    w
+}
+
+test "nav: a walker climbs stairs and a ramp to a platform and stops at its goal" {
+    let w = nav_yard()
+    // A platform 1.5 m up with five stairs of 0.25 on one side and a ramp on the other.
+    let _ = nav_slab(mut w,v3(2.0,0.0,-3.0),v3(6.0,1.5,3.0))
+    for i in 0..5u64 {
+        let x = 2.0-0.35*(5-i).to_f32()
+        let _ = nav_slab(mut w,v3(x,0.0,-1.0),v3(x+0.35,0.25*(i+1).to_f32(),1.0))
+    }
+    let c = nav_crowd(move w,[v3(-6.0,0.0,0.0)])?
+    c.agents[0].go(v3(5.0,1.5,2.0))
+    let ticks = nav_run(mut c,400) ?? 0
+    let end = nav_at(c,0)
+    assert ticks > 0
+    assert end.sub(v3(5.0,1.5,2.0)).length() < 0.25
+    // 11.2 m at 5.5 m/s is 2 s. Stairs and starting cost a little.
+    assert ticks < 160
+}
+
+test "nav: two agents meet in a corridor and both get through" {
+    for length in [0.4f32,3.0,6.0] {
+        for skew in [0.0f32,0.3] {
+            let w = nav_rooms(length)
+            let c = nav_crowd(move w,[v3(-5.0,0.0,skew),v3(5.0,0.0,-skew)])?
+            c.agents[0].go(v3(5.0,0.0,0.0))
+            c.agents[1].go(v3(-5.0,0.0,0.0))
+            // 9.8 m at 5.5 m/s is 107 ticks. The one that waits needs the length again.
+            let ticks = nav_run(mut c,1200) ?? 0
+            assert ticks > 0 && ticks < 230 && c.closest > 0.8
+            // One walks straight through, and neither of them trembles.
+            assert c.turns[0].min(c.turns[1]) < 4.0 && c.turns[0].max(c.turns[1]) < 8.0
+        }
+    }
+}
+
+test "nav: gaps, dead ends, islands and places off the mesh" {
+    // Rooms joined by a gap of 0.9 m at one end and one of 0.7 m at the other.
+    let w = nav_yard(8.0)
+    let _ = nav_slab(mut w,v3(-0.2,0.0,-7.1),v3(0.2,3.0,7.3))
+    let n = NavMesh.from_colliders(w)?
+    let west = v3(-4.0,0.0,6.0)
+    let east = v3(4.0,0.0,6.0)
+    // The near gap is too narrow for a radius of 0.4 and fine for 0.3.
+    assert n.path(west,east,0.4) is .Some(far) && nav_long(far) > 20.0
+    assert n.path(west,east,0.3) is .Some(close) && nav_long(close) < 9.0
+    assert n.path(west,east,0.5) is .None
+    // A pocket with its mouth on the far side.
+    let _ = nav_slab(mut w,v3(-6.0,0.0,-3.0),v3(-2.0,3.0,-2.6))
+    let _ = nav_slab(mut w,v3(-6.0,0.0,-2.6),v3(-5.6,3.0,2.0))
+    let _ = nav_slab(mut w,v3(-2.4,0.0,-2.6),v3(-2.0,3.0,2.0))
+    // A block nobody can get onto.
+    let _ = nav_slab(mut w,v3(3.0,0.0,-3.0),v3(6.0,1.0,0.0))
+    n = NavMesh.from_colliders(w)?
+    let out = n.path(v3(-4.0,0.0,-2.0),v3(-4.0,0.0,-5.0),0.4) ?? []
+    assert nav_long(out) > 10.0 && nav_locate(n.sheets[0],out[0],0.5) is .Some(spot) && nav_open(n.sheets[0],spot,out,1)
+    assert n.path(west,v3(4.5,1.0,-1.5),0.4) is .None
+    assert n.path(west,v3(4.5,1.0,-1.5),2.0) is .None
+    // Next to a wall counts, beyond the edge of the world does not.
+    assert n.path(west,v3(-0.25,0.0,0.0),0.4) is .Some(near) && near[near.len()-1].sub(v3(-0.6,0.0,0.0)).length() < 0.01
+    assert n.path(west,v3(20.0,0.0,0.0),0.4) is .None && n.nearest(v3(20.0,0.0,0.0),0.4) is .None
+    assert n.path(west,v3(std.f32.NAN,0.0,0.0),0.4) is .None && n.path(west,east,-1.0) is .None
+    let a = NavAgent.new()
+    a.go(v3(4.5,1.0,-1.5))
+    assert a.steer(n,west,[],0.02) == Vec3 {} && a.state == .NoWay
+    a.go(v3(20.0,0.0,0.0))
+    assert a.steer(n,west,[],0.02) == Vec3 {} && a.state == .OffMesh
+    a.go(v3(-4.0,0.0,4.0))
+    assert a.steer(n,west,[],0.02).z < -0.9 && a.state == .Moving
+    a.halt()
+    assert a.steer(n,west,[],0.02) == Vec3 {} && a.state == .Idle && a.route().len() == 0
+}
+
+/// Two rooms with two doors, at z = -4 and z = 4, and a gate for each.
+priv fn nav_doors(spots: [Vec3]) -> (NavCrowd,Entity,Entity) fails { EngineError } {
+    let w = nav_yard(8.0)
+    let _ = nav_slab(mut w,v3(-0.3,0.0,-8.0),v3(0.3,3.0,-4.8))
+    let _ = nav_slab(mut w,v3(-0.3,0.0,-3.2),v3(0.3,3.0,3.2))
+    let _ = nav_slab(mut w,v3(-0.3,0.0,4.8),v3(0.3,3.0,8.0))
+    let south = nav_gate(mut w,v3(-0.2,4.0,-4.8),v3(0.2,7.0,-3.2))
+    let north = nav_gate(mut w,v3(-0.2,4.0,3.2),v3(0.2,7.0,4.8))
+    let c = nav_crowd(move w,spots)?
+    c.gates = [south,north]
+    (move c,south,north)
+}
+
+priv fn nav_lift(mut c: NavCrowd, gate: Entity, y: f32) {
+    let _ = c.w.transforms.edit(gate) { t => t.translation.y = y }
+}
+
+test "nav: a gate that closes in front of a walker sends it round, and both gates stop it" {
+    let (c,south,north) = nav_doors([v3(-5.0,0.0,-3.0)])?
+    c.agents[0].go(v3(5.0,0.0,-3.0))
+    for _i in 0..40 { nav_tick(mut c) }
+    let before = nav_at(c,0)
+    assert before.x < -0.7 && c.agents[0].state == .Moving && c.agents[0].route()[0].z < -3.0
+    nav_lift(mut c,south,1.5)
+    for _i in 0..4 { nav_tick(mut c) }
+    assert c.agents[0].state == .Moving && c.agents[0].route()[0].z > 3.0
+    for _i in 0..30 { nav_tick(mut c) }
+    nav_lift(mut c,north,1.5)
+    for _i in 0..60 { nav_tick(mut c) }
+    let held = nav_at(c,0)
+    assert c.agents[0].state == .NoWay && held.x < 0.0 && c.agents[0].route().len() == 0
+    // Checkpoint: a copy carries on the same way, bit for bit.
+    let mesh = c.n.clone()
+    let agent = c.agents[0].clone()
+    nav_lift(mut c,south,5.5)
+    let ticks = nav_run(mut c,400) ?? 0
+    assert ticks > 0 && nav_at(c,0).sub(v3(5.0,0.0,-3.0)).length() < 0.25
+    assert mesh.track(c.w,c.gates) && agent.steer(mesh,held,[],c.dt).x > 0.0
+    // Gone altogether, the floor is what it was.
+    assert c.n.track(c.w,[]) && !c.n.track(c.w,[]) && c.n.info().obstacles == 0
+}
+
+test "nav: no turning back and forth between two routes of similar length" {
+    let (c,_,_) = nav_doors([v3(-5.0,0.0,0.05)])?
+    let flips: u64 = 0
+    let side: f32 = 0.0
+    for i in 0..90u64 {
+        // The goal wanders across the line where the other door is nearer.
+        c.agents[0].go(v3(5.0,0.0,0.8*std.f32.sin(i.to_f32()*0.4)))
+        nav_tick(mut c)
+        if nav_at(c,0).x > -0.4 { break }
+        if c.agents[0].route().len() > 1 {
+            let z = c.agents[0].route()[0].z
+            if side*z < 0.0 { flips += 1 }
+            side = z
+        }
+    }
+    assert side != 0.0 && flips == 0
+    // Sent somewhere clearly closer through the other door, it does turn.
+    let (d,_,_) = nav_doors([v3(-5.0,0.0,0.5)])?
+    d.agents[0].go(v3(5.0,0.0,1.0))
+    for _i in 0..10 { nav_tick(mut d) }
+    assert d.agents[0].route()[0].z > 0.0
+    d.agents[0].go(v3(1.5,0.0,-6.0))
+    for _i in 0..10 { nav_tick(mut d) }
+    assert d.agents[0].route()[0].z < 0.0
+}
+
+test "nav: a search spread over ticks finds the same route, and every run is the same" {
+    let rng = std.rand.seeded(5)
+    let w = nav_yard(8.0)
+    for _k in 0..30 {
+        let p = v3(rng.range_f32(-7.0,7.0),1.0,rng.range_f32(-7.0,7.0))
+        let _ = nav_slab(mut w,p.sub(v3(0.6,1.0,0.2)),p.add(v3(0.6,1.0,0.2)),rng.range_f32(0.0,3.0))
+    }
+    let n = NavMesh.from_colliders(w)?
+    let from = n.nearest(v3(-7.4,0.0,-7.4),0.4) ?? Vec3 {}
+    let to = n.nearest(v3(7.4,0.0,7.4),0.4) ?? Vec3 {}
+    let whole = n.path(from,to,0.4) ?? []
+    assert whole.len() > 2
+    for steps in [1u64,3,17,1000] {
+        let a = NavAgent.new(steps:steps)
+        a.go(to)
+        let waited: u64 = 0
+        while a.route().len() == 0 {
+            assert a.steer(n,from,[],0.02) == Vec3 {} || a.route().len() > 0
+            waited += 1
+            assert waited < 2000
+        }
+        assert a.route()[a.route().len()-1] == whole[whole.len()-1]
+        assert a.route.len() == whole.len()
+        for i in 0..whole.len() { assert a.route[i] == whole[i] }
+        if steps == 1 { assert waited > 10 }
+        if steps == 1000 { assert waited == 1 }
+    }
+}
+
+test "nav: four agents use one door from both sides, and a run repeats bit for bit" {
+    let first: Vec<Vec3> = []
+    for _round in 0..2 {
+        let c = nav_crowd(nav_rooms(0.6),[v3(-4.0,0.0,1.0),v3(-5.0,0.0,-1.0),v3(4.0,0.0,1.0),v3(5.0,0.0,-1.0)])?
+        for (i,x,z) in [(0u64,5.0f32,2.0f32),(1,5.0,-2.0),(2,-5.0,2.0),(3,-5.0,-2.0)] { c.agents[i].go(v3(x,0.0,z)) }
+        let ticks = nav_run(mut c,1500) ?? 0
+        assert ticks > 0 && ticks < 900
+        // Bodies of radius 0.35 never overlap.
+        assert c.closest > 0.699
+        let now = [nav_at(c,0),nav_at(c,1),nav_at(c,2),nav_at(c,3)]
+        if first.is_empty() { for p in now { first.push(p) } }
+        for i in 0..4 { assert first[i] == now[i] }
+    }
+}
+
+test "nav: someone who stands in the open is passed, and one who blocks a door is waited for" {
+    let c = nav_crowd(nav_yard(8.0),[v3(-5.0,0.0,0.0),v3(0.0,0.0,0.0)])?
+    c.agents[0].go(v3(5.0,0.0,0.0))
+    let ticks = nav_run(mut c,300) ?? 0
+    assert ticks > 0 && ticks < 160 && c.closest > 0.75
+    assert c.turns[0] < 5.0
+    let d = nav_crowd(nav_rooms(0.6),[v3(-5.0,0.0,0.0),v3(0.0,0.0,0.0)])?
+    d.agents[0].go(v3(5.0,0.0,0.0))
+    assert nav_run(mut d,600) is .None
+    assert d.agents[0].state == .Waiting && d.closest > 0.7
+    d.agents[1].go(v3(4.0,0.0,4.0))
+    assert nav_run(mut d,600) is .Some(_)
+}
+
+test "nav: no crowd of two or four gets stuck at a door, whatever its length" {
+    for seed in 0..60u64 {
+        let rng = std.rand.seeded(seed)
+        let length = [0.4f32,0.6,1.5,3.0,6.0][rng.below(5)]
+        let count = 2+2*rng.below(2)
+        let from: Vec<Vec3> = []
+        for i in 0..count {
+            let x = 5.2+(i/2).to_f32()*1.4+rng.range_f32(0.0,0.5)
+            from.push(v3(if i%2 == 0 { -x } else { x },0.0,rng.range_f32(-2.0,2.0)))
+        }
+        let c = nav_crowd(nav_rooms(length),from)?
+        for i in 0..count { c.agents[i].go(v3(-from[i].x,0.0,(i/2).to_f32()*2.0-rng.range_f32(0.0,2.0))) }
+        assert nav_run(mut c,900) is .Some(_) && c.closest > 0.699
+    }
+}
+
+test "nav: the debug view draws the mesh and routes, keeps to its limit and changes nothing" {
+    let (c,_,_) = nav_doors([v3(-5.0,0.0,0.5)])?
+    c.agents[0].go(v3(5.0,0.0,1.0))
+    for _i in 0..5 { nav_tick(mut c) }
+    c.w.camera.eye = v3(0.0,20.0,0.1)
+    c.w.camera.target = Vec3 {}
+    c.w.debug_nav(1.6,c.n,c.agents,floor:false,room:false)
+    let routes = c.w.hud.ops.len()
+    c.w.hud.clear()
+    c.w.debug_nav(1.6,c.n,c.agents)
+    assert routes >= 2 && c.w.hud.ops.len() > routes+20
+    c.w.hud.clear()
+    c.w.debug_nav(1.6,c.n,c.agents,max_lines:7)
+    assert c.w.hud.ops.len() == 7
+}

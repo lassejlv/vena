@@ -1,0 +1,636 @@
+namespace vena
+
+/// How an agent moves. Metres and seconds. The defaults go with WalkSettings
+/// and a body of radius 0.35.
+@derive(Copy)
+pub struct NavSteer {
+    /// Kept from walls, and half of what is kept from others. The mesh has to be
+    /// prepared for it.
+    radius: f32 = 0.4,
+    /// Speed at a direction of length 1.
+    speed: f32 = 5.5,
+    /// Close enough to the goal, along the route.
+    stop: f32 = 0.2,
+    /// How far ahead to watch for others.
+    look: f32 = 3.5,
+    /// Another way round has to be shorter by this part, and by half a metre,
+    /// before the agent turns to it.
+    keep: f32 = 0.15,
+    /// Two agents that wait for each other at a door go on after this long, and
+    /// one of them after twice as long.
+    patience: f32 = 1.0,
+    /// Steps of the search per tick. A route takes about as many as it passes
+    /// pieces of floor, and is the same however they are spread.
+    steps: u64 = 512,
+}
+
+@derive(Copy, Eq, Show)
+pub enum NavState {
+    /// No goal.
+    Idle,
+    /// Standing still until the search is done.
+    Searching,
+    Moving,
+    /// Someone is in the way, or was let through.
+    Waiting,
+    Arrived,
+    /// The mesh has no way to the goal right now. Carries on when one opens.
+    NoWay,
+    /// The agent or its goal is not on the mesh.
+    OffMesh,
+}
+
+/// Someone else. The heading is the last one they walked in, and stays when they stop.
+@derive(Copy)
+priv struct NavOther { at: Vec3, velocity: Vec3, heading: Vec3 }
+
+/// A stretch of the way with no room for two side by side.
+priv struct NavStrait {
+    points: Vec<NavPoint>,
+    /// Along the way to its start, less than zero from inside.
+    start: f64,
+    /// Where the agent can stand aside for someone who comes out, and the way there.
+    hold: Vec<Vec3>,
+}
+
+/// Standing aside at a strait.
+priv struct NavAside { route: Vec<Vec3>, next: u64 = 0, strait: Vec<NavPoint>, clear: f32 = 0.0, still: f32 = 0.0 }
+
+/// One agent on its way through a NavMesh. Plain data, kept by the game beside
+/// the entity.
+pub struct NavAgent {
+    settings: NavSteer = NavSteer {},
+    state: NavState = .Idle,
+    priv goal: Option<Vec3> = .None,
+    priv route: Vec<Vec3> = [],
+    priv next: u64 = 0,
+    // The goal the route was searched for and the obstacles it was checked against.
+    priv aim: Vec3 = Vec3 {},
+    // The last leg still ends at the goal.
+    priv leads: bool = false,
+    priv stamp: u64 = 0,
+    priv search: Option<NavSearch> = .None,
+    priv search_aim: Vec3 = Vec3 {},
+    priv stale: bool = true,
+    priv crumbs: Vec<Vec3> = [],
+    priv others: Vec<NavOther> = [],
+    priv last: Vec3 = Vec3 {},
+    priv aside: Option<NavAside> = .None,
+    // Go first for this long, after both sides have waited for each other.
+    priv bold: f32 = 0.0,
+}
+
+pub fn NavAgent.new(settings: NavSteer = NavSteer {}) -> NavAgent { NavAgent { settings } }
+
+/// Head for a goal. Call it as often as the goal moves.
+pub fn NavAgent.go(mut a: NavAgent, goal: Vec3) {
+    if a.goal is .None { a.state = .Searching }
+    a.goal = .Some(goal)
+}
+
+/// Forget the goal and stand still.
+pub fn NavAgent.halt(mut a: NavAgent) {
+    a.goal = .None
+    a.state = .Idle
+    nav_forget(mut a)
+}
+
+/// The corners still ahead. Empty without a route.
+pub fn NavAgent.route(a: NavAgent) -> [Vec3] { a.route.view_of()[if a.route.is_empty() { 0 } else { a.next }..] }
+
+priv fn nav_forget(mut a: NavAgent) {
+    a.route = []
+    a.next = 0
+    a.search = .None
+    a.aside = .None
+    a.bold = 0.0
+    a.last = Vec3 {}
+    a.stale = true
+}
+
+priv fn nav_flat(p: NavPoint) -> Vec3 { v3(p.x.to_f32(),0.0,p.z.to_f32()) }
+
+/// The direction for this tick, as WalkIntent takes it: horizontal, length 0 to
+/// 1. Call it once per fixed tick with the place of the body, or of its feet,
+/// and those of everyone to keep clear of. The agent notices when the mesh has
+/// changed. Read state afterwards to see how it is getting on.
+pub fn NavAgent.steer(mut a: NavAgent, n: NavMesh, at: Vec3, others: [Vec3], dt: f32) -> Vec3 {
+    if !dt.is_finite() || dt <= 0.0 || !finite3(at) { return Vec3 {} }
+    nav_watch(mut a,at,others,dt)
+    let .Some(goal) = a.goal else { return nav_stop(mut a,.Idle) }
+    let .Some(i) = nav_sheet_for(n,a.settings.radius) else { return nav_stop(mut a,.OffMesh) }
+    let s: view NavSheet = n.sheets[i]
+    let reach = nav_reach_of(n,s)
+    let .Some(spot) = nav_locate(s,at,reach) else {
+        nav_forget(mut a)
+        return nav_stop(mut a,.OffMesh)
+    }
+    nav_drop_crumb(mut a,s,spot)
+    if a.stamp != n.stamp || a.route.is_empty() { nav_recheck(mut a,s,spot,n.stamp) }
+    if !nav_plan(mut a,s,at,goal,reach,n.stamp) {
+        let on = nav_locate(s,goal,reach) is .Some(_)
+        nav_forget(mut a)
+        return nav_stop(mut a,if on { .NoWay } else { .OffMesh })
+    }
+    if a.aside is .Some(_) { return nav_make_room(mut a,s,spot,dt) }
+    if a.route.is_empty() { return nav_stop(mut a,.Searching) }
+    nav_follow(mut a,s,spot,at,dt)
+}
+
+priv fn nav_stop(mut a: NavAgent, state: NavState) -> Vec3 {
+    a.state = state
+    a.last = Vec3 {}
+    Vec3 {}
+}
+
+/// Work out how fast the others move from where they were.
+priv fn nav_watch(mut a: NavAgent, at: Vec3, others: [Vec3], dt: f32) {
+    let now: Vec<NavOther> = Vec.with_capacity(others.len())
+    for p in others {
+        // The agent itself may be in the list.
+        if !finite3(p) || p.sub(at).length() < 0.01 { continue }
+        let best = 0.1+15.0*dt
+        let velocity = Vec3 {}
+        let heading = Vec3 {}
+        for was in a.others {
+            let step = p.sub(was.at)
+            if step.length() < best {
+                best = step.length()
+                velocity = was.velocity.lerp(v3(step.x/dt,0.0,step.z/dt),(12.0*dt).min(1.0))
+                heading = if velocity.length() > 0.1*a.settings.speed { velocity.unit() } else { was.heading }
+            }
+        }
+        now.push(NavOther { at:p,velocity,heading })
+    }
+    a.others = move now
+}
+
+/// Remember the way here, to be able to back out of a narrow place.
+priv fn nav_drop_crumb(mut a: NavAgent, s: NavSheet, spot: NavSpot) {
+    if a.aside is .Some(_) { return }
+    let here = nav_vec(s.polys[spot.poly.to_u64()].floor,spot.at)
+    let n = a.crumbs.len()
+    if n > 0 {
+        let gap = a.crumbs[n-1].sub(here).length()
+        if gap < 0.4 { return }
+        // Carried off or placed anew.
+        if gap > 2.0 { a.crumbs.clear() }
+    }
+    if a.crumbs.len() >= 48 { let _ = a.crumbs.try_remove(0) }
+    a.crumbs.push(here)
+}
+
+/// Is the rest of the route still free of obstacles?
+priv fn nav_recheck(mut a: NavAgent, s: NavSheet, spot: NavSpot, stamp: u64) {
+    let changed = a.stamp != stamp
+    a.stamp = stamp
+    if changed {
+        a.stale = true
+        a.search = .None
+        if a.aside is .Some(way) && !nav_open(s,spot,way.route,way.next) { a.aside = .None }
+    }
+    if !a.route.is_empty() && !nav_open(s,spot,a.route,a.next) { a.route = [] }
+}
+
+priv fn nav_open(s: NavSheet, spot: NavSpot, route: [Vec3], next: u64) -> bool {
+    let poly = spot.poly
+    let from = spot.at
+    for i in next..route.len() {
+        let to = nav_point(route[i])
+        let .Some(p) = nav_line(s,poly,from,to) else { return false }
+        poly = p
+        from = to
+    }
+    true
+}
+
+priv fn nav_rest(route: [Vec3], next: u64, at: NavPoint) -> f64 {
+    let sum: f64 = 0.0
+    let from = at
+    for i in next..route.len() {
+        let to = nav_point(route[i])
+        sum += nav_gap(from,to)
+        from = to
+    }
+    sum
+}
+
+/// Keep the route up to date with the goal and the obstacles, a few steps of
+/// the search at a time. False when there is no way.
+priv fn nav_plan(mut a: NavAgent, s: NavSheet, at: Vec3, goal: Vec3, reach: f64, stamp: u64) -> bool {
+    let moved = goal.sub(a.aim).length()
+    if a.route.is_empty() { a.stale = true }
+    else if moved > 0.0 {
+        // Lead the last leg to where the goal is now, and search again when it
+        // has gone some way.
+        if moved > (0.05*nav_rest(a.route,a.next,nav_point(at)).to_f32()).max(0.4) { a.stale = true }
+        let n = a.route.len()
+        let before = if n >= 2 && a.next+1 < n { a.route[n-2] } else { at }
+        let done = false
+        if nav_locate(s,goal,reach) is .Some(end) && nav_locate(s,before,reach) is .Some(from) && nav_line(s,from.poly,from.at,end.at) is .Some(_) {
+            a.route[n-1] = nav_vec(s.polys[end.poly.to_u64()].floor,end.at)
+            done = true
+        }
+        a.leads = done
+        if !done { a.stale = true }
+    }
+    if a.search is .None && a.stale {
+        let .Some((start,end)) = nav_ends(s,at,goal,reach) else { return false }
+        a.search = .Some(nav_search(s,start,end,stamp))
+        a.search_aim = goal
+        a.stale = false
+    }
+    let .Some(_) = a.search else { return true }
+    let found: Option<NavSearch> = .None
+    std.mem.swap(mut found,mut a.search)
+    let .Some(q) = move found else { return true }
+    nav_advance(mut q,s,if a.settings.steps == 0 { 1 } else { a.settings.steps })
+    if q.progress == .Failed { return false }
+    if q.progress == .Working {
+        a.search = .Some(move q)
+        return true
+    }
+    nav_adopt(mut a,s,at,q)
+    true
+}
+
+/// Take a new route unless it only turns the agent round to save a little.
+priv fn nav_adopt(mut a: NavAgent, s: NavSheet, at: Vec3, q: NavSearch) {
+    let here = nav_point(at)
+    // The agent has walked on during a long search.
+    let next: u64 = 1
+    if nav_locate(s,at,s.radius+0.5) is .Some(spot) {
+        while next+1 < q.route.len() && nav_line(s,spot.poly,spot.at,nav_point(q.route[next+1])) is .Some(_) { next += 1 }
+    }
+    if a.leads && !a.route.is_empty() {
+        let old = nav_minus(nav_point(a.route[a.next]),here)
+        let new = nav_minus(nav_point(q.route[next]),here)
+        let same = nav_dot(old,new) > 0.7*(nav_dot(old,old)*nav_dot(new,new)).sqrt()
+        let long = nav_rest(a.route,a.next,here)
+        if !same && nav_rest(q.route,next,here) > long*(1.0-a.settings.keep.to_f64())-0.5 {
+            // Its last leg already leads to the goal.
+            a.aim = a.search_aim
+            return
+        }
+    }
+    a.route = q.route.clone()
+    a.next = next
+    a.aim = a.search_aim
+    a.leads = true
+}
+
+/// The next corner in sight on a list of points.
+priv fn nav_onward(s: NavSheet, spot: NavSpot, route: [Vec3], mut next: u64) -> bool {
+    while next+1 < route.len() {
+        if nav_line(s,spot.poly,spot.at,nav_point(route[next+1])) is .Some(_)
+            || nav_gap(spot.at,nav_point(route[next])) < 0.05 { next += 1 } else { break }
+    }
+    if nav_line(s,spot.poly,spot.at,nav_point(route[next])) is .Some(_) { return true }
+    // Carried past a corner, the one before it leads back.
+    if next == 0 || nav_gap(spot.at,nav_point(route[next-1])) > 1.0
+        || nav_line(s,spot.poly,spot.at,nav_point(route[next-1])) is .None { return false }
+    next -= 1
+    true
+}
+
+/// Room to the left and to the right of a line through a place.
+priv fn nav_sides_of(s: NavSheet, poly: u32, at: NavPoint, ahead: NavPoint, far: f64) -> (f64,f64) {
+    let left = NavPoint { x:at.x+ahead.z*far,z:at.z-ahead.x*far }
+    let right = NavPoint { x:at.x-ahead.z*far,z:at.z+ahead.x*far }
+    (nav_sight(s,poly,at,left).1*far,nav_sight(s,poly,at,right).1*far)
+}
+
+priv fn nav_unit(a: NavPoint, b: NavPoint) -> NavPoint {
+    let d = nav_minus(b,a)
+    let size = nav_gap(a,b).max(0.000001)
+    NavPoint { x:d.x/size,z:d.z/size }
+}
+
+/// Is there room for two side by side?
+priv fn nav_wide(s: NavSheet, poly: u32, at: NavPoint, ahead: NavPoint, need: f64) -> bool {
+    let (l,r) = nav_sides_of(s,poly,at,ahead,need)
+    l+r >= need
+}
+
+/// The next strait on the route, or the one the agent is in.
+priv fn nav_strait(a: NavAgent, s: NavSheet, spot: NavSpot) -> Option<NavStrait> {
+    let need = 2.0*a.settings.radius.to_f64()+0.1
+    let points: Vec<NavPoint> = []
+    let start: f64 = 0.0
+    let length: f64 = 0.0
+    let done: f64 = 0.0
+    let from = spot.at
+    let poly = spot.poly
+    let ahead = NavPoint {}
+    let ended = false
+    for i in a.next..a.route.len() {
+        let to = nav_point(a.route[i])
+        let size = nav_gap(from,to)
+        if size > 0.01 {
+            let dir = nav_unit(from,to)
+            let k: f64 = 0.0
+            while k < size && !ended {
+                let m = nav_lerp(from,to,k/size)
+                if nav_line(s,poly,from,m) is .Some(p) {
+                    if !nav_wide(s,p,m,dir,need) {
+                        if points.is_empty() { start = done+k; ahead = dir }
+                        points.push(m)
+                        length = done+k-start
+                    } else if !points.is_empty() { ended = true }
+                }
+                k += 0.2
+                if points.is_empty() && done+k > 1.5 { return .None }
+            }
+        }
+        if ended || length > 24.0 { break }
+        done += size
+        if nav_line(s,poly,from,to) is .Some(p) { poly = p } else { break }
+        from = to
+    }
+    if points.is_empty() { return .None }
+    // Back to where there is room, which is here unless the agent is inside.
+    let hold: Vec<Vec3> = []
+    let at = spot.at
+    let on = spot.poly
+    // Whoever comes out keeps to the line of the strait, not to this route.
+    let end = points[if points.len() < 5 { points.len()-1 } else { 4 }]
+    let back = if points.len() > 1 { nav_unit(end,points[0]) } else { NavPoint { x:-ahead.x,z:-ahead.z } }
+    let far = if start > 0.0 { start } else { 0.0 }
+    let i = a.crumbs.len()
+    let mouth = points[0]
+    while true {
+        for (side,deep) in nav_hold_places(spot.at,mouth,back) {
+            let p = NavPoint { x:mouth.x+back.x*deep-back.z*side*(need+0.05),z:mouth.z+back.z*deep+back.x*side*(need+0.05) }
+            let taken = false
+            for o in a.others { if nav_gap(nav_point(o.at),p) < need { taken = true } }
+            if taken { continue }
+            if nav_line(s,on,at,p) is .Some(q) {
+                hold.push(nav_vec(s.polys[q.to_u64()].floor,p))
+                return .Some(NavStrait { points:move points,start:if far > 0.0 { far } else { -nav_rest(hold,0,spot.at) },hold:move hold })
+            }
+        }
+        if i == 0 { break }
+        i -= 1
+        let c = nav_point(a.crumbs[i])
+        if nav_gap(at,c) < 0.05 { continue }
+        let .Some(q) = nav_line(s,on,at,c) else { break }
+        back = nav_unit(at,c)
+        // The strait reaches back to here.
+        if far <= 0.0 {
+            points.insert_copy(0,c) catch { std.NotFound {} => return .None }
+            mouth = c
+        }
+        at = c
+        on = q
+        hold.push(a.crumbs[i])
+        if hold.len() > 40 { break }
+    }
+    .Some(NavStrait { points:move points,start:far,hold:[] })
+}
+
+/// Places beside the mouth of a strait, as a side and a distance from it. The
+/// side the agent is on comes first.
+priv fn nav_hold_places(at: NavPoint, mouth: NavPoint, back: NavPoint) -> [(f64,f64); 8] {
+    let d = nav_minus(at,mouth)
+    let k: f64 = if back.x*d.z-back.z*d.x > 0.05 { 1.0 } else { -1.0 }
+    [(k,0.35),(-k,0.35),(k,1.3),(-k,1.3),(k,2.2),(-k,2.2),(2.0*k,0.35),(-2.0*k,0.35)]
+}
+
+/// How far a place is from the line of a strait.
+priv fn nav_from_strait(points: [NavPoint], p: NavPoint) -> f64 {
+    let best = nav_gap(points[0],p)
+    for i in 1..points.len() { best = best.min(nav_gap(nav_nearest_on(points[i-1],points[i],p),p)) }
+    best
+}
+
+/// Does someone come the other way through a strait? Gives how far inside or in
+/// front of its far end they are, positive when still outside.
+priv fn nav_opposed(a: NavAgent, points: [NavPoint], o: NavOther, spot: NavSpot) -> Option<f64> {
+    let near = 2.0*a.settings.radius.to_f64()
+    if o.at.y.to_f64()-spot.y > NAV_ABOVE || spot.y-o.at.y.to_f64() > NAV_BELOW { return .None }
+    let p = nav_point(o.at)
+    let first = points[0]
+    let last = points[points.len()-1]
+    let heading = NavPoint { x:o.heading.x.to_f64(),z:o.heading.z.to_f64() }
+    let inside = nav_from_strait(points,p) < 0.6*near
+    // The direction of the strait where they are.
+    let along: f64 = 0.0
+    let dir = NavPoint {}
+    let best = std.f64.MAX
+    let done: f64 = 0.0
+    for i in 1..points.len() {
+        let q = nav_nearest_on(points[i-1],points[i],p)
+        if nav_gap(p,q) < best {
+            best = nav_gap(p,q)
+            dir = nav_unit(points[i-1],points[i])
+            along = done+nav_gap(points[i-1],q)
+        }
+        done += nav_gap(points[i-1],points[i])
+    }
+    if points.len() < 2 { dir = nav_unit(spot.at,last) }
+    if inside { return if nav_dot(heading,dir) < -0.3 { .Some(along-done) } else { .None } }
+    let out = nav_gap(p,last)
+    if out > a.settings.look.to_f64() || out > nav_gap(p,first) { return .None }
+    if nav_dot(heading,nav_unit(p,last)) < 0.6 { return .None }
+    .Some(out)
+}
+
+/// Go by the rules of a narrow place: who is inside goes first, then who is
+/// closer to it, and of two inside the one with the shorter way back leaves.
+priv fn nav_yields(a: NavAgent, t: NavStrait, spot: NavSpot, at: Vec3) -> bool {
+    if t.hold.is_empty() { return false }
+    let goal = nav_point(a.route[a.route.len()-1])
+    for o in a.others {
+        // Whoever the agent is after does not have to make room.
+        if nav_gap(nav_point(o.at),goal) < 2.0*a.settings.radius.to_f64() { continue }
+        let .Some(theirs) = nav_opposed(a,t.points,o,spot) else { continue }
+        let mine = if t.start > 0.0 { t.start } else { t.start.min(-0.001) }
+        if mine <= 0.0 && theirs > 0.0 { continue }
+        if mine > 0.0 && theirs <= 0.0 { return true }
+        if a.bold > 0.0 { continue }
+        let first = at.x < o.at.x || (at.x == o.at.x && at.z < o.at.z)
+        // Inside, both count how deep they are, and the deeper one goes on.
+        let lead = theirs-mine
+        if lead < -0.4 || (lead <= 0.4 && !first) { return true }
+    }
+    false
+}
+
+priv fn nav_follow(mut a: NavAgent, s: NavSheet, spot: NavSpot, at: Vec3, dt: f32) -> Vec3 {
+    let next = a.next
+    let seen = nav_onward(s,spot,a.route,mut next)
+    a.next = next
+    a.bold = (a.bold-dt).max(0.0)
+    if !seen {
+        // Pushed round a corner. Carry on along the way until there is a new one.
+        a.stale = true
+        if !nav_near_route(a,spot) { a.route = [] }
+        if a.route.is_empty() { return nav_stop(mut a,.Searching) }
+    }
+    let rest = nav_rest(a.route,a.next,spot.at)
+    let stop = a.settings.stop.to_f64()
+    let near = 2.0*a.settings.radius.to_f64()
+    let last = nav_point(a.route[a.route.len()-1])
+    // Someone on the goal keeps the agent a body away from it.
+    for o in a.others {
+        if o.velocity.length() < 0.1*a.settings.speed && nav_gap(nav_point(o.at),last) < 0.75*near && nav_gap(nav_point(o.at),spot.at) < near+0.15 { stop = stop.max(rest) }
+    }
+    // Once there, a nudge is no reason to set off again.
+    if rest <= stop+(if a.state == .Arrived { 0.15f64 } else { 0.0 }) { return nav_stop(mut a,.Arrived) }
+    let pace = ((rest-stop+0.05)/(0.12*a.settings.speed.to_f64()).max(0.05)).min(1.0)
+    let want = nav_flat(nav_unit(nav_point(at),nav_point(a.route[a.next]))).mul(pace.to_f32())
+    let alone = true
+    for o in a.others { if o.at.sub(at).length() < 3.0*a.settings.look { alone = false } }
+    if alone {
+        a.last = want
+        a.state = .Moving
+        return want
+    }
+    let out = want
+    let strait = nav_strait(a,s,spot)
+    if strait is .Some(t) && nav_yields(a,t,spot,at) {
+        a.aside = .Some(NavAside { route:t.hold.clone(),strait:t.points.clone() })
+        return nav_make_room(mut a,s,spot,dt)
+    }
+    if strait is .Some(t) && t.start <= 0.0 {
+        // No room to go round anyone. Close up, and follow if they walk on.
+        let ahead = nav_unit(spot.at,nav_point(a.route[a.next]))
+        let queued = false
+        for o in a.others {
+            let d = nav_minus(nav_point(o.at),spot.at)
+            let along = nav_dot(d,ahead)
+            if along <= 0.0 || nav_gap(nav_point(o.at),spot.at) > near+1.1 { continue }
+            if (d.x*ahead.z-d.z*ahead.x).abs() > 0.9*near || nav_from_strait(t.points,nav_point(o.at)) > 0.4*near { continue }
+            queued = true
+            out = out.mul(((along-near-0.1)/1.0).clamp(0.0,1.0).to_f32())
+        }
+        if !queued { out = a.last.lerp(nav_dodge(a,s,spot,at,want,rest-near),0.4) }
+    } else { out = a.last.lerp(nav_dodge(a,s,spot,at,want,rest-near),0.4) }
+    a.last = out
+    a.state = if out.length() < 0.1 && want.length() > 0.1 { .Waiting } else { .Moving }
+    out
+}
+
+/// Within a body of the leg being walked.
+priv fn nav_near_route(a: NavAgent, spot: NavSpot) -> bool {
+    let from = if a.next > 0 { nav_point(a.route[a.next-1]) } else { spot.at }
+    nav_gap(nav_nearest_on(from,nav_point(a.route[a.next]),spot.at),spot.at) < 0.3
+}
+
+/// Stand beside a strait until nobody comes through it any more.
+priv fn nav_make_room(mut a: NavAgent, s: NavSheet, spot: NavSpot, dt: f32) -> Vec3 {
+    let .Some(way) = a.aside.clone() else { return Vec3 {} }
+    let clear = true
+    let still = true
+    let inside = false
+    let stuck = NavOther { at:Vec3 {},velocity:Vec3 {},heading:Vec3 {} }
+    for o in a.others {
+        let .Some(theirs) = nav_opposed(a,way.strait,o,spot) else { continue }
+        clear = false
+        if theirs <= 0.0 {
+            inside = true
+            stuck = o
+        }
+        if o.velocity.length() > 0.1*a.settings.speed { still = false }
+    }
+    way.clear = if clear { way.clear+dt } else { 0.0 }
+    way.still = if still { way.still+dt } else { 0.0 }
+    // Two that wait for each other must not both go at once.
+    let turn = nav_dot(way.strait[0],NavPoint { x:1.0,z:0.37 }) < nav_dot(way.strait[way.strait.len()-1],NavPoint { x:1.0,z:0.37 })
+    let patience = a.settings.patience*(if turn { 1.0f32 } else { 2.0 })
+    if way.clear > 0.1 || (way.still > patience && !inside) {
+        if !clear { a.bold = 2.0 }
+        a.aside = .None
+        a.stale = true
+        a.state = .Moving
+        a.last = Vec3 {}
+        return Vec3 {}
+    }
+    if inside && way.still > 0.6 {
+        // They cannot get past. Step further out of their way, or back.
+        way.still = 0.0
+        let h = NavPoint { x:stuck.heading.x.to_f64(),z:stuck.heading.z.to_f64() }
+        let d = nav_minus(spot.at,nav_point(stuck.at))
+        let k: f64 = if h.x*d.z-h.z*d.x > 0.0 { 0.6 } else { -0.6 }
+        for step in [NavPoint { x:-h.z*k,z:h.x*k },NavPoint { x:h.x*0.6,z:h.z*0.6 }] {
+            let p = NavPoint { x:spot.at.x+step.x,z:spot.at.z+step.z }
+            if nav_line(s,spot.poly,spot.at,p) is .Some(q) {
+                way.route = [nav_vec(s.polys[q.to_u64()].floor,p)]
+                way.next = 0
+                break
+            }
+        }
+    }
+    let next = way.next
+    let seen = nav_onward(s,spot,way.route,mut next)
+    way.next = next
+    let rest = nav_rest(way.route,next,spot.at)
+    let to = nav_point(way.route[next])
+    // Pushed out of sight of it, look for another place.
+    a.aside = if seen { .Some(move way) } else { .None }
+    a.state = .Waiting
+    if !seen || rest < 0.05 {
+        a.last = Vec3 {}
+        return Vec3 {}
+    }
+    let pace = (rest/(0.12*a.settings.speed.to_f64()).max(0.05)).min(1.0)
+    a.last = nav_flat(nav_unit(spot.at,to)).mul(pace.to_f32())
+    a.last
+}
+
+/// Pick a direction close to the wanted one that runs into nobody soon and into
+/// no wall. Everyone is taken to do half of the dodging and to keep right.
+priv fn nav_dodge(a: NavAgent, s: NavSheet, spot: NavSpot, at: Vec3, want: Vec3, rest: f64) -> Vec3 {
+    let c = a.settings
+    let wide = 2.0*c.radius
+    let close: Vec<NavOther> = []
+    for o in a.others {
+        let d = o.at.sub(at)
+        if d.y > 2.0 || d.y < -2.0 || v3(d.x,0.0,d.z).length() > c.look+wide { continue }
+        close.push(o)
+    }
+    if close.is_empty() { return want }
+    let ahead = want.unit()
+    let side = v3(-ahead.z,0.0,ahead.x)
+    let horizon = (rest.max(0.0).to_f32()/c.speed.max(0.1)).min(c.look/c.speed.max(0.1))
+    let best = Vec3 {}
+    let score = std.f32.MAX
+    for ring in 0..3u64 {
+        for k in 0..24u64 {
+            if ring == 0 && k > 0 { break }
+            let (sin,cos) = std.f32.sin_cos(std.f32.TAU*k.to_f32()/24.0)
+            let size = want.length()*(if ring == 0 { 0.0f32 } else if ring == 1 { 1.0 } else { 0.5 })
+            let v = ahead.mul(cos*size).add(side.mul(sin*size))
+            let cost = 2.0*v.sub(want).length()+0.8*v.sub(a.last).length()-0.12*v.dot(side)
+            for o in close {
+                let gap = v3(at.x-o.at.x,0.0,at.z-o.at.z)
+                // Two that move take half of the change each.
+                let shared = o.velocity.length() > 0.1*c.speed
+                let wide = if shared { wide+0.05 } else { 0.95*wide }
+                let velocity = (if shared { v.mul(2.0).sub(a.last) } else { v }).mul(c.speed).sub(o.velocity)
+                let t = nav_until(gap,velocity,wide)
+                if t < horizon { cost += 2.5*(1.0/(0.1+t/horizon)-1.0/1.1)*0.4 }
+            }
+            if cost >= score { continue }
+            if size > 0.0 && k > 0 {
+                let to = nav_point(at.add(v.unit().mul(0.35)))
+                if nav_line(s,spot.poly,spot.at,to) is .None { continue }
+            }
+            score = cost
+            best = v
+        }
+    }
+    best
+}
+
+/// Seconds until two discs touch, for a gap and its rate of change.
+priv fn nav_until(gap: Vec3, velocity: Vec3, wide: f32) -> f32 {
+    let b = gap.dot(velocity)
+    if b >= 0.0 { return std.f32.MAX }
+    let c = gap.dot(gap)-wide*wide
+    if c <= 0.0 { return 0.0 }
+    let aa = velocity.dot(velocity)
+    let disc = b*b-aa*c
+    if disc <= 0.0 { return std.f32.MAX }
+    (-b-disc.sqrt())/aa
+}

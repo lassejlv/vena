@@ -1,0 +1,61 @@
+namespace vena
+
+@derive(Copy)
+pub struct NavDebug {
+    /// The floor as loaded, and what is left of it for the first prepared radius.
+    floor: bool = true,
+    room: bool = true,
+    routes: bool = true,
+    max_lines: u64 = 6000,
+}
+
+/// Append the mesh and the routes of agents to the HUD. Call it after Hud.clear,
+/// like World.debug_physics. Gray is the mesh, blue its outer edge, green where
+/// the middle of an agent can go, and yellow the way ahead of each agent. An
+/// agent that makes room shows the way there in pink.
+pub fn World.debug_nav(mut w: World, aspect: f32, n: NavMesh, agents: [NavAgent] = [], cfg: NavDebug = NavDebug {}) {
+    let g = Gizmos { clip:w.camera.clip(aspect),width:w.hud.height*aspect,height:w.hud.height,budget:cfg.max_lines }
+    let yellow = srgb(0xffcd48).extend(0.95)
+    let pink = srgb(0xff2163).extend(0.95)
+    if cfg.routes {
+        for a in agents {
+            let ways: Vec<(Vec<Vec3>,u64,Vec4)> = [(a.route.clone(),a.next,yellow)]
+            if a.aside is .Some(way) { ways.push((way.route.clone(),way.next,pink)) }
+            for (route,next,color) in ways {
+                if next >= route.len() || a.crumbs.is_empty() { continue }
+                let from = nav_raise(a.crumbs[a.crumbs.len()-1])
+                for i in next..route.len() {
+                    let to = nav_raise(route[i])
+                    segment(mut w.hud,mut g,from,to,color,2.6)
+                    segment(mut w.hud,mut g,to,to.add(v3(0.0,0.35,0.0)),color,2.6)
+                    from = to
+                }
+            }
+        }
+    }
+    if cfg.room && !n.sheets.is_empty() {
+        nav_draw(mut w.hud,mut g,n.sheets[0],srgb(0x33d17a).extend(0.8),srgb(0x33d17a).extend(0.14))
+    }
+    if cfg.floor { nav_draw(mut w.hud,mut g,n.base,srgb(0x649fff).extend(0.75),srgb(0xc0cde2).extend(0.22)) }
+}
+
+priv fn nav_raise(v: Vec3) -> Vec3 { v.add(v3(0.0,0.04,0.0)) }
+
+priv fn nav_draw(mut hud: Hud, mut g: Gizmos, s: NavSheet, rim: Vec4, seam: Vec4) {
+    let walls: Vec<(NavPoint,NavPoint)> = []
+    for i in 0..s.polys.len() {
+        if s.polys[i].dead { continue }
+        let floor = s.polys[i].floor
+        walls.clear()
+        nav_walls(s,i,NAV_TOUCH,mut walls)
+        for (a,b) in walls { segment(mut hud,mut g,nav_raise(nav_vec(floor,a)),nav_raise(nav_vec(floor,b)),rim,1.6) }
+        let k = s.polys[i].link
+        while k != NAV_NONE {
+            let l = s.links[k.to_u64()]
+            k = l.next
+            if l.to.to_u64() > i && !s.polys[l.to.to_u64()].dead {
+                segment(mut hud,mut g,nav_raise(nav_vec(floor,l.a)),nav_raise(nav_vec(floor,l.b)),seam,0.75)
+            }
+        }
+    }
+}
