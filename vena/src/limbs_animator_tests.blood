@@ -1,0 +1,117 @@
+namespace vena
+
+// Limbs on top of the real Animator, in the order a game runs them.
+
+/// A model whose clips hold the poses of the code-built walk.
+priv fn limb_doll_model() -> Prefab {
+    let p = limb_doll(0.0,0.0,0.0)
+    let nodes: Vec<ModelNode> = []
+    for i in 0..LIMB_DOLL.len() {
+        nodes.push(ModelNode { name:LIMB_DOLL[i].clone(),transform:p.t.w.transforms.get(p.nodes[i]) ?? Transform {},
+            parent:if LIMB_DOLL_PARENT[i] == 99 { .None } else { .Some(LIMB_DOLL_PARENT[i]) },mesh:.None,skin:.None,active:true })
+    }
+    let clips: Vec<Clip> = []
+    p.t.dt = 0.0
+    for (name,pace,duration,keys) in [("idle",0.0f32,1.0f32,1u64),("walk",1.8,(0.35+0.22*1.8)/(0.6*1.8),49),("aim",0.0,1.0,1)] {
+        p.pace = pace
+        p.aim = if name == "aim" { .Some(Vec3 {}) } else { .None }
+        let times: Vec<f32> = []
+        let turns: Vec<Vec<Vec4>> = [[] for _i in 0..LIMB_DOLL.len()]
+        let hips: Vec<Vec4> = []
+        for k in 0..keys {
+            let f = if keys > 1 { k.to_f32()/(keys-1).to_f32() } else { 0.0 }
+            p.phase = f
+            limb_doll_animate(mut p,pace)
+            times.push(f*duration)
+            for i in 0..turns.len() {
+                let t = p.t.w.transforms.get(p.nodes[i]) ?? Transform {}
+                turns[i].push(xyzw(t.rotation))
+                if i == 0 { hips.push(t.translation.extend(0.0)) }
+            }
+        }
+        let tracks: Vec<Track> = [Track { node:0,channel:.Translation,interpolation:.Linear,times:times.clone(),values:move hips }]
+        for i in 0..turns.len() { tracks.push(Track { node:i,channel:.Rotation,interpolation:.Linear,times:times.clone(),values:turns[i].clone() }) }
+        clips.push(Clip { name:name.clone(),duration,tracks:move tracks })
+    }
+    Prefab { nodes:move nodes,groups:[],skeletons:[],clips:move clips }
+}
+
+/// Largest errors of planted feet, in ticks and in the frames drawn between them.
+@derive(Copy)
+priv struct LimbShow { slide: f32 = 0.0, drawn: f32 = 0.0, height: f32 = 0.0, miss: f32 = 0.0, planted: u64 = 0 }
+
+priv fn limb_doll_show(kind: u64) -> LimbShow fails { EngineError } {
+    let t = walker_trial(0.0,0.0,0.0,speed:1.8)
+    t.w.blend_motion = true
+    let holder = limb_doll(0.0,0.0,0.0)
+    walker_floor(mut t)
+    std.mem.swap(mut holder.t,mut t)
+    if kind == 1 { limb_doll_stairs(mut holder,0.17,0.3,12) }
+    if kind == 2 { limb_doll_slope(mut holder,0.35) }
+    std.mem.swap(mut holder.t,mut t)
+    let model = limb_doll_model()
+    let body = model.spawn(mut t.w)
+    assert t.w.set_parent(body.root,t.hero)
+    let limbs = Limbs.new(model.limb_rig(t.w,body)?)
+    let set = t.w.add_animations(model,AnimSet {
+        states:[AnimState { name:"idle" },AnimState { name:"move",gaits:[AnimGait { clip:"walk",pace:1.8 }] },AnimState { name:"aim" }],
+        layers:[AnimLayer { name:"arm",bones:["upper_arm.R"] }],
+    })?
+    let a = Animator.new(t.w,set)
+    let out = LimbShow {}
+    let marks: [Option<Vec3>; 2] = [.None,.None]
+    for i in 0..360 {
+        t.w.keep_poses()
+        let going = i > 30 && i < 260
+        let _ = walker_tick(mut t,if going { v3(0.0,0.0,-1.0) } else { Vec3 {} })
+        let step = t.p.step_offset
+        assert t.w.transforms.edit(body.root,{ r => r.translation.y = step-0.9 })
+        a.speed = t.p.velocity.length()
+        a.play(t.w,if a.speed > 0.2 { "move" } else { "idle" })
+        let target = walker_feet(t).add(v3(2.0,1.8,-6.0))
+        if i == 60 { a.play(t.w,"aim",layer:"arm") }
+        if i == 200 { a.stop("arm") }
+        let _ = a.tick(mut t.w,body.nodes,t.dt)
+        let was = limbs.state.feet.feet.clone()
+        limbs.tick(mut t.w,LimbGoal { grounded:t.p.grounded,speed:a.speed,aim:if i >= 60 && i < 200 { .Some(target) } else { .None } },t.dt)
+        if i > 120 && i < 200 {
+            // A socket read in this tick sees the aimed arm.
+            let arm = t.w.socket(body.nodes[13]) ?? Transform {}
+            let hand = t.w.socket(body.nodes[15]) ?? Transform {}
+            let along = hand.translation.sub(arm.translation).unit().dot(target.sub(arm.translation).unit())
+            out.miss = out.miss.max(std.f32.acos(along.min(1.0)))
+        }
+        for k in 0..2 {
+            let leg = limbs.rig.legs[k]
+            let foot = limbs.state.feet.feet[k]
+            if !foot.planted {
+                marks[k] = .None
+                continue
+            }
+            out.planted += 1
+            for alpha in [0.0f32,0.25,0.5,0.75,1.0] {
+                // The frame between this tick and the last one.
+                if alpha < 1.0 && !was[k].planted { continue }
+                t.w.blend = alpha
+                t.w.propagate()
+                let .Some(m) = t.w.global(leg.limb.end) else { continue }
+                let ball = m.point(leg.toe.mul(limbs.feet.ball).sub(leg.up.mul(leg.ankle)))
+                if marks[k] is .Some(mark) {
+                    let gap = walker_flat(ball.sub(mark)).length()
+                    if alpha == 1.0 { out.slide = out.slide.max(gap) } else { out.drawn = out.drawn.max(gap) }
+                    out.height = out.height.max((ball.y-mark.y).abs())
+                } else { marks[k] = .Some(ball) }
+            }
+        }
+    }
+    out
+}
+
+test "limbs hold the real animator's feet in the frames between ticks" {
+    for kind in 0..3 {
+        let s = limb_doll_show(kind)?
+        assert s.planted > 400 && s.slide < 0.001 && s.miss < 0.02
+        // Within a plant the ball follows the clip, which lifts it by up to 3 cm.
+        assert s.drawn < 0.002 && s.height < 0.04
+    }
+}

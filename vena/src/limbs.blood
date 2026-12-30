@@ -96,6 +96,10 @@ pub fn Limbs.tick(mut l: Limbs, mut w: World, goal: LimbGoal, dt: f32) {
     limb_note(w,mut l.state.touched,l.rig.spine)
     limb_note(w,mut l.state.touched,l.rig.chest)
     limb_note(w,mut l.state.touched,l.rig.arm)
+    // The game moves the root, for stairs and turns, so draw it between ticks like the bones.
+    if w.blend_motion && !w.bones.contains(l.rig.root) && !w.physics.bodies.contains(l.rig.root) {
+        if w.transforms.get(l.rig.root) is .Some(t) { put(mut w.bones,l.rig.root,t) }
+    }
     limb_feet_tick(mut w,l.rig,l.feet,mut l.state.feet,goal,dt)
     limb_aim_tick(mut w,l.rig,l.aim,mut l.state.aim,goal.aim,dt)
     for i in 0..l.state.touched.len() {
