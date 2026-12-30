@@ -18,7 +18,8 @@ pub struct Studio {
     priv serial: Vec<u64>,
     priv paused: u64 = 0,
     /// Turns false after pause, and when macOS stops the engine because the
-    /// output device changed. Call start again.
+    /// output device changed. Call start again. A device change drops every
+    /// sound and makes its Take stale, so start loops again too.
     running: bool = false,
 }
 
@@ -110,7 +111,8 @@ pub fn Studio.start(mut s: Studio) -> bool needs { Platform } {
     s.running = Platform.start_engine(s.engine,mut err)
     if s.running {
         for v in s.voices { Platform.play_node(v) }
-        extend_voices(mut s.until,s.paused,std.perf.now_ns())
+        // Resuming repeats up to 35 ms of what already played.
+        extend_voices(mut s.until,s.paused,std.perf.now_ns()+35000000)
     }
     s.running
 }
@@ -118,6 +120,12 @@ pub fn Studio.start(mut s: Studio) -> bool needs { Platform } {
 /// Playing a node while its engine is stopped raises an Objective-C exception.
 priv fn Studio.active(mut s: Studio) -> bool needs { Platform } {
     if s.running && !Platform.engine_running(s.engine) {
+        // Voices left as they are would stay silent on the new device.
+        for i in 0..s.voices.len() {
+            Platform.stop_node(s.voices[i])
+            s.until[i] = 0
+            s.serial[i] += 1
+        }
         s.running = false
         s.paused = std.perf.now_ns()
     }
@@ -143,6 +151,8 @@ priv fn pick_voice(until: [u64], now: u64) -> Option<u64> {
 /// Freeze every voice where it is.
 pub fn Studio.pause(mut s: Studio) needs { Platform } {
     if !s.active() { return }
+    // A voice that is not paused itself skips ahead by the length of the pause.
+    for v in s.voices { Platform.pause_node(v) }
     Platform.pause_engine(s.engine)
     s.running = false
     s.paused = std.perf.now_ns()

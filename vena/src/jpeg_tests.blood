@@ -8,7 +8,7 @@ priv fn from_hex(text: str) -> Vec<u8> fails { std.Malformed } {
 
 /// An 8-bit PNG with filter 0 on every row. `mode` is the PNG color type.
 priv fn test_png(width: u64, mode: u8, rows: [u8], palette: [u8], alpha: [u8]) -> Vec<u8> {
-    let channels: u64 = match mode { 2 => 3, 6 => 4, _ => 1 }
+    let channels: u64 = match mode { 2 => 3, 4 => 2, 6 => 4, _ => 1 }
     let height = rows.len()/(width*channels)
     let png: Vec<u8> = [137,80,78,71,13,10,26,10]
     let header: Vec<u8> = []
@@ -44,6 +44,25 @@ test "decode_image expands palettes to color" {
     provide { Platform } {
         let image = decode_image(test_png(3,3,[2,0,1],[255,0,0, 0,255,0, 7,8,9],[255,255,0]))?
         assert image.rgba == [7,8,9,0, 255,0,0,255, 0,255,0,255]
+    }
+}
+
+test "decode_image expands gray with alpha" {
+    provide { Platform } {
+        let image = decode_image(test_png(2,4,[10,255, 200,0],[],[]))?
+        assert image.rgba == [10,10,10,255, 200,200,200,0]
+    }
+}
+
+test "decode_image converts CMYK JPEGs to RGB on macOS" {
+    let jpeg = from_hex("ffd8ffee000e41646f626500640000000002ffdb0043000201010101010201010102020202020403020202020504040304060506060605060606070908060709070606080b08090a0a0a0a0a06080b0c0b0a0c090a0a0affdb004301020202020202050303050a0706070a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0affc00014080008000804011100021101031101041100ffc4001500010100000000000000000000000000000708ffc40014100100000000000000000000000000000000ffc40014010100000000000000000000000000000009ffc40014110100000000000000000000000000000000ffda000e040100021103110400003f001f2a835d7e3fffd9")?
+    provide { Platform } {
+        if std.os.target() is .MacOs {
+            // Black ink is the fourth channel. Reading it as alpha would leave the orange too bright.
+            let image = decode_image(jpeg)?
+            assert image.width == 8 && image.rgba[0] > 150 && image.rgba[0] < 230
+            assert image.rgba[0] > image.rgba[1]+40 && image.rgba[1] > image.rgba[2] && image.rgba[3] == 255
+        } else { assert (try decode_image(jpeg)) is .Err(_) }
     }
 }
 

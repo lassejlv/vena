@@ -38,8 +38,8 @@ priv fn imageio_jpeg(bytes: [u8]) -> Texture needs { Platform } fails { EngineEr
 /// targets read the PNGs that decode_png supports.
 pub fn decode_image(bytes: [u8]) -> Texture needs { Platform } fails { EngineError } {
     if std.os.target() is .MacOs {
-        // ImageIO can return palette indices instead of colors, so expand palettes here.
-        if bytes.len() > 25 && std.bytes.load_u64_be(bytes,0) == 0x89504e470d0a1a0a && bytes[25] == 3 { decode_png(bytes)? }
+        // ImageIO can return palette indices, and gray with alpha as two bytes. Vena's decoder expands both.
+        if bytes.len() > 25 && std.bytes.load_u64_be(bytes,0) == 0x89504e470d0a1a0a && (bytes[25] == 3 || bytes[25] == 4) { decode_png(bytes)? }
         else { imageio_raw(bytes)? }
     } else { decode_png(bytes)? }
 }
@@ -52,6 +52,8 @@ priv fn imageio_raw(bytes: [u8]) -> Texture needs { Platform } fails { EngineErr
     defer Platform.release_cf(src)
     let .Some(image) = Platform.image_at(src,0,0) else { fail invalid("could not decode image") }
     defer Platform.release_cf(image)
+    // Four CMYK bytes look like RGBA. That path lets the system convert them.
+    if Platform.space_model(Platform.image_space(image)) == 2 { return imageio_jpeg(bytes)? }
     let width = Platform.image_width(image)
     let height = Platform.image_height(image)
     let depth = Platform.image_bits(image)/8

@@ -134,7 +134,7 @@ Open and close scopes between frames, after `present` or `skip` and before the n
 - Metal shaders read `vena.Vertex` as `packed_float3 position, normal; float2 uv; float4 color;`. Clip depth is 0 to 1 and front faces wind counterclockwise.
 - `clear: false` keeps the color image. Depth is always cleared, and multisampled values are not kept between passes, so finish everything that shares them in one pass. Set `keep_depth` to sample a depth image later.
 - Only an image made with `shared: true` can use `write`, `read` and `png`. `png` expects `.Bgra8`.
-- `vena.decode_image` reads PNG, JPEG and WebP on macOS and keeps the color under transparent pixels, so mipmaps of cutouts get no dark edges. On other platforms it reads PNG.
+- `vena.decode_image` reads PNG, JPEG and WebP on macOS and keeps the color under transparent pixels, so mipmaps of cutouts get no dark edges. On other platforms it reads PNG. PNGs with 16 bits per channel are refused.
 - `gpu.texture(image, linear, flip)` uploads with mipmaps. Pass `true` as the second argument for normal and roughness maps.
 
 ### Text
@@ -146,7 +146,8 @@ Open and close scopes between frames, after `present` or `skip` and before the n
 `open_studio(voices)` plays buffers with low latency through a limiter. `play` starts one now, `follow` queues a gapless loop behind it, and both take 48 kHz samples for the left and right channel.
 
 - `start` returns false when there is no output device. `play` then returns `.None` and the game continues in silence.
-- macOS stops the engine when the output device changes. `studio.running` turns false at the next call, and `start` resumes it.
+- `pause` keeps every sound where it is, and `start` carries on from there. About 20 ms repeat.
+- macOS stops the engine when the output device changes. `studio.running` turns false at the next call, and `start` turns sound back on. **Sounds that were playing are gone,** so start your loops again.
 - `load_recording` does not resample. Check `Recording.rate`, because `Studio` plays everything at 48 kHz.
 - `load_recording` does not trim either. Apple's decoder leaves 576 extra samples at the start of mono MP3s. Drop them yourself if a loop or a cue must be exact, or use WAV.
 

@@ -233,6 +233,8 @@ pub extern service Platform {
     fn image_data(provider: Id) -> Option<Id> = "CGDataProviderCopyData"
     fn image_alpha(image: Id) -> u32 = "CGImageGetAlphaInfo"
     fn image_flags(image: Id) -> u32 = "CGImageGetBitmapInfo"
+    fn image_space(image: Id) -> Id = "CGImageGetColorSpace"
+    fn space_model(space: Id) -> i32 = "CGColorSpaceGetModel"
     fn image_bits(image: Id) -> u64 = "CGImageGetBitsPerPixel"
     fn image_stride(image: Id) -> u64 = "CGImageGetBytesPerRow"
     fn font_provider(data: Id) -> Option<Id> = "CGDataProviderCreateWithCFData"
@@ -287,6 +289,7 @@ pub extern service Platform {
     @objc("readIntoBuffer:error:") fn read_audio(file: Id, buffer: Id, mut error: u64) -> bool
     @objc("scheduleBuffer:atTime:options:completionHandler:") fn schedule(node: Id, buffer: Id, time: Option<Id>, options: u64, done: Option<Id>)
     @objc("play") fn play_node(node: Id)
+    @objc("pause") fn pause_node(node: Id)
     @objc("stop") fn stop_node(node: Id)
     @objc("setOutputVolume:") fn mixer_volume(node: Id, value: f32)
     @objc("initWithAudioComponentDescription:") fn init_effect(obj: Id, move description: EffectKind) -> Option<Id>
