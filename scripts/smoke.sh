@@ -17,11 +17,14 @@ if [ "$(uname -s)" = Darwin ]; then export MTL_DEBUG_LAYER=1; fi
 ./build/relay --demo --time 9.5 --snapshot build/review/race.png
 ./build/relay --demo --time 45 --snapshot build/review/finish.png > build/review/result.txt
 grep -F 'Phase.Won / 24 gates' build/review/result.txt
+./build/relay --level examples/relay/assets/levels/relay/canyon-sprint.level.json --demo --time 40 --snapshot build/review/canyon.png > build/review/canyon.txt
+grep -F 'Phase.Won / 14 gates' build/review/canyon.txt
+./build/relay --cycle 100
 if cmp -s build/review/beacon-rest.png build/review/beacon-wave.png; then
     echo "Expected the animation to change the rendered pose" >&2
     exit 1
 fi
-for scene in impact cradle motor traverse beacon-rest beacon-wave instances materials ready race finish; do
+for scene in impact cradle motor traverse beacon-rest beacon-wave instances materials ready race finish canyon; do
     frame="build/review/$scene.png"
     test -s "$frame"
     dimensions=$(od -An -tx1 -j16 -N8 "$frame" | tr -d '[:space:]')
@@ -29,6 +32,10 @@ for scene in impact cradle motor traverse beacon-rest beacon-wave instances mate
 done
 if ./build/vena --model build/review/nonexistent.glb --snapshot build/review/invalid.png; then
     echo "A missing model should be rejected" >&2
+    exit 1
+fi
+if ./build/relay --level assets/beacon.glb --snapshot build/review/invalid.png; then
+    echo "A file that is not a level should be rejected" >&2
     exit 1
 fi
 echo "Desktop captures passed. Inspect the frames in build/review."

@@ -35,6 +35,8 @@ PLIST
     if [ "$id" = gallery ]; then
         mkdir -p "$root/Resources/assets"
         cp assets/beacon.glb "$root/Resources/assets/"
+    elif [ "$id" = relay ]; then
+        ditto examples/relay/assets "$root/Resources/assets"
     elif [ -d "games/$name/assets" ]; then
         ditto "games/$name/assets" "$root/Resources/assets"
     fi

@@ -17,6 +17,7 @@ cp -L "$SDL3_LINUX_LIBRARY" "$linux/libSDL3.so.0"
 for dir in "$windows" "$linux"; do
     cp "$SDL3_WINDOWS_SDK/LICENSE.txt" "$dir/SDL-LICENSE.txt"
     cp assets/beacon.glb "$dir/assets/"
+    cp -R examples/relay/assets/. games/starter/assets/. "$dir/assets/"
 done
 
 build_target() {

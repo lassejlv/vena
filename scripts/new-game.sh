@@ -19,7 +19,10 @@ if ! mkdir "$root"; then
 fi
 mkdir "$root/src"
 for file in package.blood src/main.blood src/game_tests.blood; do
-    sed -e "s/game_starter/game_$name/g" -e "s/\"Starter\"/\"$name\"/g" "games/starter/$file" > "$root/$file"
+    sed -e "s/game_starter/game_$name/g" -e "s/\"Starter\"/\"$name\"/g" -e "s/\"starter\"/\"$name\"/g" \
+        -e "s|games/starter/assets/levels/starter|games/$name/assets/levels/$name|g" "games/starter/$file" > "$root/$file"
 done
+mkdir -p "$root/assets/levels"
+cp -R games/starter/assets/levels/starter "$root/assets/levels/$name"
 blood test "game_$name"
-printf '\nEdit %s/src/main.blood\nRun  blood run game_%s.main --release\nApp  scripts/bundle.sh game %s\n' "$root" "$name" "$name"
+printf '\nEdit %s/src/main.blood\nLevel %s/assets/levels/%s/yard.level.json\nRun  blood run game_%s.main --release\nApp  scripts/bundle.sh game %s\n' "$root" "$root" "$name" "$name" "$name"
