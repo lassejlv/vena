@@ -326,7 +326,7 @@ def lower(b, s, cloth, hide, brass):
     k = 1 if s == "R" else -1
     path = [(k * 0.085, 0, 0.93), (k * 0.090, 0.004, 0.84), (k * 0.091, 0.008, 0.72), (k * 0.092, 0.012, 0.60), (k * 0.093, 0.014, 0.545), (k * 0.093, 0.013, 0.505),
             (k * 0.093, 0.010, 0.465), (k * 0.093, 0.004, 0.41), (k * 0.094, -0.006, 0.33)]
-    b.tube(path, [0.062, 0.066, 0.062, 0.057, 0.055, 0.055, 0.054, 0.054, 0.052], TROUSER, leg(s), cloth, sides=16, hint=(1, 0, 0))
+    b.tube(path, [0.050, 0.053, 0.051, 0.048, 0.046, 0.046, 0.046, 0.048, 0.050], TROUSER, leg(s), cloth, sides=16, hint=(1, 0, 0))
     # Boot: a shaft, then a foot lofted from heel to toe
     path = [(k * 0.094, -0.004, 0.375), (k * 0.094, -0.006, 0.350), (k * 0.094, -0.010, 0.29), (k * 0.095, -0.015, 0.21), (k * 0.095, -0.018, 0.14), (k * 0.095, -0.016, 0.09), (k * 0.095, -0.010, 0.05)]
     b.tube(path, [0.066, 0.064, 0.060, 0.052, 0.047, 0.047, 0.044], BOOT, boot(s), hide, sides=16)
@@ -682,6 +682,6 @@ def timeline():
 def clips(rig):
     skirt_cloth = Cloth(rig, [[f"robe_{n}.{s}", f"hem_{n}.{s}"] for s, names in (("R", list(CHAINS)), ("L", list(CHAINS)[::-1])) for n in names],
                         spring=75, damping=6.5, wind=1.1, sheet=True, bend=0.42, hung="hips",
-                        limbs=[(f"upper_leg.{s}", 0.415, 0.100, 0.094) for s in "LR"] + [(f"lower_leg.{s}", 0.40, 0.094, 0.090) for s in "LR"], floor=0.04)
+                        limbs=[(f"upper_leg.{s}", 0.415, 0.106, 0.102) for s in "LR"] + [(f"lower_leg.{s}", 0.40, 0.102, 0.096) for s in "LR"], floor=0.04)
     tail = Cloth(rig, [["hood"]], spring=380, damping=26, wind=3.0, gravity=6, bend=0.8)
     return play(rig, timeline(), [skirt_cloth, tail])
