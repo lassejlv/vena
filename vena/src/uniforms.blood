@@ -25,7 +25,7 @@ priv fn uniforms(w: World, plan: RenderPlan, aspect: f32) -> Uniforms {
     let forward = c.target.sub(c.eye).unit()
     let right = forward.cross(c.up).unit()
     let up = right.cross(forward)
-    let scale = std.f32.tan(c.fov_y * 0.5)
+    let scale = std.f32.tan(c.fov() * 0.5)
     let lights = [Vec4 {}, Vec4 {}, Vec4 {}, Vec4 {}]
     let powers = [Vec4 {}, Vec4 {}, Vec4 {}, Vec4 {}]
     let n: u64 = 0
