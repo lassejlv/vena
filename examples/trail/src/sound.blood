@@ -1,0 +1,51 @@
+namespace trail
+
+@derive(Copy)
+priv enum Effect { Step, Jump, Land, Flag, Finish }
+
+@derive(Copy)
+priv struct Sounds { step: vena.SoundId, jump: vena.SoundId, land: vena.SoundId, flag: vena.SoundId, finish: vena.SoundId }
+
+// Struck wood: a few damped partials. Notes ring one after the other.
+priv fn bell(t: f32, pitch: f32, start: f32) -> f32 {
+    if t < start { return 0.0 }
+    let u = t-start
+    let tone = std.f32.sin(std.f32.TAU*pitch*u)+0.34*std.f32.sin(std.f32.TAU*pitch*3.93*u)*std.f32.exp(-24.0*u)
+    tone*std.f32.exp(-5.5*u)*(u*600.0).min(1.0)
+}
+
+priv fn effect(kind: Effect) -> Vec<u8> {
+    let count: u64 = match kind { .Step => 3400, .Jump => 9000, .Land => 11000, .Flag => 46000, .Finish => 86000 }
+    let samples: Vec<f32> = Vec.with_capacity(count)
+    let state: u32 = 7654321
+    let low: f32 = 0.0
+    for i in 0..count {
+        let t = i.to_f32()/48000.0
+        let left = 1.0-i.to_f32()/count.to_f32()
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223)
+        let hiss = (state >> 8).to_f32()/8388608.0-1.0
+        let muffle: f32 = match kind { .Step => 0.16, .Jump => 0.05+0.1*left, _ => 0.06 }
+        low += (hiss-low)*muffle
+        samples.push(match kind {
+            .Step => low*1.5*left*left*left,
+            .Jump => low*1.6*(t*90.0).min(1.0)*left*left,
+            .Land => (low*2.0+0.5*std.f32.sin(std.f32.TAU*(70.0+60.0*std.f32.exp(-40.0*t))*t))*left*left*left*left,
+            .Flag => 0.34*(bell(t,523.25,0.0)+bell(t,783.99,0.11))*left,
+            .Finish => 0.27*(bell(t,392.0,0.0)+bell(t,523.25,0.13)+bell(t,659.26,0.26)+bell(t,1046.5,0.44))*left,
+        })
+    }
+    vena.wav(samples)
+}
+
+priv fn install_sounds(mut w: vena.World) -> Sounds {
+    Sounds {
+        step: w.audio.add(effect(.Step),3), jump: w.audio.add(effect(.Jump),2), land: w.audio.add(effect(.Land),2),
+        flag: w.audio.add(effect(.Flag),2), finish: w.audio.add(effect(.Finish)),
+    }
+}
+
+priv fn sound(mut w: vena.World, g: Hike, kind: Effect, volume: f32) {
+    let .Some(s) = g.look.sounds else { return }
+    let id = match kind { .Step => s.step, .Jump => s.jump, .Land => s.land, .Flag => s.flag, .Finish => s.finish }
+    let _ = w.audio.play(id,volume: volume,rate: if kind is .Step { 0.9+0.2*noise(g.look.footfall) } else { 1.0 })
+}

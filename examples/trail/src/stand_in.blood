@@ -1,0 +1,91 @@
+namespace trail
+
+// Stand-ins for the engine's Walker and Follow, with the names and calls of
+// the Phase 2 contract. To swap: delete this file, name the types
+// vena.Walker, vena.WalkIntent and vena.Follow, and adjust the four helpers
+// at the end of game.blood. The tests stay as they are.
+
+@derive(Copy)
+pub struct WalkIntent { direction: vena.Vec3 = vena.Vec3 {}, jump_pressed: bool = false, jump_held: bool = false }
+
+@derive(Copy)
+pub struct Walker {
+    speed: f32 = 5.2,
+    jump_height: f32 = 1.2,
+    rise: f32 = 0.0,
+    grounded: bool = false,
+    ground: Option<vena.Entity> = .None,
+    ground_at: vena.Vec3 = vena.Vec3 {},
+}
+
+priv const GRAVITY: f32 = 20.0
+
+priv fn walk(mut w: vena.World, entity: vena.Entity, mut walker: Walker, intent: WalkIntent, dt: f32) -> vena.Movement {
+    // A platform that moved since the last tick takes the walker along. A
+    // jump of a metre is a level edit, not a ride.
+    if walker.ground is .Some(e) && w.transforms.get(e) is .Some(t) {
+        let ride = t.translation.sub(walker.ground_at)
+        if ride.length() > 0.0 && ride.length() < 1.0 { let _ = w.move_character(entity,ride) }
+    }
+    if walker.grounded && intent.jump_pressed { walker.rise = std.f32.sqrt(2.0*GRAVITY*walker.jump_height) }
+    walker.rise -= GRAVITY*dt
+    let pace = intent.direction.mul(walker.speed*dt)
+    let before = w.transforms.get(entity)
+    let m = w.move_character(entity,vena.v3(pace.x,walker.rise*dt,pace.z))
+    if before is .Some(old) && wedged(w,entity) {
+        let _ = w.transforms.edit(entity) { t => t = old }
+        m.translation = vena.Vec3 {}
+        walker.rise = 0.0
+    }
+    if (m.grounded && walker.rise < 0.0) || (m.ceiling && walker.rise > 0.0) { walker.rise = 0.0 }
+    walker.grounded = m.grounded
+    walker.ground = m.ground
+    if m.ground is .Some(e) && w.transforms.get(e) is .Some(t) { walker.ground_at = t.translation }
+    m
+}
+
+// Workaround for move_character at 7c3b32d. Its downward probe lifts the body
+// onto a ledge without looking up, so a hop onto a step under a low ceiling
+// squeezes the player into the ceiling and out on the other side.
+priv fn wedged(w: vena.World, entity: vena.Entity) -> bool {
+    let .Some(pose) = w.transforms.get(entity) else { return false }
+    let hits: Vec<vena.Entity> = []
+    let thin = vena.Body { shape: .Capsule { radius: RADIUS-0.01, half_length: HIP-RADIUS } }
+    w.overlaps(thin,pose,mut hits,ignore: .Some(entity))
+    !hits.is_empty()
+}
+
+@derive(Copy)
+pub struct Follow {
+    yaw: f32 = 0.0,
+    pitch: f32 = 0.34,
+    distance: f32 = 5.6,
+    priv reach: f32 = 5.6,
+    priv focus: Option<vena.Vec3> = .None,
+}
+
+pub fn Follow.look(mut f: Follow, yaw: f32, pitch: f32) {
+    f.yaw += yaw
+    f.pitch = (f.pitch+pitch).clamp(-0.25,1.2)
+}
+
+pub fn Follow.heading(f: Follow, x: f32, y: f32) -> vena.Vec3 {
+    let (s,c) = std.f32.sin_cos(f.yaw)
+    vena.v3(x*c-y*s,0.0,-x*s-y*c)
+}
+
+pub fn Follow.update(mut f: Follow, mut w: vena.World, target: vena.Entity, dt: f32) {
+    let .Some(pose) = w.transforms.get(target) else { return }
+    let aim = pose.translation.add(vena.v3(0.0,0.75,0.0))
+    let focus = if f.focus is .Some(old) { old.lerp(aim,1.0-std.f32.exp(-16.0*dt)) } else { aim }
+    f.focus = .Some(focus)
+    let (s,c) = std.f32.sin_cos(f.pitch)
+    let back = f.heading(0.0,-1.0).mul(c).add(vena.v3(0.0,s,0.0))
+    // Come in at once when something is in the way, and ease back out.
+    let room = if w.cast(vena.Ray { origin: focus, direction: back },distance: f.distance,ignore: .Some(target),half: vena.splat(0.16)) is .Some(hit) {
+        hit.distance.max(0.6)
+    } else { f.distance }
+    f.reach = if room < f.reach { room } else { std.f32.lerp(f.reach,room,1.0-std.f32.exp(-5.0*dt)) }
+    w.camera.target = focus
+    w.camera.eye = focus.add(back.mul(f.reach))
+}

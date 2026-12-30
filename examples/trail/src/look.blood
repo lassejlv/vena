@@ -1,0 +1,224 @@
+namespace trail
+
+priv fn v(x: f32, y: f32, z: f32) -> vena.Vec3 { vena.v3(x,y,z) }
+
+/// Everything that is only for the eyes and ears. Nothing here feeds back
+/// into the simulation.
+priv struct Look {
+    hiker: Option<vena.Entity> = .None,
+    flags: Vec<Flag> = [],
+    revision: u64 = 0,
+    /// A step up moves the body at once. The hiker catches up over a few frames.
+    lag: f32 = 0.0,
+    squash: f32 = 0.0,
+    drop: f32 = 0.0,
+    airborne: bool = false,
+    stride: f32 = 0.0,
+    pace: f32 = 0.0,
+    turn: vena.Quat = vena.Quat {},
+    progress: f32 = 0.0,
+    sounds: Option<Sounds> = .None,
+    footfall: u64 = 0,
+    reached: u64 = 0,
+    finished: bool = false,
+}
+
+@derive(Copy)
+priv struct Flag { entity: vena.Entity, owner: u64, raised: vena.Vec3, drop: f32, height: f32 = 0.0 }
+
+priv const FINISH: u64 = 1000000
+
+priv fn paint(mut w: vena.World, rgb: u32, rough: f32) -> vena.MaterialId {
+    w.assets.add_material(vena.Material { color: vena.srgb(rgb), roughness: rough })
+}
+
+priv fn part(mut w: vena.World, parent: vena.Entity, mesh: vena.MeshId, mat: vena.MaterialId, pos: vena.Vec3) {
+    let e = w.spawn_mesh(mesh,mat,vena.Transform { translation: pos })
+    assert w.set_parent(e,parent)
+}
+
+priv fn capsule(radius: f32, half: f32) -> vena.Mesh {
+    let points: Vec<vena.Profile> = []
+    for i in 0..=20 {
+        let (s,c) = std.f32.sin_cos(std.f32.PI*i.to_f32()/20.0-std.f32.HALF_PI)
+        let r = if i == 0 || i == 20 { 0.0 } else { c*radius }
+        let shift = if i <= 10 { -half } else { half }
+        points.push(vena.profile(r,s*radius+shift,c,s))
+        if i == 10 { points.push(vena.profile(radius,half,1.0,0.0)) }
+    }
+    vena.lathe(points,36)
+}
+
+// Faces -z, like everything else that points somewhere.
+priv fn hiker(mut w: vena.World) -> vena.Entity {
+    let coat = paint(mut w,0xf2b134,0.55)
+    let canvas = paint(mut w,0x3d4a3c,0.85)
+    let ink = paint(mut w,0x1c1a18,0.3)
+    let strap = paint(mut w,0x8a5a35,0.7)
+    let root = w.spawn()
+    let body = w.assets.add_mesh(capsule(RADIUS,HIP-RADIUS))
+    let pack = w.assets.add_mesh(vena.cuboid(v(0.46,0.56,0.26),0.09))
+    let roll = w.assets.add_mesh(vena.cuboid(v(0.54,0.17,0.17),0.08))
+    let eye = w.assets.add_mesh(capsule(0.036,0.045))
+    part(mut w,root,body,coat,v(0.0,0.0,0.0))
+    part(mut w,root,pack,canvas,v(0.0,0.02,0.36))
+    part(mut w,root,roll,strap,v(0.0,0.38,0.36))
+    for side in [-1.0f32,1.0] { part(mut w,root,eye,ink,v(0.12*side,0.42,-0.325)) }
+    root
+}
+
+priv fn noise(index: u64) -> f32 {
+    let n = index.wrapping_mul(2654435761)
+    let h = (n ^ (n >> 15)).wrapping_mul(2246822519)
+    (h & 65535).to_f32()/65535.0
+}
+
+priv const VALLEY: f32 = -16.0
+
+priv fn clear_of(doc: vena.Scene, x: f32, z: f32, room: f32) -> bool {
+    for o in doc.objects {
+        if o.body is .Some(b) && !b.sensor && (o.position.x-x).abs() < b.half.x+room && (o.position.z-z).abs() < b.half.z+room { return false }
+    }
+    true
+}
+
+priv fn valley(mut w: vena.World, doc: vena.Scene) {
+    let grass = paint(mut w,0x7a8a5c,0.97)
+    let ground = w.assets.add_mesh(vena.cuboid(v(900.0,2.0,900.0)))
+    let _ = w.spawn_mesh(ground,grass,vena.at(0.0,VALLEY-1.0,-30.0))
+    let pine = w.assets.add_mesh(vena.lathe([
+        vena.profile(0.1,0.0,1.0,0.0), vena.profile(0.1,0.2,1.0,0.0),
+        vena.profile(0.1,0.2,0.0,-1.0), vena.profile(1.0,0.16,0.0,-1.0),
+        vena.profile(1.0,0.16,1.0,0.5), vena.profile(0.42,0.56,1.0,0.5),
+        vena.profile(0.42,0.56,0.0,-1.0), vena.profile(0.74,0.5,0.0,-1.0),
+        vena.profile(0.74,0.5,1.0,0.55), vena.profile(0.0,1.0,1.0,0.55),
+    ],9))
+    let greens = [paint(mut w,0x4d5f43,0.95),paint(mut w,0x5b6b48,0.95),paint(mut w,0x43563f,0.95)]
+    for i in 0..620 {
+        let a = noise(i*7+1)*std.f32.TAU
+        let r = 14.0+110.0*std.f32.sqrt(noise(i*7+2))
+        let x = 6.0+r*std.f32.cos(a)
+        let z = -32.0+r*std.f32.sin(a)
+        if !clear_of(doc,x,z,2.6) { continue }
+        let h = 6.5+noise(i*7+3)*6.0
+        let _ = w.spawn_mesh(pine,greens[i%3],vena.Transform { translation: v(x,VALLEY,z), scale: v(h*0.24,h,h*0.24) })
+    }
+    let hill = w.assets.add_mesh(vena.lathe([
+        vena.profile(1.0,0.0,0.7,0.7), vena.profile(0.74,0.3,0.7,0.7), vena.profile(0.5,0.52,0.75,0.65),
+        vena.profile(0.24,0.82,0.75,0.65), vena.profile(0.08,0.98,0.4,0.9), vena.profile(0.0,1.0,0.0,1.0),
+    ],9))
+    let stones = [paint(mut w,0x7f8d88,0.95),paint(mut w,0x6f807c,0.95)]
+    for i in 0..34 {
+        let a = std.f32.TAU*(i.to_f32()+0.7*noise(i+900))/34.0
+        let r = 175.0+80.0*noise(i+940)
+        let h = 26.0+44.0*noise(i+980)*noise(i+981)+0.12*r
+        let size = v(34.0+30.0*noise(i+1020),h,34.0+30.0*noise(i+1060))
+        let _ = w.spawn_mesh(hill,stones[i%2],vena.Transform {
+            translation: v(6.0+r*std.f32.cos(a),VALLEY-1.0,-32.0+r*std.f32.sin(a)), scale: size, rotation: vena.Quat.y_rotation(noise(i+1100)*3.0),
+        })
+    }
+}
+
+priv fn daylight(mut w: vena.World) {
+    w.sun = vena.Sun { direction: v(0.42,0.62,0.58), light: v(4.3,3.7,2.95), shadow_extent: 14.0 }
+    w.environment = vena.Environment {
+        horizon: vena.srgb(0xd9e2e0), zenith: vena.srgb(0x5f93bb), ground: vena.srgb(0x6f6d60),
+        fog: 0.0052, ambient: 0.5, exposure: 0.92, bloom: 0.03,
+    }
+    w.camera.near = 0.08
+    w.camera.far = 420.0
+}
+
+priv fn find_flags(w: vena.World, mut g: Hike) {
+    if g.look.revision == g.revision { return }
+    g.look.revision = g.revision
+    let .Some(doc) = w.scene_doc() else { return }
+    let old = std.mem.replace(mut g.look.flags,[])
+    for o in doc.objects {
+        if o.role != "flag" { continue }
+        let .Some(entity) = w.scene_entity(o.id) else { continue }
+        let row = g.course.checkpoints.find_index { c => c.id == o.parent }
+        let owner = if row is .Some(i) { i } else { FINISH }
+        let height: f32 = 0.0
+        for f in old { if f.entity == entity { height = f.height } }
+        g.look.flags.push(Flag { entity, owner, raised: o.position, drop: if owner == FINISH { 2.5 } else { 1.2 }, height })
+    }
+}
+
+priv fn raise_flags(mut w: vena.World, mut g: Hike, frame: vena.Frame) {
+    for f in mut g.look.flags {
+        let up = if f.owner == FINISH { g.phase == .Finished } else { g.reached.contains(g.course.checkpoints[f.owner].id) }
+        let goal: f32 = if up { 1.0 } else { 0.0 }
+        f.height += (goal-f.height)*(1.0-std.f32.exp(-5.0*frame.time.delta))
+        let sway = vena.Quat.y_rotation(0.09*std.f32.sin(frame.time.elapsed*2.1+f.raised.x)*f.height)
+        let at = f.raised.sub(v(0.0,f.drop*(1.0-f.height),0.0))
+        let _ = w.transforms.edit(f.entity) { t =>
+            t.translation = at
+            t.rotation = sway
+        }
+    }
+}
+
+// Once per tick, so no landing or step is missed at a low frame rate.
+priv fn feel(mut w: vena.World, mut g: Hike, _frame: vena.Frame) {
+    let m = g.movement
+    if m.stepped { g.look.lag -= m.translation.y }
+    if m.grounded && g.look.airborne {
+        let hit = (g.look.drop*60.0/9.0).clamp(0.0,1.0)
+        g.look.squash = hit
+        if hit > 0.25 { sound(mut w,g,.Land,0.16+0.2*hit) }
+    }
+    if !m.grounded && !g.look.airborne && m.translation.y > 0.05 { sound(mut w,g,.Jump,0.2) }
+    g.look.airborne = !m.grounded
+    g.look.drop = -m.translation.y
+    if g.reached.len() > g.look.reached { sound(mut w,g,.Flag,0.26) }
+    if g.phase == .Finished && !g.look.finished { sound(mut w,g,.Finish,0.32) }
+    g.look.reached = g.reached.len()
+    g.look.finished = g.phase == .Finished
+}
+
+priv fn dress(mut w: vena.World, mut g: Hike, frame: vena.Frame) {
+    let dt = frame.time.delta
+    find_flags(w,mut g)
+    raise_flags(mut w,mut g,frame)
+    let .Some(body) = g.look.hiker else { return }
+    let at = g.previous.lerp(at_player(w,g),frame.time.alpha)
+    let m = g.movement
+    let speed = if m.grounded { flat(m.translation).length()*60.0 } else { 0.0 }
+    let quick = 1.0-std.f32.exp(-14.0*dt)
+    g.look.pace += (speed-g.look.pace)*quick
+    g.look.stride += g.look.pace*dt*2.5
+    g.look.lag *= std.f32.exp(-18.0*dt)
+    g.look.squash *= std.f32.exp(-9.0*dt)
+    let beat = (g.look.stride/std.f32.PI).to_u64()
+    if beat != g.look.footfall {
+        g.look.footfall = beat
+        if g.look.pace > 1.5 { sound(mut w,g,.Step,0.07) }
+    }
+    g.look.turn = g.look.turn.slerp(vena.Quat.y_rotation(g.facing),quick)
+    let run = (g.look.pace/g.course.speed.max(0.1)).min(1.0)
+    let (s,c) = std.f32.sin_cos(g.look.stride)
+    let tilt = vena.Quat.x_rotation(-0.13*run).mul(vena.Quat.z_rotation(0.055*c*run))
+    let stretch = 1.0-0.2*g.look.squash+(if m.grounded { 0.0 } else { 0.045 })
+    let pose = vena.Transform {
+        translation: at.add(v(0.0,g.look.lag+0.07*s.abs()*run-HIP*(1.0-stretch),0.0)),
+        rotation: g.look.turn.mul(tilt),
+        scale: v(2.0-stretch,stretch,2.0-stretch),
+    }
+    let _ = w.transforms.edit(body) { t => t = pose }
+    g.follow.update(mut w,g.player,dt)
+    w.sun.shadow_center = at.add(g.follow.heading(0.0,7.0))
+}
+
+priv fn game(level: str, demo: bool) -> vena.App<Hike> needs { std.sys.Fs } fails { vena.EngineError } {
+    let app = simulation(level,demo)?
+    let look = Look { hiker: .Some(hiker(mut app.world)), turn: vena.Quat.y_rotation(app.game.facing), sounds: .Some(install_sounds(mut app.world)) }
+    app.game.look = move look
+    let doc = vena.Scene.load(level)?
+    valley(mut app.world,doc)
+    daylight(mut app.world)
+    app.add_system(.AfterPhysics,feel)
+    app.add_system(.Update,dress)
+    app.add_system(.PostUpdate,interface)
+    app
+}

@@ -1,0 +1,191 @@
+namespace trail
+
+@derive(Copy, Eq, Show)
+pub enum Phase { Ready, Running, Finished }
+
+/// The capsule stands 1.6 m tall. Its centre is HIP above the floor.
+priv const RADIUS: f32 = 0.35
+priv const HIP: f32 = 0.8
+
+// One mouse unit turns the camera this far. Arrow keys turn it at TURN.
+priv const LOOK: f32 = 0.005
+priv const TURN: f32 = 2.4
+
+pub struct Hike {
+    player: vena.Entity,
+    course: Course,
+    walker: Walker = Walker {},
+    follow: Follow = Follow {},
+    movement: vena.Movement = vena.Movement {},
+    phase: Phase = .Ready,
+    /// Where a fall returns to.
+    home: Checkpoint,
+    reached: Vec<str> = [],
+    /// The tick each of them was reached in.
+    splits: Vec<u64> = [],
+    ticks: u64 = 0,
+    falls: u64 = 0,
+    best: f32 = 0.0,
+    revision: u64 = 0,
+    previous: vena.Vec3 = vena.Vec3 {},
+    facing: f32 = 0.0,
+    demo: bool = false,
+    pilot: Pilot = Pilot {},
+    feed: vena.Input = vena.Input.new(),
+    look: Look = Look {},
+}
+
+pub fn Hike.seconds(g: Hike) -> f32 { g.ticks.to_f32()/60.0 }
+
+priv fn at_player(w: vena.World, g: Hike) -> vena.Vec3 {
+    if w.transforms.get(g.player) is .Some(t) { t.translation } else { vena.Vec3 {} }
+}
+
+/// Take over a new version of the level. Progress and position stay.
+priv fn follow_level(mut w: vena.World, mut g: Hike) {
+    if g.revision == w.scene_revision() { return }
+    let .Some(doc) = w.scene_doc() else { return }
+    let next = read_course(doc) catch { vena.EngineError { .. } => return }
+    g.revision = w.scene_revision()
+    let changed = next.id != g.course.id
+    g.course = move next
+    tune(mut g.walker,g.course)
+    if changed { begin(mut w,mut g) }
+    else if g.home.id == g.course.start.id { g.home = g.course.start.clone() }
+    else { for c in g.course.checkpoints { if c.id == g.home.id { g.home = c.clone() } } }
+}
+
+/// Stand the player up at the last checkpoint, facing the way on.
+priv fn place(mut w: vena.World, mut g: Hike) {
+    let at = g.home.at
+    let _ = w.transforms.edit(g.player) { t => t.translation = at }
+    g.previous = at
+    g.facing = g.home.yaw
+    g.movement = vena.Movement {}
+    g.walker = fresh_walker(g.course)
+    g.follow = fresh_follow(g.home.yaw)
+    g.pilot.resume(g.course,at)
+}
+
+priv fn begin(mut w: vena.World, mut g: Hike) {
+    g.home = g.course.start.clone()
+    g.reached.clear()
+    g.splits.clear()
+    g.phase = .Ready
+    g.ticks = 0
+    g.falls = 0
+    place(mut w,mut g)
+}
+
+priv fn restart(mut w: vena.World, mut g: Hike) {
+    w.restore_scene() catch { vena.EngineError { .. } => return }
+    begin(mut w,mut g)
+}
+
+priv fn level_system(mut w: vena.World, mut g: Hike, _frame: vena.Frame) { follow_level(mut w,mut g) }
+
+// The autopilot looks at the world before a tick, as a driver outside does.
+priv fn autopilot(mut w: vena.World, mut g: Hike, _frame: vena.Frame) {
+    if g.demo { g.feed = g.pilot.steer(w,g.player,g.course,g.follow,g.movement.grounded) }
+}
+
+/// Stick space, x right and y forward, no longer than one.
+priv fn stick(keys: vena.Input) -> (f32,f32) {
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    if keys.down(.D) { x += 1.0 }
+    if keys.down(.A) { x -= 1.0 }
+    if keys.down(.W) || keys.down(.Up) { y += 1.0 }
+    if keys.down(.S) || keys.down(.Down) { y -= 1.0 }
+    if x != 0.0 && y != 0.0 { (x*0.70710678,y*0.70710678) } else { (x,y) }
+}
+
+priv fn dragging(keys: vena.Input) -> bool { keys.down(.MouseLeft) || keys.down(.MouseRight) }
+
+// Runs after physics, so platforms have already moved and carry the walker
+// within the same tick.
+priv fn hike(mut w: vena.World, mut g: Hike, frame: vena.Frame) {
+    let keys = if g.demo { g.feed } else { frame.input }
+    let dt = frame.time.delta
+    if keys.just_pressed(.R) {
+        restart(mut w,mut g)
+        return
+    }
+    let here = at_player(w,g)
+    if here.y < g.home.at.y-g.course.fall {
+        g.falls += 1
+        place(mut w,mut g)
+        return
+    }
+    let (x,y) = stick(keys)
+    let direction = g.follow.heading(x,y)
+    let turn: f32 = 0.0
+    if keys.down(.Left) { turn += TURN*dt }
+    if keys.down(.Right) { turn -= TURN*dt }
+    if dragging(keys) { g.follow.look(turn-keys.dx*LOOK,keys.dy*LOOK) }
+    else {
+        // The camera drifts in behind a player who runs across the view.
+        let side = direction.dot(g.follow.heading(1.0,0.0))
+        g.follow.look(turn-side*1.1*dt,0.0)
+    }
+    let moves = direction.length() > 0.0
+    if moves { g.facing = std.f32.atan2(-direction.x,-direction.z) }
+    if g.phase == .Ready && (moves || keys.just_pressed(.Space)) { g.phase = .Running }
+    if g.phase == .Running { g.ticks += 1 }
+    g.previous = here
+    g.movement = step(mut w,mut g,WalkIntent { direction, jump_pressed: keys.just_pressed(.Space), jump_held: keys.down(.Space) },dt)
+}
+
+priv fn touch(mut w: vena.World, mut g: Hike, _frame: vena.Frame) {
+    for contact in w.physics.contacts {
+        let .Some(other) = contact.other(g.player) else { continue }
+        for c in g.course.checkpoints {
+            if w.scene_entity(c.id) != .Some(other) || g.home.id == c.id { continue }
+            // Going back does not undo progress.
+            if g.reached.contains(c.id) { continue }
+            g.home = c.clone()
+            g.reached.push(c.id.clone())
+            g.splits.push(g.ticks)
+        }
+        if g.phase == .Running && w.scene_entity(g.course.finish) == .Some(other) {
+            g.phase = .Finished
+            if g.best == 0.0 || g.seconds() < g.best { g.best = g.seconds() }
+        }
+    }
+}
+
+/// The game without a look. Tests and replays run this.
+priv fn simulation(level: str, demo: bool = false) -> vena.App<Hike> needs { std.sys.Fs } fails { vena.EngineError } {
+    let w = vena.World.new()
+    w.load_scene(level,trail_rules)?
+    let .Some(doc) = w.scene_doc() else { fail vena.EngineError { message: "No level in $level" } }
+    let course = read_course(doc)?
+    let home = course.start.clone()
+    let player = w.spawn()
+    assert w.add_body(player,shape: .Capsule { radius: RADIUS, half_length: HIP-RADIUS },motion: .Kinematic)
+    let g = Hike { player, course: move course, home, demo, revision: w.scene_revision() }
+    begin(mut w,mut g)
+    let app = vena.App.new(move g)
+    app.world = move w
+    app.add_system(.FixedUpdate,level_system)
+    app.add_system(.FixedUpdate,autopilot)
+    app.add_system(.AfterPhysics,hike)
+    app.add_system(.AfterPhysics,touch)
+    app.add_system(.Update,level_system)
+    app
+}
+
+// The seams. Besides these, only Follow.look, heading and update are called.
+priv fn tune(mut walker: Walker, c: Course) {
+    walker.speed = c.speed
+    walker.jump_height = c.jump_height
+}
+priv fn fresh_walker(c: Course) -> Walker {
+    let walker = Walker {}
+    tune(mut walker,c)
+    walker
+}
+priv fn fresh_follow(yaw: f32) -> Follow { Follow { yaw } }
+priv fn step(mut w: vena.World, mut g: Hike, intent: WalkIntent, dt: f32) -> vena.Movement {
+    walk(mut w,g.player,mut g.walker,intent,dt)
+}
