@@ -58,7 +58,7 @@ Before this, Relay's course, spawn rules, and visuals lived in separate function
 
 **Exit test** — Replay a recorded route at 30, 60 and 144 render fps with a fixed simulation tick. The player reaches the same checkpoints, stays out of walls, clears valid stairs and cannot step through a low ceiling. Repeat with a controller on physical hardware.
 
-**Exit test status** — The replay part passes on Linux x64 and on an M4 Mac. Trail's [recorded run](examples/trail/src/route_tests.blood) gives the same poses and checkpoints at 30, 60 and 144 fps and at uneven frame times. On the Mac, Trail also plays from start to finish in its Metal window at 144 Hz. Still to run: a physical controller and a physical Windows PC. Nobody has judged the feel by hand yet.
+**Exit test status** — The replay part passes on Linux x64 and on an M4 Mac. Trail's [recorded run](examples/trail/src/route_tests.blood) gives the same poses and checkpoints at 30, 60 and 144 fps and at uneven frame times, and the same bits on both systems. On the Mac, Trail also plays from start to finish in its Metal window at 144 Hz. Still to run: a physical controller and a physical Windows PC. Nobody has judged the feel by hand yet.
 
 ### 3 · Build an expressive playable character
 
@@ -144,4 +144,4 @@ Games on macOS can already [bring their own renderer](docs/rendering.md#bring-yo
 - `games/starter/src/`, `examples/relay/src/level_tests.blood`, `examples/relay/src/race_tests.blood`, `examples/trail/src/route_tests.blood` and `src/gallery_tests.blood` provide gameplay and asset regression cases.
 
 - `examples/lab/src`, `docs/physics.md` and `docs/desktop.md` show the verified physics stations and the native test environments.
-- `make test` and `blood test --asan --release --offline` pass 268 tests on Linux x64 and on an M4 Mac. `Lab --verify` and Trail's recorded run pass in the Windows binary under Wine and in the Linux binary inside Debian. The windowed checks of Phase 1, custom rendering and Phase 2 pass on an M4 Mac. Hardware-specific validation remains open.
+- `make test` and `blood test --asan --release --offline` pass 270 tests on Linux x64. On an M4 Mac they passed before the last merge of `main`. `Lab --verify` and Trail's recorded run pass in the Windows binary under Wine and in the Linux binary inside Debian. The windowed checks of Phase 1, custom rendering and Phase 2 pass on an M4 Mac. Hardware-specific validation remains open.

@@ -101,7 +101,7 @@ Use matching SDL3 releases for both targets and an x86-64 Linux shared object. I
 
 ## What was verified
 
-This applies to the version with Trail, controllers and replays. The Mac row includes two later fixes to the Mac window host, which have not been rebuilt on Linux or Windows.
+This applies to the version with Trail, controllers and replays. The Mac row was checked before the last merge of `main`, which changed `vena.Studio`.
 
 | Target | How | Result |
 |---|---|---|

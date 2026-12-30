@@ -71,7 +71,7 @@ Frame times repeat in order, so a list of different values is an uneven frame ra
 - Set up the game the same way each time. A replay holds input, not game state, so it always starts at the first tick.
 - A level reloaded or edited between ticks stops a recording or playback with an error. An edit made by a system inside a tick is part of the run.
 
-Replays are checked on Linux x64 and on Apple silicon. On an M4 Mac, Trail's recorded run gives the same bits in every tick when built for arm64 and for x64. The two operating systems have not been compared bit for bit, and other games may use math that differs.
+Replays are checked on Linux x64 and on Apple silicon. Trail's recorded run gives the same bits in every tick on both. Other games may use math that differs, so compare `digest` for your own.
 
 ## The file
 
