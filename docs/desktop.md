@@ -93,7 +93,7 @@ Use matching SDL3 releases for both targets and an x86-64 Linux shared object. I
 
 ## Platform details
 
-- The macOS host renders HUD text with Core Text. The Vulkan host uses a built-in pixel face with uppercase letterforms. The [Vulkan shaders](../vena/shaders) follow [SDL's shader resource layout](https://wiki.libsdl.org/SDL3/SDL_CreateGPUShader). Run `./scripts/shaders.sh` with `glslc` available after editing GLSL. The generated SPIR-V is checked in so normal builds do not need a shader compiler.
+- The macOS host renders HUD text with Core Text. The Vulkan host uses a built-in pixel face for printable ASCII. The [Vulkan shaders](../vena/shaders) follow [SDL's shader resource layout](https://wiki.libsdl.org/SDL3/SDL_CreateGPUShader). Run `./scripts/shaders.sh` with `glslc` available after editing GLSL. The generated SPIR-V is checked in so normal builds do not need a shader compiler.
 - Use noninterlaced 8-bit PNG base-color images in GLBs for portability. The Mac file loader additionally supports JPEG via ImageIO. The pure Blood in-memory GLB path expects PNG.
 - Use mono or stereo 16-bit PCM WAV on every platform. The SDL host mixes in Blood at 48 kHz. A missing output device is allowed. The Apple host plays through AVAudioPlayer on a background queue, because starting a sound there can take 10 to 25 ms.
 - Use `vena.asset_path` for resources copied into a bundle or installed beside a binary. It needs `vena.Platform` and `std.sys.Fs`. A CLI game falls back to relative paths. For generated games run from the directory containing your own `assets` folder, or use the bundle script.

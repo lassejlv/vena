@@ -93,7 +93,7 @@ Set it from a system on any tick. It works in `vena.run` and `vena.run_live` and
 - When focus returns, the host takes the pointer again once every mouse button is up. The click that brought the window back never reaches the game, so it cannot fire a shot, and a title bar can still be dragged.
 - While the game asks but the window does not have the pointer, movement reads as zero, so the view does not jump.
 - A playback of a recording never takes the pointer. A recording holds input only, so set `capture_pointer` from game state in a fixed tick.
-- `dx` and `dy` are the mouse's own counts on Windows and Linux, without the system's acceleration. On macOS they are accelerated like the pointer. Offer a sensitivity setting.
+- While the pointer is held, `dx` and `dy` are the mouse's own counts on Windows and Linux, without the system's acceleration. On macOS they are accelerated like the pointer. Offer a sensitivity setting.
 
 A game with its own renderer uses `Canvas.capture` on macOS and lets go itself when `input.focused` turns false. See [Trail](../examples/trail/src/game.blood) for free look with a setting that goes back to dragging.
 
