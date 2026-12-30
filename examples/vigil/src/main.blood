@@ -1,0 +1,126 @@
+namespace vigil
+
+priv const LEVEL: str = "ruin.level.json"
+priv const LEVELS: str = "examples/vigil/assets/levels/vigil"
+
+priv struct Options {
+    demo: bool = false,
+    mute: bool = false,
+    output: str = "",
+    record: str = "",
+    replay: str = "",
+    level: str = "",
+    time: f32 = 0.0,
+    frames: u64 = 0,
+    width: u64 = 1280,
+    height: u64 = 720,
+}
+
+priv fn parse(args: [str]) -> Options fails { vena.EngineError } {
+    let cfg = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let flag: view str = args[i]
+        i += 1
+        if flag == "--demo" { cfg.demo = true }
+        else if flag == "--mute" { cfg.mute = true }
+        else {
+            if i >= args.len() { fail vena.EngineError { message: "Invalid or incomplete option $flag" } }
+            let arg: view str = args[i]
+            i += 1
+            if flag == "--snapshot" { cfg.output = arg.to_owned() }
+            else if flag == "--record" { cfg.record = arg.to_owned() }
+            else if flag == "--replay" { cfg.replay = arg.to_owned() }
+            else if flag == "--level" { cfg.level = arg.to_owned() }
+            else if flag == "--time" {
+                cfg.time = std.num.parse_f32(arg) ?? -1.0
+                if !cfg.time.is_finite() || cfg.time < 0.0 || cfg.time > 600.0 {
+                    fail vena.EngineError { message: "Expected 0 to 600 seconds" }
+                }
+            } else {
+                let n = std.num.parse_u64(arg) ?? 0
+                if flag == "--frames" && n > 0 && n <= 1000000 { cfg.frames = n }
+                else if flag == "--width" && n >= 360 && n <= 4096 { cfg.width = n }
+                else if flag == "--height" && n >= 240 && n <= 4096 { cfg.height = n }
+                else { fail vena.EngineError { message: "Invalid option $flag $arg" } }
+            }
+        }
+    }
+    if cfg.demo && !cfg.replay.is_empty() { fail vena.EngineError { message: "--demo does not go with --replay" } }
+    cfg
+}
+
+priv fn summary(g: Vigil) -> str {
+    "${g.now.phase} / ${g.now.reached.len()} checkpoints / ${g.defeats} defeats / guard ${(100.0*g.now.health(g.now.guard.body)).to_u64()}% / ${std.text.fmt_f64_fixed(g.now.ticks.to_f64()/60.0,1)} s"
+}
+
+// The autopilot plays from outside, so the recording holds its keys and mouse.
+priv fn record_demo(mut app: vena.App<Vigil>, path: str) needs { std.sys.Fs } fails { vena.EngineError } {
+    app.record()?
+    let pilot = Pilot {}
+    let after: u64 = 0
+    while after < 180 && app.game.now.ticks < 36000 {
+        let input = pilot.steer(app.world,app.game)
+        app.step(app.fixed_dt,input)
+        if app.game.now.phase == .Won { after += 1 }
+    }
+    app.stop_recording()?.save(path)?
+}
+
+priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env } fails { vena.EngineError, std.sys.IoError } {
+    let cfg = parse(args)?
+    let path = if cfg.level.is_empty() { vena.level_path(LEVEL,name: "vigil",source: LEVELS)? } else { cfg.level.clone() }
+    if cfg.demo && !cfg.record.is_empty() {
+        let app = simulation(path)?
+        record_demo(mut app,cfg.record)?
+        return "Vigil / ${summary(app.game)} / ${cfg.record}"
+    }
+    let app = game(path,cfg.demo)?
+    app.world.audio.muted = cfg.mute
+    // Recordings use the default controls, so they play back for everyone.
+    let own = !cfg.demo && cfg.record.is_empty() && cfg.replay.is_empty() && cfg.output.is_empty()
+    let bindings = if own { vena.player_path("controls.txt","vigil") ?? "" } else { "" }
+    let settings = if own { vena.player_path("settings.txt","vigil") ?? "" } else { "" }
+    let problem = ""
+    load_choices(mut app.game.actions,mut app.game.menu,bindings,settings) catch { vena.EngineError { message } => problem = message.clone() }
+    if !cfg.record.is_empty() { app.record()? }
+    if !cfg.replay.is_empty() { app.play(vena.Replay.load(cfg.replay)?)? }
+    let input = vena.Input.new()
+    input.aspect = cfg.width.to_f32()/cfg.height.to_f32()
+    app.step(0.0,input)
+    for _i in 0..(cfg.time*60.0).to_u64() { app.step(1.0/60.0,input) }
+    if !cfg.output.is_empty() {
+        let png = vena.snapshot(mut app.world,cfg.width,cfg.height)?
+        std.sys.Fs.write_atomic(cfg.output,png)?
+        return "Vigil / ${summary(app.game)} / ${cfg.output}"
+    }
+    // The game handles Escape itself, except in a replay, where it hears only the recording.
+    let result = try vena.run_live(mut app,vigil_rules,title: "Vigil",width: cfg.width,height: cfg.height,frame_limit: cfg.frames,
+        show_stats: false,exit_on_escape: !cfg.replay.is_empty())
+    if app.game.menu.changed && !bindings.is_empty() { save_choices(app.game.actions,app.game.menu,bindings,settings)? }
+    if !cfg.record.is_empty() { app.stop_recording()?.save(cfg.record)? }
+    result?
+    "Vigil / ${summary(app.game)}${if problem.is_empty() { "" } else { "\nUsed the default controls. $problem" }}"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let args = std.os.args()
+    if args.contains("--help") {
+        std.sys.Stdio.eprintln("Vigil | WASD runs, Shift walks quietly, Space jumps, the mouse or the arrow keys look.\nLeft click swings. Hold right click to aim, then left click casts. E uses a lever or the brazier.\nOn a controller the sticks run and look, RT attacks, LT aims, A jumps, X uses, LB walks.\nR starts again, C or Menu opens the controls, Esc quits. H shows the level keys.\n--level FILE --demo --record FILE --replay FILE --mute --snapshot FILE --time SECONDS --frames N --width W --height H\n--demo --record FILE saves the autopilot's run without a window.")
+        return 0
+    }
+    provide { vena.Platform } {
+        let result = run(args) catch {
+            vena.EngineError { message } => {
+                std.sys.Stdio.eprintln("Vigil: $message")
+                return 1
+            },
+            e => {
+                std.sys.Stdio.eprintln("File error: $e")
+                return 1
+            },
+        }
+        std.sys.Stdio.write_out("$result\n") catch { std.sys.IoError { .. } => return 1 }
+    }
+    0
+}

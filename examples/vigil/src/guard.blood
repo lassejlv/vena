@@ -1,0 +1,212 @@
+namespace vigil
+
+// Stand-in for the guard, from VENA-23's report and foe.blood on p3/opponent.
+// The names and the calls are the same, so integration deletes this file, takes
+// foe.blood, and writes vena. in front of Noise. What it leaves out: sight by
+// points, circling between attacks, and searching more than one place.
+
+@derive(Copy)
+pub struct Noise { at: vena.Vec3, reach: f32, source: Option<vena.Entity> = .None }
+
+@derive(Copy, Eq, Show)
+pub enum FoeState { Patrol, Notice, Investigate, Chase, Windup, Strike, Recover, Search, Stagger }
+
+/// A sweep is wide and short: step back. A lunge is long and narrow: step aside.
+@derive(Copy, Eq, Show)
+pub enum FoeMove { Sweep, Lunge }
+
+@derive(Copy)
+pub struct FoeAttack { near: f32, far: f32, tell: u64, lock: u64, strike: u64, opening: u64, advance: f32 }
+
+pub struct FoeSettings {
+    walk: f32 = 1.5,
+    hurry: f32 = 2.8,
+    run: f32 = 4.4,
+    /// Seconds spent on a noise, and on a search.
+    curious: f32 = 14.0,
+    search: f32 = 12.0,
+    stagger: u64 = 27,
+    sweep: FoeAttack = FoeAttack { near: 0.0, far: 1.9, tell: 36, lock: 7, strike: 15, opening: 54, advance: 1.0 },
+    lunge: FoeAttack = FoeAttack { near: 2.2, far: 3.4, tell: 48, lock: 12, strike: 21, opening: 72, advance: 8.0 },
+}
+
+@derive(Copy)
+pub struct FoeView { at: vena.Vec3, target: Option<vena.Vec3> = .None, noise: Option<vena.Vec3> = .None, hurt: Option<vena.Vec3> = .None }
+
+/// What the guard wants for one tick, like a player's input.
+@derive(Copy)
+pub struct FoeIntent {
+    go: Option<vena.Vec3> = .None,
+    speed: f32 = 0.0,
+    step: vena.Vec3 = vena.Vec3 {},
+    yaw: f32 = 0.0,
+    tell: Option<FoeMove> = .None,
+    swing: Option<FoeMove> = .None,
+}
+
+/// The guard's mind. Plain data: a copy of it is a checkpoint.
+pub struct Foe {
+    settings: FoeSettings = FoeSettings {},
+    posts: Vec<vena.Vec3> = [],
+    state: FoeState = .Patrol,
+    time: f32 = 0.0,
+    age: u64 = 0,
+    yaw: f32 = 0.0,
+    alert: f32 = 0.0,
+    plan: FoeMove = .Sweep,
+    priv seed: u64 = 1,
+    priv post: u64 = 0,
+    priv rest: f32 = 0.0,
+    priv last: vena.Vec3 = vena.Vec3 {},
+    priv lost: f32 = 0.0,
+    priv was: vena.Vec3 = vena.Vec3 {},
+}
+
+pub fn Foe.new(posts: [vena.Vec3], seed: u64, yaw: f32 = 0.0, settings: FoeSettings = FoeSettings {}) -> Foe {
+    Foe { settings: settings.clone(), posts: posts.to_vec(), yaw, seed }
+}
+
+pub fn Foe.forward(f: Foe) -> vena.Vec3 { forward_of(f.yaw) }
+
+pub fn Foe.attack(f: Foe, m: FoeMove) -> FoeAttack { match m { .Sweep => f.settings.sweep, .Lunge => f.settings.lunge } }
+
+/// True when a hit from there glances off: from the front, while it fights.
+pub fn Foe.blocks(f: Foe, from: vena.Vec3) -> bool {
+    if !(f.state is .Chase | .Windup | .Strike) { return false }
+    flat(from.sub(f.was)).unit().dot(f.forward()) > 0.35
+}
+
+pub fn Foe.look(f: Foe, w: vena.World, me: vena.Entity, target: Option<vena.Entity>, noises: [Noise]) -> FoeView {
+    let view = FoeView { at: middle(w,me) }
+    let eye = view.at.add(v(0.0,0.65,0.0))
+    if target is .Some(e) {
+        let away = middle(w,e).add(v(0.0,0.45,0.0)).sub(eye)
+        let ahead = away.unit().dot(f.forward()) > 0.5
+        if ahead && away.length() < 16.0 && w.cast(vena.Ray { origin: eye, direction: away },distance: away.length(),ignore: .Some(me)) is .Some(hit) && hit.entity == e {
+            view.target = .Some(middle(w,e))
+        }
+    }
+    for n in noises {
+        let away = n.at.sub(eye)
+        let far = away.length()
+        let walled = w.cast(vena.Ray { origin: eye, direction: away },distance: (far-0.6).max(0.0),ignore: .Some(me)) is .Some(hit) && n.source != .Some(hit.entity)
+        if far < n.reach*(if walled { 0.5 } else { 1.0 }) { view.noise = .Some(n.at) }
+    }
+    view
+}
+
+pub fn Foe.enter(mut f: Foe, state: FoeState) {
+    f.state = state
+    f.time = 0.0
+    f.age = 0
+}
+
+pub fn Foe.face(mut f: Foe, place: vena.Vec3, rate: f32, dt: f32) {
+    let way = flat(place.sub(f.was))
+    if way.length() > 0.05 { f.yaw = wrap(f.yaw+wrap(yaw_to(way)-f.yaw).clamp(-rate*dt,rate*dt)) }
+}
+
+/// Walk somewhere, facing the way the feet go. True once there.
+pub fn Foe.walk_to(mut f: Foe, mut i: FoeIntent, place: vena.Vec3, speed: f32, motion: vena.Vec3, dt: f32) -> bool {
+    if flat(place.sub(f.was)).length() < 0.6 { return true }
+    i.go = .Some(place)
+    i.speed = speed
+    f.face(if motion.length() > 0.5*dt { f.was.add(motion.mul(50.0)) } else { place },7.0,dt)
+    false
+}
+
+/// Take in one fixed tick and decide. Nothing else changes the guard.
+pub fn Foe.decide(mut f: Foe, view: FoeView, dt: f32) -> FoeIntent {
+    let motion = if f.time == 0.0 && f.age == 0 { vena.Vec3 {} } else { flat(view.at.sub(f.was)) }
+    f.was = view.at
+    f.time += dt
+    f.age += 1
+    f.rest = (f.rest-dt).max(0.0)
+    f.lost += dt
+    let seen = view.target is .Some(_)
+    if view.target is .Some(p) {
+        f.last = p
+        f.lost = 0.0
+    } else if view.noise is .Some(n) { f.last = n }
+    f.alert = if seen { (f.alert+2.0*dt).min(1.0) } else { (f.alert-0.25*dt).max(0.0) }
+    if view.hurt is .Some(from) {
+        f.last = from
+        f.lost = 0.0
+        f.alert = 1.0
+        f.enter(.Stagger)
+    }
+    let calm = f.state is .Patrol | .Investigate | .Search
+    if calm && (seen || (view.noise is .Some(_) && f.state == .Patrol)) { f.enter(.Notice) }
+    let i = FoeIntent {}
+    match f.state {
+        .Patrol => if f.walk_to(mut i,f.posts[f.post%f.posts.len()],f.settings.walk,motion,dt) {
+            f.rest = if f.rest == 0.0 { 2.0+dt } else { f.rest }
+            if f.rest <= 2.0*dt { f.post += 1 }
+        },
+        .Notice => {
+            let place = f.last
+            f.face(place,7.0,dt)
+            if f.alert >= 1.0 { f.enter(.Chase) } else if !seen && f.time > 0.5 { f.enter(.Investigate) }
+        },
+        .Investigate | .Search => {
+            let place = f.last
+            if f.walk_to(mut i,place,f.settings.hurry,motion,dt) { f.yaw = wrap(f.yaw+1.6*dt) }
+            if f.time > (if f.state == .Search { f.settings.search } else { f.settings.curious }) { f.enter(.Patrol) }
+        },
+        .Chase => f.chase(mut i,seen,motion,dt),
+        .Windup => {
+            let a = f.attack(f.plan)
+            let place = f.last
+            if f.age+a.lock < a.tell { f.face(place,2.4,dt) }
+            i.tell = .Some(f.plan)
+            if f.age >= a.tell { f.enter(.Strike) }
+        },
+        .Strike => {
+            let a = f.attack(f.plan)
+            if f.age < a.strike { i.step = f.forward().mul(a.advance) } else { f.enter(.Recover) }
+        },
+        .Recover => if f.age >= f.attack(f.plan).opening { f.regroup() },
+        .Stagger => if f.age >= f.settings.stagger { f.regroup() },
+    }
+    i.yaw = f.yaw
+    i
+}
+
+pub fn Foe.regroup(mut f: Foe) {
+    f.enter(.Chase)
+    f.seed = f.seed.wrapping_mul(1664525).wrapping_add(1013904223) & 0xffffffff
+    f.rest = 0.4+0.7*noise(f.seed)
+    f.plan = if noise(f.seed+1) < 0.55 { .Sweep } else { .Lunge }
+}
+
+pub fn Foe.chase(mut f: Foe, mut i: FoeIntent, seen: bool, motion: vena.Vec3, dt: f32) {
+    let place = f.last
+    f.alert = 1.0
+    if !seen {
+        if f.walk_to(mut i,place,f.settings.run,motion,dt) || f.lost > 4.0 { f.enter(.Search) }
+        return
+    }
+    let gap = flat(place.sub(f.was)).length()
+    f.face(place,7.0,dt)
+    if f.plan == .Lunge && gap < f.settings.lunge.near { f.plan = .Sweep }
+    if f.time > 1.5 && gap >= f.settings.lunge.near { f.plan = .Lunge }
+    let a = f.attack(f.plan)
+    let faces = flat(place.sub(f.was)).unit().dot(f.forward()) > 0.95
+    if f.rest <= 0.0 && gap >= a.near && gap <= a.far && faces && (place.y-f.was.y).abs() < 1.2 {
+        f.enter(.Windup)
+        i.tell = .Some(f.plan)
+        i.swing = .Some(f.plan)
+        return
+    }
+    if f.rest > 0.0 && gap < 3.0 { return }
+    i.go = .Some(place)
+    i.speed = f.settings.run
+}
+
+/// A walker fast enough for everything the guard does.
+pub fn Foe.walker(f: Foe) -> vena.Walker { vena.Walker.new(speed: f.settings.run.max(f.settings.lunge.advance),jump_height: 0.0) }
+
+pub fn FoeIntent.walk(i: FoeIntent, heading: vena.Vec3, walker: vena.Walker) -> vena.WalkIntent {
+    let top = walker.settings.speed.max(0.01)
+    vena.WalkIntent { direction: if i.go is .Some(_) { heading.mul(i.speed/top) } else { i.step.mul(1.0/top) } }
+}

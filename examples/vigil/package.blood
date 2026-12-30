@@ -1,5 +1,6 @@
 Package {
     name: "vigil"
+    entry: "vigil.main"
     caps: [.Stdio, .Env, .Fs]
     deps: [Dep { name: "vena", allow_ffi: true }]
 }

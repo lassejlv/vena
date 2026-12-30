@@ -1,0 +1,48 @@
+namespace vigil
+
+// A whole run by the autopilot, as input. After a change to the level or to
+// how the game plays, record it again:
+//   vigil --demo --record examples/vigil/assets/replays/ruin.replay
+priv const ROUTE: str = "examples/vigil/assets/replays/ruin.replay"
+
+priv fn watch_vigil(w: vena.World, g: Vigil, mut t: vena.RunTrace) {
+    t.pose("player",w,g.now.player.body)
+    t.pose("guard",w,g.now.guard.body)
+    for gate in g.course.gates { if w.scene_entity(gate.id) is .Some(e) { t.pose(gate.id,w,e) } }
+    for id in g.now.reached { t.reach(id) }
+    if g.now.raised is .Some(i) { t.reach("${g.course.gates[i].id} called") }
+    if !g.now.guard.up() { t.reach("guard down") }
+    if g.now.phase == .Won { t.reach("lit") }
+    if g.defeats > 0 || !g.now.player.up() { t.reach("a defeat") }
+    // More than a centimetre deep in anything solid.
+    let thin = vena.Body { shape: .Capsule { radius: RADIUS-0.01, half_length: HIP-RADIUS } }
+    let found: Vec<vena.Entity> = []
+    for who in [g.now.player.body,g.now.guard.body] {
+        w.overlaps(thin,vena.Transform { translation: middle(w,who) },mut found,ignore: .Some(who))
+        if !found.is_empty() && g.now.guard.up() { t.reach("inside a solid") }
+    }
+}
+
+test "the recorded run ends the same in every tick at any frame rate, with and without a look" {
+    provide { std.sys.SystemFs } {
+        let route = vena.Replay.load(ROUTE)?
+        let first = open()?
+        first.watch(watch_vigil)
+        first.replay(route,[TICK])?
+        for name in ["checkpoint-1","gate-west called","checkpoint-2","gate-east called","guard down","lit"] {
+            assert first.trace.reached_at(name) is .Some(_)
+        }
+        assert first.trace.reached_at("a defeat") is .None && first.trace.reached_at("inside a solid") is .None
+        for frames in [[1.0f64/30.0,1.0/30.0,1.0/30.0,1.0/30.0],[1.0/144.0,1.0/144.0,1.0/144.0,1.0/144.0],[0.041,0.003,0.019,0.0071]] {
+            let app = open()?
+            app.watch(watch_vigil)
+            app.replay(route,frames)?
+            assert first.trace.difference(app.trace) == .None
+            assert app.trace.reached == first.trace.reached && state_of(app) == state_of(first)
+        }
+        let full = game("$LEVELS/$LEVEL",false)?
+        full.watch(watch_vigil)
+        full.replay(route,[1.0/144.0])?
+        assert first.trace.difference(full.trace) == .None
+    }
+}

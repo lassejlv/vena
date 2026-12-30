@@ -1,0 +1,135 @@
+namespace vigil
+
+@derive(Copy, Eq)
+pub enum Step { Go, Leap }
+
+/// One point on the way in, at the floor. Leap means jump from here.
+@derive(Copy)
+pub struct Waypoint { step: Step, at: vena.Vec3 }
+
+pub struct Checkpoint { id: str, at: vena.Vec3, half: vena.Vec3 }
+
+/// A gate where it stands when it is shut.
+pub struct Gateway { id: str, at: vena.Vec3, half: vena.Vec3 }
+
+/// What the encounter, the guard, the autopilot and the HUD read from the level.
+pub struct Course {
+    id: str = "",
+    start: vena.Vec3 = vena.Vec3 {},
+    start_yaw: f32 = 0.0,
+    post: vena.Vec3 = vena.Vec3 {},
+    post_yaw: f32 = 0.0,
+    patrol: Vec<vena.Vec3> = [],
+    checkpoints: Vec<Checkpoint> = [],
+    gates: Vec<Gateway> = [],
+    lever: vena.Vec3 = vena.Vec3 {},
+    /// Where the player stands to pull it, at the floor's x and z, and facing where.
+    stand: vena.Vec3 = vena.Vec3 {},
+    stand_yaw: f32 = 0.0,
+    /// The gate that the first pull opens.
+    first: u64 = 0,
+    brazier: vena.Vec3 = vena.Vec3 {},
+    route: Vec<Waypoint> = [],
+    speed: f32 = 0.0,
+    jump_height: f32 = 0.0,
+    guard_speed: f32 = 0.0,
+    player_health: f32 = 0.0,
+    guard_health: f32 = 0.0,
+}
+
+priv const GATES: u64 = 2
+
+// The Warden's left hand in "interact": here when it grips, then down to 0.86 m
+// and 0.44 m ahead. The turning point below keeps the bar in the hand all the way.
+priv const GRIP: vena.Vec3 = vena.Vec3 { x: -0.13, y: 1.18, z: -0.57 }
+priv const PIVOT: vena.Vec3 = vena.Vec3 { x: -0.13, y: 0.83, z: -0.97 }
+/// How far the handle points up before the pull and after it, in radians.
+priv const HANDLE_UP: f32 = 0.719
+priv const HANDLE_DOWN: f32 = 0.057
+
+priv fn refuse(id: str, field: str, why: str) -> vena.EngineError { vena.EngineError { message: "$id · $field: $why" } }
+
+// Characters stand facing the way the object points, which is -z unturned.
+priv fn yaw_of(o: vena.SceneObject) -> f32 {
+    let forward = o.pose().rotation.rotate(v(0.0,0.0,-1.0))
+    std.f32.atan2(-forward.x,-forward.z)
+}
+
+priv fn number(doc: vena.Scene, key: str, low: f32, high: f32) -> f32 fails { vena.EngineError } {
+    let value = doc.setting(key,0.0)
+    if value < low || value > high { fail refuse(doc.id,key,"expected a setting from $low to $high") }
+    value
+}
+
+priv fn role_of(doc: vena.Scene, id: str) -> str {
+    if doc.find(id) is .Some(i) { doc.objects[i].role.clone() } else { "" }
+}
+
+priv fn one(doc: vena.Scene, role: str) -> u64 fails { vena.EngineError } {
+    let found: Vec<u64> = []
+    for i in 0..doc.objects.len() { if doc.objects[i].role == role { found.push(i) } }
+    if found.len() != 1 { fail refuse(doc.id,role,"expected one object with this role, found ${found.len()}") }
+    found[0]
+}
+
+/// The one reader of a level. The rules refuse a bad edit with it and the game
+/// plays a good one with it.
+priv fn read_course(doc: vena.Scene) -> Course fails { vena.EngineError } {
+    let spawn = one(doc,"spawn")?
+    let guard = one(doc,"guard")?
+    let lever = one(doc,"lever")?
+    let brazier = one(doc,"brazier")?
+    let c = Course {
+        id: doc.id.clone(),
+        start: doc.objects[spawn].position, start_yaw: yaw_of(doc.objects[spawn]),
+        post: doc.objects[guard].position, post_yaw: yaw_of(doc.objects[guard]),
+        lever: doc.objects[lever].position, brazier: doc.objects[brazier].position,
+        speed: number(doc,"speed",1.0,20.0)?, jump_height: number(doc,"jump_height",0.1,10.0)?,
+        guard_speed: number(doc,"guard_speed",0.5,20.0)?,
+        player_health: number(doc,"player_health",1.0,10000.0)?, guard_health: number(doc,"guard_health",1.0,10000.0)?,
+    }
+    let handle: view vena.SceneObject = doc.objects[one(doc,"handle")?]
+    if role_of(doc,handle.parent) != "lever" { fail refuse(handle.id,"parent","expected the lever") }
+    let pose = doc.objects[lever].pose()
+    c.stand = pose.translation.add(pose.rotation.rotate(handle.position.sub(v(PIVOT.x,0.0,PIVOT.z))))
+    c.stand_yaw = yaw_of(doc.objects[lever])
+    for o in doc.objects {
+        match o.role {
+            "" | "spawn" | "guard" | "lever" | "handle" | "brazier" => {},
+            "checkpoint" => {
+                let .Some(b) = o.body else { fail refuse(o.id,"body","expected a sensor") }
+                if !b.sensor { fail refuse(o.id,"body","expected a sensor") }
+                c.checkpoints.push(Checkpoint { id: o.id.clone(), at: o.position, half: b.half })
+            },
+            "gate" => {
+                let .Some(b) = o.body else { fail refuse(o.id,"body","expected a kinematic box") }
+                if b.motion != "kinematic" || b.shape != "box" { fail refuse(o.id,"body","expected a kinematic box") }
+                // Navigation looks at layer 1 only, and asks each gate itself.
+                if b.layer != GATE_LAYER { fail refuse(o.id,"body.layer","expected $GATE_LAYER") }
+                c.gates.push(Gateway { id: o.id.clone(), at: o.position, half: b.half })
+            },
+            "patrol" => c.patrol.push(o.position),
+            "way" => c.route.push(Waypoint { step: .Go, at: o.position }),
+            "leap" => c.route.push(Waypoint { step: .Leap, at: o.position }),
+            "arm" => if role_of(doc,o.parent) != "lever" { fail refuse(o.id,"parent","expected the lever") },
+            "fire" => if role_of(doc,o.parent) != "brazier" { fail refuse(o.id,"parent","expected the brazier") },
+            "lamp" => if role_of(doc,o.target) != "checkpoint" { fail refuse(o.id,"target","expected a checkpoint") },
+            _ => fail refuse(o.id,"role","choose spawn, guard, patrol, checkpoint, lamp, gate, lever, handle, arm, brazier, fire, way or leap"),
+        }
+    }
+    if c.gates.len() != GATES { fail refuse(doc.id,"gate","expected two objects with this role, found ${c.gates.len()}") }
+    let .Some(first) = c.gates.find_index({ x => x.id == doc.objects[lever].target }) else {
+        fail refuse(doc.objects[lever].id,"target","expected the gate that the first pull opens")
+    }
+    c.first = first
+    if c.patrol.is_empty() { fail refuse(doc.id,"patrol","expected at least one object with this role") }
+    if c.route.is_empty() || c.route[c.route.len()-1].step != .Go { fail refuse(doc.id,"route","expected waypoints that end with a way") }
+    c
+}
+
+priv fn vigil_rules(doc: vena.Scene) -> Option<vena.EngineError> {
+    match try read_course(doc) {
+        .Ok(_) => .None,
+        .Err(e) => .Some(vena.EngineError { message: e.message.clone() }),
+    }
+}
