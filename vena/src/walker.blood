@@ -268,7 +268,7 @@ pub fn World.walk(mut w: World, entity: Entity, mut walker: Walker, intent: Walk
         walker.air_time += dt
         walker_slope(w,entity,mut walker,m,cfg.skin)
         // Wedged between steep faces: nothing to stand on and nowhere to fall.
-        if !was_grounded && delta.y < 0.0 && m.translation.length() < -0.1*delta.y {
+        if !was_grounded && delta.y < 0.0 && m.translation.y > 0.1*delta.y {
             walker.velocity.y = 0.0
             walker.air_time = 0.0
             walker.may_jump = true

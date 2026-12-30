@@ -325,3 +325,25 @@ test "walls stop, corners hold still and a glancing run slides along" {
         assert walker_feet(t).sub(corner).length() < 0.0001
     }
 }
+
+test "a hop cannot squeeze a walker onto a step under a low ceiling" {
+    let w = World.new()
+    let floor = w.spawn(at(0.0,-0.5,0.0))
+    let step = w.spawn(at(3.0,0.125,0.0))
+    let roof = w.spawn(at(2.0,2.03,0.0))
+    let player = w.spawn(at(0.0,0.802,0.0))
+    assert w.add_body(floor,half:v3(20.0,0.5,3.0))
+    assert w.add_body(step,half:v3(2.0,0.125,3.0))
+    assert w.add_body(roof,half:v3(1.4,0.25,3.0))
+    assert w.add_body(player,shape:.Capsule {radius:0.35,half_length:0.45},motion:.Kinematic)
+    let rise: f32 = 0.0
+    let grounded = false
+    for i in 0..600 {
+        if grounded && i > 120 && i%40 == 0 { rise = 6.93 }
+        rise -= 20.0/60.0
+        let m = w.move_character(player,v3(5.2/60.0,rise/60.0,0.0))
+        grounded = m.grounded
+        if (m.grounded && rise < 0.0) || (m.ceiling && rise > 0.0) { rise = 0.0 }
+    }
+    assert w.transforms.get(player) is .Some(t) && t.translation.x < 1.2
+}
