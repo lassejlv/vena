@@ -1,0 +1,365 @@
+namespace vena
+
+/// The level in the world. Rows in roots, models and joints match doc.objects.
+priv struct Mounted {
+    doc: Scene,
+    names: SceneNames,
+    dependencies: Vec<Dependency> = [],
+    prefabs: SceneModels = SceneModels {},
+    roots: Vec<Entity> = [],
+    models: Vec<Option<ModelInstance>> = [],
+    joints: Vec<Option<JointId>> = [],
+}
+
+@derive(Copy)
+priv struct Traveler { entity: Entity, row: u64 }
+
+priv struct SceneState {
+    mounted: Option<Mounted> = .None,
+    travelers: Vec<Traveler> = [],
+    clock: f64 = 0.0,
+    serial: u64 = 0,
+    files: SceneFiles = SceneFiles {},
+    screen: SceneScreen = SceneScreen {},
+}
+
+/// Everything that can fail has already happened. Committing one cannot fail.
+priv struct StagedScene {
+    doc: Scene,
+    names: SceneNames,
+    bodies: Vec<Option<Body>>,
+    dependencies: Vec<Dependency>,
+    /// None keeps the mounted bank, so a layout edit uploads nothing.
+    published: Option<Published>,
+}
+
+/// Reload keeps runtime state wherever the authored record did not change.
+/// Restore keeps every entity but returns it to its authored state.
+/// Replace spawns the whole level again.
+@derive(Copy, Eq)
+priv enum CommitMode { Reload, Restore, Replace }
+
+// Game rules run on a parsed level before any of its files are opened.
+priv fn check_scene(doc: Scene, rules: fn(Scene) -> Option<EngineError>) -> (SceneNames,Vec<Option<Body>>) fails { EngineError } {
+    let names = index_scene(doc)?
+    let verdict = rules(doc)
+    if verdict is .Some(problem) { fail EngineError {message:problem.message.clone()} }
+    let bodies: Vec<Option<Body>> = Vec.with_capacity(doc.objects.len())
+    for o in doc.objects {
+        if o.body is .Some(b) { bodies.push(.Some(scene_body(o.id,b)?)) } else { bodies.push(.None) }
+    }
+    (move names,move bodies)
+}
+
+priv fn travel_pose(o: SceneObject, clock: f64) -> Transform {
+    let pose = o.pose()
+    let .Some(path) = o.travel else { return pose }
+    let turns = clock/path.period.to_f64()
+    let angle = (turns-std.f64.floor(turns)).to_f32()*std.f32.TAU+path.phase
+    pose.translation = pose.translation.add(path.delta.mul(std.f32.sin(angle)))
+    pose
+}
+
+priv fn same_place(a: SceneObject, b: SceneObject) -> bool {
+    a.position == b.position && a.rotation == b.rotation && a.scale == b.scale && a.travel == b.travel
+}
+
+priv fn prefab_content(m: Mounted, id: str) -> Option<FileMark> {
+    for p in m.doc.prefabs {
+        if p.id != id { continue }
+        for d in m.dependencies { if d.file == p.path { return .Some(d.mark) } }
+    }
+    .None
+}
+
+priv fn catalog_draw(names: SceneNames, o: SceneObject, generation: u64) -> Renderable {
+    Renderable {
+        mesh:MeshId {index:names.meshes.get(o.mesh) ?? 0,generation},
+        material:MaterialId {index:names.materials.get(o.material) ?? 0,generation},
+    }
+}
+
+// A new bank renumbers every handle. Prefab nodes spawn in file order, so an
+// unchanged model can be pointed at the new bank without touching its pose.
+priv fn retarget_model(mut w: World, p: Prefab, instance: ModelInstance) {
+    let next: u64 = 0
+    for n in p.nodes {
+        if !n.active { continue }
+        let .Some(group) = n.mesh else { continue }
+        for part in p.groups[group] {
+            let e = instance.primitives[next]
+            next += 1
+            if w.skins.row(e) is .Some(row) { w.skins.values[row].mesh = part.mesh }
+            let _ = w.renderables.edit(e) { r =>
+                r.mesh = part.mesh
+                r.material = part.material
+            }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Revision { fresh: bool = false, moved: bool = false, restore: bool = false, swapped: bool = false }
+
+// Replace the component in place. Joints that name this body stay attached.
+priv fn place_body(mut w: World, e: Entity, body: Body, change: Revision) {
+    let next = body
+    if !change.restore && w.physics.bodies.get(e) is .Some(live) {
+        next.active = live.active
+        if live.motion == body.motion && !change.moved {
+            next.velocity = live.velocity
+            next.angular_velocity = if body.lock_rotation { Vec3 {} } else { live.angular_velocity }
+        }
+    }
+    let _ = w.physics.targets.remove(e)
+    let _ = w.physics.surfaces.remove(e)
+    let _ = w.physics.compounds.remove(e)
+    put(mut w.physics.bodies,e,next)
+    w.physics.wake_all()
+}
+
+priv fn rest_body(mut w: World, e: Entity) {
+    let _ = w.physics.targets.remove(e)
+    let _ = w.physics.bodies.edit(e) { b =>
+        b.velocity = Vec3 {}
+        b.angular_velocity = Vec3 {}
+    }
+    w.physics.wake_all()
+}
+
+/// Bring one root entity from its previous record to the next one.
+priv fn apply_object(mut w: World, e: Entity, before: SceneObject, o: SceneObject, body: Option<Body>, names: SceneNames, change: Revision) {
+    if change.moved {
+        let pose = travel_pose(o,w.scene.clock)
+        let _ = w.transforms.edit(e) { t => t = pose }
+    }
+    if change.restore { w.set_visible(e,true) }
+    if o.mesh.is_empty() {
+        if !before.mesh.is_empty() { let _ = w.renderables.remove(e) }
+    } else {
+        let draw = catalog_draw(names,o,w.assets.bank.generation)
+        if change.fresh || change.restore || before.mesh.is_empty() { put(mut w.renderables,e,draw) }
+        else if change.swapped || before.mesh != o.mesh || before.material != o.material {
+            let _ = w.renderables.edit(e) { r =>
+                r.mesh = draw.mesh
+                r.material = draw.material
+            }
+        }
+    }
+    if body is .Some(target) {
+        if change.fresh || change.restore || before.body != o.body { place_body(mut w,e,target,change) }
+        else if change.moved && w.physics.bodies.contains(e) { rest_body(mut w,e) }
+    } else if before.body is .Some(_) { let _ = w.physics.remove_body(e) }
+}
+
+// The hinge measures its angle from the authored rotations, so rebuilding a
+// joint while the door stands open does not redefine closed.
+priv fn attach_hinge(mut w: World, doc: Scene, row: u64, post: u64, roots: [Entity]) -> Option<JointId> {
+    let o: view SceneObject = doc.objects[row]
+    let .Some(h) = o.hinge else { return .None }
+    let joint = Joint {
+        kind:.Hinge,anchor_a:h.anchor_a,anchor_b:h.anchor_b,axis:h.axis,
+        limits:.Some(Limits {min:h.min,max:h.max}),motor:Motor {speed:h.speed,max_force:h.force},
+    }
+    let .Some(id) = w.add_joint(roots[post],roots[row],joint) else { return .None }
+    let last = w.physics.joints.len()-1
+    w.physics.joints[last].rest = doc.objects[post].pose().rotation.conjugate().mul(o.pose().rotation).unit()
+    .Some(id)
+}
+
+priv fn empty_mount() -> Mounted {
+    Mounted {
+        doc:Scene {id:"",name:""},
+        names:SceneNames {objects:Map.new(),meshes:Map.new(),materials:Map.new(),prefabs:Map.new()},
+    }
+}
+
+priv fn commit_scene(mut w: World, move next: StagedScene, mode: CommitMode) {
+    let StagedScene {doc,names,bodies,dependencies,published} = move next
+    let old = std.mem.replace(mut w.scene.mounted,.None) ?? empty_mount()
+    let count = doc.objects.len()
+    if mode != .Reload { w.scene.clock = 0.0 }
+
+    // Pair records by ID. An entity the game removed stays removed until its
+    // record changes, and then it comes back as a new entity.
+    let kept: Vec<Option<u64>> = Vec.filled(count,.None)
+    let claimed: Vec<bool> = Vec.filled(old.roots.len(),false)
+    for i in 0..count {
+        if mode == .Replace { break }
+        let .Some(k) = old.names.objects.get_view(doc.objects[i].id) else { continue }
+        let gone = !w.alive(old.roots[k])
+        if gone && (mode == .Restore || old.doc.objects[k] != doc.objects[i]) { continue }
+        kept[i] = .Some(k)
+        claimed[k] = true
+    }
+    for k in 0..old.roots.len() {
+        if claimed[k] { continue }
+        if old.models[k] is .Some(m) { detach_model(m,mut w) }
+        let _ = w.despawn(old.roots[k])
+    }
+
+    let mount = Mounted {doc:move doc,names:move names,dependencies:move dependencies}
+    let same_model: Vec<bool> = Vec.with_capacity(count)
+    for i in 0..count {
+        let o: view SceneObject = mount.doc.objects[i]
+        let same = kept[i] is .Some(k) && old.doc.objects[k].prefab == o.prefab
+            && (o.prefab.is_empty() || prefab_content(old,o.prefab) == prefab_content(mount,o.prefab))
+        same_model.push(same)
+    }
+    let swapped = published is .Some(_)
+    if move published is .Some(assets) {
+        let Published {bank,models} = move assets
+        w.assets.bank = move bank
+        mount.prefabs = move models
+    } else { mount.prefabs = std.mem.replace(mut old.prefabs,SceneModels {}) }
+
+    // Release every changed parent first. Two objects can then trade places.
+    for i in 0..count {
+        let o: view SceneObject = mount.doc.objects[i]
+        if kept[i] is .Some(k) {
+            mount.roots.push(old.roots[k])
+            if old.doc.objects[k].parent != o.parent { let _ = w.detach(old.roots[k]) }
+        } else { mount.roots.push(w.spawn(travel_pose(o,w.scene.clock))) }
+    }
+    let blank = SceneObject {id:""}
+    for i in 0..count {
+        let e = mount.roots[i]
+        let o: view SceneObject = mount.doc.objects[i]
+        let change = Revision {fresh:true,moved:true,swapped}
+        if kept[i] is .Some(k) {
+            let before: view SceneObject = old.doc.objects[k]
+            change = Revision {restore:mode == .Restore,moved:mode == .Restore || !same_place(before,o),swapped}
+            if w.alive(e) { apply_object(mut w,e,before,o,mount_body(bodies,i),mount.names,change) }
+        } else { apply_object(mut w,e,blank,o,mount_body(bodies,i),mount.names,change) }
+
+        let model: Option<ModelInstance> = .None
+        if kept[i] is .Some(k) { model = std.Vec.replace(mut old.models,k,.None) ?? .None }
+        if !same_model[i] {
+            if model is .Some(m) { detach_model(m,mut w) }
+            model = .None
+            if !o.prefab.is_empty() && w.alive(e) {
+                let slot = mount.prefabs.slots[mount.names.prefabs.get(o.prefab) ?? 0]
+                model = .Some(attach_model(mount.prefabs.items[slot],mut w,e))
+            }
+        } else if swapped && model is .Some(m) {
+            retarget_model(mut w,mount.prefabs.items[mount.prefabs.slots[mount.names.prefabs.get(o.prefab) ?? 0]],m)
+        }
+        mount.models.push(move model)
+    }
+    for i in 0..count {
+        let o: view SceneObject = mount.doc.objects[i]
+        if o.parent.is_empty() { continue }
+        let p = mount.names.objects.get(o.parent) ?? i
+        let same = kept[i] is .Some(k) && kept[p] is .Some(_) && old.doc.objects[k].parent == o.parent
+        if !same { let _ = w.set_parent(mount.roots[i],mount.roots[p]) }
+    }
+    for i in 0..count {
+        let o: view SceneObject = mount.doc.objects[i]
+        let id: Option<JointId> = if kept[i] is .Some(k) { old.joints[k] } else { .None }
+        let same = false
+        let post = i
+        if o.hinge is .Some(h) {
+            post = mount.names.objects.get(h.anchor) ?? i
+            same = mode == .Reload && id is .Some(_) && kept[i] is .Some(k) && kept[post] is .Some(q)
+                && old.doc.objects[k].hinge == o.hinge && same_place(old.doc.objects[k],o)
+                && same_place(old.doc.objects[q],mount.doc.objects[post])
+        }
+        if !same {
+            if id is .Some(stale) { let _ = w.physics.remove_joint(stale) }
+            id = attach_hinge(mut w,mount.doc,i,post,mount.roots)
+        }
+        mount.joints.push(id)
+    }
+    w.scene.travelers.clear()
+    for i in 0..count {
+        if mount.doc.objects[i].travel is .Some(_) { w.scene.travelers.push(Traveler {entity:mount.roots[i],row:i}) }
+    }
+    w.scene.mounted = .Some(move mount)
+    w.scene.serial += 1
+    w.propagate()
+}
+
+priv fn mount_body(bodies: [Option<Body>], i: u64) -> Option<Body> { bodies[i] }
+
+/// Advance level time and aim moving platforms at their next pose. App.step
+/// calls this before FixedUpdate, so a game system can still override a target.
+pub fn World.advance_scene(mut w: World, seconds: f64) {
+    if w.physics.paused || w.scene.travelers.is_empty() { return }
+    w.scene.clock += seconds
+    for i in 0..w.scene.travelers.len() {
+        let t = w.scene.travelers[i]
+        let .Some(m) = w.scene.mounted else { return }
+        let pose = travel_pose(m.doc.objects[t.row],w.scene.clock)
+        let _ = w.set_kinematic_target(t.entity,pose)
+    }
+}
+
+/// The level as it is now, including edits that are not saved yet.
+pub fn World.scene_doc(w: World) -> Option<view Scene> {
+    let .Some(m) = w.scene.mounted else { return .None }
+    .Some(m.doc)
+}
+
+/// Changes whenever the level does. Zero means no level is open.
+pub fn World.scene_revision(w: World) -> u64 { if w.scene.mounted is .Some(_) { w.scene.serial } else { 0 } }
+
+/// The same authored ID keeps the same entity across reloads.
+pub fn World.scene_entity(w: World, id: str) -> Option<Entity> {
+    let .Some(m) = w.scene.mounted else { return .None }
+    let .Some(i) = m.names.objects.get_view(id) else { return .None }
+    let e = m.roots[i]
+    if w.alive(e) { .Some(e) } else { .None }
+}
+
+pub fn World.scene_joint(w: World, id: str) -> Option<JointId> {
+    let .Some(m) = w.scene.mounted else { return .None }
+    let .Some(i) = m.names.objects.get_view(id) else { return .None }
+    m.joints[i]
+}
+
+priv fn stage_edit(w: World, move doc: Scene, rules: fn(Scene) -> Option<EngineError>) -> StagedScene fails { EngineError } {
+    let .Some(m) = w.scene.mounted else { fail EngineError {message:"No level is open"} }
+    let (names,bodies) = check_scene(doc,rules)?
+    if !same_catalog(m.doc,doc) {
+        fail scene_error(doc.id,"assets","change meshes, materials and prefabs in the file")
+    }
+    StagedScene {doc:move doc,names:move names,bodies:move bodies,dependencies:m.dependencies.clone(),published:.None}
+}
+
+/// Rules for a level that needs nothing beyond the engine's own checks.
+pub fn any_scene(_doc: Scene) -> Option<EngineError> { .None }
+
+/// Edit objects or settings in the running level. The edit is refused as a
+/// whole if the result is invalid. It stays unsaved until save_scene.
+pub fn World.edit_scene(mut w: World, rules: fn(Scene) -> Option<EngineError>, edit: (mut Scene) -> () from {}) fails { EngineError } {
+    let .Some(m) = w.scene.mounted else { fail EngineError {message:"No level is open"} }
+    let doc = m.doc.clone()
+    edit(mut doc)
+    if doc == m.doc { return }
+    let next = stage_edit(w,move doc,rules)?
+    commit_scene(mut w,move next,.Reload)
+    w.scene.files.dirty = true
+}
+
+/// Put every object back to its authored state without reading the file.
+/// Entities keep their identity. Use this to restart a run.
+pub fn World.restore_scene(mut w: World) fails { EngineError } {
+    let .Some(m) = w.scene.mounted else { return }
+    let next = stage_edit(w,m.doc.clone(),any_scene)?
+    commit_scene(mut w,move next,.Restore)
+}
+
+/// Remove the level's entities and release its meshes and textures. Entities
+/// the game spawned itself, and permanent assets, are left alone.
+pub fn World.close_scene(mut w: World) {
+    let .Some(m) = std.mem.replace(mut w.scene.mounted,.None) else { return }
+    for i in 0..m.roots.len() {
+        if m.models[i] is .Some(model) { detach_model(model,mut w) }
+        let _ = w.despawn(m.roots[i])
+    }
+    w.assets.bank = SceneBank {}
+    w.scene.travelers.clear()
+    w.scene.clock = 0.0
+    w.scene.files = SceneFiles {}
+    w.propagate()
+}

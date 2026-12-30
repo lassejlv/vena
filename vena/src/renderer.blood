@@ -266,6 +266,7 @@ priv fn render_frame(mut r: Renderer, mut w: World, mut plan: RenderPlan, dst: I
     r.reclaim(slot)?
     r.resize(width, height)?
     r.upload(w.assets)?
+    draw_scene_notices(mut w, aspect)
     prepare_hud(mut r, w.hud)?
     let canvas = v4(aspect*w.hud.height,w.hud.height,0.0,0.0)
     let bytes = (plan.shadow.count + plan.color.count) * std.mem.size_of<Instance>()

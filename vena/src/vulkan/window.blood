@@ -64,7 +64,8 @@ priv fn sdl_poll(win: u64, mut input: Input, options: Window) -> bool needs { Pl
     true
 }
 
-priv fn vk_run<G: std.Storable>(mut app: App<G>, options: Window) needs { Platform } fails { EngineError } {
+priv fn vk_run<G: std.Storable>(mut app: App<G>, options: Window, between: (mut App<G>, Input) -> () from {})
+    needs { Platform } fails { EngineError } {
     if !Platform.init_sdl(32) { fail sdl_failure("Initialize SDL3 video") }
     defer Platform.quit_sdl()
     let device = vk_need(Platform.create_gpu(2,false,c"vulkan"),"Open Vulkan")?
@@ -114,6 +115,7 @@ priv fn vk_run<G: std.Storable>(mut app: App<G>, options: Window) needs { Platfo
         }
         let now = std.perf.now_ns()
         input.aspect = width.to_f32()/height.to_f32()
+        between(mut app,input)
         app.step((now-last).to_f64()*0.000000001,input)
         last = now
         stream_audio(mut sound,app.world.audio,input.focused)?

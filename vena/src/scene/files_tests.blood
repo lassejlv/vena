@@ -1,0 +1,259 @@
+namespace vena
+
+priv fn tile(shade: u8) -> Vec<u8> { png_bgra(2,2,[shade;16]) }
+
+priv fn yard() -> Scene {
+    Scene {id:"yard",name:"Yard",
+        meshes:[SceneMesh {id:"cube",primitive:"box"}],
+        materials:[SceneMaterial {id:"paint"},SceneMaterial {id:"tiles",texture:"tiles.png"}],
+        prefabs:[ScenePrefab {id:"gate",path:"gate.prefab.json"}],
+        objects:[
+            SceneObject {id:"ball",body:.Some(SceneBody {motion:"dynamic"}),position:v3(0.0,4.0,0.0)},
+            SceneObject {id:"floor",mesh:"cube",material:"tiles",body:.Some(SceneBody {half:v3(5.0,0.5,5.0)})},
+            SceneObject {id:"arch",prefab:"gate",position:v3(2.0,0.0,0.0)},
+        ]}
+}
+
+priv fn write_yard() needs { std.sys.Fs } fails { EngineError, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("levels")?
+    std.sys.Fs.write_atomic("levels/tiles.png",tile(90))?
+    std.sys.Fs.write_atomic("levels/gate.prefab.json",r#"{"version":1,"parts":[{"mesh":"cube","material":"paint"},{"mesh":"cube","material":"tiles","position":{"y":2}}]}"#)?
+    yard().save("levels/yard.level.json")?
+}
+
+// A change must be seen twice before it is read, so a half-written file is not.
+priv fn poll_twice(mut w: World) -> bool needs { std.sys.Fs } {
+    let first = w.poll_scene(any_scene)
+    w.poll_scene(any_scene) || first
+}
+
+priv struct Fingerprint { count: u64, revision: u64, generation: u64, ball: Option<Entity>, y: f32, vy: f32, meshes: u64, textures: u64, bodies: u64 }
+
+priv fn fingerprint(w: World) -> Fingerprint {
+    let print = Fingerprint {
+        count:w.len(),revision:w.scene_revision(),generation:w.assets.scene_generation(),ball:w.scene_entity("ball"),y:0.0,vy:0.0,
+        meshes:w.assets.mesh_count(),textures:w.assets.texture_count(),bodies:w.physics.bodies.len(),
+    }
+    if print.ball is .Some(e) {
+        if w.transforms.get(e) is .Some(t) { print.y = t.translation.y }
+        if w.physics.bodies.get(e) is .Some(b) { print.vy = b.velocity.y }
+    }
+    print
+}
+
+priv fn unchanged(a: Fingerprint, b: Fingerprint) -> bool {
+    a.count == b.count && a.revision == b.revision && a.generation == b.generation && a.ball == b.ball
+        && a.y == b.y && a.vy == b.vy && a.meshes == b.meshes && a.textures == b.textures && a.bodies == b.bodies
+}
+
+test "every refused edit leaves the running world untouched and a correction recovers" {
+    provide { std.sys.MemFs } {
+        write_yard()?
+        let w = World.new()
+        w.load_scene("levels/yard.level.json",any_scene)?
+        for _i in 0..12 { w.physics.step(mut w.transforms,1.0/60.0) }
+        let good = std.sys.Fs.read_text("levels/yard.level.json")?
+        let before = fingerprint(w)
+        assert before.vy < 0.0 && w.physics.bodies.len() == 2
+        let bad = [
+            "", "{", good[..good.len()/2].clone(),
+            std.text.replace(good,"\"motion\": \"dynamic\"","\"motion\": \"bouncy\""),
+            std.text.replace(good,"\"mesh\": \"cube\"","\"mesh\": \"missing\""),
+            std.text.replace(good,"tiles.png","absent.png"),
+            std.text.replace(good,"gate.prefab.json","absent.prefab.json"),
+            std.text.replace(good,"\"version\": 2","\"version\": 7"),
+        ]
+        for text in bad {
+            assert text != good
+            std.sys.Fs.write_atomic("levels/yard.level.json",text)?
+            assert !poll_twice(mut w)
+            assert !w.scene_problem().is_empty()
+            assert unchanged(before,fingerprint(w))
+        }
+        std.sys.Fs.write_atomic("levels/yard.level.json",good)?
+        let _ = poll_twice(mut w)
+        assert w.scene_problem().is_empty() && unchanged(before,fingerprint(w))
+        let doc = yard()
+        doc.objects[2].position.x = 7.0
+        doc.save("levels/yard.level.json")?
+        assert poll_twice(mut w)
+        assert w.scene_revision() != before.revision && w.scene_entity("ball") == before.ball
+        assert w.assets.scene_generation() == before.generation
+    }
+}
+
+test "a missing asset that appears later finishes the edit without touching the level" {
+    provide { std.sys.MemFs } {
+        write_yard()?
+        let w = World.new()
+        w.load_scene("levels/yard.level.json",any_scene)?
+        let doc = yard()
+        doc.materials[0].texture = "new.png"
+        doc.save("levels/yard.level.json")?
+        assert !poll_twice(mut w)
+        assert w.scene_problem().contains("paint") && w.scene_problem().contains("texture")
+        std.sys.Fs.write_atomic("levels/new.png",[1,2,3])?
+        assert !poll_twice(mut w) && w.scene_problem().contains("PNG")
+        std.sys.Fs.write_atomic("levels/new.png",tile(12))?
+        assert poll_twice(mut w)
+        assert w.scene_problem().is_empty() && w.assets.texture_count() == 2
+    }
+}
+
+test "same-size texture and prefab edits reload without disturbing the simulation" {
+    provide { std.sys.MemFs } {
+        write_yard()?
+        let w = World.new()
+        w.load_scene("levels/yard.level.json",any_scene)?
+        for _i in 0..12 { w.physics.step(mut w.transforms,1.0/60.0) }
+        let before = fingerprint(w)
+        let old = tile(90)
+        let next = tile(91)
+        assert old.len() == next.len()
+        std.sys.Fs.write_atomic("levels/tiles.png",next)?
+        assert poll_twice(mut w)
+        assert texture_at(w.assets,0).rgba[0] == 91
+        assert w.assets.scene_generation() != before.generation && w.assets.texture_count() == 1
+        let after = fingerprint(w)
+        assert after.ball == before.ball && after.y == before.y && after.vy == before.vy && after.count == before.count
+        for i in 0..w.renderables.len() {
+            assert w.assets.has_mesh(w.renderables.value(i).mesh) && w.assets.has_material(w.renderables.value(i).material)
+        }
+        let .Some(arch) = w.scene_entity("arch") else { assert false; return }
+        std.sys.Fs.write_atomic("levels/gate.prefab.json",r#"{"version":1,"parts":[{"mesh":"cube","material":"paint"}]}"#)?
+        assert poll_twice(mut w)
+        assert w.scene_entity("arch") == .Some(arch) && w.len() == before.count-2
+        assert fingerprint(w).vy == before.vy
+        assert !poll_twice(mut w)
+    }
+}
+
+test "a second write inside one timestamp tick is still found" {
+    provide { std.sys.MemFs } {
+        write_yard()?
+        let w = World.new()
+        w.load_scene("levels/yard.level.json",any_scene)?
+        std.sys.Fs.write_atomic("levels/tiles.png",tile(20))?
+        // Pretend the first read happened before the write and saw this stamp.
+        for file in mut w.scene.files.watched {
+            file.stamp = file_stamp(file.path)
+            file.seen = file.stamp
+        }
+        assert w.poll_scene(any_scene)
+        assert texture_at(w.assets,0).rgba[0] == 20
+        for _i in 0..40 { assert !w.poll_scene(any_scene) }
+        assert !(w.scene.files.watched.any { f => f.settle != 0 })
+    }
+}
+
+test "unsaved edits survive a file change until the player chooses" {
+    provide { std.sys.MemFs } {
+        write_yard()?
+        let path = "levels/yard.level.json"
+        let w = World.new()
+        w.load_scene(path,any_scene)?
+        w.edit_scene(any_scene) { doc => doc.objects[2].position.x = 3.0 }?
+        assert w.scene_unsaved()
+        assert (try w.edit_scene(any_scene) { doc => doc.objects[0].parent = "nowhere" }) is .Err(_)
+        assert w.scene_doc() is .Some(kept) && kept.objects[0].parent.is_empty() && kept.objects[2].position.x == 3.0
+        let theirs = yard()
+        theirs.objects[2].position.x = 9.0
+        theirs.save(path)?
+        assert !poll_twice(mut w) && w.scene_conflict()
+        assert w.scene_doc() is .Some(mine) && mine.objects[2].position.x == 3.0
+        std.sys.Fs.write_atomic("levels/tiles.png",tile(33))?
+        assert poll_twice(mut w) && texture_at(w.assets,0).rgba[0] == 33
+        assert w.scene_doc() is .Some(both) && both.objects[2].position.x == 3.0 && w.scene_conflict()
+        assert (try w.reload_scene(any_scene)) is .Err(_)
+        assert (try w.save_scene()) is .Err(_)
+        assert Scene.load(path)?.objects[2].position.x == 9.0
+        w.save_scene(true)?
+        assert Scene.load(path)?.objects[2].position.x == 3.0 && !w.scene_conflict() && !w.scene_unsaved()
+        assert !poll_twice(mut w)
+        w.edit_scene(any_scene) { doc => doc.objects[2].position.x = 4.0 }?
+        w.reload_scene(any_scene,true)?
+        assert w.scene_doc() is .Some(back) && back.objects[2].position.x == 3.0 && !w.scene_unsaved()
+    }
+}
+
+test "a refused discard keeps the unsaved edits" {
+    provide { std.sys.MemFs } {
+        write_yard()?
+        let w = World.new()
+        w.load_scene("levels/yard.level.json",any_scene)?
+        w.edit_scene(any_scene) { doc => doc.objects[2].position.x = 3.0 }?
+        std.sys.Fs.write_atomic("levels/yard.level.json","{ nope")?
+        assert (try w.reload_scene(any_scene,true)) is .Err(e) && e.message.contains("line 1")
+        assert w.scene_unsaved() && w.scene_doc() is .Some(doc) && doc.objects[2].position.x == 3.0
+    }
+}
+
+test "a failed switch keeps the level, a good one replaces it and close releases assets" {
+    provide { std.sys.MemFs } {
+        write_yard()?
+        std.sys.Fs.write_atomic("levels/broken.level.json","[]")?
+        Scene {id:"bare",name:"Bare",objects:[SceneObject {id:"ball",body:.Some(SceneBody {})}]}.save("levels/bare.level.json")?
+        let w = World.new()
+        let mine = w.assets.add_mesh(cuboid(splat(1.0)))
+        let paint = w.assets.add_material(Material {})
+        let lamp = w.spawn_mesh(mine,paint)
+        w.load_scene("levels/yard.level.json",any_scene)?
+        let before = fingerprint(w)
+        assert (try w.load_scene("levels/broken.level.json",any_scene)) is .Err(_)
+        assert (try w.load_scene("levels/nothing.level.json",any_scene)) is .Err(_)
+        assert unchanged(before,fingerprint(w)) && w.scene_path() == "levels/yard.level.json"
+        let .Some(floor) = w.scene_entity("floor") else { assert false; return }
+        let .Some(stale) = w.renderables.get(floor) else { assert false; return }
+        assert w.assets.has_mesh(stale.mesh)
+        w.load_scene("levels/bare.level.json",any_scene)?
+        assert before.ball is .Some(old) && !w.alive(old) && !w.alive(floor) && w.len() == 2 && w.assets.mesh_count() == 1
+        assert !w.assets.has_mesh(stale.mesh) && !w.assets.has_material(stale.material)
+        // A game that kept an old handle draws nothing instead of another mesh.
+        assert w.renderables.edit(lamp) { r => r.mesh = stale.mesh }
+        let plan = RenderPlan.new()
+        w.propagate()
+        plan.extract(w,1.0)
+        assert plan.stats.visible == 0
+        w.close_scene()
+        assert w.len() == 1 && w.alive(lamp) && w.scene_revision() == 0 && w.scene_entity("ball") is .None
+        assert w.assets.mesh_count() == 1 && w.assets.texture_count() == 0 && w.assets.has_mesh(mine)
+    }
+}
+
+priv fn press(mut w: World, key: Key, shift: bool, now: u64) needs { std.sys.Fs } {
+    let input = Input.new()
+    input.set(.Shift,shift)
+    input.set(key,true)
+    scene_frame(mut w,any_scene,input,true,now)
+}
+
+test "level keys save, reload, switch and report through the engine overlay" {
+    provide { std.sys.MemFs } {
+        write_yard()?
+        Scene {id:"bare",name:"Bare"}.save("levels/bare.level.json")?
+        let w = World.new()
+        w.load_scene("levels/yard.level.json",any_scene)?
+        w.set_levels(["levels/yard.level.json","levels/bare.level.json"])
+        w.edit_scene(any_scene) { doc => doc.objects[2].position.x = 6.0 }?
+        press(mut w,.L,false,1000000000)
+        assert w.scene_path() == "levels/yard.level.json"
+        press(mut w,.K,false,2000000000)
+        assert !w.scene_unsaved() && Scene.load("levels/yard.level.json")?.objects[2].position.x == 6.0
+        press(mut w,.H,false,3000000000)
+        draw_scene_notices(mut w,1.6)
+        let shown = w.hud.notices.len()
+        assert shown > 8 && w.hud.ops.is_empty()
+        draw_scene_notices(mut w,1.6)
+        assert w.hud.notices.len() == shown
+        press(mut w,.L,false,4000000000)
+        assert w.scene_doc() is .Some(doc) && doc.id == "bare"
+        press(mut w,.L,false,5000000000)
+        assert w.scene_doc() is .Some(again) && again.id == "yard"
+    }
+}
+
+test "long messages wrap inside the card and never split a character" {
+    let lines = wrap_text("gate-07 · position: a verylongunbrokenpathsegmentthatdoesnotfit æøå end",16)
+    for line in lines { assert line.len() <= 16 && !line.is_empty() }
+    assert lines[0] == "gate-07 /"
+}

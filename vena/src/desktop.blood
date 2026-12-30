@@ -3,8 +3,14 @@ namespace vena
 /// A single game entry point. The target check is constant at compile time,
 /// so no SDL calls are linked on macOS and no Apple calls on Linux or Windows.
 pub fn run<G: std.Storable>(mut app: App<G>, options: Window) needs { Platform } fails { EngineError } {
-    if std.os.target() is .MacOs { metal_run(mut app,options)? }
-    else { vk_run(mut app,options)? }
+    run_host(mut app,options) { _app, _input => () }?
+}
+
+/// Between runs once per presented frame, after input and before App.step.
+priv fn run_host<G: std.Storable>(mut app: App<G>, options: Window, between: (mut App<G>, Input) -> () from {})
+    needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs { metal_run(mut app,options,between)? }
+    else { vk_run(mut app,options,between)? }
 }
 
 pub fn snapshot(mut w: World, width: u64, height: u64, graphics: Graphics = Graphics {}) -> Vec<u8>

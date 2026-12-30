@@ -1,0 +1,229 @@
+namespace vena
+
+/// Polls after a change during which contents are read again. A second write of
+/// the same size inside one timestamp tick leaves every field of stat alone.
+priv const SETTLE_POLLS: u64 = 16
+
+@derive(Copy, Eq)
+priv struct FileStamp { present: bool = false, size: u64 = 0, modified: i64 = 0, changed: i64 = 0, node: u64 = 0 }
+
+priv struct Watched {
+    path: str,
+    stamp: FileStamp,
+    /// The stamp seen last. A new one must repeat before the file is read.
+    seen: FileStamp,
+    mark: Option<FileMark>,
+    settle: u64 = SETTLE_POLLS,
+}
+
+priv struct SceneFiles {
+    path: str = "",
+    levels: Vec<str> = [],
+    /// Contents on disk that the running level was read from or saved to.
+    mark: Option<FileMark> = .None,
+    dirty: bool = false,
+    /// The file changed on disk while the level held unsaved edits.
+    conflict: bool = false,
+    problem: str = "",
+    watched: Vec<Watched> = [],
+}
+
+priv fn file_stamp(path: str) -> FileStamp needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError {..} => return FileStamp {} }
+    FileStamp {present:true,size:st.len,modified:st.modified.ns,changed:st.changed.ns,node:st.inode}
+}
+
+priv fn read_mark(path: str) -> Option<FileMark> needs { std.sys.Fs } {
+    let bytes = scene_bytes(path,268435456) catch { EngineError {..} => return .None }
+    .Some(file_mark(bytes))
+}
+
+priv fn level_folder(path: str) -> str { if std.path.parent_view(path) is .Some(folder) { folder.to_owned() } else { "" } }
+
+// Keep what is known about files that stay on the list. New ones start from
+// their stamp now, and settle covers a write that races this read.
+priv fn watch_files(mut files: SceneFiles, paths: Vec<str>) needs { std.sys.Fs } {
+    let next: Vec<Watched> = Vec.with_capacity(paths.len())
+    for path in paths {
+        if (next.any { w => w.path == path }) { continue }
+        let known = files.watched.find_index { w => w.path == path }
+        if known is .Some(i) {
+            let w: view Watched = files.watched[i]
+            next.push(Watched {path:path.clone(),stamp:w.stamp,seen:w.seen,mark:w.mark,settle:w.settle})
+        } else {
+            let stamp = file_stamp(path)
+            next.push(Watched {path:path.clone(),stamp,seen:stamp,mark:read_mark(path)})
+        }
+    }
+    files.watched = move next
+}
+
+priv fn scene_files(path: str, a: Scene, b: Option<view Scene>) -> Vec<str> {
+    let folder = level_folder(path)
+    let paths: Vec<str> = [path.clone()]
+    add_assets(mut paths,folder,a)
+    if b is .Some(doc) { add_assets(mut paths,folder,doc) }
+    paths
+}
+
+priv fn add_assets(mut paths: Vec<str>, folder: str, doc: Scene) {
+    for m in doc.materials { if !m.texture.is_empty() { paths.push(std.path.join(folder,m.texture)) } }
+    for p in doc.prefabs { paths.push(std.path.join(folder,p.path)) }
+}
+
+// True when some watched file has different contents than at the last attempt.
+priv fn files_changed(mut files: SceneFiles) -> bool needs { std.sys.Fs } {
+    let changed = false
+    let waiting = false
+    for w in mut files.watched {
+        let now = file_stamp(w.path)
+        if now != w.stamp {
+            // Editors can truncate and then write. Wait for two equal polls.
+            if now != w.seen {
+                w.seen = now
+                waiting = true
+                continue
+            }
+            w.stamp = now
+            w.settle = SETTLE_POLLS
+        } else if w.settle == 0 { continue } else { w.settle -= 1 }
+        let mark: Option<FileMark> = if now.present { read_mark(w.path) } else { .None }
+        if mark != w.mark {
+            w.mark = mark
+            changed = true
+        }
+    }
+    changed && !waiting
+}
+
+/// Read, check and load everything a level names. The world is only read here.
+priv fn prepare_scene(mut w: World, path: str, move doc: Scene, rules: fn(Scene) -> Option<EngineError>, current: bool)
+    -> StagedScene needs { std.sys.Fs } fails { EngineError } {
+    // Watch what this version needs before looking for it. A missing file can
+    // then appear later and finish the load.
+    if current {
+        let running: Option<view Scene> = if w.scene.mounted is .Some(m) { .Some(m.doc) } else { .None }
+        let paths = scene_files(path,doc,running)
+        watch_files(mut w.scene.files,paths)
+    }
+    let (names,bodies) = check_scene(doc,rules)?
+    let sources = read_sources(doc,level_folder(path))?
+    let reuse = w.scene.mounted is .Some(m) && same_catalog(m.doc,doc) && same_content(m.dependencies,sources.dependencies)
+    let published: Option<Published> = .None
+    if !reuse { published = .Some(prepare_bank(doc,names,sources)?) }
+    let SourceSet {dependencies,..} = move sources
+    StagedScene {doc:move doc,names:move names,bodies:move bodies,dependencies:move dependencies,published:move published}
+}
+
+priv fn read_level(path: str) -> (Scene,FileMark) needs { std.sys.Fs } fails { EngineError } {
+    let bytes = scene_bytes(path,16777216)?
+    let mark = file_mark(bytes)
+    (decode_level(path,move bytes)?,mark)
+}
+
+/// Open a level in place of the current one. Rules are the game's own check on
+/// the parsed level, for example that it has a spawn point. Every object is spawned again. If
+/// anything in the new level is wrong, the running level carries on untouched.
+pub fn World.load_scene(mut w: World, path: str, rules: fn(Scene) -> Option<EngineError>) needs { std.sys.Fs } fails { EngineError } {
+    try {
+        let (doc,mark) = read_level(path)?
+        let next = prepare_scene(mut w,path,move doc,rules,false)?
+        let paths = scene_files(path,next.doc,.None)
+        commit_scene(mut w,move next,.Replace)
+        w.scene.files.path = path.clone()
+        w.scene.files.watched.clear()
+        watch_files(mut w.scene.files,paths)
+        settle_files(mut w.scene.files,.Some(mark))
+    } catch {
+        EngineError {message} => {
+            w.scene.files.problem = message.clone()
+            fail EngineError {message}
+        },
+    }
+}
+
+priv fn settle_files(mut files: SceneFiles, mark: Option<FileMark>) {
+    files.mark = mark
+    files.dirty = false
+    files.conflict = false
+    files.problem = ""
+}
+
+// Unsaved edits win over the level file but still pick up changed assets.
+priv fn refresh_scene(mut w: World, rules: fn(Scene) -> Option<EngineError>, discard: bool) needs { std.sys.Fs } fails { EngineError } {
+    let .Some(m) = w.scene.mounted else { fail EngineError {message:"No level is open"} }
+    let path = w.scene.files.path.clone()
+    let keep = w.scene.files.dirty && !discard
+    let mark = w.scene.files.mark
+    let doc = if keep {
+        w.scene.files.conflict = read_mark(path) != mark
+        m.doc.clone()
+    } else {
+        let (read,now) = read_level(path)?
+        mark = .Some(now)
+        move read
+    }
+    let next = prepare_scene(mut w,path,move doc,rules,true)?
+    let same = next.published is .None && w.scene.mounted is .Some(running) && running.doc == next.doc
+    if !same { commit_scene(mut w,move next,.Reload) }
+    if keep { w.scene.files.problem = "" } else { settle_files(mut w.scene.files,mark) }
+}
+
+priv fn try_refresh(mut w: World, rules: fn(Scene) -> Option<EngineError>, discard: bool) needs { std.sys.Fs } fails { EngineError } {
+    refresh_scene(mut w,rules,discard) catch {
+        EngineError {message} => {
+            w.scene.files.problem = message.clone()
+            fail EngineError {message}
+        },
+    }
+}
+
+/// Read the level file again and apply what changed. Objects whose records did
+/// not change keep their pose, velocity and entity. Unsaved edits are only
+/// dropped with discard.
+pub fn World.reload_scene(mut w: World, rules: fn(Scene) -> Option<EngineError>, discard: bool = false) needs { std.sys.Fs } fails { EngineError } {
+    if w.scene.files.dirty && !discard { fail EngineError {message:"This level has unsaved edits"} }
+    try_refresh(mut w,rules,discard)?
+}
+
+/// Look for edits to the level, its textures and its prefabs. Call between
+/// frames, never from a system. True when the level changed. A bad edit is
+/// kept in scene_problem while the last good level plays on.
+pub fn World.poll_scene(mut w: World, rules: fn(Scene) -> Option<EngineError>) -> bool needs { std.sys.Fs } {
+    if w.scene.mounted is .None || !files_changed(mut w.scene.files) { return false }
+    let before = w.scene.serial
+    let result = try try_refresh(mut w,rules,false)
+    result is .Ok(_) && w.scene.serial != before
+}
+
+/// Write the running level to its file as one atomic replacement. If the file
+/// changed since it was read, nothing is written unless overwrite is set.
+pub fn World.save_scene(mut w: World, overwrite: bool = false) needs { std.sys.Fs } fails { EngineError } {
+    let .Some(m) = w.scene.mounted else { fail EngineError {message:"No level is open"} }
+    let path = w.scene.files.path.clone()
+    let found = read_mark(path)
+    if !overwrite && found is .Some(_) && found != w.scene.files.mark {
+        w.scene.files.conflict = true
+        fail EngineError {message:"$path changed on disk since it was loaded"}
+    }
+    let text = m.doc.encode()?
+    write_scene(path,text)?
+    let mark = file_mark(text)
+    settle_files(mut w.scene.files,.Some(mark))
+    for file in mut w.scene.files.watched {
+        if file.path == path {
+            file.stamp = file_stamp(path)
+            file.seen = file.stamp
+            file.mark = .Some(mark)
+            file.settle = SETTLE_POLLS
+        }
+    }
+}
+
+/// Levels the player can switch between. The open level need not be listed.
+pub fn World.set_levels(mut w: World, move paths: Vec<str>) { w.scene.files.levels = move paths }
+pub fn World.scene_path(w: World) -> str { w.scene.files.path.clone() }
+/// The last load, reload or edit that was refused. Empty when all is well.
+pub fn World.scene_problem(w: World) -> str { w.scene.files.problem.clone() }
+pub fn World.scene_unsaved(w: World) -> bool { w.scene.files.dirty }
+pub fn World.scene_conflict(w: World) -> bool { w.scene.files.conflict }

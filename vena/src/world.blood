@@ -77,6 +77,7 @@ pub struct World {
     hud: Hud,
     physics: Physics,
     assets: Assets,
+    priv scene: SceneState = SceneState {},
     camera: Camera = Camera {},
     sun: Sun = Sun {},
     environment: Environment = Environment {},
@@ -87,6 +88,7 @@ pub fn World.new() -> World {
         entities: Entities.new(), transforms: Components.new(), renderables: Components.new(),
         skins: Components.new(), lights: Components.new(), parents: Components.new(), globals: [], resolved: [], hidden: Components.new(), hidden_tree: [], path: [],
         commands: Commands.new(), audio: Audio.new(), hud: Hud.new(), physics: Physics.new(), assets: Assets.new(),
+
     }
 }
 

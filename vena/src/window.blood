@@ -9,6 +9,8 @@ pub struct Window {
     show_stats: bool = true,
     debug_keys: bool = true,
     exit_on_escape: bool = true,
+    /// J, K, L and H control the open level in run_live.
+    level_keys: bool = true,
     frame_limit: u64 = 0,
     graphics: Graphics = Graphics {},
 }
@@ -152,7 +154,8 @@ priv fn stats_title(d: Desktop, title: str, stats: Stats, fps: f64, gpu: f64) ne
 
 /// Call on the main thread. The event pump and the renderer share a single
 /// autorelease pool per frame, including when a drawable is unavailable.
-priv fn metal_run<G: std.Storable>(mut app: App<G>, options: Window) needs { Platform } fails { EngineError } {
+priv fn metal_run<G: std.Storable>(mut app: App<G>, options: Window, between: (mut App<G>, Input) -> () from {})
+    needs { Platform } fails { EngineError } {
     let session = pool()
     defer Platform.drain(session)
     let device = open_device()?
@@ -182,6 +185,7 @@ priv fn metal_run<G: std.Storable>(mut app: App<G>, options: Window) needs { Pla
         let now = std.perf.now_ns()
         let delta = (now - last).to_f64() * 0.000000001
         last = now
+        between(mut app, input)
         app.step(delta, input)
         sync_audio(mut mixer,app.world.audio,input.focused)?
         r.graphics.wireframe = desktop.wire

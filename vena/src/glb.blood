@@ -33,6 +33,10 @@ pub fn Prefab.find(p: Prefab, name: str) -> Option<u64> {
 
 pub fn Prefab.spawn(p: Prefab, mut w: World, transform: Transform = Transform {}) -> ModelInstance {
     let root = w.spawn(transform)
+    attach_model(p,mut w,root)
+}
+
+priv fn attach_model(p: Prefab, mut w: World, root: Entity) -> ModelInstance {
     let nodes: Vec<Entity> = Vec.with_capacity(p.nodes.len())
     let primitives: Vec<Entity> = []
     for n in p.nodes { nodes.push(w.spawn(n.transform)) }
@@ -58,9 +62,13 @@ pub fn Prefab.spawn(p: Prefab, mut w: World, transform: Transform = Transform {}
 }
 
 pub fn ModelInstance.despawn(move instance: ModelInstance, mut w: World) {
+    detach_model(instance,mut w)
+    let _ = w.despawn(instance.root)
+}
+
+priv fn detach_model(instance: ModelInstance, mut w: World) {
     for e in instance.primitives { let _ = w.despawn(e) }
     for e in instance.nodes { let _ = w.despawn(e) }
-    let _ = w.despawn(instance.root)
 }
 
 priv fn nodes_from(doc: Glb) -> Vec<ModelNode> fails { EngineError } {

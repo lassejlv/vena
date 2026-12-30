@@ -1,6 +1,6 @@
 namespace vena
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct FileVersion { version: u64 }
 
 /// The first scene format called its object list nodes and had no game settings.
@@ -12,13 +12,23 @@ priv struct SceneV1 {
 
 priv fn file_problem(path: str, bad: std.json.Bad) -> EngineError {
     let field = if bad.field is .Some(key) { key.clone() } else { "JSON" }
-    scene_error(path,field,"expected ${bad.expected} at byte ${bad.at}")
+    scene_error(path,field,"expected ${bad.expected}")
 }
 
-// The derive reports a field and byte offset. On malformed typed records,
-// recover the offending stable ID without doing a second parse on valid files.
+priv fn syntax_problem(owner: str, text: str, bad: std.json.Bad) -> EngineError {
+    let bytes: [u8] = text
+    let line: u64 = 1
+    for i in 0..bytes.len() {
+        if i >= bad.at { break }
+        if bytes[i] == '\n' { line += 1 }
+    }
+    scene_error(owner,"line $line","expected ${bad.expected}")
+}
+
+// Offsets inside a re-encoded record mean nothing to an author, so name the
+// stable ID and field instead. Broken JSON has no records, so name its line.
 priv fn decode_problem(text: str, bad: std.json.Bad) -> EngineError {
-    let value = std.json.Value.parse(text) catch { _parse_error => return file_problem("scene",bad) }
+    let value = std.json.Value.parse(text) catch { syntax => return syntax_problem("scene",text,syntax) }
     for section in ["objects","nodes","meshes","materials","prefabs","settings"] {
         let .Some(list) = value.get_view(section) else { continue }
         if !list.is_array() { continue }
@@ -44,7 +54,7 @@ priv fn decode_problem(text: str, bad: std.json.Bad) -> EngineError {
 }
 
 pub fn Scene.decode(text: str) -> Scene fails { EngineError } {
-    let header = std.json.decode<FileVersion>(text) catch { e => fail file_problem("scene",e) }
+    let header = std.json.decode<FileVersion>(text) catch { e => fail decode_problem(text,e) }
     let doc = match header.version {
         1 => {
             let old = std.json.decode<SceneV1>(text) catch { e => fail decode_problem(text,e) }
@@ -64,7 +74,10 @@ priv fn scene_bytes(path: str, limit: u64) -> Vec<u8> needs { std.sys.Fs } fails
 }
 
 pub fn Scene.load(path: str) -> Scene needs { std.sys.Fs } fails { EngineError } {
-    let bytes = scene_bytes(path,16777216)?
+    decode_level(path,scene_bytes(path,16777216)?)?
+}
+
+priv fn decode_level(path: str, move bytes: Vec<u8>) -> Scene fails { EngineError } {
     let text = bytes.into_str() catch { std.Malformed {at} => fail scene_error(path,"UTF-8","invalid byte $at") }
     Scene.decode(text) catch { EngineError {message} => fail EngineError {message:"$path: $message"} }
 }
@@ -119,7 +132,10 @@ pub fn Scene.encode(doc: Scene) -> str fails { EngineError } {
 }
 
 pub fn Scene.save(doc: Scene, path: str) needs { std.sys.Fs } fails { EngineError } {
-    let text = doc.encode()?
-    if text.len() > 16777216 { fail scene_error(doc.id,"size","scene exceeds 16 MiB") }
+    write_scene(path,doc.encode()?)?
+}
+
+priv fn write_scene(path: str, text: str) needs { std.sys.Fs } fails { EngineError } {
+    if text.len() > 16777216 { fail EngineError {message:"Cannot save $path: scene exceeds 16 MiB"} }
     std.sys.Fs.write_atomic(path,text) catch { e => fail EngineError {message:"Cannot save $path: $e"} }
 }

@@ -67,7 +67,7 @@ priv fn scene_body(id: str, b: SceneBody) -> Body fails { EngineError } {
         "static" => .Static,"dynamic" => .Dynamic,"kinematic" => .Kinematic,
         _ => fail scene_error(id,"body.motion","choose static, kinematic or dynamic"),
     }
-    if !valid_shape(shape,b.half) || !valid_position(b.half) {
+    if !valid_shape(shape,b.half) || !valid_position(b.half) || !positive(b.radius) || !positive(b.half_length) {
         fail scene_error(id,"body.dimensions","invalid collider size")
     }
     if motion != .Static && shape is .Plane { fail scene_error(id,"body.motion","planes must be static") }
@@ -90,6 +90,12 @@ priv struct SceneNames {
 priv fn visual_refs(names: SceneNames, id: str, mesh: str, material: str) fails { EngineError } {
     if !names.meshes.contains(mesh) { fail scene_error(id,"mesh","unknown mesh '$mesh'") }
     if !names.materials.contains(material) { fail scene_error(id,"material","unknown material '$material'") }
+}
+
+priv fn hinge_pivot(o: SceneObject, anchor: Vec3) -> Vec3 {
+    let pose = o.pose()
+    let center = if o.body is .Some(b) { b.offset } else { Vec3 {} }
+    pose.translation.add(pose.rotation.rotate(center.add(anchor)))
 }
 
 priv fn validate_object(doc: Scene, names: SceneNames, o: SceneObject) fails { EngineError } {
@@ -121,6 +127,12 @@ priv fn validate_object(doc: Scene, names: SceneNames, o: SceneObject) fails { E
         if !valid_position(h.axis) || h.axis.length() < 0.00001 || !valid_position(h.anchor_a) || !valid_position(h.anchor_b) {
             fail scene_error(o.id,"hinge.axis","invalid axis or anchor offsets")
         }
+        let post: view SceneObject = doc.objects[anchor]
+        let gap = hinge_pivot(post,h.anchor_a).sub(hinge_pivot(o,h.anchor_b)).length()
+        if gap > 0.05 {
+            fail scene_error(o.id,"hinge.anchor_b","pivot is ${std.text.fmt_f64_fixed(gap.to_f64(),2)} m from its pivot on '${h.anchor}'")
+        }
+        if h.min.abs() > std.f32.PI || h.max.abs() > std.f32.PI { fail scene_error(o.id,"hinge","limits are radians within one half turn") }
         if h.min > h.max || !h.min.is_finite() || !h.max.is_finite() || !h.speed.is_finite() || !h.force.is_finite() || h.force < 0.0 {
             fail scene_error(o.id,"hinge","check limits, speed and force")
         }

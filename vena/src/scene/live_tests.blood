@@ -33,7 +33,7 @@ test "a level edit keeps the runner and only reconciles authored changes" {
         doc.objects[0].parent = "runner"
         doc.objects.push(SceneObject {id:"new",parent:"box"})
         doc.save("level.json")?
-        w.reload_scene()?
+        w.reload_scene(require_runner)?
         assert w.scene_entity("runner") == .Some(runner)
         assert w.transforms.get(runner) is .Some(t) && t.translation.y == 8.0
         assert w.physics.bodies.get(runner) is .Some(b) && b.velocity.x == 4.0
@@ -44,10 +44,148 @@ test "a level edit keeps the runner and only reconciles authored changes" {
         assert w.assets.scene_generation() == generation
         let _ = doc.objects.remove(0)?
         doc.save("level.json")?
-        w.reload_scene()?
+        w.reload_scene(require_runner)?
         assert !w.alive(flag) && w.scene_entity("flag") is .None
         w.close_scene()
         assert w.len() == 1 && w.alive(permanent) && !w.alive(runner)
         assert w.assets.mesh_count() == 0 && w.assets.scene_generation() == 0
     }
+}
+
+priv fn door_level() -> Scene {
+    Scene {id:"door",name:"Door",objects:[
+        SceneObject {id:"post",position:v3(0.0,1.0,0.0),body:.Some(SceneBody {half:v3(0.1,1.0,0.1)})},
+        SceneObject {id:"door",position:v3(1.0,1.0,0.0),
+            body:.Some(SceneBody {motion:"dynamic",half:v3(0.8,0.9,0.05),gravity_scale:0.0}),
+            hinge:.Some(SceneHinge {anchor:"post",anchor_b:v3(-1.0,0.0,0.0),min:0.0,max:1.2,speed:1.5})},
+        SceneObject {id:"lift",position:v3(0.0,0.0,5.0),body:.Some(SceneBody {motion:"kinematic"}),
+            travel:.Some(SceneTravel {delta:v3(0.0,2.0,0.0),period:4.0})},
+    ]}
+}
+
+priv fn door_app() -> App<u64> needs { std.sys.Fs } fails { EngineError } {
+    door_level().save("door.level.json")?
+    let app = App.new(0)
+    app.world.load_scene("door.level.json",any_scene)?
+    app
+}
+
+test "platforms follow their path on the fixed clock at any frame rate" {
+    provide { std.sys.MemFs } {
+        let ends: Vec<f32> = []
+        for rate in [30.0f64,144.0] {
+            let app = door_app()?
+            let .Some(lift) = app.world.scene_entity("lift") else { assert false; return }
+            for _i in 0..rate.to_u64() { app.step(1.0/rate) }
+            while app.tick < 60 { app.step(1.0/rate) }
+            assert app.world.transforms.get(lift) is .Some(t) && (t.translation.y-2.0).abs() < 0.05
+            ends.push(if app.world.transforms.get(lift) is .Some(t) { t.translation.y } else { 0.0 })
+            app.world.physics.paused = true
+            for _i in 0..20 { app.step(1.0/rate) }
+            assert app.world.transforms.get(lift) is .Some(p) && p.translation.y == ends[ends.len()-1]
+        }
+        assert ends[0] == ends[1]
+    }
+}
+
+test "an open motorized door keeps its angle, joint and speed while the level changes around it" {
+    provide { std.sys.MemFs } {
+        let app = door_app()?
+        for _i in 0..30 { app.step(1.0/60.0) }
+        let .Some(joint) = app.world.scene_joint("door") else { assert false; return }
+        let .Some(open) = app.world.physics.joint_coordinate(joint) else { assert false; return }
+        assert open > 0.3 && open < 1.2
+        let doc = door_level()
+        doc.objects.push(SceneObject {id:"crate",position:v3(9.0,0.0,0.0),body:.Some(SceneBody {})})
+        doc.save("door.level.json")?
+        app.world.reload_scene(any_scene)?
+        assert app.world.scene_joint("door") == .Some(joint) && app.world.physics.joint_count() == 1
+        let hinge = doc.objects[1].hinge
+        if hinge is .Some(h) {
+            let edited = h.clone()
+            edited.speed = -1.5
+            doc.objects[1].hinge = .Some(edited)
+        }
+        doc.save("door.level.json")?
+        app.world.reload_scene(any_scene)?
+        let .Some(rebuilt) = app.world.scene_joint("door") else { assert false; return }
+        assert rebuilt != joint && app.world.physics.joint_count() == 1
+        app.step(1.0/60.0)
+        assert app.world.physics.joint_coordinate(rebuilt) is .Some(angle) && (angle-open).abs() < 0.1
+        for _i in 0..120 { app.step(1.0/60.0) }
+        assert app.world.physics.joint_coordinate(rebuilt) is .Some(shut) && shut.abs() < 0.05
+    }
+}
+
+test "restore returns every object to its authored state and keeps its entity" {
+    provide { std.sys.MemFs } {
+        let app = door_app()?
+        let .Some(door) = app.world.scene_entity("door") else { assert false; return }
+        let .Some(post) = app.world.scene_entity("post") else { assert false; return }
+        for _i in 0..50 { app.step(1.0/60.0) }
+        app.world.set_visible(door,false)
+        assert app.world.physics.bodies.edit(door) { b => b.active = false }
+        assert app.world.despawn(post)
+        app.world.restore_scene()?
+        assert app.world.scene_entity("door") == .Some(door) && app.world.visible(door)
+        assert app.world.scene_entity("post") is .Some(p) && p != post
+        assert app.world.transforms.get(door) is .Some(t) && t.translation.x == 1.0 && t.rotation == Quat {}
+        assert app.world.physics.bodies.get(door) is .Some(b) && b.active && b.velocity == Vec3 {}
+        assert app.world.physics.joint_count() == 1
+        assert app.world.scene_entity("lift") is .Some(l) && app.world.transforms.get(l) is .Some(q) && q.translation.y == 0.0
+    }
+}
+
+test "an object the game removed stays gone until its record changes" {
+    provide { std.sys.MemFs } {
+        let app = door_app()?
+        let .Some(lift) = app.world.scene_entity("lift") else { assert false; return }
+        assert app.world.despawn(lift)
+        let doc = door_level()
+        doc.objects.push(SceneObject {id:"mark"})
+        doc.save("door.level.json")?
+        app.world.reload_scene(any_scene)?
+        assert app.world.scene_entity("lift") is .None && app.world.scene_entity("mark") is .Some(_)
+        for _i in 0..5 { app.step(1.0/60.0) }
+        doc.objects[2].position.x = 1.0
+        doc.save("door.level.json")?
+        app.world.reload_scene(any_scene)?
+        assert app.world.scene_entity("lift") is .Some(back) && back != lift
+    }
+}
+
+test "parents can trade places and a changed body keeps its motion" {
+    provide { std.sys.MemFs } {
+        let doc = Scene {id:"swap",name:"Swap",objects:[
+            SceneObject {id:"a",position:v3(1.0,0.0,0.0)},
+            SceneObject {id:"b",parent:"a",position:v3(1.0,0.0,0.0)},
+            SceneObject {id:"ball",body:.Some(SceneBody {motion:"dynamic"})},
+        ]}
+        doc.save("swap.json")?
+        let w = World.new()
+        w.load_scene("swap.json",any_scene)?
+        let .Some(a) = w.scene_entity("a") else { assert false; return }
+        let .Some(b) = w.scene_entity("b") else { assert false; return }
+        let .Some(ball) = w.scene_entity("ball") else { assert false; return }
+        assert w.physics.bodies.edit(ball) { x => x.velocity = v3(3.0,0.0,0.0) }
+        doc.objects[0].parent = "b"
+        doc.objects[1].parent = ""
+        doc.objects[2].body = .Some(SceneBody {motion:"dynamic",mass:5.0,shape:"sphere"})
+        doc.save("swap.json")?
+        w.reload_scene(any_scene)?
+        assert w.parent(a) == .Some(b) && w.parent(b) is .None
+        assert w.global(a) is .Some(m) && m.w.x == 2.0
+        assert w.physics.bodies.get(ball) is .Some(x) && x.velocity.x == 3.0 && x.inverse_mass == 0.2 && x.shape is .Sphere(_)
+        doc.objects[2].position.y = 6.0
+        doc.save("swap.json")?
+        w.reload_scene(any_scene)?
+        assert w.transforms.get(ball) is .Some(t) && t.translation.y == 6.0
+        assert w.physics.bodies.get(ball) is .Some(y) && y.velocity == Vec3 {}
+    }
+}
+
+test "hinge pivots that do not meet are refused with the distance" {
+    let doc = door_level()
+    doc.objects[1].position.x = 3.0
+    assert (try doc.validate()) is .Err(e) && e.message.contains("door") && e.message.contains("2.00 m")
 }

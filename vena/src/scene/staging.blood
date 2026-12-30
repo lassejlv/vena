@@ -6,7 +6,7 @@ priv struct FileMark {
     crc: u32,
 }
 
-priv struct Dependency { file: str, owner: str, field: str, mark: FileMark }
+priv struct Dependency { file: str, mark: FileMark }
 priv struct SourceSet {
     dependencies: Vec<Dependency> = [],
     content: Vec<Vec<u8>> = [],
@@ -15,25 +15,26 @@ priv struct SourceSet {
 
 priv fn file_mark(bytes: [u8]) -> FileMark { FileMark { size:bytes.len(),crc:std.hash.crc32(bytes) } }
 
-priv fn read_asset(mut sources: SourceSet, base: str, relative: str, owner: str, field: str, limit: u64)
-    needs { std.sys.Fs } fails { EngineError } {
-    if sources.slots.contains(relative) { return }
-    let path = std.path.join(base,relative)
-    let bytes = scene_bytes(path,limit) catch { EngineError {message} => fail scene_error(owner,field,message) }
-    sources.slots.insert(relative.clone(),sources.dependencies.len())
-    sources.dependencies.push(Dependency {
-        file:relative.clone(),owner:owner.clone(),field:field.clone(),mark:file_mark(bytes),
-    })
+/// Where a level names an asset, so a missing file reports its object and field.
+priv struct AssetRef { file: str, owner: str, field: str, limit: u64 }
+
+priv fn read_asset(mut sources: SourceSet, base: str, asset: AssetRef) needs { std.sys.Fs } fails { EngineError } {
+    if sources.slots.contains(asset.file) { return }
+    let path = std.path.join(base,asset.file)
+    let bytes = scene_bytes(path,asset.limit) catch { EngineError {message} => fail scene_error(asset.owner,asset.field,message) }
+    sources.slots.insert(asset.file.clone(),sources.dependencies.len())
+    sources.dependencies.push(Dependency {file:asset.file.clone(),mark:file_mark(bytes)})
     sources.content.push(move bytes)
 }
 
 priv fn read_sources(doc: Scene, base: str) -> SourceSet needs { std.sys.Fs } fails { EngineError } {
     let sources = SourceSet {slots:Map.new()}
     for m in doc.materials {
-        if !m.texture.is_empty() { read_asset(mut sources,base,m.texture,m.id,"texture",67108864)? }
+        if !m.texture.is_empty() { read_asset(mut sources,base,file:m.texture.clone(),owner:m.id.clone(),field:"texture",limit:67108864)? }
     }
     for p in doc.prefabs {
-        read_asset(mut sources,base,p.path,p.id,"path",if p.path.ends_with(".glb") {268435456} else {4194304})?
+        let limit: u64 = if p.path.ends_with(".glb") { 268435456 } else { 4194304 }
+        read_asset(mut sources,base,file:p.path.clone(),owner:p.id.clone(),field:"path",limit:limit)?
     }
     sources
 }

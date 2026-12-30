@@ -88,6 +88,7 @@ pub fn App.step<G: std.Storable>(mut a: App<G>, delta: f64, input: Input = Input
             time: Time { delta: a.fixed_dt.to_f32(), elapsed: a.fixed_clock.to_f32(), tick: a.tick, frame: a.frame },
             input: a.pending,
         }
+        a.world.advance_scene(a.fixed_dt)
         dispatch(mut a, .FixedUpdate, tick)
         a.world.physics.step(mut a.world.transforms, tick.time.delta)
         dispatch(mut a, .AfterPhysics, tick)

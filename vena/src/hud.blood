@@ -40,11 +40,14 @@ priv enum HudOp {
 /// tall at any backing resolution. Origin at the top left. Text uses a baseline.
 pub struct Hud {
     priv ops: Vec<HudOp>,
+    /// Engine messages, drawn after the game's own overlay and cleared separately.
+    priv notices: Vec<HudOp>,
     height: f32 = 720.0,
 }
 
-pub fn Hud.new() -> Hud { Hud { ops: [] } }
+pub fn Hud.new() -> Hud { Hud { ops: [], notices: [] } }
 pub fn Hud.clear(mut hud: Hud) { hud.ops.clear() }
+priv fn hud_empty(hud: Hud) -> bool { hud.ops.is_empty() && hud.notices.is_empty() }
 pub fn Hud.rect(mut hud: Hud, x: f32, y: f32, width: f32, height: f32, fill: Fill) {
     if width <= 0.0 || height <= 0.0 || fill.opacity <= 0.0 { return }
     hud.ops.push(.Rect { rect: v4(x, y, width, height), fill })
@@ -141,13 +144,18 @@ priv fn lay_out(mut quads: Vec<HudQuad>, advances: [f32], x: f32, y: f32, text: 
 
 priv fn prepare_hud(mut r: Renderer, hud: Hud) needs { Platform } fails { EngineError } {
     r.quads.clear()
-    if hud.ops.is_empty() { return }
+    if hud_empty(hud) { return }
     if r.atlases.is_empty() { r.atlases.push(make_atlas(r.device, r.pipelines.queue)?) }
     layout_overlay(mut r.quads,r.atlases[0].advances,hud)
 }
 
 priv fn layout_overlay(mut quads: Vec<HudQuad>, advances: [f32], hud: Hud) {
-    for op in hud.ops {
+    layout_ops(mut quads,advances,hud.ops)
+    layout_ops(mut quads,advances,hud.notices)
+}
+
+priv fn layout_ops(mut quads: Vec<HudQuad>, advances: [f32], ops: [HudOp]) {
+    for op in ops {
         match op {
             .Line {ends,color,width} => quads.push(HudQuad {
                 rect:ends,uv:Vec4 {},color,shape:v4(0.0,width,4.0,0.0),

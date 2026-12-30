@@ -62,7 +62,7 @@ pub struct SceneBody {
     ccd: bool = false,
 }
 
-@derive(std.Json, Eq) @std.Json(deny_unknown_fields)
+@derive(Copy, std.Json, Eq) @std.Json(deny_unknown_fields)
 pub struct SceneTravel {
     delta: Vec3,
     period: f32,

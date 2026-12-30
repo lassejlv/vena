@@ -88,7 +88,8 @@ priv fn vk_frame(mut r: VkRenderer, mut w: World, mut plan: RenderPlan, cmd: u64
     resize_images(r.device,mut r.images,width,height,r.samples)?
     vk_new_assets(mut r,cmd,w.assets)?
     r.quads.clear()
-    if !w.hud.ops.is_empty() {
+    draw_scene_notices(mut w,aspect)
+    if !hud_empty(w.hud) {
         if r.atlas == 0 { vk_font(mut r,cmd)? }
         layout_overlay(mut r.quads,r.advances,w.hud)
     }

@@ -1,0 +1,169 @@
+namespace vena
+
+priv const POLL_NS: u64 = 100000000
+priv const NOTE_NS: u64 = 1800000000
+priv const FADE_NS: u64 = 250000000
+
+priv struct SceneScreen {
+    panel: bool = false,
+    note: str = "",
+    note_start: u64 = 0,
+    note_opacity: f32 = 0.0,
+    last_poll: u64 = 0,
+}
+
+/// Run a game whose level can change while it plays. The host checks the level
+/// files between frames and handles the level keys, so systems and App.step
+/// never touch the file system. Rules check each version before it loads.
+pub fn run_live<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<EngineError>, options: Window)
+    needs { Platform, std.sys.Fs } fails { EngineError } {
+    let keys = options.level_keys
+    run_host(mut app,options) { a, input => scene_frame(mut a.world,rules,input,keys,std.perf.now_ns()) }?
+}
+
+priv fn scene_frame(mut w: World, rules: fn(Scene) -> Option<EngineError>, input: Input, keys: bool, now: u64) needs { std.sys.Fs } {
+    if w.scene.mounted is .None { return }
+    if keys { scene_keys(mut w,rules,input,now) }
+    if now-w.scene.screen.last_poll >= POLL_NS {
+        w.scene.screen.last_poll = now
+        if w.poll_scene(rules) { scene_note(mut w,"Level updated",now) }
+    }
+    let screen = now-w.scene.screen.note_start
+    w.scene.screen.note_opacity = if screen >= NOTE_NS { 0.0 }
+        else { ((NOTE_NS-screen).to_f32()/FADE_NS.to_f32()).min(1.0) }
+}
+
+priv fn scene_note(mut w: World, text: str, now: u64) {
+    w.scene.screen.note = text.clone()
+    w.scene.screen.note_start = now
+}
+
+priv fn scene_keys(mut w: World, rules: fn(Scene) -> Option<EngineError>, input: Input, now: u64) needs { std.sys.Fs } {
+    let shift = input.down(.Shift)
+    if input.just_pressed(.H) { w.scene.screen.panel = !w.scene.screen.panel }
+    if input.just_pressed(.J) {
+        if w.scene.files.dirty && !shift { scene_note(mut w,"Unsaved edits. Shift J drops them",now) }
+        else if (try w.reload_scene(rules,shift)) is .Ok(_) { scene_note(mut w,"Level reloaded",now) }
+    }
+    if input.just_pressed(.K) {
+        let quiet = !w.scene.files.dirty && !shift && w.scene.files.problem.is_empty()
+        if quiet { scene_note(mut w,"Nothing to save",now) }
+        else {
+            let result = try w.save_scene(shift)
+            if result is .Ok(_) { scene_note(mut w,"Level saved",now) }
+            else if result is .Err(e) && !w.scene.files.conflict { w.scene.files.problem = e.message.clone() }
+        }
+    }
+    if input.just_pressed(.L) { next_level(mut w,rules,now) }
+}
+
+priv fn next_level(mut w: World, rules: fn(Scene) -> Option<EngineError>, now: u64) needs { std.sys.Fs } {
+    let count = w.scene.files.levels.len()
+    if count == 0 { return }
+    if w.scene.files.dirty {
+        scene_note(mut w,"Save or drop your edits first",now)
+        return
+    }
+    let here = w.scene.files.path.clone()
+    let at = w.scene.files.levels.find_index { p => p == here }
+    let next = w.scene.files.levels[if at is .Some(i) { (i+1)%count } else { 0u64 }].clone()
+    if next == here { return }
+    if (try w.load_scene(next,rules)) is .Ok(_) {
+        let name = if w.scene_doc() is .Some(doc) { doc.name.clone() } else { next }
+        scene_note(mut w,"Opened $name",now)
+    }
+}
+
+// The portable font covers printable ASCII only.
+priv fn plain_text(text: str) -> str { std.text.replace(text," · "," / ") }
+
+priv fn wrap_text(text: str, columns: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    let line = ""
+    for word in plain_text(text).split(" ") {
+        let rest: view str = word
+        while !line.is_empty() && line.len()+1+rest.len() > columns {
+            lines.push(line.clone())
+            line = ""
+        }
+        while rest.len() > columns {
+            let cut = columns
+            while !rest.is_char_boundary(cut) { cut -= 1 }
+            lines.push(rest[..cut].clone())
+            rest = rest[cut..]
+        }
+        if !line.is_empty() { line.push(" ") }
+        line.push(rest)
+    }
+    if !line.is_empty() { lines.push(line) }
+    lines
+}
+
+@derive(Copy)
+priv struct Card { x: f32, y: f32, width: f32 }
+
+priv fn card_text(mut hud: Hud, x: f32, y: f32, text: str, style: Label) {
+    hud.notices.push(.Text {x,y,text:text.clone(),style})
+}
+
+priv fn card_back(mut hud: Hud, at: Card, height: f32) {
+    hud.notices.push(.Rect {rect:v4(at.x,at.y,at.width,height),fill:Fill {color:srgb(0x161616),opacity:0.94,radius:12.0}})
+}
+
+priv fn message_card(mut hud: Hud, at: Card, title: str, color: Vec3, body: str, hint: str) -> f32 {
+    let size: f32 = 14.0
+    let lines = wrap_text(body,((at.width-40.0)/(size*0.62)).to_u64())
+    let height = 66.0+lines.len().to_f32()*20.0+(if hint.is_empty() { 0.0f32 } else { 22.0 })
+    card_back(mut hud,at,height)
+    card_text(mut hud,at.x+20.0,at.y+30.0,title,Label {size:15.0,color})
+    for i in 0..lines.len() {
+        card_text(mut hud,at.x+20.0,at.y+56.0+i.to_f32()*20.0,lines[i],Label {size,opacity:0.82})
+    }
+    if !hint.is_empty() { card_text(mut hud,at.x+20.0,at.y+height-18.0,hint,Label {size:13.0,opacity:0.62}) }
+    height+12.0
+}
+
+priv fn level_card(mut hud: Hud, at: Card, doc: Scene, files: SceneFiles) -> f32 {
+    let keys = ["J","K","L","H"]
+    let actions = ["Reload from file","Save to file","Next level","Hide"]
+    let path = wrap_text(files.path,((at.width-40.0)/8.1).to_u64())
+    let height = 100.0+path.len().to_f32()*18.0+keys.len().to_f32()*24.0
+    card_back(mut hud,at,height)
+    card_text(mut hud,at.x+20.0,at.y+32.0,plain_text(doc.name),Label {size:18.0})
+    for i in 0..path.len() {
+        card_text(mut hud,at.x+20.0,at.y+56.0+i.to_f32()*18.0,path[i],Label {size:13.0,opacity:0.62})
+    }
+    let y = at.y+60.0+path.len().to_f32()*18.0
+    card_text(mut hud,at.x+20.0,y,if files.dirty { "Unsaved edits" } else { "No unsaved edits" },Label {size:13.0,opacity:0.82})
+    for i in 0..keys.len() {
+        let row = y+30.0+i.to_f32()*24.0
+        card_text(mut hud,at.x+20.0,row,keys[i],Label {size:14.0,font:.Mono})
+        card_text(mut hud,at.x+52.0,row,actions[i],Label {size:14.0,opacity:0.82})
+    }
+    height+12.0
+}
+
+/// Drawn by the renderer after the game's own HUD, on every host. A refused
+/// edit stays on screen until it is fixed.
+priv fn draw_scene_notices(mut w: World, aspect: f32) {
+    w.hud.notices.clear()
+    let .Some(m) = w.scene.mounted else { return }
+    let canvas = w.hud.height*aspect
+    let at = Card {x:24.0,y:112.0,width:(canvas-48.0).min(460.0)}
+    let files: view SceneFiles = w.scene.files
+    if !files.problem.is_empty() {
+        at.y += message_card(mut w.hud,at,"Level not updated",srgb(0xff7a6b),files.problem,"The last good version is still running")
+    }
+    if files.conflict {
+        at.y += message_card(mut w.hud,at,"The file changed on disk",splat(1.0),
+            "Your unsaved edits are still here.","Shift K keeps them. Shift J loads the file")
+    }
+    let screen: view SceneScreen = w.scene.screen
+    if screen.panel { at.y += level_card(mut w.hud,at,m.doc,files) }
+    if screen.note_opacity > 0.0 && !screen.note.is_empty() {
+        let width = (screen.note.len().to_f32()*9.0+40.0).min(at.width)
+        w.hud.notices.push(.Rect {rect:v4(at.x,at.y,width,40.0),
+            fill:Fill {color:srgb(0x161616),opacity:0.94*screen.note_opacity,radius:10.0}})
+        card_text(mut w.hud,at.x+20.0,at.y+25.0,plain_text(screen.note),Label {size:14.0,opacity:screen.note_opacity})
+    }
+}
