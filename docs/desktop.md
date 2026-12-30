@@ -101,13 +101,14 @@ Use matching SDL3 releases for both targets and an x86-64 Linux shared object. I
 
 ## What was verified
 
-This applies to the version with level files.
+This applies to the version with Trail, controllers and replays, except for the Mac row.
 
 | Target | How | Result |
 |---|---|---|
-| Linux x64, native build | Ubuntu 24.04, Clang 18, SDL 3.4.22 built from source, Xvfb and Mesa lavapipe | Tests, smoke captures, 200 level loads, and windowed play with live edits |
-| Linux x64, cross-built package | Extracted in a Debian 12 container with no network and a read-only file system | Lab replays, a full Relay race, 100 level loads, windowed Starter with a live edit |
-| Windows x64, cross-built package | Wine 9 on Linux with the same software Vulkan | Lab replays, a full Relay race, 20 level loads, windowed Starter with a live edit and a refused one |
-| macOS arm64 | Relay and Starter compiled to object files from Linux | Not linked, signed or run |
+| Linux x64, native build | Ubuntu 24.04, Clang 18, SDL 3.4.22 built from source, Xvfb and Mesa lavapipe | Tests, smoke captures, 100 level loads, and Trail played from start to finish in a window with keyboard and mouse events. A virtual controller for a short check |
+| Linux x64, cross-built package | Extracted in a Debian 12 container with no network and a read-only file system | Lab replays, a full Relay race, 100 level loads, Trail's recorded run, and windowed Trail with a key rebound and saved |
+| Windows x64, cross-built package | Wine 9 on Linux with the same software Vulkan | The same, with 20 level loads |
+| macOS arm64, the version before Trail | MacBook Pro with M4, macOS 27.2.1 and Metal | Tests, smoke captures, 100 level loads, and packaged Relay and Starter with live edits |
+| macOS arm64, this version | All five programs compiled to object files from Linux | Not linked, signed or run |
 
-An earlier version ran natively on an M4 Mac. The Metal renderer, the app bundles and level reload on macOS need a new run there. Wine is a compatibility check, and software Vulkan is not a hardware performance test. `scripts/windows.ps1` was parsed by PowerShell 7.7 and run with a stand-in compiler to check what it copies. A native Windows compile, physical Windows and Linux GPUs, and real audio output remain untested.
+Controllers, Trail and its app bundle have not run on a Mac, and no physical controller has been used on any system. Wine is a compatibility check, and software Vulkan is not a hardware performance test. `scripts/windows.ps1` was parsed by PowerShell 7.7 and run with a stand-in compiler to check what it copies. A native Windows compile, physical Windows and Linux GPUs, and real audio output remain untested.

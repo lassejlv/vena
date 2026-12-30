@@ -21,7 +21,7 @@ Vena is an early, code-first engine. The Blood workspace includes a reusable lib
 
 **First milestone** — Open a saved level, play it, move a platform in the level data, and play again without recompiling. A model change must preserve gameplay references.
 
-**Status** — Built, and verified on Linux. The starter and both Relay courses are [level files](docs/levels.md) that reload while you play. The milestone stays open until the same check passes on a Mac and on a physical Windows PC.
+**Status** — Built, and verified on Linux and on an M4 Mac. The starter and both Relay courses are [level files](docs/levels.md) that reload while you play. The milestone stays open until the same check passes on a physical Windows PC.
 
 Before this, Relay's course, spawn rules, and visuals lived in separate functions, and the starter assembled its geometry and rules in Blood. The traversal station still does. Stable authored levels would let designers iterate without editing systems and give physics, rendering, audio and tooling the same test case.
 
@@ -40,12 +40,12 @@ Before this, Relay's course, spawn rules, and visuals lived in separate function
 **Outcome** — A content pipeline shared by gameplay and tools. It came first because both games embedded level construction in source. It builds on the existing ECS, asset store and physics API.
 
 - [x] Ship the versioned scene loader and the starter level above.
-- [x] Resolve asset paths from the game root or package, keep GPU resources shared, and unload assets when a level closes. Verified with Vulkan. The Metal path compiles but has not been run.
-- [x] Add change detection and staged prefab, texture and scene reload. Preserve live state for unchanged entities. Verified in windows on Linux and under Wine.
+- [x] Resolve asset paths from the game root or package, keep GPU resources shared, and unload assets when a level closes. Verified with Vulkan and Metal.
+- [x] Add change detection and staged prefab, texture and scene reload. Preserve live state for unchanged entities. Verified in windows on Linux, on a Mac and under Wine.
 
 **Exit test** — Meet the first milestone and cycle between two levels 100 times. Live GPU buffers, texture counts and resident memory must plateau. Run the same scene fixtures from a clean distribution folder.
 
-**Exit test status** — Passed on Linux x64 with Mesa's software Vulkan, from source and from a clean, offline, read-only package. Still to run: native macOS with Metal, and Windows and Linux on physical GPUs.
+**Exit test status** — Passed on Linux x64 with Mesa's software Vulkan, from source and from a clean, offline, read-only package. On an M4 Mac, 100 level loads through Metal hold steady and the packaged apps reload edits. Still to run: Windows and Linux on physical GPUs.
 
 ### 2 · Make movement and camera control feel good
 
@@ -58,7 +58,7 @@ Before this, Relay's course, spawn rules, and visuals lived in separate function
 
 **Exit test** — Replay a recorded route at 30, 60 and 144 render fps with a fixed simulation tick. The player reaches the same checkpoints, stays out of walls, clears valid stairs and cannot step through a low ceiling. Repeat with a controller on physical hardware.
 
-**Exit test status** — The replay part passes on Linux x64. Trail's [recorded run](examples/trail/src/route_tests.blood) gives the same poses and checkpoints at 30, 60 and 144 fps and at uneven frame times. Still to run: a physical controller, native macOS with Metal, and a physical Windows PC. Nobody has judged the feel by hand yet.
+**Exit test status** — The replay part passes on Linux x64. Trail's [recorded run](examples/trail/src/route_tests.blood) gives the same poses and checkpoints at 30, 60 and 144 fps and at uneven frame times. Still to run: a physical controller, this phase on a Mac, and a physical Windows PC. Nobody has judged the feel by hand yet.
 
 ### 3 · Build an expressive playable character
 
@@ -144,4 +144,4 @@ Games on macOS can already [bring their own renderer](docs/rendering.md#bring-yo
 - `games/starter/src/`, `examples/relay/src/level_tests.blood`, `examples/relay/src/race_tests.blood`, `examples/trail/src/route_tests.blood` and `src/gallery_tests.blood` provide gameplay and asset regression cases.
 
 - `examples/lab/src`, `docs/physics.md` and `docs/desktop.md` show the verified physics stations and the native test environments.
-- `make test` and `blood test --asan --release --offline` passed 106 tests on Linux x64. `Lab --verify` exercised all four stations in the Windows binary under Wine and the Linux binary inside Debian. macOS has not been rerun since levels were added. Hardware-specific validation remains open.
+- `make test` and `blood test --asan --release --offline` pass 268 tests on Linux x64. `Lab --verify` and Trail's recorded run pass in the Windows binary under Wine and in the Linux binary inside Debian. Phase 1 and custom rendering ran on an M4 Mac. Phase 2 has not. Hardware-specific validation remains open.
