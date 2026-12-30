@@ -117,7 +117,7 @@ priv fn look_around(mut g: Hike, keys: vena.Input, side: f32, dt: f32) {
         let by = g.actions.stick_motion(keys,"look")
         turn += by.x*LOOK
         tilt += by.y*LOOK
-        if by.x != 0.0 || by.y != 0.0 { g.rest = REST }
+        if !dragging && (by.x != 0.0 || by.y != 0.0) { g.rest = REST }
     }
     if !dragging && g.rest == 0 && turn == 0.0 && tilt == 0.0 { turn = side*DRIFT*dt }
     g.follow.look(-turn,-tilt)
