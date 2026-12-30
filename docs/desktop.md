@@ -95,20 +95,19 @@ Use matching SDL3 releases for both targets and an x86-64 Linux shared object. I
 
 - The macOS host renders HUD text with Core Text. The Vulkan host uses a built-in pixel face with uppercase letterforms. The [Vulkan shaders](../vena/shaders) follow [SDL's shader resource layout](https://wiki.libsdl.org/SDL3/SDL_CreateGPUShader). Run `./scripts/shaders.sh` with `glslc` available after editing GLSL. The generated SPIR-V is checked in so normal builds do not need a shader compiler.
 - Use noninterlaced 8-bit PNG base-color images in GLBs for portability. The Mac file loader additionally supports JPEG via ImageIO. The pure Blood in-memory GLB path expects PNG.
-- Use mono or stereo 16-bit PCM WAV on every platform. The SDL host mixes in Blood at 48 kHz. A missing output device is allowed. The Apple host delegates playback to AVAudioPlayer.
+- Use mono or stereo 16-bit PCM WAV on every platform. The SDL host mixes in Blood at 48 kHz. A missing output device is allowed. The Apple host plays through AVAudioPlayer on a background queue, because starting a sound there can take 10 to 25 ms.
 - Use `vena.asset_path` for resources copied into a bundle or installed beside a binary. It needs `vena.Platform` and `std.sys.Fs`. A CLI game falls back to relative paths. For generated games run from the directory containing your own `assets` folder, or use the bundle script.
 - Vulkan uses 4× MSAA when the adapter supports the requested color and depth textures. Otherwise it falls back to one sample. Vulkan benchmarks report throughput and submission latency. Metal additionally reports measured GPU command time.
 
 ## What was verified
 
-This applies to the version with Trail, controllers and replays, except for the Mac row.
+This applies to the version with Trail, controllers and replays. The Mac row includes two later fixes to the Mac window host, which have not been rebuilt on Linux or Windows.
 
 | Target | How | Result |
 |---|---|---|
 | Linux x64, native build | Ubuntu 24.04, Clang 18, SDL 3.4.22 built from source, Xvfb and Mesa lavapipe | Tests, smoke captures, 100 level loads, and Trail played from start to finish in a window with keyboard and mouse events. A virtual controller for a short check |
 | Linux x64, cross-built package | Extracted in a Debian 12 container with no network and a read-only file system | Lab replays, a full Relay race, 100 level loads, Trail's recorded run, and windowed Trail with a key rebound and saved |
 | Windows x64, cross-built package | Wine 9 on Linux with the same software Vulkan | The same, with 20 level loads |
-| macOS arm64, the version before Trail | MacBook Pro with M4, macOS 27.2.1 and Metal | Tests, smoke captures, 100 level loads, and packaged Relay and Starter with live edits |
-| macOS arm64, this version | All five programs compiled to object files from Linux | Not linked, signed or run |
+| macOS arm64 | MacBook Pro with M4, macOS 27.2.1, Metal, a 144 Hz and a 60 Hz display, neither of them Retina | Tests, smoke captures, 100 level loads, Trail played from start to finish with key and mouse events sent to its window, a key changed and saved, and packaged Relay and Starter with live edits |
 
-Controllers, Trail and its app bundle have not run on a Mac, and no physical controller has been used on any system. Wine is a compatibility check, and software Vulkan is not a hardware performance test. `scripts/windows.ps1` was parsed by PowerShell 7.7 and run with a stand-in compiler to check what it copies. A native Windows compile, physical Windows and Linux GPUs, and real audio output remain untested.
+On the Mac the GameController code starts and polls, but no physical controller has been used on any system. Wine is a compatibility check, and software Vulkan is not a hardware performance test. `scripts/windows.ps1` was parsed by PowerShell 7.7 and run with a stand-in compiler to check what it copies. A native Windows compile, physical Windows and Linux GPUs, and real audio output remain untested.

@@ -51,14 +51,14 @@ Before this, Relay's course, spawn rules, and visuals lived in separate function
 
 **Outcome** — A third-person traversal course with tight input, reliable grounding and a readable camera. This needs the repeatable level fixtures from phase 1. The racer alone cannot test stairs, ceilings, or moving contact surfaces.
 
-- [ ] Add named actions with keyboard, mouse and controller bindings, dead zones, remapping, focus handling and buffered edges. Built, and verified on Linux with keyboard, mouse and a virtual controller. Waits on a physical one.
+- [ ] Add named actions with keyboard, mouse and controller bindings, dead zones, remapping, focus handling and buffered edges. Built, and verified on Linux with keyboard, mouse and a virtual controller, and on a Mac with keyboard and mouse. Waits on a physical one.
 - [x] Build a reference character motor with acceleration, braking, jump buffering, coyote time, moving-platform support, slope transitions and configurable step clearance.
 - [x] Add collision-aware follow cameras, camera-relative movement, lock-on, adjustable FOV, aim sensitivity and reduced camera shake.
 - [x] Harden collision handling for steep ramps, seams, fast movers, constrained stacks and crowded scenes. Record inputs and contact traces for failures. Known limits are in the [physics guide](docs/physics.md).
 
 **Exit test** — Replay a recorded route at 30, 60 and 144 render fps with a fixed simulation tick. The player reaches the same checkpoints, stays out of walls, clears valid stairs and cannot step through a low ceiling. Repeat with a controller on physical hardware.
 
-**Exit test status** — The replay part passes on Linux x64. Trail's [recorded run](examples/trail/src/route_tests.blood) gives the same poses and checkpoints at 30, 60 and 144 fps and at uneven frame times. Still to run: a physical controller, this phase on a Mac, and a physical Windows PC. Nobody has judged the feel by hand yet.
+**Exit test status** — The replay part passes on Linux x64 and on an M4 Mac. Trail's [recorded run](examples/trail/src/route_tests.blood) gives the same poses and checkpoints at 30, 60 and 144 fps and at uneven frame times. On the Mac, Trail also plays from start to finish in its Metal window at 144 Hz. Still to run: a physical controller and a physical Windows PC. Nobody has judged the feel by hand yet.
 
 ### 3 · Build an expressive playable character
 
@@ -144,4 +144,4 @@ Games on macOS can already [bring their own renderer](docs/rendering.md#bring-yo
 - `games/starter/src/`, `examples/relay/src/level_tests.blood`, `examples/relay/src/race_tests.blood`, `examples/trail/src/route_tests.blood` and `src/gallery_tests.blood` provide gameplay and asset regression cases.
 
 - `examples/lab/src`, `docs/physics.md` and `docs/desktop.md` show the verified physics stations and the native test environments.
-- `make test` and `blood test --asan --release --offline` pass 268 tests on Linux x64. `Lab --verify` and Trail's recorded run pass in the Windows binary under Wine and in the Linux binary inside Debian. Phase 1 and custom rendering ran on an M4 Mac. Phase 2 has not. Hardware-specific validation remains open.
+- `make test` and `blood test --asan --release --offline` pass 268 tests on Linux x64 and on an M4 Mac. `Lab --verify` and Trail's recorded run pass in the Windows binary under Wine and in the Linux binary inside Debian. The windowed checks of Phase 1, custom rendering and Phase 2 pass on an M4 Mac. Hardware-specific validation remains open.
