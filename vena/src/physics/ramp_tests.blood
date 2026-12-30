@@ -1,0 +1,127 @@
+namespace vena
+
+/// Floor up to x = 0, a ramp eight metres long rising along +X, then a deck.
+priv fn ramp_level(mut w: World, mesh: bool, angle: f32, friction: f32) {
+    let (s,c) = std.f32.sin_cos(angle)
+    if mesh {
+        let xs: Vec<f32> = []
+        let ys: Vec<f32> = []
+        for i in 0..12 {
+            xs.push(i.to_f32()-11.0)
+            ys.push(0.0)
+        }
+        for i in 1..=8 {
+            xs.push(i.to_f32()*c)
+            ys.push(i.to_f32()*s)
+        }
+        for i in 1..=8 {
+            xs.push(8.0*c+i.to_f32())
+            ys.push(8.0*s)
+        }
+        let _ = seam_mesh(mut w,seam_strip(xs,ys),friction)
+        return
+    }
+    let q = Quat.z_rotation(angle)
+    let _ = seam_solid(mut w,v3(-5.5,-0.5,0.0),v3(5.5,0.5,3.0),Quat {},friction)
+    let _ = seam_solid(mut w,q.rotate(v3(4.0,-0.5,0.0)),v3(4.0,0.5,3.0),q,friction)
+    let _ = seam_solid(mut w,v3(8.0*c+4.0,8.0*s-0.5,0.0),v3(4.0,0.5,3.0),Quat {},friction)
+}
+
+priv const RAMP_ANGLES: [f32; 4] = [0.35,0.6,0.87,1.13]
+
+test "crossing from a steep ramp to a floor keeps the speed along the floor" {
+    for mesh in [false,true] {
+        for angle in RAMP_ANGLES {
+            for kind in 0..3 {
+                let w = World.new()
+                ramp_level(mut w,mesh,angle,0.0)
+                let (s,c) = std.f32.sin_cos(angle)
+                let up = v3(-s,c,0.0)
+                let foot = v3(4.0*c,4.0*s,0.13)
+                let pose = Transform {translation:foot.add(up.mul(if kind == 2 { 0.35 } else { 0.4 }))}
+                if kind == 2 { pose.translation.y += 0.45 }
+                if kind == 0 { pose.rotation = Quat.z_rotation(angle) }
+                let e = w.spawn(pose)
+                assert w.add_body(e,seam_mover(kind,0.0))
+                let peak: f32 = 0.0
+                for _i in 0..360 {
+                    simulate(mut w,1)
+                    let p = seam_pose(w,e)
+                    if p.x > 1.0 { peak = seam_velocity(w,e).length() }
+                    if p.x < -2.0 { assert (p.y-seam_rest(kind)).abs() < if kind == 0 { 0.1 } else { 0.0005 } }
+                    if p.x < -6.0 { break }
+                }
+                assert seam_pose(w,e).x < -5.0 && (seam_pose(w,e).z-0.13).abs() < 0.001
+                // The solver removes only what the floor must stop. The ramp adds a little speed below x = 1.
+                assert seam_velocity(w,e).length() > peak*c*0.99
+            }
+        }
+    }
+}
+
+test "a crate holds on a ramp below its friction angle and slides at the right rate above it" {
+    for mesh in [false,true] {
+        for angle in RAMP_ANGLES {
+            let w = World.new()
+            ramp_level(mut w,mesh,angle,0.8)
+            let (s,c) = std.f32.sin_cos(angle)
+            let from = v3(5.0*c,5.0*s,0.13).add(v3(-s,c,0.0).mul(0.4))
+            let e = w.spawn(Transform {translation:from,rotation:Quat.z_rotation(angle)})
+            assert w.add_body(e,motion:.Dynamic,half:splat(0.4),friction:0.8,can_sleep:false)
+            simulate(mut w,60)
+            let speed = (9.81*(s-0.8*c)*0.5).max(0.0)
+            assert (seam_velocity(w,e).length()-speed).abs() < 0.01
+            assert speed > 0.0 || seam_pose(w,e).sub(from).length() < 0.025
+            assert (seam_pose(w,e).z-0.13).abs() < 0.001
+        }
+    }
+}
+
+test "running onto a ramp loses only the speed into its face" {
+    for mesh in [false,true] {
+        for angle in RAMP_ANGLES {
+            for kind in 1..3 {
+                let w = World.new()
+                ramp_level(mut w,mesh,angle,0.0)
+                w.physics.gravity = v3(0.0,-0.01,0.0)
+                let e = w.spawn(at(-3.0,seam_rest(kind),0.13))
+                let b = seam_mover(kind,0.0)
+                b.velocity = v3(8.0,0.0,0.0)
+                assert w.add_body(e,b)
+                for _i in 0..200 {
+                    simulate(mut w,1)
+                    if seam_pose(w,e).y > 2.5 { break }
+                }
+                assert (seam_velocity(w,e).length()-8.0*std.f32.cos(angle)).abs() < 0.05
+                assert (seam_pose(w,e).z-0.13).abs() < 0.001
+            }
+        }
+    }
+}
+
+test "a slow ball follows the crest of a ramp instead of launching or catching" {
+    for mesh in [false,true] {
+        for angle in RAMP_ANGLES {
+            let w = World.new()
+            ramp_level(mut w,mesh,angle,0.0)
+            let (s,c) = std.f32.sin_cos(angle)
+            let crest = v3(8.0*c,8.0*s,0.13)
+            let e = w.spawn(at(crest.x+1.0,crest.y+0.4,0.13))
+            let b = seam_mover(1,0.0)
+            b.velocity = v3(-0.6,0.0,0.0)
+            assert w.add_body(e,b)
+            for _i in 0..400 {
+                simulate(mut w,1)
+                let p = seam_pose(w,e)
+                // Clearance from the rounded offset surface around the crest.
+                let along = p.sub(crest).dot(v3(c,s,0.0))
+                let gap = if p.x >= crest.x { p.y-crest.y-0.4 }
+                    else if along > 0.0 { p.sub(crest).length()-0.4 }
+                    else { p.sub(crest).dot(v3(-s,c,0.0))-0.4 }
+                assert gap > -0.012 && gap < 0.03
+                if p.y < 1.0 { break }
+            }
+            assert seam_pose(w,e).y < crest.y && (seam_pose(w,e).z-0.13).abs() < 0.002
+        }
+    }
+}

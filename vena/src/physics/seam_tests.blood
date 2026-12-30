@@ -1,0 +1,181 @@
+namespace vena
+
+// Level geometry shared by the seam, ramp, fast-mover and stack cases.
+priv fn seam_solid(mut w: World, p: Vec3, half: Vec3, q: Quat = Quat {}, friction: f32 = 0.0) -> Entity {
+    let e = w.spawn(Transform {translation:p,rotation:q})
+    assert w.add_body(e,half:half,friction:friction)
+    e
+}
+
+/// Extrude a height profile along Z into six rows of quads, two triangles each.
+priv fn seam_strip(xs: [f32], ys: [f32]) -> Mesh {
+    let m = Mesh.new()
+    for i in 0..xs.len() {
+        for z in 0..=6 { m.vertices.push(Vertex {position:v3(xs[i],ys[i],z.to_f32()-3.0),normal:axis3(1)}) }
+    }
+    for i in 0..(xs.len()-1) {
+        for z in 0..6 {
+            let a = (i*7+z).to_u32()
+            m.triangle(a,a+1,a+7)
+            m.triangle(a+1,a+8,a+7)
+        }
+    }
+    m
+}
+
+priv fn seam_mesh(mut w: World, move mesh: Mesh, friction: f32) -> Entity {
+    let id = w.assets.add_mesh(move mesh)
+    let e = w.spawn()
+    assert w.add_mesh_collider(e,id,friction:friction)
+    e
+}
+
+/// A level floor at height zero from x = 0 to 24, as one mesh or as 24 boxes.
+priv fn seam_floor(mut w: World, mesh: bool, friction: f32) {
+    if !mesh {
+        for i in 0..24 { let _ = seam_solid(mut w,v3(i.to_f32()+0.5,-0.5,0.0),v3(0.5,0.5,3.0),Quat {},friction) }
+        return
+    }
+    let xs: Vec<f32> = []
+    let ys: Vec<f32> = []
+    for i in 0..=24 {
+        xs.push(i.to_f32())
+        ys.push(0.0)
+    }
+    let _ = seam_mesh(mut w,seam_strip(xs,ys),friction)
+}
+
+/// The three movers: a crate, a ball and an upright capsule.
+priv fn seam_mover(kind: u64, friction: f32) -> Body {
+    let b = Body {motion:.Dynamic,friction,can_sleep:false}
+    if kind == 0 { b.half = splat(0.4) }
+    else if kind == 1 { b.shape = .Sphere(0.4) }
+    else {
+        b.shape = .Capsule {radius:0.35,half_length:0.45}
+        b.lock_rotation = true
+    }
+    b
+}
+
+priv fn seam_rest(kind: u64) -> f32 { if kind == 2 { 0.8 } else { 0.4 } }
+
+priv fn seam_pose(w: World, e: Entity) -> Vec3 {
+    if w.transforms.get(e) is .Some(t) { t.translation } else { splat(std.f32.NAN) }
+}
+priv fn seam_velocity(w: World, e: Entity) -> Vec3 {
+    if w.physics.bodies.get(e) is .Some(b) { b.velocity } else { splat(std.f32.NAN) }
+}
+
+test "nothing trips on the seams of a level floor, sliding or landing" {
+    for mesh in [false,true] {
+        for kind in 0..3 {
+            for drop in [0.0f32,1.5] {
+                let w = World.new()
+                seam_floor(mut w,mesh,0.0)
+                let e = w.spawn(at(1.13,seam_rest(kind)+drop,0.21))
+                let b = seam_mover(kind,0.0)
+                b.velocity = v3(6.0,-4.0*drop,0.0)
+                assert w.add_body(e,b)
+                let hop: f32 = 0.0
+                for i in 0..300 {
+                    simulate(mut w,1)
+                    for c in w.physics.contacts { assert c.normal.y.abs() > 0.999 }
+                    if i > 60 { hop = hop.max((seam_pose(w,e).y-seam_rest(kind)).abs()) }
+                }
+                assert hop < 0.0005
+                assert (seam_velocity(w,e).x-6.0).abs() < 0.01
+                assert (seam_pose(w,e).z-0.21).abs() < 0.001
+            }
+        }
+    }
+}
+
+test "a rolling ball keeps its spin and speed across seams" {
+    for mesh in [false,true] {
+        let w = World.new()
+        seam_floor(mut w,mesh,0.5)
+        let e = w.spawn(at(1.13,0.4,0.21))
+        let b = seam_mover(1,0.5)
+        b.velocity = v3(6.0,0.0,0.0)
+        b.angular_velocity = v3(0.0,0.0,-15.0)
+        b.angular_damping = 0.0
+        assert w.add_body(e,b)
+        simulate(mut w,360)
+        assert seam_velocity(w,e).sub(v3(6.0,0.0,0.0)).length() < 0.02
+        assert (seam_pose(w,e).y-0.4).abs() < 0.0005
+    }
+}
+
+test "sliding along a wall built from pieces stays on its line" {
+    for mesh in [false,true] {
+        for kind in 0..3 {
+            let w = World.new()
+            w.physics.gravity = v3(0.0,0.0,9.81)
+            if mesh {
+                let m = Mesh.new()
+                for i in 0..=24 {
+                    for y in 0..=3 { m.vertices.push(Vertex {position:v3(i.to_f32(),y.to_f32()-1.5,0.0),normal:v3(0.0,0.0,-1.0)}) }
+                }
+                for i in 0..24 {
+                    for y in 0..3 {
+                        let a = (i*4+y).to_u32()
+                        m.triangle(a,a+1,a+4)
+                        m.triangle(a+1,a+5,a+4)
+                    }
+                }
+                let _ = seam_mesh(mut w,move m,0.0)
+            } else {
+                for i in 0..24 { let _ = seam_solid(mut w,v3(i.to_f32()+0.5,0.0,0.5),v3(0.5,1.5,0.5)) }
+            }
+            let depth: f32 = if kind == 2 { 0.35 } else { 0.4 }
+            let e = w.spawn(at(1.13,0.17,-depth))
+            let b = seam_mover(kind,0.0)
+            b.velocity = v3(6.0,0.0,0.0)
+            assert w.add_body(e,b)
+            simulate(mut w,300)
+            assert (seam_velocity(w,e).x-6.0).abs() < 0.01
+            assert (seam_pose(w,e).z+depth).abs() < 0.0005 && (seam_pose(w,e).y-0.17).abs() < 0.001
+        }
+    }
+}
+
+test "pieces that share a seam still block, step and drop where the level really changes" {
+    let w = World.new()
+    seam_floor(mut w,false,0.0)
+    let _ = seam_solid(mut w,v3(10.5,0.05,0.0),v3(0.5,0.05,3.0))
+    let _ = seam_solid(mut w,v3(15.5,1.0,0.0),v3(0.5,1.0,3.0))
+    // A crate stops dead at a 10 cm kerb. A ball bumps over it and stops at the wall.
+    let crate = w.spawn(at(8.0,0.4,-1.5))
+    let ball = w.spawn(at(8.0,0.4,1.5))
+    let a = seam_mover(0,0.0)
+    let b = seam_mover(1,0.0)
+    a.velocity = v3(4.0,0.0,0.0)
+    a.lock_rotation = true
+    b.velocity = v3(5.0,0.0,0.0)
+    assert w.add_body(crate,a)
+    assert w.add_body(ball,b)
+    let top: f32 = 0.0
+    for _i in 0..300 {
+        simulate(mut w,1)
+        top = top.max(seam_pose(w,ball).y)
+    }
+    assert (seam_pose(w,crate).x-9.6).abs() < 0.01
+    assert top > 0.49 && seam_pose(w,ball).x > 11.0 && seam_pose(w,ball).x < 14.61
+}
+
+test "a crate rests square on a finely divided mesh" {
+    let w = World.new()
+    let xs: Vec<f32> = []
+    let ys: Vec<f32> = []
+    for i in 0..=40 {
+        xs.push(i.to_f32()*0.13)
+        ys.push(0.0)
+    }
+    let _ = seam_mesh(mut w,seam_strip(xs,ys),0.6)
+    let e = w.spawn(Transform {translation:v3(2.6,0.95,0.1),rotation:Quat.y_rotation(0.4)})
+    assert w.add_body(e,motion:.Dynamic,half:v3(0.9,0.45,0.9),friction:0.6)
+    simulate(mut w,240)
+    assert (seam_pose(w,e).y-0.45).abs() < 0.0005
+    assert w.transforms.get(e) is .Some(t) && t.rotation.rotate(axis3(1)).y > 0.99999
+    assert w.physics.stats.sleeping == 1
+}

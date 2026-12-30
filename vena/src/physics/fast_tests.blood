@@ -1,0 +1,112 @@
+namespace vena
+
+/// A floor and a thin upright wall along x = 0, exported as one mesh.
+priv fn fast_level() -> Mesh {
+    let m = Mesh.new()
+    for z in 0..=20 {
+        for p in [v3(-12.0,0.0,0.0),Vec3 {},v3(0.0,6.0,0.0),v3(12.0,0.0,0.0)] {
+            m.vertices.push(Vertex {position:p.add(v3(0.0,0.0,z.to_f32()*6.0-60.0)),normal:axis3(1)})
+        }
+    }
+    for z in 0..20 {
+        for edge in [(0u64,1u64),(1u64,2u64),(1u64,3u64)] {
+            let a = (z*4+edge.0).to_u32()
+            let b = (z*4+edge.1).to_u32()
+            m.triangle(a,a+4,b)
+            m.triangle(b,a+4,b+4)
+        }
+    }
+    m
+}
+
+test "fast movers cannot cross a thin wall, spinning or already on the floor" {
+    for mesh in [false,true] {
+        for kind in 0..3 {
+            for speed in [40.0f32,120.0,400.0,900.0] {
+                for angle in [0.0f32,0.5,1.0,1.4] {
+                    for grounded in [false,true] {
+                        for spin in [0.0f32,17.0] {
+                            let w = World.new()
+                            if mesh { let _ = seam_mesh(mut w,fast_level(),0.4) }
+                            else {
+                                let _ = seam_solid(mut w,v3(0.0,3.0,0.0),v3(0.005,3.0,60.0),Quat {},0.4)
+                                let _ = seam_solid(mut w,v3(0.0,-0.5,0.0),v3(12.0,0.5,60.0),Quat {},0.4)
+                            }
+                            let e = w.spawn(at(-2.1,if grounded { seam_rest(kind) } else { 2.0 },0.13))
+                            let b = seam_mover(kind,0.2)
+                            b.ccd = true
+                            b.velocity = v3(std.f32.cos(angle),0.0,std.f32.sin(angle)).mul(speed)
+                            b.angular_velocity = v3(0.18,0.53,-0.83).mul(spin)
+                            assert w.add_body(e,b)
+                            for _i in 0..24 {
+                                simulate(mut w,1)
+                                let p = seam_pose(w,e)
+                                assert p.x < 0.0 || p.z.abs() > 59.0 || p.y > 6.0
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "a fast ball stays in front of a thin wall that is moving toward it" {
+    for by_target in [false,true] {
+        for wall_speed in [6.0f32,30.0,90.0] {
+            for own in [0.0f32,-60.0,-240.0] {
+                let w = World.new()
+                w.physics.gravity = Vec3 {}
+                let wall = w.spawn(at(-3.0,0.0,0.0))
+                assert w.add_body(wall,half:v3(0.01,2.0,2.0),motion:.Kinematic,
+                    velocity:v3(if by_target { 0.0 } else { wall_speed },0.0,0.0))
+                let ball = w.spawn(at(1.0,0.1,0.1))
+                assert w.add_body(ball,motion:.Dynamic,shape:.Sphere(0.08),velocity:v3(own,0.0,0.0),ccd:true)
+                for i in 0..50 {
+                    if by_target { assert w.set_kinematic_target(wall,at(-3.0+(i+1).to_f32()*wall_speed/120.0,0.0,0.0)) }
+                    simulate(mut w,1)
+                    assert seam_pose(w,ball).x > seam_pose(w,wall).x
+                }
+                assert seam_velocity(w,ball).x < wall_speed*1.02+0.1
+            }
+        }
+    }
+}
+
+test "a spinning blade and a turning door carry a continuous ball instead of passing it" {
+    for speed in [8.0f32,25.0,60.0] {
+        let w = World.new()
+        w.physics.gravity = Vec3 {}
+        let blade = w.spawn()
+        assert w.add_body(blade,half:v3(2.0,0.5,0.01),motion:.Kinematic,angular_velocity:v3(0.0,speed,0.0),friction:0.0)
+        let ball = w.spawn(at(1.5,0.0,-0.4))
+        assert w.add_body(ball,motion:.Dynamic,shape:.Sphere(0.1),ccd:true,friction:0.0)
+        let hit = false
+        for _i in 0..90 {
+            simulate(mut w,1)
+            if w.physics.contacts.len() > 0 { hit = true }
+        }
+        // The first sweep of the blade must throw the ball outward, at no more than twice its tip speed.
+        assert hit && seam_velocity(w,ball).length() > speed
+        assert seam_velocity(w,ball).length() < speed*4.2
+    }
+}
+
+test "cargo stays on a lift that starts, climbs and stops" {
+    for kind in 0..3 {
+        let w = World.new()
+        let lift = w.spawn(at(0.0,-0.05,0.0))
+        assert w.add_body(lift,half:v3(2.0,0.05,2.0),motion:.Kinematic)
+        let e = w.spawn(at(0.1,seam_rest(kind),0.1))
+        assert w.add_body(e,seam_mover(kind,0.6))
+        let y: f32 = -0.05
+        for i in 0..300 {
+            // Ease out so that the deck never drops away faster than gravity.
+            if i < 120 { y += 4.0/120.0 } else if i < 210 { y += 4.0/120.0*(1.0-(i-120).to_f32()/90.0) }
+            assert w.set_kinematic_target(lift,at(0.0,y,0.0))
+            simulate(mut w,1)
+            assert (seam_pose(w,e).y-y-0.05-seam_rest(kind)).abs() < 0.001
+        }
+        assert v3(seam_pose(w,e).x-0.1,0.0,seam_pose(w,e).z-0.1).length() < 0.002
+    }
+}

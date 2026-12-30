@@ -172,6 +172,7 @@ priv fn report_patch(mut p: Physics, i: u64, j: u64, result: Patch, cursor: u64)
 
 priv fn narrow_phase(mut p: Physics) {
     p.rows.clear()
+    p.near_ready = false
     let cursor: u64 = 0
     for pair_index in 0..p.pairs.len() {
         let pair = p.pairs[pair_index]
@@ -182,6 +183,10 @@ priv fn narrow_phase(mut p: Physics) {
         while cursor < p.history.len() && pair_key(p.history[cursor].owner_a,p.history[cursor].owner_b) < pair.key {
             cursor += 1
         }
+        // Only a moving body against the fixed level can meet a seam.
+        let level = p.states[i].dynamic != p.states[j].dynamic
+            && !p.bodies.values[i].sensor && !p.bodies.values[j].sensor
+        let first_moves = p.states[i].dynamic
         let count_a = part_count(p,a)
         let count_b = part_count(p,b)
         for ia in 0..count_a {
@@ -196,10 +201,21 @@ priv fn narrow_phase(mut p: Physics) {
                     mesh_contacts(tree,gb,ga,false,p.margin,mut p.patches)
                 } else {
                     let result = collide(ga,gb,p.margin)
+                    if level && result.count > 0 && (if first_moves { gb.shape is .Box } else { ga.shape is .Box }) {
+                        if !p.near_ready { list_neighbours(mut p) }
+                        result = if first_moves { level_patch(p,i,j,ib,ga,gb,move result) }
+                            else { flip_patch(level_patch(p,j,i,ia,gb,ga,flip_patch(move result))) }
+                    }
                     report_patch(mut p,i,j,result,cursor)
                 }
                 while !p.patches.is_empty() {
                     let result = p.patches.pop() catch { std.NotFound {} => break }
+                    if level && result.rim.dot(result.rim) > 0.5 {
+                        if !p.near_ready { list_neighbours(mut p) }
+                        let n = if first_moves { result.normal } else { result.normal.negated() }
+                        let at = result.points[0].xyz().add(n.mul(0.5*result.points[0].w))
+                        if (if first_moves { edge_hidden(p,i,j,ib,at,n,result.rim) } else { edge_hidden(p,j,i,ia,at,n,result.rim) }) { continue }
+                    }
                     report_patch(mut p,i,j,result,cursor)
                 }
             }

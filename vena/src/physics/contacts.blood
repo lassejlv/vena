@@ -6,7 +6,17 @@ priv struct Patch {
     normal: Vec3 = Vec3 {},
     gap: f32 = std.f32.MAX,
     count: u64 = 0,
+    /// Set by meshes: where the surface ends beside an edge contact.
+    rim: Vec3 = Vec3 {},
     points: [Vec4; 8] = [Vec4 {},Vec4 {},Vec4 {},Vec4 {},Vec4 {},Vec4 {},Vec4 {},Vec4 {}],
+}
+
+/// Directions a contact may not use, because the level continues behind them.
+priv struct Bans { normals: [Vec3; 4] = [Vec3 {},Vec3 {},Vec3 {},Vec3 {}], count: u64 = 0 }
+
+priv fn banned(bans: Bans, n: Vec3) -> bool {
+    for i in 0..bans.count { if bans.normals[i].dot(n) > 0.9998 { return true } }
+    false
 }
 
 priv fn witness(mut patch: Patch, p: Vec3, depth: f32) {
@@ -93,7 +103,7 @@ priv fn contact_round(a: Geometry, b: Geometry, tolerance: f32) -> Patch {
     out
 }
 
-priv fn contact_round_box(round_body: Geometry, box_body: Geometry, tolerance: f32) -> Patch {
+priv fn contact_round_box(round_body: Geometry, box_body: Geometry, tolerance: f32, bans: Bans = Bans {}) -> Patch {
     let s = spine(round_body)
     let q = box_body.rotation
     let h = box_body.half
@@ -116,6 +126,7 @@ priv fn contact_round_box(round_body: Geometry, box_body: Geometry, tolerance: f
             if candidate.dot(candidate) < 0.5 { continue }
             let d = mid.dot(candidate)
             let sep = d.abs()-h.dot(candidate.abs())-axis.dot(candidate).abs()-s.radius
+            if bans.count > 0 && banned(bans,q.rotate(candidate.mul(direction(d)))) { continue }
             if sep > gap {
                 gap = sep
                 n = candidate.mul(direction(d))
@@ -221,7 +232,7 @@ priv fn support_edge(g: Geometry, axes: [Vec3;3], k: u64, n: Vec3) -> Segment {
 
 /// Separating axes for two oriented boxes. A small tie bias favors a face
 /// manifold over a single edge contact when nearly parallel axes coincide.
-priv fn contact_boxes(a: Geometry, b: Geometry, tolerance: f32) -> Patch {
+priv fn contact_boxes(a: Geometry, b: Geometry, tolerance: f32, bans: Bans = Bans {}) -> Patch {
     let ax = basis3(a.rotation)
     let bx = basis3(b.rotation)
     let d = a.center.sub(b.center)
@@ -238,6 +249,7 @@ priv fn contact_boxes(a: Geometry, b: Geometry, tolerance: f32) -> Patch {
         }
         let signed = d.dot(v)
         let sep = signed.abs()-projection(ax,a.half,v)-projection(bx,b.half,v)
+        if bans.count > 0 && sep <= tolerance && banned(bans,v.mul(direction(signed))) { continue }
         if sep > best && (k < 6 || sep > best+0.00002 || sep > tolerance) {
             n = v.mul(direction(signed))
             best = sep

@@ -76,6 +76,7 @@ pub struct Physics {
     priv joints: Vec<Binding>, priv joint_rows: Vec<JointRow>, priv next_joint: u64 = 1,
     priv compounds: Components<Compound>,
     priv surfaces: Components<SurfaceTree>, priv patches: Vec<Patch>,
+    priv near: Vec<Near>, priv near_head: Vec<u64>, priv near_ready: bool = false,
     priv targets: Components<Transform>,
     priv states: Vec<Rigid>, priv intervals: Vec<Interval>, priv pairs: Vec<Candidate>,
     priv previous: Vec<Contact>, priv rows: Vec<Constraint>, priv history: Vec<Constraint>,
@@ -84,7 +85,7 @@ pub struct Physics {
 
 pub fn Physics.new() -> Physics {
     Physics {
-        compounds:Components.new(), surfaces:Components.new(), patches:[], bodies: Components.new(), targets: Components.new(), contacts: [], events: [],
+        compounds:Components.new(), surfaces:Components.new(), patches:[], near:[], near_head:[], bodies: Components.new(), targets: Components.new(), contacts: [], events: [],
         joints: [], joint_rows: [], intervals: [], states: [], pairs: [], previous: [], rows: [], history: [],
     }
 }

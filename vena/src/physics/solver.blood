@@ -55,10 +55,21 @@ priv fn root_of(states: Vec<Rigid>, i: u64) -> u64 {
     k
 }
 
+/// Find the root and shorten the path, so long rows of bodies stay cheap to join.
+priv fn trim_root(mut states: Vec<Rigid>, i: u64) -> u64 {
+    let k = i
+    while k != states[k].root {
+        let next = states[states[k].root].root
+        states[k].root = next
+        k = next
+    }
+    k
+}
+
 priv fn connect(mut states: Vec<Rigid>, a: u64, b: u64) {
     if !states[a].dynamic && !states[b].dynamic { return }
-    let i = root_of(states,a)
-    let j = root_of(states,b)
+    let i = trim_root(mut states,a)
+    let j = trim_root(mut states,b)
     if i == j { return }
     if !states[a].dynamic {
         if states[a].awake { states[j].awake = true }

@@ -1,0 +1,120 @@
+namespace vena
+
+// Levels are built from pieces that touch. Where two pieces meet, the edge of
+// one is hidden by the surface of the other, but a pair test cannot see that.
+// These checks compare a contact with the other fixed pieces near the mover.
+
+/// One entry in a linked list of the fixed bodies beside a dynamic body.
+@derive(Copy)
+priv struct Near { state: u64, next: u64 }
+
+priv const NEAR_END: u64 = std.u64.MAX
+
+priv fn list_neighbours(mut p: Physics) {
+    p.near.clear()
+    p.near_head.clear()
+    p.near_head.reserve(p.states.len())
+    for _i in 0..p.states.len() { p.near_head.push(NEAR_END) }
+    for k in 0..p.pairs.len() {
+        let pair = p.pairs[k]
+        let mover = pair.i
+        let fixed = pair.j
+        if p.states[mover].dynamic == p.states[fixed].dynamic { continue }
+        if p.states[fixed].dynamic { std.mem.swap(mut mover,mut fixed) }
+        if p.bodies.values[fixed].sensor || p.bodies.values[mover].sensor { continue }
+        p.near.push(Near {state:fixed,next:p.near_head[mover]})
+        p.near_head[mover] = p.near.len()-1
+    }
+    p.near_ready = true
+}
+
+/// Does another fixed piece near the mover contain x? Triangle surfaces have no
+/// inside, so they count when they cross the short segment from x along toward.
+priv fn level_covers(p: Physics, mover: u64, base: u64, part: u64, x: Vec3, toward: Vec3, reach: f32) -> bool {
+    let at = p.near_head[mover]
+    while at != NEAR_END {
+        let k = p.near[at].state
+        at = p.near[at].next
+        let entity = p.states[k].entity
+        if p.surfaces.get_view(entity) is .Some(tree) {
+            if k != base && mesh_ray(tree,p.states[k].geo,x,toward,reach) is .Some(_) { return true }
+            continue
+        }
+        for child in 0..part_count(p,entity) {
+            if k == base && child == part { continue }
+            let g = world_shape(p,entity,p.states[k].geo,child)
+            let v = g.rotation.inverse_rotate(x.sub(g.center))
+            let inside = match g.shape {
+                .Box => v.x.abs() <= g.half.x && v.y.abs() <= g.half.y && v.z.abs() <= g.half.z,
+                .Plane => v.y <= 0.0,
+                .Sphere(_) | .Capsule {..} => false,
+            }
+            if inside { return true }
+        }
+    }
+    false
+}
+
+/// A contact that leans past the edge of its piece belongs to the neighbour if
+/// the neighbour rises through the touching plane just beyond that edge.
+priv fn edge_hidden(p: Physics, mover: u64, base: u64, part: u64, at: Vec3, n: Vec3, outward: Vec3) -> bool {
+    let along = outward.sub(n.mul(n.dot(outward))).unit()
+    if along.dot(along) < 0.5 { return false }
+    level_covers(p,mover,base,part,at.add(along.mul(0.04)).add(n.mul(0.0002)),n,0.04)
+}
+
+/// The normal points from the box to the mover.
+priv fn contact_hidden(p: Physics, mover: u64, base: u64, part: u64, g: Geometry, box: Geometry, hit: Patch) -> bool {
+    let n = box.rotation.inverse_rotate(hit.normal)
+    let axes = basis3(box.rotation)
+    for k in 0..3 {
+        if n.component(k).abs() < 0.99999 { continue }
+        // Straight against one face. It is hidden only if every point is.
+        let side = direction(n.component(k))
+        for i in 0..hit.count {
+            let v = box.rotation.inverse_rotate(hit.points[i].xyz().sub(box.center))
+            let x = box.center.add(axes[k].mul(side*(box.half.component(k)+0.002)))
+            for j in 0..3 {
+                if j == k { continue }
+                let h = (box.half.component(j)-0.002).max(0.0)
+                x = x.add(axes[j].mul(v.component(j).clamp(-h,h)))
+            }
+            let to = g.center.sub(x)
+            if !level_covers(p,mover,base,part,x,to.unit(),to.length().min(0.1)) { return false }
+        }
+        return true
+    }
+    let deepest: u64 = 0
+    for i in 1..hit.count { if hit.points[i].w > hit.points[deepest].w { deepest = i } }
+    let at = hit.points[deepest].xyz().add(hit.normal.mul(0.5*hit.points[deepest].w))
+    let v = box.rotation.inverse_rotate(at.sub(box.center))
+    for k in 0..3 {
+        let side = direction(n.component(k))
+        if n.component(k).abs() < 0.003 || side*v.component(k) < box.half.component(k)-0.001 { continue }
+        if edge_hidden(p,mover,base,part,at,hit.normal,axes[k].mul(side)) { return true }
+    }
+    false
+}
+
+/// Replace a contact on a hidden side of a fixed box with one on an exposed
+/// side, or drop it when the neighbour already carries the mover.
+priv fn level_patch(p: Physics, mover: u64, base: u64, part: u64, g: Geometry, box: Geometry, move first: Patch) -> Patch {
+    if !contact_hidden(p,mover,base,part,g,box,first) { return first }
+    let bans = Bans {}
+    let normal = first.normal
+    let offset = g.center.sub(box.center)
+    for _i in 0..4 {
+        bans.normals[bans.count] = normal
+        bans.count += 1
+        let hit = if g.shape is .Box { contact_boxes(g,box,p.margin,bans) } else { contact_round_box(g,box,p.margin,bans) }
+        if hit.count == 0 || hit.gap < -1.0e6 || banned(bans,hit.normal) { return Patch {} }
+        normal = hit.normal
+        if contact_hidden(p,mover,base,part,g,box,hit) { continue }
+        // Push only toward the side the mover came from.
+        if offset.dot(normal) > projection(basis3(box.rotation),box.half,normal) { return hit }
+        let v = box.rotation.inverse_rotate(offset).abs()
+        let buried = v.x < box.half.x && v.y < box.half.y && v.z < box.half.z
+        return if buried { first } else { Patch {} }
+    }
+    Patch {}
+}
