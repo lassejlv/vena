@@ -1,0 +1,288 @@
+namespace vena
+
+// A pawn that every kind of input moves: held keys, edges and mouse deltas.
+priv struct ReplayPawn { body: Entity, idle: Entity, presses: u64 = 0, frames: Vec<Input> = [] }
+
+priv fn replay_push_pawn(mut w: World, mut g: ReplayPawn, frame: Frame) {
+    let step: f32 = if frame.input.down(.D) { 0.1 } else { 0.0 }
+    if frame.input.just_pressed(.Space) { g.presses += 1 }
+    let lift = g.presses.to_f32()
+    let input = frame.input
+    let _ = w.transforms.edit(g.body) { t =>
+        t.translation = v3(t.translation.x+step+input.dx,lift,t.translation.z+input.dy)
+    }
+}
+priv fn replay_see_frame(mut _w: World, mut g: ReplayPawn, frame: Frame) { g.frames.push(frame.input) }
+priv fn replay_watch_pawn(w: World, g: ReplayPawn, mut t: RunTrace) {
+    t.pose("idle",w,g.idle)
+    t.pose("pawn",w,g.body)
+    if g.presses >= 1 { t.reach("first press") }
+    if w.transforms.get(g.body) is .Some(p) && p.translation.x > 1.0 { t.reach("one metre") }
+}
+
+priv fn replay_pawn_app() -> App<ReplayPawn> {
+    let w = World.new()
+    let body = w.spawn()
+    let idle = w.spawn()
+    let app = App.new(ReplayPawn {body,idle})
+    app.world = move w
+    app.add_system(.FixedUpdate,replay_push_pawn)
+    app.add_system(.Update,replay_see_frame)
+    app.watch(replay_watch_pawn)
+    app
+}
+
+// Live play with an uneven host: idle frames, bursts and taps inside a frame.
+priv fn replay_play_live(mut app: App<ReplayPawn>, seed: u64, frames: u64) {
+    let random = std.tape.fresh(seed)
+    let input = Input {}
+    for _i in 0..frames {
+        input.clear_edges()
+        if random.pick(5) == 0 { input.set(.D,!input.down(.D)) }
+        if random.pick(9) == 0 {
+            input.set(.Space,true)
+            input.set(.Space,false)
+        }
+        input.dx = random.pick(1000).to_f32()/77777.0
+        input.dy = random.pick(1000).to_f32()/33333.0
+        input.x = random.pick(1000).to_f32()/999.0
+        input.focused = random.pick(20) != 0
+        app.step([0.0f64,0.004,0.0166,0.021,0.05][random.pick(5)],input)
+    }
+}
+
+test "every field of Input is written to a recording" {
+    // If this size changed, Input has a new field. Add it to REPLAY_MASKS or
+    // REPLAY_VALUES and to the get and set functions below them.
+    assert std.mem.size_of<Input>() == 56
+    for i in 0..REPLAY_MASKS.len() {
+        let input = Input {}
+        set_replay_mask(mut input,i,5)
+        for k in 0..REPLAY_MASKS.len() { assert replay_mask(input,k) == (if k == i { 5u64 } else { 0 }) }
+    }
+    for i in 0..REPLAY_VALUES.len() {
+        let input = Input {}
+        for k in 0..REPLAY_VALUES.len() { set_replay_value(mut input,k,0.0) }
+        set_replay_value(mut input,i,1.0)
+        for k in 0..REPLAY_VALUES.len() { assert replay_value(input,k) == (if k == i { 1.0f32 } else { 0.0 }) }
+    }
+}
+
+test "the text of a small recording, which old files depend on" {
+    let r = Replay {fixed_dt:1.0/60.0,level:"yard",level_hash:"00ff"}
+    let input = Input {}
+    replay_append(mut r,input)
+    input.set(.A,true)
+    input.set(.MouseMiddle,true)
+    input.dx = -0.25
+    input.aspect = 1.7777778
+    replay_append(mut r,input)
+    input.clear_edges()
+    replay_append(mut r,input)
+    replay_append(mut r,input)
+    input.set(.A,false)
+    input.focused = false
+    replay_append(mut r,input)
+    let text = "vena-replay 1\ntick 0.016666666666666666\nlevel 00ff yard\n1 held=800000000001 pressed=800000000001 dx=-0.25 aspect=1.7777778\n4 held=800000000000 released=1 focused=0.0\nend 5\n"
+    assert r.encode() == text
+    let back = Replay.decode(text)?
+    assert back.encode() == text && back.ticks == 5 && back.level == "yard" && back.fixed_dt == 1.0/60.0
+    assert back.input(1).just_pressed(.A) && back.input(1).dx == -0.25
+    assert back.input(3).down(.A) && !back.input(3).just_pressed(.A) && back.input(3).dx == 0.0
+    assert back.input(4).just_released(.A) && !back.input(4).focused && back.input(4).aspect == 1.7777778
+    // Windows checkouts can turn line ends around.
+    assert Replay.decode(std.text.replace(text,"\n","\r\n"))?.encode() == text
+}
+
+test "any input survives the text form bit for bit" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let r = Replay {fixed_dt:0.01}
+    let sent: Vec<Input> = []
+    let input = Input {}
+    for _i in 0..120 {
+        input.clear_edges()
+        for k in 0..REPLAY_MASKS.len() { if random.pick(4) == 0 { set_replay_mask(mut input,k,random.pick(281474976710656)) } }
+        for k in 0..REPLAY_VALUES.len() {
+            if random.pick(4) == 0 { set_replay_value(mut input,k,std.f32.from_bits(random.pick(2139095040).to_u32())) }
+        }
+        sent.push(input)
+        replay_append(mut r,input)
+    }
+    let back = Replay.decode(r.encode())?
+    assert back.ticks == 120
+    for i in 0..sent.len() { assert replay_same(back.input(i),sent[i]) }
+}
+
+test "one recording feeds the same ticks the same input at any frame rate" (seed: u64) {
+    let live = replay_pawn_app()
+    live.record()?
+    replay_play_live(mut live,seed,200)
+    let taken = live.stop_recording()?
+    assert taken.ticks > 100 && taken.ticks == live.tick
+    let text = taken.encode()
+    for frames in [[1.0f64/30.0,1.0/30.0,1.0/30.0],[1.0/60.0,1.0/60.0,1.0/60.0],[1.0/144.0,1.0/144.0,1.0/144.0],[0.031,0.002,0.24]] {
+        let app = replay_pawn_app()
+        // Recording the playback shows what its ticks were given.
+        app.record()?
+        app.replay(Replay.decode(text)?,frames)?
+        assert app.stop_recording()?.encode() == text
+        assert app.tick == taken.ticks
+        assert live.trace.difference(app.trace) == .None
+        assert app.trace.reached == live.trace.reached && app.trace.digest() == live.trace.digest()
+    }
+}
+
+test "a changed input is caught at its tick, with the entity it moved" {
+    let live = replay_pawn_app()
+    live.record()?
+    replay_play_live(mut live,7,200)
+    let taken = live.stop_recording()?
+    for tick in [0u64,63,taken.ticks-1] {
+        let input = taken.input(tick)
+        input.set(.D,!input.down(.D))
+        let app = replay_pawn_app()
+        app.replay(taken.with_input(tick,input),[1.0/144.0])?
+        assert live.trace.difference(app.trace) is .Some(d) && d.tick == tick && d.entity == "pawn"
+    }
+    // The ticks around the change keep what they had.
+    assert taken.with_input(63,taken.input(63)).encode() == taken.encode()
+}
+
+test "runs of different length and entities that vanish are differences" {
+    let a = replay_pawn_app()
+    let b = replay_pawn_app()
+    for _i in 0..4 { a.step(1.0/60.0) }
+    for _i in 0..3 { b.step(1.0/60.0) }
+    assert a.trace.difference(b.trace) is .Some(d) && d.tick == 3 && d.entity == "idle" && d.detail == "only in the first run"
+    assert b.trace.difference(a.trace) is .Some(d) && d.tick == 3 && d.detail == "only in the second run"
+    let _ = b.world.despawn(b.game.idle)
+    b.step(1.0/60.0)
+    assert a.trace.difference(b.trace) is .Some(d) && d.tick == 3 && d.entity == "idle" && d.detail == "0.0, 0.0, 0.0 against gone"
+}
+
+test "checkpoints keep the first tick that reached them" {
+    let app = replay_pawn_app()
+    let input = Input {}
+    input.set(.D,true)
+    for i in 0..20 {
+        if i == 5 { input.set(.Space,true) }
+        app.step(1.0/60.0,input)
+        input.clear_edges()
+    }
+    assert app.trace.reached_at("first press") == .Some(5)
+    assert app.trace.reached_at("one metre") is .Some(t) && t >= 9 && t <= 11
+    assert app.trace.reached_at("finish") is .None
+}
+
+test "a finished playback holds still, then live input takes over" {
+    let live = replay_pawn_app()
+    live.record()?
+    let input = Input {}
+    input.set(.Space,true)
+    live.step(1.0/60.0,input)
+    let taken = live.stop_recording()?
+    let app = replay_pawn_app()
+    app.play(move taken)?
+    let window = Input {aspect:2.0}
+    window.set(.D,true)
+    app.step(1.0/60.0,window)
+    // Update sees the recording, drawn in this window.
+    let seen = app.game.frames[0]
+    assert seen.just_pressed(.Space) && !seen.down(.D) && seen.aspect == 2.0
+    assert !app.playing() && app.tick == 1
+    for _i in 0..5 { app.step(0.1,window) }
+    assert app.tick == 1 && app.dropped_ticks == 0 && !app.game.frames[3].just_pressed(.Space)
+    app.stop_playing()?
+    app.step(1.0/60.0,window)
+    assert app.tick == 2 && app.world.transforms.get(app.game.body) is .Some(t) && t.translation.x == 0.1
+}
+
+priv fn replay_refusal(text: str) -> str {
+    match try Replay.decode(text) { .Ok(_) => "read", .Err(e) => e.message.clone() }
+}
+
+test "a file that cannot be replayed says why" {
+    let start = "vena-replay 1\ntick 0.01\nlevel none\n"
+    let whole = "${start}3 held=1 pressed=1\n12 x=0.25\nend 1234\n"
+    assert replay_refusal(whole) == "read"
+    // Cut anywhere, it is never read as a shorter recording.
+    for n in 0..whole.len() {
+        let why = replay_refusal(whole[..n])
+        assert why.contains("cut off") || (n < 13 && why.contains("not a Vena recording")) || (n == 12 && why.contains("whole number"))
+    }
+    assert replay_refusal(whole[..60]) == "replay: the file is cut off after line 5. It has no end line"
+    assert replay_refusal("") == "replay: this is not a Vena recording"
+    assert replay_refusal("{\"version\": 2}\n") == "replay: this is not a Vena recording"
+    assert replay_refusal("vena-replay 2\nanything\n") == "replay: format version 2, but this Vena reads version 1"
+    assert replay_refusal("${start}3 stick=1\nend 9\n") == "replay · line 4: unknown field stick. A newer Vena may have recorded this"
+    assert replay_refusal("${start}3 x=east\nend 9\n") == "replay · line 4: \"east\" is not a value for x"
+    assert replay_refusal("${start}3 held=xyz\nend 9\n") == "replay · line 4: \"xyz\" is not a value for held"
+    assert replay_refusal("${start}3 held\nend 9\n") == "replay · line 4: expected field=value, found \"held\""
+    assert replay_refusal("${start}3 x=1\n3 x=2\nend 9\n") == "replay · line 5: tick 3 is out of order"
+    assert replay_refusal("${start}9 x=1\nend 9\n") == "replay · line 4: tick 9 is past the end at 9"
+    assert replay_refusal("vena-replay 1\ntick 0\nlevel none\nend 9\n") == "replay · line 2: expected a tick length above zero"
+    assert replay_refusal("vena-replay 1\ntick 0.01\nlevel yard\nend 9\n") == "replay · line 3: expected level, its hash and its ID"
+}
+
+priv fn replay_empty_scene(id: str) -> Scene {
+    Scene {id:id.clone(),name:id.clone(),objects:[SceneObject {id:"post"}]}
+}
+
+priv fn replay_play_problem(mut app: App<ReplayPawn>, r: Replay) -> str {
+    match try app.play(r.clone()) { .Ok(_) => "played", .Err(e) => e.message.clone() }
+}
+
+test "a recording refuses another tick rate, another level and a changed level" {
+    provide { std.sys.MemFs } {
+        replay_empty_scene("yard").save("/yard.level.json")?
+        replay_empty_scene("quay").save("/quay.level.json")?
+        let live = replay_pawn_app()
+        live.world.load_scene("/yard.level.json",any_scene)?
+        live.record()?
+        for _i in 0..10 { live.step(1.0/60.0) }
+        let taken = live.stop_recording()?
+        taken.save("/run.replay")?
+        let r = Replay.load("/run.replay")?
+        assert r.level == "yard" && r.ticks == 10
+
+        let app = replay_pawn_app()
+        assert replay_play_problem(mut app,r) == "replay: recorded on level yard, but the open level is none"
+        app.world.load_scene("/quay.level.json",any_scene)?
+        assert replay_play_problem(mut app,r) == "replay: recorded on level yard, but the open level is quay"
+        app.world.load_scene("/yard.level.json",any_scene)?
+        app.fixed_dt = 1.0/120.0
+        assert replay_play_problem(mut app,r) == "replay: recorded at 60.00 ticks per second, but this game runs at 120.00"
+        app.fixed_dt = 1.0/60.0
+        app.world.edit_scene(any_scene) { doc => doc.objects[0].position.x = 0.5 }?
+        assert replay_play_problem(mut app,r) == "replay: level yard has changed since this was recorded"
+        app.world.load_scene("/yard.level.json",any_scene)?
+        assert replay_play_problem(mut app,r) == "played"
+        app.step(1.0/60.0)
+        assert replay_play_problem(mut app,r) == "replay: start playback before the first tick, not at tick 1"
+        std.sys.Fs.write_atomic("/cut.replay",r.encode()[..50])?
+        assert (try Replay.load("/cut.replay")) is .Err(e) && e.message.starts_with("/cut.replay: replay: the file is cut off")
+        assert (try Replay.load("/none.replay")) is .Err(e) && e.message.starts_with("Cannot read /none.replay")
+    }
+}
+
+test "a level edited between ticks stops a recording and a playback" {
+    provide { std.sys.MemFs } {
+        replay_empty_scene("yard").save("/yard.level.json")?
+        let live = replay_pawn_app()
+        live.world.load_scene("/yard.level.json",any_scene)?
+        live.record()?
+        for _i in 0..10 { live.step(1.0/60.0) }
+        let taken = live.stop_recording()?
+
+        let app = replay_pawn_app()
+        app.world.load_scene("/yard.level.json",any_scene)?
+        app.record()?
+        app.play(move taken)?
+        for _i in 0..4 { app.step(1.0/60.0) }
+        app.world.edit_scene(any_scene) { doc => doc.objects[0].position.x = 0.5 }?
+        for _i in 0..4 { app.step(1.0/60.0) }
+        assert !app.playing() && app.tick == 4
+        assert (try app.stop_playing()) is .Err(e) && e.message == "replay: the level changed outside a fixed tick, before tick 4"
+        assert (try app.stop_recording()) is .Err(e) && e.message.contains("before tick 4")
+    }
+}

@@ -1,0 +1,81 @@
+namespace relay
+
+priv fn watch_race(w: vena.World, g: Race, mut t: vena.RunTrace) {
+    t.pose("driver",w,g.driver)
+    if g.state.phase == .Running { t.reach("start") }
+    if g.state.phase == .Paused { t.reach("pause") }
+    for gate in g.course.gates { if gate.resolved { t.reach(gate.id) } }
+    if g.state.shields < 3 { t.reach("hit") }
+    if g.state.phase == .Won { t.reach("won") }
+    if g.state.phase == .Lost { t.reach("lost") }
+}
+
+priv fn watched_game(level: str) -> vena.App<Race> needs { std.sys.Fs } fails { vena.EngineError } {
+    let app = game(false,level)?
+    app.watch(watch_race)
+    app
+}
+
+// Fly with real keys at an uneven frame rate: start, boost, brake once, lose
+// focus, carry on and steer for each gate.
+priv fn fly(mut app: vena.App<Race>) -> vena.Replay fails { vena.EngineError } {
+    app.record()?
+    let input = vena.Input.new()
+    input.aspect = 1280.0/720.0
+    for i in 0..9000 {
+        input.clear_edges()
+        let want = controls(app.game.state,app.game.course,input,true)
+        input.set(.D,want > 0.25)
+        input.set(.A,want < -0.25)
+        input.set(.Space,i == 20 || i%200 > 120)
+        input.set(.S,i > 300 && i < 330)
+        input.set(.P,i == 640)
+        input.focused = i < 600 || i > 620
+        app.step([0.016f64,0.017,0.0165,0.033,0.008][i%5],input)
+        if app.game.state.phase == .Won || app.game.state.phase == .Lost { break }
+    }
+    app.stop_recording()?
+}
+
+test "a recorded race replays the same at 30, 60, 144 and uneven frame rates" {
+    provide { std.sys.SystemFs } {
+        for level in ["solar-pass.level.json","canyon-sprint.level.json"] {
+            let path = std.path.join(LEVELS,level)
+            let live = watched_game(path)?
+            let run = vena.Replay.decode(fly(mut live)?.encode())?
+            assert live.game.state.phase == .Won && live.game.state.shields == 3
+            assert live.trace.reached_at("pause") is .Some(_) && live.trace.reached.len() == live.game.course.gates.len()+3
+            for frames in [[1.0f64/30.0,1.0/30.0,1.0/30.0],[1.0/60.0,1.0/60.0,1.0/60.0],[1.0/144.0,1.0/144.0,1.0/144.0],[0.041,0.003,0.019]] {
+                let app = watched_game(path)?
+                app.replay(run,frames)?
+                assert live.trace.difference(app.trace) == .None
+                assert app.trace.reached == live.trace.reached
+                assert app.game.state.seconds == live.game.state.seconds && app.game.state.charge == live.game.state.charge
+            }
+        }
+    }
+}
+
+test "steering that differs for one tick shows up at that tick" {
+    provide { std.sys.SystemFs } {
+        let live = watched_game(SOLAR_PASS)?
+        let run = fly(mut live)?
+        let input = run.input(1500)
+        input.set(.A,!input.down(.A))
+        let app = watched_game(SOLAR_PASS)?
+        app.replay(run.with_input(1500,input),[1.0/144.0])?
+        assert live.trace.difference(app.trace) is .Some(d) && d.tick == 1500 && d.entity == "driver"
+    }
+}
+
+test "a race recorded on one level does not start on another or on an edited one" {
+    provide { std.sys.SystemFs } {
+        let live = watched_game(SOLAR_PASS)?
+        let run = fly(mut live)?
+        let other = watched_game("$LEVELS/canyon-sprint.level.json")?
+        assert (try other.play(run.clone())) is .Err(e) && e.message.contains("recorded on level solar-pass")
+        let edited = watched_game(SOLAR_PASS)?
+        edited.world.edit_scene(relay_rules) { doc => shift(mut doc,"gate-08",0.05) }?
+        assert (try edited.play(run.clone())) is .Err(e) && e.message.contains("has changed")
+    }
+}
