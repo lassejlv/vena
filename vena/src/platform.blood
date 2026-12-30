@@ -133,6 +133,9 @@ pub extern service Platform {
     @objc("isKeyWindow") fn focused(win: Id) -> bool
     @objc("isMiniaturized") fn minimized(win: Id) -> bool
     @objc("close") fn close(win: Id)
+    @objc_class("NSAppleEventManager") fn messages_class() -> Id
+    @objc("sharedAppleEventManager") fn messages(cls: Id) -> Id
+    @objc("setEventHandler:andSelector:forEventClass:andEventID:") fn on_message(messages: Id, target: Id, selector: Id, class: u32, id: u32)
     @objc("layer") fn make_layer(cls: Id) -> Id
     @objc("setDevice:") fn set_device(layer: Id, device: Id)
     @objc("setFramebufferOnly:") fn framebuffer_only(layer: Id, enabled: bool)
@@ -222,14 +225,22 @@ pub extern service Platform {
     @objc("initWithData:error:") fn init_player(obj: Id, data: Id, mut error: u64) -> Option<Id>
     @objc("setEnableRate:") fn enable_rate(player: Id, enabled: bool)
     @objc("prepareToPlay") fn prepare_audio(player: Id) -> bool
-    @objc("setVolume:") fn volume(player: Id, value: f32)
-    @objc("setPan:") fn pan(player: Id, value: f32)
-    @objc("setRate:") fn rate(player: Id, value: f32)
-    @objc("setCurrentTime:") fn seek_audio(player: Id, value: f64)
-    @objc("setNumberOfLoops:") fn loops(player: Id, value: i64)
-    @objc("play") fn play_audio(player: Id) -> bool
-    @objc("pause") fn pause_audio(player: Id)
-    @objc("stop") fn stop_audio(player: Id)
+    @objc_class("NSOperationQueue") fn queue_class() -> Id
+    @objc_class("NSInvocation") fn invocation_class() -> Id
+    @objc_class("NSInvocationOperation") fn operation_class() -> Id
+    @objc("setMaxConcurrentOperationCount:") fn queue_width(queue: Id, count: i64)
+    @objc("setQualityOfService:") fn queue_quality(queue: Id, value: i64)
+    @objc("addOperation:") fn enqueue(queue: Id, operation: Id)
+    @objc("waitUntilAllOperationsAreFinished") fn finish_queue(queue: Id)
+    @objc("initWithInvocation:") fn init_operation(obj: Id, invocation: Id) -> Id
+    @objc("methodSignatureForSelector:") fn signature(obj: Id, selector: Id) -> Id
+    @objc("invocationWithMethodSignature:") fn invocation(cls: Id, signature: Id) -> Id
+    @objc("setTarget:") fn invocation_target(invocation: Id, target: Id)
+    @objc("setSelector:") fn invocation_selector(invocation: Id, selector: Id)
+    @objc("setArgument:atIndex:") fn argument_f32(invocation: Id, mut value: f32, index: i64)
+    @objc("setArgument:atIndex:") fn argument_f64(invocation: Id, mut value: f64, index: i64)
+    @objc("setArgument:atIndex:") fn argument_i64(invocation: Id, mut value: i64, index: i64)
+    fn selector(name: Id) -> Id = "NSSelectorFromString"
 
     fn image_source(data: Id, options: u64) -> Option<Id> = "CGImageSourceCreateWithData"
     fn image_at(source: Id, index: u64, options: u64) -> Option<Id> = "CGImageSourceCreateImageAtIndex"

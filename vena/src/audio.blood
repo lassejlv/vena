@@ -98,20 +98,67 @@ pub fn wav(samples: [f32], rate: u32 = 48000, channels: u16 = 1) -> Vec<u8> {
 
 @derive(Copy)
 priv struct Player { id: Id, last: PlayState = PlayState {}, gain: f32 = -1.0 }
-priv struct Mixer { players: Vec<Player>, loaded: u64 = 0, identity: u64 = 0 }
+priv struct Mixer { queue: Id, players: Vec<Player> = [], loaded: u64 = 0, identity: u64 = 0 }
 
-priv fn close_audio(m: Mixer) needs { Platform } {
-    for p in m.players {
-        Platform.stop_audio(p.id)
-        Platform.release(p.id)
+@derive(Copy)
+priv enum PlayerCall { Volume(f32), Pan(f32), Rate(f32), Loops(i64), Seek(f64), Play, Pause, Stop }
+
+/// AVAudioPlayer.play waits for the output device, often for 10 to 25 ms. So the
+/// thread that draws only queues calls, and the queue makes them one at a time.
+priv fn open_audio() -> Mixer needs { Platform } {
+    let queue = Platform.create(Platform.queue_class())
+    Platform.queue_width(queue,1)
+    // User interactive.
+    Platform.queue_quality(queue,33)
+    Mixer { queue }
+}
+
+priv fn queue_call(m: Mixer, player: Id, call: PlayerCall) needs { Platform } {
+    let selector = Platform.selector(ns(match call {
+        .Volume(_) => "setVolume:", .Pan(_) => "setPan:", .Rate(_) => "setRate:", .Loops(_) => "setNumberOfLoops:",
+        .Seek(_) => "setCurrentTime:", .Play => "play", .Pause => "pause", .Stop => "stop",
+    }))
+    let invocation = Platform.invocation(Platform.invocation_class(),Platform.signature(player,selector))
+    Platform.invocation_target(invocation,player)
+    Platform.invocation_selector(invocation,selector)
+    // Arguments 0 and 1 are the player and the selector.
+    match call {
+        .Volume(value) | .Pan(value) | .Rate(value) => {
+            let x = value
+            Platform.argument_f32(invocation,mut x,2)
+        },
+        .Loops(value) => {
+            let x = value
+            Platform.argument_i64(invocation,mut x,2)
+        },
+        .Seek(value) => {
+            let x = value
+            Platform.argument_f64(invocation,mut x,2)
+        },
+        .Play | .Pause | .Stop => {},
     }
+    let operation = Platform.init_operation(Platform.alloc(Platform.operation_class()),invocation)
+    Platform.enqueue(m.queue,operation)
+    Platform.release(operation)
+}
+
+/// Queued calls do not keep their player, so wait for them before releasing it.
+priv fn close_players(mut m: Mixer) needs { Platform } {
+    for p in m.players { queue_call(m,p.id,.Stop) }
+    Platform.finish_queue(m.queue)
+    for p in m.players { Platform.release(p.id) }
+    m.players.clear()
+    m.loaded = 0
+}
+
+priv fn close_audio(mut m: Mixer) needs { Platform } {
+    close_players(mut m)
+    Platform.release(m.queue)
 }
 
 priv fn sync_audio(mut m: Mixer, audio: Audio, audible: bool) needs { Platform } fails { EngineError } {
     if m.identity != audio.identity {
-        close_audio(m)
-        m.players.clear()
-        m.loaded = 0
+        close_players(mut m)
         m.identity = audio.identity
     }
     for i in m.loaded..audio.sounds.len() {
@@ -135,16 +182,16 @@ priv fn sync_audio(mut m: Mixer, audio: Audio, audible: bool) needs { Platform }
         let request = state.request
         let fresh = state.serial != p.last.serial
         let gain = master*request.volume.clamp(0.0,1.0)
-        if gain != p.gain { Platform.volume(p.id,gain) }
+        if gain != p.gain { queue_call(m,p.id,.Volume(gain)) }
         if state.on {
-            if fresh || request.pan != p.last.request.pan { Platform.pan(p.id,request.pan.clamp(-1.0,1.0)) }
-            if fresh || request.rate != p.last.request.rate { Platform.rate(p.id,request.rate.clamp(0.5,2.0)) }
-            if fresh || request.looping != p.last.request.looping { Platform.loops(p.id,if request.looping { -1 } else { 0 }) }
+            if fresh || request.pan != p.last.request.pan { queue_call(m,p.id,.Pan(request.pan.clamp(-1.0,1.0))) }
+            if fresh || request.rate != p.last.request.rate { queue_call(m,p.id,.Rate(request.rate.clamp(0.5,2.0))) }
+            if fresh || request.looping != p.last.request.looping { queue_call(m,p.id,.Loops(if request.looping { -1 } else { 0 })) }
             if fresh {
-                Platform.seek_audio(p.id,0.0)
-                let _ = Platform.play_audio(p.id)
+                queue_call(m,p.id,.Seek(0.0))
+                queue_call(m,p.id,.Play)
             }
-        } else if p.last.on { Platform.pause_audio(p.id) }
+        } else if p.last.on { queue_call(m,p.id,.Pause) }
         m.players[i].gain = gain
         m.players[i].last = state
     }
