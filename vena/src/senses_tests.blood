@@ -1,0 +1,145 @@
+namespace vena
+
+priv const SENSE_EYE: Vec3 = Vec3 { y: 1.5 }
+priv const SENSE_AHEAD: Vec3 = Vec3 { z: -1.0 }
+
+priv fn sense_person(mut w: World, x: f32, z: f32) -> Entity {
+    let e = w.spawn(at(x,0.8,z))
+    assert w.add_body(e,shape: .Capsule { radius: 0.35,half_length: 0.45 },motion: .Kinematic)
+    e
+}
+
+priv fn sense_wall(mut w: World, center: Vec3, half: Vec3) -> Entity {
+    let e = w.spawn(Transform { translation: center })
+    assert w.add_body(e,half: half)
+    e
+}
+
+priv fn sense_look(w: World, target: Entity) -> bool { w.sees(SENSE_EYE,SENSE_AHEAD,target,Sight {}) }
+
+test "sight reaches its range and the edge of its cone and nothing behind" {
+    let w = World.new()
+    let hero = sense_person(mut w,0.0,-10.0)
+    assert sense_look(w,hero)
+    assert !w.sees(SENSE_EYE,SENSE_AHEAD,hero,range: 9.0)
+    assert !w.sees(SENSE_EYE,SENSE_AHEAD.negated(),hero)
+    assert !w.sees(SENSE_EYE,Vec3 {},hero)
+    for i in 0..64 {
+        let turn = i.to_f32()*std.f32.TAU/64.0
+        let forward = Quat.y_rotation(turn).rotate(SENSE_AHEAD)
+        let off = std.f32.acos(forward.dot(SENSE_AHEAD).clamp(-1.0,1.0))
+        // The target is wide, so leave a few degrees at the edge undecided.
+        if off < 0.98 { assert w.sees(SENSE_EYE,forward,hero) }
+        if off > 1.12 { assert !w.sees(SENSE_EYE,forward,hero) }
+    }
+    // Right behind the back, nearly touching.
+    let close = sense_person(mut w,0.0,0.75)
+    assert !sense_look(w,close)
+}
+
+test "a wall blocks the view and a sensor, the looker and a thin pole do not" {
+    let w = World.new()
+    let hero = sense_person(mut w,0.0,-6.0)
+    let me = sense_person(mut w,0.0,0.0)
+    // The eye is inside its own body here.
+    assert !sense_look(w,hero)
+    assert w.sees(SENSE_EYE,SENSE_AHEAD,hero,ignore: .Some(me))
+    let pole = sense_wall(mut w,v3(0.0,1.5,-3.0),v3(0.05,1.5,0.05))
+    assert w.sees(SENSE_EYE,SENSE_AHEAD,hero,ignore: .Some(me))
+    assert w.despawn(pole)
+    let zone = sense_wall(mut w,v3(0.0,1.5,-3.0),v3(3.0,3.0,0.2))
+    assert w.physics.bodies.edit(zone,{ b => b.sensor = true })
+    assert w.sees(SENSE_EYE,SENSE_AHEAD,hero,ignore: .Some(me))
+    assert w.physics.bodies.edit(zone,{ b => b.sensor = false })
+    assert !w.sees(SENSE_EYE,SENSE_AHEAD,hero,ignore: .Some(me))
+    // The same wall on a layer that the eyes ignore, such as glass.
+    assert w.physics.bodies.edit(zone,{ b => b.layer = 4 })
+    assert w.sees(SENSE_EYE,SENSE_AHEAD,hero,ignore: .Some(me),mask: 3)
+}
+
+test "peeking gives someone away by degrees, the same on both sides" {
+    // The wall covers everything left of x = 0 and the target slides out.
+    for mirror in [1.0f32,-1.0] {
+        let first = 9.0f32
+        for step in 0..80 {
+            let x = -0.6+step.to_f32()*0.02
+            let w = World.new()
+            let hero = sense_person(mut w,mirror*x,-4.0)
+            let _ = sense_wall(mut w,v3(mirror*-3.0,2.0,-3.2),v3(3.0,2.0,0.1))
+            let eye = v3(0.0,1.5,8.0)
+            let sight = Sight {}
+            if w.sees(eye,SENSE_AHEAD,hero,sight) { if first > 8.0 { first = x } }
+            else { assert first > 8.0 }
+        }
+        // An elbow past the corner is not enough. Half the body is.
+        assert first > -0.27 && first < 0.0
+    }
+}
+
+test "low cover hides the legs and not the head" {
+    let w = World.new()
+    let hero = sense_person(mut w,0.0,-4.0)
+    let cover = sense_wall(mut w,v3(0.0,0.5,-3.0),v3(3.0,0.5,0.1))
+    // The head and shoulders stick out over a metre of wall.
+    assert sense_look(w,hero)
+    // Asking for more of the body makes the guard harder to alert.
+    assert !w.sees(SENSE_EYE,SENSE_AHEAD,hero,points: 7)
+    assert w.physics.bodies.edit(cover,{ b => b.half.y = 1.1 })
+    assert !sense_look(w,hero)
+    // Shins under a raised door count as much as a head over a wall.
+    assert w.transforms.edit(cover,{ t => t.translation.y = 1.7 })
+    assert sense_look(w,hero)
+}
+
+test "a target without a body is a point, and a gone one is never seen" {
+    let w = World.new()
+    let mark = w.spawn(at(0.0,1.5,-3.0))
+    assert sense_look(w,mark)
+    let wall = sense_wall(mut w,v3(0.0,1.5,-2.0),v3(0.3,0.3,0.1))
+    assert !sense_look(w,mark)
+    assert w.despawn(wall) && sense_look(w,mark)
+    assert w.despawn(mark) && !sense_look(w,mark)
+}
+
+test "noises fade with distance and through walls" {
+    let w = World.new()
+    let floor = w.spawn(Transform {})
+    assert w.add_body(floor,shape: .Plane)
+    let me = sense_person(mut w,0.0,0.0)
+    let hero = sense_person(mut w,0.0,-5.0)
+    let ear = SENSE_EYE
+    let step = Noise { at: v3(0.0,0.0,-5.0),reach: 8.0,source: .Some(hero) }
+    let open = w.hears(ear,step,ignore: .Some(me))
+    // The floor underneath and the one who made it do not muffle a footstep.
+    assert (open-(1.0-step.at.sub(ear).length()/8.0)).abs() < 0.0001
+    // Hearing has no front and back.
+    let behind = Noise { at: v3(0.0,0.0,5.0),reach: 8.0 }
+    assert (w.hears(ear,behind,ignore: .Some(me))-open).abs() < 0.0001
+    assert w.hears(ear,Noise { reach: 5.0,..step },ignore: .Some(me)) == 0.0
+    assert w.hears(ear,Noise { reach: 5.0,..step },ignore: .Some(me),keenness: 2.0) > 0.0
+    let _ = sense_wall(mut w,v3(0.0,1.5,-2.5),v3(4.0,1.5,0.2))
+    assert w.hears(ear,step,ignore: .Some(me)) == 0.0
+    let loud = w.hears(ear,Noise { reach: 12.0,..step },ignore: .Some(me))
+    assert loud > 0.0 && loud < open
+    assert w.hears(ear,Noise { at: ear,reach: 1.0 },ignore: .Some(me)) == 1.0
+}
+
+test "memory keeps the last place, runs on a little and listens only when blind" {
+    let dt: f32 = 1.0/60.0
+    let m = Memory {}
+    assert m.guess(1.0) == .None
+    for i in 0..60 { m.tick(.Some(v3(i.to_f32()*dt*3.0,0.0,0.0)),dt) }
+    assert m.seen && m.age == 0.0 && (m.velocity.x-3.0).abs() < 0.01
+    m.hint(v3(9.0,0.0,9.0))
+    let .Some(last) = m.at else { assert false; return }
+    assert (last.x-59.0*dt*3.0).abs() < 0.0001 && last.z == 0.0
+    for _i in 0..60 { m.tick(.None,dt) }
+    assert !m.seen && m.at == .Some(last) && (m.age-1.0).abs() < 0.001
+    let .Some(ahead) = m.guess(0.5) else { assert false; return }
+    assert (ahead.x-last.x-1.5).abs() < 0.01
+    m.hint(v3(9.0,0.0,9.0))
+    assert m.at == .Some(v3(9.0,0.0,9.0)) && m.age == 0.0 && m.guess(0.5) == m.at
+    // Seen again somewhere else: not the speed of a jump between the two.
+    m.tick(.Some(Vec3 {}),dt)
+    assert m.seen && m.velocity == Vec3 {}
+}
