@@ -8,7 +8,123 @@ priv struct TreeNode { bounds: Aabb, start: u64, count: u64, escape: u64 }
 
 /// Preorder nodes carry the first index outside their subtree. Walking a static
 /// level therefore needs neither a query-time allocation nor a recursion stack.
-priv struct SurfaceTree { faces: Vec<Triangle>, nodes: Vec<TreeNode> }
+priv struct SurfaceTree {
+    faces: Vec<Triangle>, nodes: Vec<TreeNode>,
+    /// Three per face, in the order ab, bc, ca. Each lists the far corners of the
+    /// faces sharing that edge. An empty rim is the open border of the surface.
+    rims: Vec<Rim>, corners: Vec<Vec3>,
+    /// Three per face, in corner order: every vertex joined to that corner.
+    fans: Vec<Rim>,
+}
+
+@derive(Copy)
+priv struct Rim { start: u64 = 0, count: u64 = 0 }
+
+@derive(Copy)
+priv struct CornerUse { key: [i64; 3], slot: u64 }
+
+@derive(Copy)
+priv struct EdgeUse { key: u64, slot: u64 }
+
+priv fn weld_key(p: Vec3) -> [i64; 3] {
+    [(p.x*8192.0).round().to_i64(),(p.y*8192.0).round().to_i64(),(p.z*8192.0).round().to_i64()]
+}
+
+priv fn weld_order(a: [i64; 3], b: [i64; 3]) -> std.Ordering {
+    a[0].cmp(b[0]).then(a[1].cmp(b[1])).then(a[2].cmp(b[2]))
+}
+
+priv fn triangle_corner(t: Triangle, i: u64) -> Vec3 { if i == 0 { t.a } else if i == 1 { t.b } else { t.c } }
+
+/// Record what surrounds every corner and edge. Corners match by position, since
+/// exported faces rarely share vertex indices.
+priv fn link_faces(mut tree: SurfaceTree) {
+    let n = 3*tree.faces.len()
+    let corners: Vec<CornerUse> = Vec.with_capacity(n)
+    let ids: Vec<u64> = Vec.with_capacity(n)
+    for slot in 0..n {
+        corners.push(CornerUse {key:weld_key(triangle_corner(tree.faces[slot/3],slot%3)),slot})
+        ids.push(0)
+        tree.fans.push(Rim {})
+        tree.rims.push(Rim {})
+    }
+    corners.sort_unstable_by { x,y => weld_order(x.key,y.key).then(x.slot.cmp(y.slot)) }
+    let first: u64 = 0
+    while first < n {
+        let last = first
+        let start = tree.corners.len()
+        while last < n && weld_order(corners[first].key,corners[last].key) == .Equal {
+            let slot = corners[last].slot
+            for turn in 1..3 { tree.corners.push(triangle_corner(tree.faces[slot/3],(slot%3+turn)%3)) }
+            last += 1
+        }
+        for i in first..last {
+            tree.fans[corners[i].slot] = Rim {start,count:tree.corners.len()-start}
+            ids[corners[i].slot] = first
+        }
+        first = last
+    }
+    let edges: Vec<EdgeUse> = Vec.with_capacity(n)
+    for slot in 0..n {
+        let i = ids[slot]
+        let j = ids[slot/3*3+(slot%3+1)%3]
+        edges.push(EdgeUse {key:if i < j { (i << 32) | j } else { (j << 32) | i },slot})
+    }
+    edges.sort_unstable_by { x,y => x.key.cmp(y.key).then(x.slot.cmp(y.slot)) }
+    first = 0
+    while first < n {
+        let last = first+1
+        while last < n && edges[last].key == edges[first].key { last += 1 }
+        for i in first..last {
+            tree.rims[edges[i].slot] = Rim {start:tree.corners.len(),count:last-first-1}
+            for j in first..last {
+                let other = edges[j].slot
+                if i != j { tree.corners.push(triangle_corner(tree.faces[other/3],(other%3+2)%3)) }
+            }
+        }
+        first = last
+    }
+}
+
+/// True when a neighbouring face rises through the plane that touches face k
+/// at p with normal n. That face then owns the contact, and p is only a seam.
+priv fn behind_seam(tree: SurfaceTree, k: u64, p: Vec3, n: Vec3) -> bool {
+    for e in 0..3 {
+        if triangle_corner(tree.faces[k],e).sub(p).length() > 0.0002 { continue }
+        let fan = tree.fans[3*k+e]
+        for i in fan.start..(fan.start+fan.count) {
+            let d = tree.corners[i].sub(p)
+            if d.dot(n) > 0.01*d.length() { return true }
+        }
+        return false
+    }
+    for e in 0..3 {
+        let a = triangle_corner(tree.faces[k],e)
+        let b = triangle_corner(tree.faces[k],(e+1)%3)
+        let u = b.sub(a).unit()
+        let off = p.sub(a)
+        if off.sub(u.mul(off.dot(u))).length() > 0.0002 { continue }
+        let rim = tree.rims[3*k+e]
+        for i in rim.start..(rim.start+rim.count) {
+            let d = tree.corners[i].sub(a)
+            let reach = d.sub(u.mul(d.dot(u))).length()
+            if tree.corners[i].sub(p).dot(n) > 0.01*reach { return true }
+        }
+    }
+    false
+}
+
+/// Does p lie on an open border of the surface?
+priv fn on_border(tree: SurfaceTree, k: u64, p: Vec3) -> bool {
+    for e in 0..3 {
+        if tree.rims[3*k+e].count != 0 { continue }
+        let a = triangle_corner(tree.faces[k],e)
+        let u = triangle_corner(tree.faces[k],(e+1)%3).sub(a).unit()
+        let off = p.sub(a)
+        if off.sub(u.mul(off.dot(u))).length() < 0.0002 { return true }
+    }
+    false
+}
 
 priv fn face_bounds(t: Triangle) -> Aabb {
     Aabb {lo:t.a.min(t.b).min(t.c),hi:t.a.max(t.b).max(t.c)}
@@ -46,7 +162,7 @@ pub fn World.add_mesh_collider(mut w: World, entity: Entity, id: MeshId, options
     if options.motion != .Static || !w.assets.has_mesh(id) { return false }
     let .Some(pose) = w.transforms.get(entity) else { return false }
     let m: view Mesh = w.assets.mesh(id)
-    let tree = SurfaceTree {faces:[],nodes:[]}
+    let tree = SurfaceTree {faces:[],nodes:[],rims:[],corners:[],fans:[]}
     let origin = bounds_at(w.assets,mesh_slot(w.assets,id)).center
     for i in 0..(m.indices.len()/3) {
         let a = m.vertices[m.indices[3*i].to_u64()].position.sub(origin).hadamard(pose.scale)
@@ -57,6 +173,7 @@ pub fn World.add_mesh_collider(mut w: World, entity: Entity, id: MeshId, options
     let n = tree.faces.len()
     if n == 0 { return false }
     build_tree(mut tree,0,n,0)
+    link_faces(mut tree)
     let bounds = tree.nodes[0].bounds
     let extent = bounds.lo.abs().max(bounds.hi.abs()).max(splat(0.0001))
     let body = Body {shape:.Box,half:extent,offset:options.offset.add(origin.hadamard(pose.scale)),..options.clone()}
@@ -128,18 +245,33 @@ priv fn round_triangle(g: Geometry, tri: Triangle, margin: f32) -> Patch {
         gap = s.a.sub(tri.a).dot(normal).min(s.b.sub(tri.a).dot(normal))-s.radius
     }
     let result = Patch {normal,gap}
-    if gap <= margin { witness(mut result,b.add(normal.mul(0.5*gap)),-gap) }
+    if gap > margin { return result }
+    witness(mut result,b.add(normal.mul(0.5*gap)),-gap)
+    if g.shape is .Capsule {..} && normal.dot(n).abs() > 0.9999 {
+        // A capsule lying on the face rests on both ends, whichever is nearer.
+        for end in [s.a,s.b] {
+            let sep = end.sub(tri.a).dot(normal)-s.radius
+            let foot = end.sub(normal.mul(sep+s.radius))
+            if sep <= HOVER && in_triangle(foot,tri,n) { witness(mut result,foot.add(normal.mul(0.5*sep)),-sep) }
+        }
+    }
     result
 }
 
-priv fn box_triangle(g: Geometry, tri: Triangle, margin: f32) -> Patch {
+/// Contacts pass guard, so an axis that points along the level through a seam is
+/// skipped. Sweeps leave it off and see the plain distance to the triangle.
+priv fn box_triangle(g: Geometry, tree: SurfaceTree, face: u64, margin: f32, guard: bool) -> Patch {
+    let tri = tree.faces[face]
     let inv = g.rotation.conjugate()
     let a = inv.rotate(tri.a.sub(g.center))
     let b = inv.rotate(tri.b.sub(g.center))
     let c = inv.rotate(tri.c.sub(g.center))
     let edges = [b.sub(a),c.sub(b),a.sub(c)]
     let n = edges[0].cross(edges[1]).unit()
+    let plane = n
     let best = -std.f32.MAX
+    let seam = -std.f32.MAX
+    let aside = Vec3 {}
     for k in 0..13 {
         let v = if k == 0 { n } else if k < 4 { axis3(k-1) }
             else { edges[(k-4)/3].cross(axis3((k-4)%3)).unit() }
@@ -149,41 +281,117 @@ priv fn box_triangle(g: Geometry, tri: Triangle, margin: f32) -> Patch {
         let r = g.half.dot(v.abs())
         let sep = lo.max(-hi)-r
         if k == 0 || sep > best+0.0001 || (sep > margin && sep > best) {
+            let facing = if lo > -hi { v.negated() } else { v }
+            if guard && k > 0 && sep <= margin {
+                // A hair off the face normal is the face normal.
+                if facing.dot(plane).abs() > 0.9999 { continue }
+                let x = a.dot(facing)
+                let y = b.dot(facing)
+                let z = c.dot(facing)
+                let high = x.max(y).max(z)-0.0001
+                let top = Vec3 {}
+                let count: f32 = 0.0
+                if x >= high { top = top.add(tri.a); count += 1.0 }
+                if y >= high { top = top.add(tri.b); count += 1.0 }
+                if z >= high { top = top.add(tri.c); count += 1.0 }
+                // One corner, or the middle of the edge that faces the box.
+                if behind_seam(tree,face,top.mul(1.0/count),g.rotation.rotate(facing)) {
+                    if sep > seam {
+                        seam = sep
+                        aside = facing
+                    }
+                    continue
+                }
+            }
             best = sep
-            n = if lo > -hi { v.negated() } else { v }
+            n = facing
         }
     }
     let result = Patch {normal:g.rotation.rotate(n),gap:best}
     if best > margin { return result }
+    // The box only dips past the side of this face. Its neighbour carries the load.
+    if seam > best+0.0002 && aside.dot(n) < 0.5 { return result }
     let poly = Polygon {}
     let temp = Polygon {}
     add_corner(mut poly,a)
     add_corner(mut poly,b)
     add_corner(mut poly,c)
     for k in 0..3 {
-        let h = g.half.component(k)+margin
+        let h = g.half.component(k)+margin.min(0.0001)
         clip_side(poly,mut temp,axis3(k),h)
         clip_side(temp,mut poly,axis3(k).negated(),h)
     }
     let projection_radius = g.half.dot(n.abs())
+    let reach = if margin > 0.0 { HOVER } else { 0.0 }
+    // Against a flat side, measure each point to that side. A box that leans a
+    // little then presses on its low corners and not evenly on all of them.
+    let side: u64 = 0
+    for k in 1..3 { if n.component(k).abs() > n.component(side).abs() { side = k } }
+    let slope = n.component(side)
     for i in 0..poly.count {
         let v = poly.points[i]
-        let depth = projection_radius+v.dot(n)
-        if depth >= -margin {
+        let depth = if slope.abs() > 0.9 { (v.component(side)*direction(slope)+g.half.component(side))/slope.abs() }
+            else { projection_radius+v.dot(n) }
+        if depth >= -reach {
             witness(mut result,world_point(g,v.sub(n.mul(0.5*depth))),depth)
         }
     }
     result
 }
 
-priv fn against_triangle(g: Geometry, tri: Triangle, margin: f32) -> Patch {
-    if g.shape is .Box { box_triangle(g,tri,margin) } else { round_triangle(g,tri,margin) }
+priv fn against_triangle(g: Geometry, tree: SurfaceTree, face: u64, margin: f32, guard: bool = false) -> Patch {
+    if g.shape is .Box { return box_triangle(g,tree,face,margin,guard) }
+    let hit = round_triangle(g,tree.faces[face],margin)
+    if guard && hit.count > 0 {
+        let p = hit.points[0].xyz().add(hit.normal.mul(-0.5*hit.gap))
+        let plane = triangle_normal(tree.faces[face])
+        let lean = hit.normal.dot(plane)
+        if lean.abs() > 0.9999 { hit.normal = plane.mul(direction(lean)) }
+        else if behind_seam(tree,face,p,hit.normal) { hit.count = 0 }
+    }
+    hit
+}
+
+/// Add a point to a mesh patch. A full patch keeps the points that reach
+/// furthest in eight directions, so the support does not depend on face order.
+priv fn spread_witness(mut patch: Patch, p: Vec3, depth: f32) {
+    if patch.count < 8 {
+        witness(mut patch,p,depth)
+        return
+    }
+    let u = perpendicular(patch.normal)
+    let v = patch.normal.cross(u)
+    let kept = [false,false,false,false,false,false,false,false,false]
+    for i in 0..8 {
+        let angle = std.f32.PI*0.25*i.to_f32()
+        let (s,c) = std.f32.sin_cos(angle)
+        let dir = u.mul(c).add(v.mul(s))
+        let far: u64 = 8
+        let best = p.dot(dir)-0.0001
+        for k in 0..8 {
+            let reach = patch.points[k].xyz().dot(dir)
+            if reach > best {
+                best = reach
+                far = k
+            }
+        }
+        kept[far] = true
+    }
+    if !kept[8] { return }
+    for k in 0..8 {
+        if !kept[k] {
+            patch.points[k] = p.extend(depth)
+            return
+        }
+    }
 }
 
 priv fn mesh_contacts(tree: SurfaceTree, base: Geometry, other: Geometry, reverse: bool,
                       margin: f32, mut patches: Vec<Patch>) {
     let local = to_local_geometry(other,base)
-    let bounds = expand_bounds(geometry_bounds(local),margin)
+    // A box corner may hover over one face while another face is touched.
+    let reach = if other.shape is .Box { HOVER } else { margin }
+    let bounds = expand_bounds(geometry_bounds(local),reach)
     let i: u64 = 0
     while i < tree.nodes.len() {
         let node = tree.nodes[i]
@@ -194,19 +402,39 @@ priv fn mesh_contacts(tree: SurfaceTree, base: Geometry, other: Geometry, revers
         i += 1
         for k in node.start..(node.start+node.count) {
             if !overlaps_box(bounds,face_bounds(tree.faces[k])) { continue }
-            let hit = against_triangle(local,tree.faces[k],margin)
+            let hit = against_triangle(local,tree,k,reach,true)
             if hit.count == 0 { continue }
+            let rim = Vec3 {}
+            let edge = Vec3 {}
+            let plane = triangle_normal(tree.faces[k])
+            if hit.normal.dot(plane).abs() < 0.9999 {
+                let high = -std.f32.MAX
+                for v in 0..hit.count {
+                    let p = hit.points[v].xyz().add(hit.normal.mul(0.5*hit.points[v].w))
+                    if p.dot(hit.normal) > high {
+                        high = p.dot(hit.normal)
+                        edge = p
+                    }
+                }
+                if on_border(tree,k,edge) { rim = hit.normal.sub(plane.mul(plane.dot(hit.normal))).unit() }
+            }
             let n = base.rotation.rotate(hit.normal)
             if reverse { n = n.negated() }
-            let index: u64 = 0
-            while index < patches.len() && patches[index].normal.dot(n) < 0.999 { index += 1 }
-            if index == patches.len() { patches.push(Patch {normal:n,gap:hit.gap}) }
+            // A border contact stays apart until its neighbours have been checked.
+            let border = rim.dot(rim) > 0.5
+            let index: u64 = if border { patches.len() } else { 0 }
+            while index < patches.len() && (patches[index].normal.dot(n) < 0.999 || patches[index].rim.dot(patches[index].rim) > 0.5) { index += 1 }
+            if index == patches.len() {
+                let side = plane.mul(direction(local.center.sub(tree.faces[k].a).dot(plane)))
+                patches.push(Patch {normal:n,gap:hit.gap,rim:base.rotation.rotate(rim),side:base.rotation.rotate(side),edge:world_point(base,edge)})
+            }
             patches[index].gap = patches[index].gap.min(hit.gap)
             for v in 0..hit.count {
-                witness(mut patches[index],world_point(base,hit.points[v].xyz()),hit.points[v].w)
+                spread_witness(mut patches[index],world_point(base,hit.points[v].xyz()),hit.points[v].w)
             }
         }
     }
+    patches.retain { patch => patch.gap <= margin }
 }
 
 priv fn mesh_ray(tree: SurfaceTree, base: Geometry, origin: Vec3, dir: Vec3, limit: f32) -> Option<Impact> {
@@ -245,8 +473,10 @@ priv fn mesh_ray(tree: SurfaceTree, base: Geometry, origin: Vec3, dir: Vec3, lim
     nearest
 }
 
+/// With a positive sink, faces that touch without closing, and seams, only stop
+/// the sweep once the shape has sunk that deep. Queries pass zero.
 priv fn mesh_sweep(tree: SurfaceTree, base: Geometry, other: Geometry, velocity: Vec3, omega: Vec3,
-                  span: f32, epsilon: f32, ignore_initial: bool, slide: bool, child_offset: Vec3 = Vec3 {}) -> Option<Impact> {
+                  span: f32, epsilon: f32, sink: f32, slide: bool, child_offset: Vec3 = Vec3 {}) -> Option<Impact> {
     let g = to_local_geometry(other,base)
     let v = base.rotation.inverse_rotate(velocity)
     let w = base.rotation.inverse_rotate(omega)
@@ -270,23 +500,45 @@ priv fn mesh_sweep(tree: SurfaceTree, base: Geometry, other: Geometry, velocity:
             if !overlaps_box(swept,face_bounds(face)) { continue }
             let current = g
             let time: f32 = 0.0
+            let target = epsilon
+            let settled = false
+            let fastest: u64 = 0
             for _step in 0..48 {
-                let hit = against_triangle(current,face,epsilon)
-                if hit.gap <= epsilon {
-                    if (ignore_initial && time == 0.0) || (slide && v.dot(hit.normal) >= -0.00001) { break }
+                let hit = against_triangle(current,tree,k,epsilon,sink > 0.0)
+                if hit.gap <= target && sink > 0.0 && target > 0.0 {
+                    let speed: f32 = 0.0
+                    let hub = g.center.sub(offset).add(v.mul(time))
+                    fastest = 0
+                    for q in 0..hit.count {
+                        if hit.points[q].w < -0.0002 { continue }
+                        let closing = -v.add(w.cross(hit.points[q].xyz().sub(hub))).dot(hit.normal)
+                        if closing > speed {
+                            speed = closing
+                            fastest = q
+                        }
+                    }
+                    if speed*span <= sink { target = -sink }
+                }
+                if hit.gap <= target {
+                    settled = true
+                    if (sink > 0.0 && target < 0.0 && time == 0.0) || (slide && v.dot(hit.normal) >= -0.00001) { break }
                     let n = base.rotation.rotate(hit.normal)
-                    let p = if hit.count > 0 { hit.points[0].xyz() } else { current.center }
+                    let p = if hit.count > fastest { hit.points[fastest].xyz() } else { current.center }
                     nearest = .Some(Impact {time,normal:n,point:world_point(base,p),depth:(-hit.gap).max(0.0)})
                     limit = time
                     break
                 }
                 let speed = angular-v.dot(hit.normal)
-                if speed <= 0.0000001 || time >= limit { break }
-                let next = time+(hit.gap-epsilon*0.25)/speed
-                if next > limit+1.0e-7 { break }
+                if speed <= 0.0000001 || time >= limit { settled = true; break }
+                let next = time+(hit.gap-if target > 0.0 { target*0.25 } else { target*1.02 })/speed
+                if next > limit+1.0e-7 { settled = true; break }
                 time = next.min(limit)
-                current.center = g.center.add(v.mul(time)).add(advance_rotation(Quat {},w,time).rotate(offset).sub(offset))
-                current.rotation = advance_rotation(g.rotation,w,time)
+                current = carry(g,v,w,offset,time)
+            }
+            // A fast spin can outlast the search. The shape is clear up to this time.
+            if !settled && angular > 0.0 && time > 0.0 {
+                nearest = .Some(Impact {time,normal:v.negated().unit(),point:world_point(base,current.center),depth:0.0})
+                limit = time
             }
         }
     }

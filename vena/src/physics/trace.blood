@@ -1,0 +1,122 @@
+namespace vena
+
+/// A text record of the simulation, off by default. Two runs of the same build
+/// from the same start write the same bytes, so the first line that differs is
+/// where they parted.
+priv struct Trace {
+    on: bool = false,
+    text: str = "",
+    tick: u64 = 0,
+    limit: u64 = 0,
+}
+
+/// Record every following step until stop_trace. A body takes about 200 bytes a
+/// tick, so recording ends with a "full" line once the text passes the limit.
+pub fn Physics.start_trace(mut p: Physics, limit: u64 = 16777216) {
+    p.trace = Trace {on:true,limit,text:"vena physics trace 1\n"}
+}
+
+pub fn Physics.tracing(p: Physics) -> bool { p.trace.on }
+
+/// Stop recording and hand over the text. Empty if nothing was being recorded.
+pub fn Physics.stop_trace(mut p: Physics) -> str {
+    let text = ""
+    std.mem.swap(mut text,mut p.trace.text)
+    p.trace = Trace {}
+    text
+}
+
+/// Add a line of your own, such as this tick's input. Does nothing when off.
+pub fn Physics.trace_note(mut p: Physics, note: str) {
+    if !p.trace.on { return }
+    p.trace.text.push("note ")
+    p.trace.text.push(note.replace("\n"," "))
+    p.trace.text.push("\n")
+}
+
+priv fn trace_name(mut out: str, e: Entity) { out.push(" ${e.slot}:${e.generation}") }
+priv fn trace_vector(mut out: str, label: str, v: Vec3) { out.push(" $label ${v.x} ${v.y} ${v.z}") }
+
+priv fn record_tick(mut p: Physics, dt: f32) {
+    let out = ""
+    std.mem.swap(mut out,mut p.trace.text)
+    let first = p.trace.tick == 0
+    let s = p.stats
+    out.push("tick ${p.trace.tick} dt $dt dynamic ${s.dynamic_bodies} asleep ${s.sleeping} rows ${s.solver_contacts} clamps ${s.ccd_clamps}\n")
+    for i in 0..p.states.len() {
+        let b: view Body = p.bodies.values[i]
+        // Fixed pieces appear on the first tick only.
+        if !p.states[i].active || (b.motion == .Static && !first) { continue }
+        let q = p.states[i].geo.rotation
+        out.push(match b.motion { .Static => "fixed", .Kinematic => "driven", .Dynamic => "body" })
+        trace_name(mut out,p.states[i].entity)
+        trace_vector(mut out,"at",p.states[i].geo.center)
+        out.push(" turn ${q.x} ${q.y} ${q.z} ${q.w}")
+        if b.motion != .Static {
+            trace_vector(mut out,"v",p.states[i].linear)
+            trace_vector(mut out,"w",p.states[i].angular)
+            if b.grounded { out.push(" grounded") }
+            if b.sleeping { out.push(" asleep") }
+        }
+        out.push("\n")
+    }
+    for c in p.contacts {
+        out.push(if c.sensor { "sense" } else { "touch" })
+        trace_name(mut out,c.a)
+        trace_name(mut out,c.b)
+        trace_vector(mut out,"n",c.normal)
+        trace_vector(mut out,"at",c.point)
+        out.push(" depth ${c.depth} points ${c.points} impulse ${c.impulse}\n")
+    }
+    for e in p.events {
+        out.push(if e.phase == .Started { "start" } else { "stop" })
+        trace_name(mut out,e.a)
+        trace_name(mut out,e.b)
+        out.push("\n")
+    }
+    p.trace.tick += 1
+    if out.len() > p.trace.limit {
+        out.push("full\n")
+        p.trace.on = false
+    }
+    std.mem.swap(mut out,mut p.trace.text)
+}
+
+/// The first line on which two traces disagree. A trace that ends early
+/// disagrees with an empty line.
+@derive(Eq, Show)
+pub struct TraceSplit { tick: u64, line: u64, a: str, b: str }
+
+priv fn same_line(a: str, b: str, tolerance: f32) -> bool {
+    if a == b { return true }
+    if tolerance <= 0.0 { return false }
+    let xs = a.split(" ")
+    let ys = b.split(" ")
+    if xs.len() != ys.len() { return false }
+    for i in 0..xs.len() {
+        if xs[i] == ys[i] { continue }
+        let x = std.num.parse_f32(xs[i]) ?? std.f32.NAN
+        let y = std.num.parse_f32(ys[i]) ?? std.f32.NAN
+        if !((x-y).abs() <= tolerance) { return false }
+    }
+    true
+}
+
+/// Compare two traces line by line. Runs of one build should match exactly. Give
+/// a tolerance when comparing builds or machines, where numbers may drift.
+pub fn compare_traces(a: str, b: str, tolerance: f32 = 0.0) -> Option<TraceSplit> {
+    let xs = a.split("\n")
+    let ys = b.split("\n")
+    let tick: u64 = 0
+    let n = if xs.len() > ys.len() { xs.len() } else { ys.len() }
+    for i in 0..n {
+        let x = if i < xs.len() { xs[i].clone() } else { "" }
+        let y = if i < ys.len() { ys[i].clone() } else { "" }
+        if x.starts_with("tick ") {
+            let words = x.split(" ")
+            tick = std.num.parse_u64(words[1]) ?? tick
+        }
+        if !same_line(x,y,tolerance) { return .Some(TraceSplit {tick,line:i+1,a:move x,b:move y}) }
+    }
+    .None
+}

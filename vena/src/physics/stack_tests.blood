@@ -1,0 +1,124 @@
+namespace vena
+
+priv fn stack_crate(mut w: World, p: Vec3, half: f32, inverse_mass: f32) -> Entity {
+    let e = w.spawn(Transform {translation:p})
+    assert w.add_body(e,half:splat(half),motion:.Dynamic,inverse_mass:inverse_mass,friction:0.7)
+    e
+}
+
+/// The furthest any body moved from its start.
+priv fn stack_drift(w: World, ids: Vec<Entity>, from: Vec<Vec3>) -> f32 {
+    let far: f32 = 0.0
+    for i in 0..ids.len() {
+        let d = seam_pose(w,ids[i]).sub(from[i]).length()
+        assert d.is_finite()
+        far = far.max(d)
+    }
+    far
+}
+
+test "tall towers stand still and fall asleep, on a box and on a mesh" {
+    for mesh in [false,true] {
+        let w = World.new()
+        if mesh { seam_floor(mut w,true,0.7) } else { let _ = seam_solid(mut w,v3(4.0,-0.5,0.0),v3(8.0,0.5,8.0),Quat {},0.7) }
+        let ids: Vec<Entity> = []
+        let from: Vec<Vec3> = []
+        for i in 0..12 {
+            let p = v3(4.0,0.5+i.to_f32(),0.0)
+            ids.push(stack_crate(mut w,p,0.5,1.0))
+            from.push(p)
+        }
+        simulate(mut w,600)
+        assert stack_drift(w,ids,from) < 0.05
+        assert w.physics.stats.sleeping == 12
+    }
+}
+
+test "a wide pyramid settles without creeping apart" {
+    let w = World.new()
+    let _ = seam_solid(mut w,v3(0.0,-0.5,0.0),v3(20.0,0.5,8.0),Quat {},0.7)
+    let ids: Vec<Entity> = []
+    let from: Vec<Vec3> = []
+    for row in 0..12 {
+        for i in 0..(12-row) {
+            let p = v3((i.to_f32()-(11-row).to_f32()*0.5)*1.05,0.5+row.to_f32(),0.0)
+            ids.push(stack_crate(mut w,p,0.5,1.0))
+            from.push(p)
+        }
+    }
+    simulate(mut w,600)
+    assert stack_drift(w,ids,from) < 0.08
+    assert w.physics.stats.sleeping == 78
+}
+
+test "overlapping spawns separate gently and a closing press never throws its load" {
+    let w = World.new()
+    let _ = seam_solid(mut w,v3(0.0,-0.5,0.0),v3(20.0,0.5,8.0),Quat {},0.7)
+    for i in 0..8 {
+        let _ = stack_crate(mut w,v3((i%2).to_f32()*0.3,0.5+(i/4).to_f32()*0.4,((i/2)%2).to_f32()*0.3),0.5,1.0)
+    }
+    for i in 0..5 { let _ = stack_crate(mut w,v3(10.0+i.to_f32()*1.001-2.0,0.5,0.0),0.5,1.0) }
+    for side in [-1.0f32,1.0] {
+        let jaw = w.spawn(at(10.0+side*4.0,1.0,0.0))
+        assert w.add_body(jaw,half:v3(0.5,1.0,1.0),motion:.Kinematic,velocity:v3(-0.6*side,0.0,0.0))
+    }
+    for _i in 0..480 {
+        simulate(mut w,1)
+        for b in w.physics.bodies.values { assert b.velocity.length() < 6.0 }
+    }
+}
+
+test "a chain carries a load fifty times its links" {
+    let w = World.new()
+    let post = w.spawn(at(0.0,12.0,0.0))
+    assert w.add_body(post,half:splat(0.1))
+    let last = post
+    let ids: Vec<Entity> = []
+    for i in 0..10 {
+        let e = w.spawn(at(0.0,11.5-i.to_f32(),0.0))
+        assert w.add_body(e,motion:.Dynamic,half:v3(0.08,0.45,0.08),inverse_mass:if i == 9 { 0.02 } else { 1.0 })
+        let link = w.add_joint(last,e,kind:.Ball,anchor_a:v3(0.0,if i == 0 { 0.0 } else { -0.5 },0.0),anchor_b:v3(0.0,0.5,0.0))
+        assert link is .Some(_)
+        ids.push(e)
+        last = e
+    }
+    assert w.apply_impulse(ids[9],v3(60.0,0.0,0.0))
+    for _i in 0..600 {
+        simulate(mut w,1)
+        assert seam_pose(w,ids[9]).sub(v3(0.0,12.0,0.0)).length() < 9.6
+        assert seam_velocity(w,ids[4]).length() < 8.0
+    }
+}
+
+test "a crowded pit stays inside its walls and calms down" {
+    let w = World.new()
+    let _ = seam_solid(mut w,v3(0.0,-0.5,0.0),v3(6.0,0.5,6.0),Quat {},0.6)
+    for side in [-1.0f32,1.0] {
+        let _ = seam_solid(mut w,v3(3.5*side,5.0,0.0),v3(0.5,5.0,4.0),Quat {},0.4)
+        let _ = seam_solid(mut w,v3(0.0,5.0,3.5*side),v3(4.0,5.0,0.5),Quat {},0.4)
+    }
+    let ids: Vec<Entity> = []
+    for i in 0..200 {
+        let p = v3((i%6).to_f32()*0.95-2.4,1.0+(i/36).to_f32()*1.1,((i/6)%6).to_f32()*0.95-2.4)
+        let b = Body {motion:.Dynamic,friction:0.5}
+        if i%3 == 0 { b.half = splat(0.3) } else if i%3 == 1 { b.shape = .Sphere(0.33) }
+        else { b.shape = .Capsule {radius:0.22,half_length:0.25} }
+        let e = w.spawn(Transform {translation:p,rotation:Quat.y_rotation(i.to_f32())})
+        assert w.add_body(e,b)
+        ids.push(e)
+    }
+    let first: f32 = 0.0
+    for tick in 0..720 {
+        simulate(mut w,1)
+        if tick == 60 { for b in w.physics.bodies.values { first = first.max(b.velocity.length()) } }
+    }
+    assert first < 14.0
+    let mean: f32 = 0.0
+    for e in ids {
+        let p = seam_pose(w,e)
+        assert p.y > 0.15 && p.x.abs() < 3.0 && p.z.abs() < 3.0
+        mean += seam_velocity(w,e).length()/ids.len().to_f32()
+    }
+    assert mean < 0.05
+    for c in w.physics.contacts { assert c.depth < 0.02 }
+}

@@ -6,8 +6,25 @@ priv struct Patch {
     normal: Vec3 = Vec3 {},
     gap: f32 = std.f32.MAX,
     count: u64 = 0,
+    /// Set by meshes when an edge contact sits on the open border of the surface:
+    /// the level way out across the border, the side of the face that was touched, and
+    /// the point on the border.
+    rim: Vec3 = Vec3 {}, side: Vec3 = Vec3 {}, edge: Vec3 = Vec3 {},
     points: [Vec4; 8] = [Vec4 {},Vec4 {},Vec4 {},Vec4 {},Vec4 {},Vec4 {},Vec4 {},Vec4 {}],
 }
+
+/// Directions a contact may not use, because the level continues behind them.
+@derive(Copy)
+priv struct Bans { normals: [Vec3; 4] = [Vec3 {},Vec3 {},Vec3 {},Vec3 {}], count: u64 = 0 }
+
+priv fn banned(bans: Bans, n: Vec3) -> bool {
+    for i in 0..bans.count { if bans.normals[i].dot(n) > 0.9998 { return true } }
+    false
+}
+
+/// A flat patch that touches also lists corners up to this far off the surface,
+/// with negative depth. Otherwise a pile loses and regains corners as it rocks.
+priv const HOVER: f32 = 0.01
 
 priv fn witness(mut patch: Patch, p: Vec3, depth: f32) {
     for k in 0..patch.count {
@@ -15,8 +32,53 @@ priv fn witness(mut patch: Patch, p: Vec3, depth: f32) {
         if d.dot(d) < 1.0e-10 { return }
     }
     if patch.count < 8 {
-        patch.points[patch.count] = p.extend(depth.max(0.0))
+        patch.points[patch.count] = p.extend(depth)
         patch.count += 1
+    }
+}
+
+/// Drop points that add no support: near copies, and points on or inside the line
+/// between their neighbours. The rest are the corners that carry the load.
+priv fn thin_patch(mut patch: Patch) {
+    if patch.count < 5 { return }
+    let u = perpendicular(patch.normal)
+    let v = patch.normal.cross(u)
+    let middle = Vec3 {}
+    for i in 0..patch.count { middle = middle.add(patch.points[i].xyz().mul(1.0/patch.count.to_f32())) }
+    let turns = [0.0f32,0.0,0.0,0.0,0.0,0.0,0.0,0.0]
+    for i in 0..patch.count {
+        let d = patch.points[i].xyz().sub(middle)
+        let point = patch.points[i]
+        let turn = std.f32.atan2(d.dot(v),d.dot(u))
+        let k = i
+        while k > 0 && turns[k-1] > turn {
+            turns[k] = turns[k-1]
+            patch.points[k] = patch.points[k-1]
+            k -= 1
+        }
+        turns[k] = turn
+        patch.points[k] = point
+    }
+    let i: u64 = 0
+    let kept: u64 = 0
+    while kept < patch.count && patch.count > 3 {
+        let n = patch.count
+        let point = patch.points[i]
+        let before = patch.points[(i+n-1)%n]
+        let after = patch.points[(i+1)%n]
+        let chord = after.xyz().sub(before.xyz())
+        // Counter-clockwise order puts the outside on the right of each chord.
+        let bulge = point.xyz().sub(before.xyz()).cross(chord).dot(patch.normal)
+        let near = point.xyz().sub(before.xyz()).length() < 0.001
+        if (near || bulge < 0.001*chord.length()) && point.w <= before.w.max(after.w)+0.0001 {
+            for k in i..(n-1) { patch.points[k] = patch.points[k+1] }
+            patch.count -= 1
+            i = if i == 0 { 0 } else { i-1 }
+            kept = 0
+        } else {
+            i = (i+1)%n
+            kept += 1
+        }
     }
 }
 
@@ -40,12 +102,13 @@ priv fn contact_plane(a: Geometry, plane_body: Geometry, tolerance: f32) -> Patc
         out.gap = closest.sub(plane_body.center).dot(n)
         if out.gap > tolerance { return out }
         let directions = basis3(a.rotation)
+        let reach = if tolerance > 0.0 { HOVER } else { 0.0 }
         for sx in [-1.0f32,1.0] {
             for sy in [-1.0f32,1.0] {
                 for sz in [-1.0f32,1.0] {
                     let v = a.center.add(directions[0].mul(h.x*sx)).add(directions[1].mul(h.y*sy)).add(directions[2].mul(h.z*sz))
                     let d = v.sub(plane_body.center).dot(n)
-                    if d <= tolerance { witness(mut out,v.sub(n.mul(0.5*d)), -d) }
+                    if d <= reach { witness(mut out,v.sub(n.mul(0.5*d)), -d) }
                 }
             }
         }
@@ -93,7 +156,7 @@ priv fn contact_round(a: Geometry, b: Geometry, tolerance: f32) -> Patch {
     out
 }
 
-priv fn contact_round_box(round_body: Geometry, box_body: Geometry, tolerance: f32) -> Patch {
+priv fn contact_round_box(round_body: Geometry, box_body: Geometry, tolerance: f32, bans: Bans = Bans {}) -> Patch {
     let s = spine(round_body)
     let q = box_body.rotation
     let h = box_body.half
@@ -116,6 +179,7 @@ priv fn contact_round_box(round_body: Geometry, box_body: Geometry, tolerance: f
             if candidate.dot(candidate) < 0.5 { continue }
             let d = mid.dot(candidate)
             let sep = d.abs()-h.dot(candidate.abs())-axis.dot(candidate).abs()-s.radius
+            if bans.count > 0 && banned(bans,q.rotate(candidate.mul(direction(d)))) { continue }
             if sep > gap {
                 gap = sep
                 n = candidate.mul(direction(d))
@@ -201,13 +265,15 @@ priv fn face_patch(mut out: Patch, base: Geometry, other: Geometry, index: u64, 
         clip_side(poly,mut scratch,axes[k],h)
         clip_side(scratch,mut poly,axes[k].negated(),h)
     }
+    let reach = if tol > 0.0 { HOVER } else { 0.0 }
     for i in 0..poly.count {
         let v = poly.points[i]
         let d = v.dot(n)-base.half.component(index)
-        if d <= tol {
+        if d <= reach {
             witness(mut out,base.center.add(v).sub(n.mul(d*0.5)),-d)
         }
     }
+    thin_patch(mut out)
 }
 
 priv fn support_edge(g: Geometry, axes: [Vec3;3], k: u64, n: Vec3) -> Segment {
@@ -221,7 +287,7 @@ priv fn support_edge(g: Geometry, axes: [Vec3;3], k: u64, n: Vec3) -> Segment {
 
 /// Separating axes for two oriented boxes. A small tie bias favors a face
 /// manifold over a single edge contact when nearly parallel axes coincide.
-priv fn contact_boxes(a: Geometry, b: Geometry, tolerance: f32) -> Patch {
+priv fn contact_boxes(a: Geometry, b: Geometry, tolerance: f32, bans: Bans = Bans {}) -> Patch {
     let ax = basis3(a.rotation)
     let bx = basis3(b.rotation)
     let d = a.center.sub(b.center)
@@ -238,6 +304,7 @@ priv fn contact_boxes(a: Geometry, b: Geometry, tolerance: f32) -> Patch {
         }
         let signed = d.dot(v)
         let sep = signed.abs()-projection(ax,a.half,v)-projection(bx,b.half,v)
+        if bans.count > 0 && sep <= tolerance && banned(bans,v.mul(direction(signed))) { continue }
         if sep > best && (k < 6 || sep > best+0.00002 || sep > tolerance) {
             n = v.mul(direction(signed))
             best = sep
