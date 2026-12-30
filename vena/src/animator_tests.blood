@@ -1,0 +1,557 @@
+namespace vena
+
+priv const RIG_BONES: u64 = 23
+
+priv fn rig_key(node: u64, channel: Channel, times: Vec<f32>, values: Vec<Vec4>) -> Track {
+    Track { node, channel, interpolation: .Linear, times: times.clone(), values: values.clone() }
+}
+priv fn rig_turns(node: u64, times: Vec<f32>, axis: Vec3, angles: [f32]) -> Track {
+    rig_key(node,.Rotation,times,[xyzw(Quat.axis(axis,a)) for a in angles])
+}
+
+/// A planted foot slides back at the pace of the clip, then swings forward.
+priv fn rig_gait(name: str, duration: f32, pace: f32) -> Clip {
+    let reach = pace*duration*0.25
+    let t: Vec<f32> = [0.0,duration*0.5,duration]
+    let x = v3(1.0,0.0,0.0)
+    Clip { name: name.clone(), duration, tracks: [
+        rig_key(15,.Translation,t,[v4(0.0,-0.4,-reach,0.0),v4(0.0,-0.4,reach,0.0),v4(0.0,-0.4,-reach,0.0)]),
+        rig_key(19,.Translation,t,[v4(0.0,-0.4,reach,0.0),v4(0.0,-0.4,-reach,0.0),v4(0.0,-0.4,reach,0.0)]),
+        rig_turns(6,t,x,[0.5,-0.5,0.5]),
+        rig_turns(10,t,x,[-0.5,0.5,-0.5]),
+    ] }
+}
+
+/// 23 bones with the names of the shared rigs and a few more. Faces -z.
+priv fn rig_model() -> Prefab {
+    let bones: [(str, i64, Vec3); 23] = [
+        ("hips",-1,v3(0.0,0.9,0.0)), ("spine",0,v3(0.0,0.15,0.0)), ("chest",1,v3(0.0,0.2,0.0)),
+        ("neck",2,v3(0.0,0.25,0.0)), ("head",3,v3(0.0,0.1,0.0)),
+        ("shoulder.L",2,v3(-0.1,0.2,0.0)), ("upper_arm.L",5,v3(-0.1,0.0,0.0)), ("lower_arm.L",6,v3(0.0,-0.3,0.0)), ("hand.L",7,v3(0.0,-0.25,0.0)),
+        ("shoulder.R",2,v3(0.1,0.2,0.0)), ("upper_arm.R",9,v3(0.1,0.0,0.0)), ("lower_arm.R",10,v3(0.0,-0.3,0.0)), ("hand.R",11,v3(0.0,-0.25,0.0)),
+        ("upper_leg.L",0,v3(-0.1,0.0,0.0)), ("lower_leg.L",13,v3(0.0,-0.45,0.0)), ("foot.L",14,v3(0.0,-0.4,0.0)), ("toe.L",15,v3(0.0,-0.05,-0.12)),
+        ("upper_leg.R",0,v3(0.1,0.0,0.0)), ("lower_leg.R",17,v3(0.0,-0.45,0.0)), ("foot.R",18,v3(0.0,-0.4,0.0)), ("toe.R",19,v3(0.0,-0.05,-0.12)),
+        ("weapon",12,v3(0.0,-0.05,0.0)), ("weapon_tip",21,v3(0.0,0.0,-1.0)),
+    ]
+    let nodes: Vec<ModelNode> = []
+    for b in bones {
+        nodes.push(ModelNode { name: b.0.clone(), transform: Transform { translation: b.2 },
+            parent: if b.1 < 0 { .None } else { .Some(b.1.to_u64()) }, mesh: .None, skin: .None, active: true })
+    }
+    let x = v3(1.0,0.0,0.0)
+    let y = v3(0.0,1.0,0.0)
+    let turned: Vec<f32> = []
+    let bent: Vec<Vec4> = []
+    let turns: Vec<Vec4> = []
+    for i in 0..41 {
+        // A quarter circle to the left with a radius of 2 m, swaying up and down.
+        let a = std.f32.HALF_PI*i.to_f32()/40.0
+        turned.push(i.to_f32()/40.0)
+        bent.push(v4(-2.0+2.0*std.f32.cos(a),0.9+0.1*std.f32.sin(8.0*a),-2.0*std.f32.sin(a),0.0))
+        turns.push(xyzw(Quat.y_rotation(a)))
+    }
+    Prefab { nodes: move nodes, groups: [], skeletons: [], clips: [
+        Clip { name: "idle", duration: 2.0, tracks: [rig_turns(1,[0.0,1.0,2.0],x,[0.0,0.05,0.0])] },
+        rig_gait("walk",1.0,1.4),
+        rig_gait("run",0.7,5.0),
+        Clip { name: "swing", duration: 0.6, tracks: [rig_turns(10,[0.0,0.2,0.4,0.6],x,[0.0,-1.5,1.2,0.0]),rig_turns(0,[0.0,0.6],y,[0.4,0.4])] },
+        Clip { name: "lunge", duration: 0.5, tracks: [rig_key(0,.Translation,[0.0,0.5],[v4(0.1,0.9,0.2,0.0),v4(0.1,0.7,-1.3,0.0)])] },
+        Clip { name: "curve", duration: 1.0, tracks: [rig_key(0,.Translation,turned,bent),rig_key(0,.Rotation,turned,turns)] },
+        Clip { name: "recoil", duration: 0.2, tracks: [rig_turns(2,[0.0,0.05,0.2],x,[0.3,0.5,0.3])] },
+        Clip { name: "lean", duration: 0.0, tracks: [rig_turns(1,[0.0],v3(0.0,0.0,1.0),[0.4])] },
+        Clip { name: "left", duration: 0.0, tracks: [rig_turns(4,[0.0],y,[1.5])] },
+        Clip { name: "right", duration: 0.0, tracks: [rig_turns(4,[0.0],y,[-1.5])] },
+        Clip { name: "up", duration: 0.0, tracks: [rig_turns(4,[0.0],x,[1.0])] },
+    ] }
+}
+
+priv fn rig_state(name: str, looping: bool = true, fade: f32 = 0.2, root: AnimRoot = .None) -> AnimState {
+    AnimState { name: name.clone(), looping, fade, root }
+}
+
+priv fn rig_set() -> AnimSet {
+    AnimSet {
+        states: [
+            rig_state("idle"), rig_state("left"), rig_state("right"), rig_state("up"), rig_state("lean"),
+            AnimState { name: "move", gaits: [AnimGait { clip: "walk", pace: 1.4 },AnimGait { clip: "run", pace: 5.0 }] },
+            rig_state("swing",false,0.1), rig_state("recoil",false,0.0),
+            rig_state("lunge",false,0.0,.Move), rig_state("curve",true,0.1,.MoveAndTurn),
+        ],
+        layers: [AnimLayer { name: "upper", bones: ["spine"] },AnimLayer { name: "lean", additive: true },AnimLayer { name: "kick", additive: true }],
+    }
+}
+
+priv struct Puppet { w: World, body: ModelInstance, a: Animator }
+
+priv fn puppet(model: Prefab) -> Puppet fails { EngineError } {
+    let w = World.new()
+    let body = model.spawn(mut w)
+    let set = w.add_animations(model,rig_set())?
+    let a = Animator.new(w,set)
+    Puppet { w: move w, body: move body, a: move a }
+}
+priv fn Puppet.tick(mut p: Puppet, dt: f32 = 0.016666668) -> AnimTick { p.a.tick(mut p.w,p.body.nodes,dt) }
+priv fn Puppet.pose(p: Puppet) -> Vec<Transform> { [p.w.transforms.get(e) ?? Transform {} for e in p.body.nodes] }
+priv fn Puppet.at(p: Puppet, node: u64) -> Transform { p.w.socket(p.body.nodes[node]) ?? Transform {} }
+
+priv fn quat_gap(a: Quat, b: Quat) -> f32 {
+    let q = a.conjugate().mul(b)
+    2.0*std.f32.atan2(v3(q.x,q.y,q.z).length(),q.w.abs())
+}
+priv fn same_pose(a: Vec<Transform>, b: Vec<Transform>) -> bool {
+    for i in 0..a.len() { if a[i].translation != b[i].translation || a[i].rotation != b[i].rotation || a[i].scale != b[i].scale { return false } }
+    a.len() == b.len()
+}
+
+priv fn set_fails(mut w: World, model: Prefab, set: AnimSet, why: str) -> bool {
+    match (try w.add_animations(model,set)) { .Err(e) => e.message.contains(why), .Ok(_) => false }
+}
+
+test "a set names what is wrong with it" {
+    let model = rig_model()
+    let w = World.new()
+    assert model.nodes.len() == RIG_BONES
+    assert set_fails(mut w,model,AnimSet { states: [rig_state("fly")] },"no clip called 'fly'")
+    assert set_fails(mut w,model,AnimSet { states: [rig_state("idle"),rig_state("idle")] },"two states")
+    assert set_fails(mut w,model,AnimSet { states: [rig_state("lunge",true,0.0,.Move)], root: "tail" },"needs a bone called 'tail'")
+    assert set_fails(mut w,model,AnimSet { states: [], layers: [AnimLayer { name: "arms", bones: ["wing"] }] },"missing bone 'wing'")
+    assert set_fails(mut w,model,AnimSet { states: [AnimState { name: "move", gaits: [AnimGait { clip: "run", pace: 5.0 },AnimGait { clip: "walk", pace: 1.4 }] }] },"rising pace")
+    assert (try model.mark("swing","hit",0.7)) is .Err(_) && (try model.mark("fly","hit",0.1)) is .Err(_)
+}
+
+test "states loop or stop at their end, at their own speed" {
+    let p = puppet(rig_model())?
+    p.a.play(p.w,"swing")
+    p.a.rate = 2.0
+    for i in 0..18 {
+        assert !p.a.finished()
+        let _ = p.tick()
+        // Played at twice the speed, 0.6 s take 18 ticks.
+        assert p.a.finished() == (i == 17)
+    }
+    assert quat_gap(p.pose()[10].rotation,Quat {}) < 0.001 && p.a.state() == "swing"
+    p.a.play(p.w,"swing")
+    assert p.a.finished()
+    p.a.play(p.w,"swing",restart: true)
+    let _ = p.tick()
+    assert !p.a.finished()
+    p.a.rate = 1.0
+    p.a.play(p.w,"idle",fade: .Some(0.0))
+    for _ in 0..120 { let _ = p.tick() }
+    assert quat_gap(p.pose()[1].rotation,Quat {}) < 0.001 && !p.a.finished()
+}
+
+test "a fade can be interrupted at any point without a pop" {
+    for every in [1u64,2,3,5,7,11,30] {
+        let p = puppet(rig_model())?
+        p.a.play(p.w,"left")
+        let _ = p.tick()
+        let before = p.pose()[4].rotation
+        let names = ["right","up","left","up","right","left"]
+        for i in 0..240 {
+            if i % every == 0 { p.a.play(p.w,names[(i/every)%6]) }
+            let _ = p.tick()
+            let now = p.pose()[4].rotation
+            // The widest fade is 3 rad in 12 ticks and the curve peaks at 1.5 times that.
+            assert quat_gap(before,now) < 3.0/12.0*1.5*1.1
+            assert p.a.layers[0].entries.len() <= ANIM_FADES
+            before = now
+        }
+    }
+}
+
+test "curves start and end a fade where they should" {
+    let model = rig_model()
+    for curve in [AnimCurve.Linear,.Smooth,.EaseOut] {
+        let set = rig_set()
+        set.states[2].curve = curve
+        let w = World.new()
+        let body = model.spawn(mut w)
+        let id = w.add_animations(model,set)?
+        let a = Animator.new(w,id)
+        a.play(w,"left")
+        let _ = a.tick(mut w,body.nodes,0.05)
+        a.play(w,"right")
+        let want: [f32; 4] = match curve { .Linear => [0.25,0.5,0.75,1.0], .Smooth => [0.15625,0.5,0.84375,1.0], .EaseOut => [0.4375,0.75,0.9375,1.0] }
+        for i in 0..4 {
+            let _ = a.tick(mut w,body.nodes,0.05)
+            let q = (w.transforms.get(body.nodes[4]) ?? Transform {}).rotation
+            assert (quat_gap(Quat.y_rotation(1.5),q)-3.0*want[i]).abs() < 0.002
+        }
+    }
+}
+
+test "walk and run blend in step and planted feet do not slide" {
+    for speed in [0.7f32,1.4,2.0,3.2,4.4,5.0,6.5] {
+        let p = puppet(rig_model())?
+        p.a.speed = speed
+        p.a.play(p.w,"move")
+        let _ = p.tick()
+        let dt: f32 = 1.0/60.0
+        let last = [p.at(15).translation.z,p.at(19).translation.z]
+        let planted: u64 = 0
+        for _ in 0..180 {
+            let _ = p.tick()
+            let now = [p.at(15).translation.z,p.at(19).translation.z]
+            let a = (now[0]-last[0])/dt
+            let b = (now[1]-last[1])/dt
+            // One foot goes back with the ground while the other swings forward.
+            if a*b < 0.0 && (a.max(b)-speed).abs() < 0.01*speed { planted += 1 }
+            last = now
+        }
+        // Only the ticks in which the feet change over may differ.
+        assert planted >= 160
+    }
+}
+
+test "a sudden change of speed is spread over the gaits" {
+    let p = puppet(rig_model())?
+    p.a.speed = 1.4
+    p.a.play(p.w,"move")
+    for _ in 0..30 { let _ = p.tick() }
+    // Half a cycle in, the feet are furthest apart, 0.35 m walking and 0.875 m running.
+    let last = p.at(15).translation
+    p.a.speed = 5.0
+    for _ in 0..60 {
+        let _ = p.tick()
+        let now = p.at(15).translation
+        assert now.sub(last).length() < 0.2
+        last = now
+    }
+}
+
+test "a masked layer swings the arms and leaves running legs alone" {
+    let model = rig_model()
+    let p = puppet(model)?
+    let plain = puppet(model)?
+    p.a.speed = 3.0
+    plain.a.speed = 3.0
+    p.a.play(p.w,"move")
+    plain.a.play(plain.w,"move")
+    let swung: f32 = 0.0
+    for i in 0..120 {
+        if i == 30 { p.a.play(p.w,"swing",layer: "upper") }
+        let _ = p.tick()
+        let _ = plain.tick()
+        let a = p.pose()
+        let b = plain.pose()
+        // Hips and legs. The swing clip turns the hips too, outside its mask.
+        for n in [0u64,13,14,15,16,17,18,19,20] { assert a[n].rotation == b[n].rotation && a[n].translation == b[n].translation }
+        swung = swung.max(quat_gap(a[10].rotation,b[10].rotation))
+        if i == 40 { assert p.a.state("upper") == "swing" && !p.a.finished("upper") }
+    }
+    // The one-shot let go of the arms by itself.
+    assert swung > 1.0 && p.a.state("upper") == "" && p.a.finished("upper")
+    assert same_pose(p.pose(),plain.pose()) && p.a.layers[1].entries.is_empty()
+}
+
+test "a layer can be stopped halfway and weighed" {
+    let p = puppet(rig_model())?
+    p.a.play(p.w,"idle")
+    p.a.play(p.w,"swing",layer: "upper")
+    p.a.weigh("upper",0.5)
+    for _ in 0..12 { let _ = p.tick() }
+    assert (quat_gap(p.pose()[10].rotation,Quat {})-0.75).abs() < 0.001
+    p.a.stop("upper",0.1)
+    let last = p.pose()[10].rotation
+    for _ in 0..6 {
+        let _ = p.tick()
+        let now = p.pose()[10].rotation
+        assert quat_gap(last,now) < 0.3
+        last = now
+    }
+    assert quat_gap(last,Quat {}) < 0.001 && p.a.state("upper") == ""
+}
+
+test "additive layers lean both ways and kick without moving anything else" {
+    let p = puppet(rig_model())?
+    p.a.play(p.w,"idle")
+    p.a.play(p.w,"lean",layer: "lean",fade: .Some(0.0))
+    for way in [1.0f32,-1.0,0.5,0.0] {
+        p.a.weigh("lean",way)
+        let _ = p.tick()
+        // The idle clip bends the same bone, and the lean comes on top of it.
+        let idle = quaternion(p.w.anims[0].clips[0].tracks[0].sample(p.a.layers[0].entries[0].time))
+        assert quat_gap(p.pose()[1].rotation,idle.mul(Quat.z_rotation(0.4*way))) < 0.001
+    }
+    p.a.play(p.w,"recoil",layer: "kick")
+    for _ in 0..3 { let _ = p.tick() }
+    // The clip holds the chest at 0.3 rad throughout. Only the 0.2 above that is added.
+    assert (quat_gap(p.pose()[2].rotation,Quat {})-0.2).abs() < 0.002
+    for _ in 0..12 { let _ = p.tick() }
+    assert quat_gap(p.pose()[2].rotation,Quat {}) < 0.001 && p.a.finished("kick")
+}
+
+test "root motion leaves the pose and comes back whole at any tick rate" {
+    for hz in [30.0f32,60.0,144.0,7.0] {
+        let p = puppet(rig_model())?
+        p.a.play(p.w,"lunge")
+        let gone = Vec3 {}
+        for _ in 0..hz.to_u64() {
+            let step = p.tick(1.0/hz)
+            gone = gone.add(step.root)
+            assert step.turn == 0.0
+            let hips = p.pose()[0].translation
+            assert hips.x == 0.1 && (hips.z-0.2).abs() < 0.00001
+        }
+        assert gone.sub(v3(0.0,0.0,-1.5)).length() < 0.0001
+        // Crouching stays in the pose.
+        assert (p.pose()[0].translation.y-0.7).abs() < 0.0001
+    }
+}
+
+test "turning root motion walks a circle through loops and long ticks" {
+    for dt in [0.01f32,0.016666668,0.25,1.7] {
+        let p = puppet(rig_model())?
+        p.a.play(p.w,"curve")
+        let at = Vec3 {}
+        let yaw: f32 = 0.0
+        let time: f32 = 0.0
+        while time < 4.0 {
+            let step = p.tick(dt)
+            at = at.add(Quat.y_rotation(yaw).rotate(step.root))
+            yaw += step.turn
+            time += dt
+            let angle = std.f32.HALF_PI*time
+            assert (yaw-angle).abs() < 0.001
+            // The authored arc is 40 straight pieces, a little inside the circle.
+            assert at.sub(v3(-2.0+2.0*std.f32.cos(angle),0.0,-2.0*std.f32.sin(angle))).length() < 0.005
+            let hips = p.pose()[0]
+            assert quat_gap(hips.rotation,Quat {}) < 0.001 && v3(hips.translation.x,0.0,hips.translation.z).length() < 0.001
+        }
+    }
+}
+
+test "root motion carries a walker through World.walk" {
+    let model = rig_model()
+    let w = World.new()
+    let floor = w.spawn(at(0.0,-0.5,0.0))
+    assert w.add_body(floor,half: v3(20.0,0.5,20.0))
+    let hero = w.spawn(Transform { translation: v3(0.0,0.9,0.0), rotation: Quat.y_rotation(1.0) })
+    assert w.add_body(hero,shape: .Capsule { radius: 0.3, half_length: 0.6 },motion: .Kinematic)
+    let body = model.spawn(mut w)
+    assert w.set_parent(body.root,hero)
+    let set = w.add_animations(model,rig_set())?
+    let a = Animator.new(w,set)
+    let walker = Walker.new(WalkSettings { acceleration: 1000.0, braking: 1000.0 })
+    let dt: f32 = 0.016666668
+    for _ in 0..20 { let _ = w.walk(hero,mut walker,WalkIntent {},dt) }
+    let start = w.transforms.get(hero) ?? Transform {}
+    a.play(w,"lunge")
+    for _ in 0..40 {
+        let tick = a.tick(mut w,body.nodes,dt)
+        let facing = (w.transforms.get(hero) ?? Transform {}).rotation
+        let _ = w.walk(hero,mut walker,WalkIntent { direction: facing.rotate(tick.root).mul(1.0/(dt*walker.settings.speed)) },dt)
+    }
+    let gone = (w.transforms.get(hero) ?? Transform {}).translation.sub(start.translation)
+    assert gone.sub(Quat.y_rotation(1.0).rotate(v3(0.0,0.0,-1.5))).length() < 0.03
+}
+
+test "markers are reported once for each time they are crossed" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let model = rig_model()
+    for m in [("start",0.0f32),("mid",0.37),("late",0.69),("end",0.7)] { model.mark("run",m.0,m.1)? }
+    let set = AnimSet { states: [rig_state("run")] }
+    let w = World.new()
+    let body = model.spawn(mut w)
+    let id = w.add_animations(model,set)?
+    let a = Animator.new(w,id)
+    a.play(w,"run")
+    let seen: [u64; 4] = [0,0,0,0]
+    let played: f64 = 0.0
+    for _ in 0..200 {
+        a.rate = random.pick(300).to_f32()/100.0
+        let dt = if random.pick(10) == 0 { random.pick(3000).to_f32()/1000.0 } else { random.pick(30).to_f32()/1000.0 }
+        played += (dt*a.rate).to_f64()
+        for e in a.tick(mut w,body.nodes,dt).events {
+            for i in 0..4 { if ["start","mid","late","end"][i] == e { seen[i] += 1 } }
+        }
+        let at = a.layers[0].entries[0].time
+        let loops = std.f64.floor((played-at.to_f64())/0.7+0.5).to_u64()
+        assert seen[0] == loops+1 && seen[3] == loops
+        assert seen[1] == loops+(if at >= 0.37 { 1u64 } else { 0 }) && seen[2] == loops+(if at >= 0.69 { 1u64 } else { 0 })
+    }
+}
+
+test "a clip that fades out stops reporting, and a cut never repeats a hit" {
+    let model = rig_model()
+    model.mark("swing","hit",0.2)?
+    model.mark("swing","end",0.6)?
+    // Interrupted before the hit, after it, and never.
+    for stop in [6u64,14,100] {
+        let p = puppet(model)?
+        p.a.play(p.w,"swing")
+        let hits: u64 = 0
+        let ends: u64 = 0
+        for i in 0..100 {
+            if i == stop { p.a.play(p.w,"idle",fade: .Some(1.0)) }
+            let tick = p.tick()
+            for e in tick.events { if e == "hit" { hits += 1 } else { ends += 1 } }
+        }
+        assert hits == (if stop == 6 { 0u64 } else { 1 }) && ends == (if stop == 100 { 1u64 } else { 0 })
+    }
+    // One long tick crosses both, in order, and the base layer comes first.
+    let p = puppet(model)?
+    p.a.play(p.w,"swing")
+    p.a.play(p.w,"swing",layer: "upper")
+    assert p.tick(5.0).events == ["hit","end","hit","end"] && p.tick(5.0).events.is_empty()
+}
+
+test "gaits report the steps of their first clip only" {
+    let model = rig_model()
+    model.mark("walk","step",0.5)?
+    model.mark("run","step",0.35)?
+    let p = puppet(model)?
+    p.a.play(p.w,"move")
+    let steps: u64 = 0
+    // Half a cycle of 1.4 m to 3.5 m per step, so the count follows the ground.
+    for i in 0..600 {
+        p.a.speed = 1.4+3.6*(0.5+0.5*std.f32.sin(i.to_f32()*0.05))
+        steps += p.tick().events.len()
+    }
+    let e: view AnimEntry = p.a.layers[0].entries[0]
+    assert steps > 10 && steps < 20 && e.time < 1.0
+}
+
+test "a socket follows a bone within the same tick" {
+    let model = rig_model()
+    let p = puppet(model)?
+    let _ = p.w.transforms.edit(p.body.root) { t => { t.translation = v3(4.0,1.0,-2.0); t.rotation = Quat.y_rotation(0.7); t.scale = splat(1.5) } }
+    p.a.play(p.w,"swing")
+    p.w.propagate()
+    for _ in 0..30 {
+        let _ = p.tick()
+        let _ = p.w.transforms.edit(p.body.root) { t => t.translation.x += 0.1 }
+        let near = p.w.socket(p.body.nodes[21],translation: v3(0.0,0.0,-0.5)) ?? Transform {}
+        let tip = p.at(22)
+        p.w.propagate()
+        let hand = p.w.global(p.body.nodes[21]) ?? Mat4 {}
+        assert hand.point(v3(0.0,0.0,-0.5)).sub(near.translation).length() < 0.0001
+        assert hand.point(v3(0.0,0.0,-1.0)).sub(tip.translation).length() < 0.0001
+        assert near.rotation.rotate(v3(0.0,0.0,-1.5)).sub(hand.point(v3(0.0,0.0,-1.0)).sub(hand.point(Vec3 {}))).length() < 0.0001
+    }
+    let gone = p.body.nodes[22]
+    assert p.w.despawn(gone) && p.w.socket(gone) is .None
+    let _ = p.tick()
+}
+
+test "a copy of the animator is a checkpoint" {
+    let model = rig_model()
+    model.mark("swing","hit",0.2)?
+    let p = puppet(model)?
+    p.a.speed = 3.0
+    p.a.play(p.w,"move")
+    for i in 0..40 {
+        if i > 30 { p.a.play(p.w,["left","right","up"][i%3]) }
+        let _ = p.tick()
+    }
+    p.a.play(p.w,"swing",layer: "upper")
+    for _ in 0..4 { let _ = p.tick() }
+    let saved = p.a.clone()
+    let runs: Vec<Vec<Transform>> = []
+    let hits: Vec<Vec<u64>> = []
+    for _ in 0..2 {
+        p.a = saved.clone()
+        let at: Vec<u64> = []
+        for i in 0..60 {
+            if i == 20 { p.a.play(p.w,"move") }
+            if !p.tick().events.is_empty() { at.push(i) }
+            if i%10 == 0 { runs.push(p.pose()) }
+        }
+        hits.push(move at)
+    }
+    assert hits[0].len() == 1 && hits[0] == hits[1]
+    for i in 0..6 { assert same_pose(runs[i],runs[i+6]) }
+}
+
+priv struct Drawn { p: Option<ModelInstance> = .None, a: Option<Animator> = .None, digest: Vec<Transform> = [], events: Vec<u64> = [] }
+
+priv fn drawn_tick(mut w: World, mut g: Drawn, frame: Frame) {
+    let .Some(body) = g.p.clone() else { return }
+    let .Some(a) = g.a.clone() else { return }
+    if frame.time.tick == 50 { a.play(w,"swing",layer: "upper") }
+    let tick = a.tick(mut w,body.nodes,frame.time.delta)
+    if !tick.events.is_empty() { g.events.push(frame.time.tick) }
+    g.a = .Some(a)
+    for e in body.nodes { g.digest.push(w.transforms.get(e) ?? Transform {}) }
+}
+
+/// Two seconds at a frame rate. Returns the largest and the smallest movement
+/// of the hand between frames in the middle of a constant turn of the arm.
+priv fn drawn_run(fps: u64, blend: bool) -> (Drawn, f32, f32) fails { EngineError } {
+    let model = rig_model()
+    model.mark("swing","hit",0.2)?
+    model.clips.push(Clip { name: "spin", duration: 4.0, tracks: [rig_turns(9,[0.0,1.0,2.0,3.0,4.0],v3(1.0,0.0,0.0),[0.0,1.5,3.0,4.5,6.0])] })
+    let set = rig_set()
+    set.states.push(rig_state("spin"))
+    let app = App.new(Drawn {})
+    app.world.blend_motion = blend
+    let body = model.spawn(mut app.world)
+    let id = app.world.add_animations(model,set)?
+    let a = Animator.new(app.world,id)
+    a.play(app.world,"spin")
+    let hand = body.nodes[12]
+    app.game.p = .Some(move body)
+    app.game.a = .Some(move a)
+    app.add_system(.AfterPhysics,drawn_tick)
+    let most: f32 = 0.0
+    let least: f32 = 1000.0
+    let last: Option<Vec3> = .None
+    for i in 0..fps*2 {
+        app.step(1.0/fps.to_f64())
+        app.world.propagate()
+        let now = (app.world.global(hand) ?? Mat4 {}).point(Vec3 {})
+        if last is .Some(p) && i > fps/10 && i < fps*7/10 {
+            let step = now.sub(p).length()
+            most = most.max(step)
+            least = least.min(step)
+        }
+        last = .Some(now)
+    }
+    (move app.game,most,least)
+}
+
+test "bones are drawn evenly between ticks and gameplay never sees it" {
+    let (truth,_most,_least) = drawn_run(60,false)?
+    assert truth.events.len() == 1
+    for fps in [30u64,60,144] {
+        for blend in [false,true] {
+            let (game,most,least) = drawn_run(fps,blend)?
+            let ticks = game.digest.len()/RIG_BONES
+            assert ticks >= 118 && game.events == truth.events
+            for i in 0..(if game.digest.len() < truth.digest.len() { game.digest.len() } else { truth.digest.len() }) {
+                assert game.digest[i].rotation == truth.digest[i].rotation && game.digest[i].translation == truth.digest[i].translation
+            }
+            if fps == 144 { if blend { assert most < least*1.05 } else { assert least == 0.0 && most > 0.0 } }
+        }
+    }
+}
+
+test "Beacon plays, fades and steps aside" {
+    provide { std.sys.Host, Platform } {
+        let w = World.new()
+        let model = load_glb(mut w.assets,"assets/beacon.glb")?
+        model.mark("Signal","beep",1.0)?
+        model.clips.push(Clip { name: "nod", duration: 0.0, tracks: [rig_turns(2,[0.0],v3(1.0,0.0,0.0),[0.5])] })
+        let body = model.spawn(mut w)
+        let id = w.add_animations(model,AnimSet {
+            states: [AnimState { name: "wave", clip: "Signal" },rig_state("nod")],
+            layers: [AnimLayer { name: "head", bones: ["Head"] }],
+        })?
+        let a = Animator.new(w,id)
+        a.play(w,"wave")
+        let beeps: u64 = 0
+        for i in 0..600 {
+            let t = ((i+1).to_f32()/60.0).rem_euclid(model.clips[0].duration)
+            beeps += a.tick(mut w,body.nodes,0.016666668).events.len()
+            if i != 100 { continue }
+            // Alone, the animator gives the pose Clip.apply gives.
+            let mine = [w.transforms.get(e) ?? Transform {} for e in body.nodes]
+            model.clips[0].apply(mut w,body.nodes,t)
+            for n in 0..mine.len() { assert quat_gap(mine[n].rotation,(w.transforms.get(body.nodes[n]) ?? Transform {}).rotation) < 0.002 }
+            a.play(w,"nod",layer: "head")
+        }
+        assert beeps == ((10.0-1.0)/model.clips[0].duration).to_u64()+1
+        assert quat_gap((w.transforms.get(body.nodes[2]) ?? Transform {}).rotation,Quat.x_rotation(0.5)) < 0.001
+    }
+}

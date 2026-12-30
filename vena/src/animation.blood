@@ -14,7 +14,36 @@ pub struct Track {
     values: Vec<Vec4>,
 }
 
-pub struct Clip { name: str, duration: f32, tracks: Vec<Track> }
+/// A named moment of a clip, in seconds from its start.
+pub struct AnimMarker { name: str, at: f32 }
+
+pub struct Clip { name: str, duration: f32, tracks: Vec<Track>, markers: Vec<AnimMarker> = [] }
+
+/// Put a marker on a clip by name. Do this before add_animations.
+pub fn Prefab.mark(mut p: Prefab, clip: str, marker: str, at: f32) fails { EngineError } {
+    for c in mut p.clips {
+        if c.name != clip { continue }
+        if !(at >= 0.0 && at <= c.duration) { fail EngineError { message: "Animation: marker '$marker' lies outside clip '$clip'" } }
+        c.markers.push(AnimMarker { name: marker.clone(), at })
+        return
+    }
+    fail EngineError { message: "Animation: there is no clip called '$clip'" }
+}
+
+/// World pose of a node, or of a point fixed to it, from the transforms as they
+/// are now. World.global is one propagate behind and may lie between ticks.
+/// Shear from uneven scale is left out of the rotation.
+pub fn World.socket(w: World, node: Entity, offset: Transform = Transform {}) -> Option<Transform> {
+    if !w.alive(node) { return .None }
+    let pose = offset
+    let at = node
+    while true {
+        if w.transforms.row(at) is .Some(row) { pose = anim_under(w.transforms.values[row],pose) }
+        let .Some(up) = w.parent(at) else { return .Some(pose) }
+        at = up
+    }
+    .None
+}
 
 priv fn quaternion(v: Vec4) -> Quat { Quat { x: v.x, y: v.y, z: v.z, w: v.w }.unit() }
 priv fn xyzw(q: Quat) -> Vec4 { v4(q.x, q.y, q.z, q.w) }

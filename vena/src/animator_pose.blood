@@ -1,0 +1,256 @@
+namespace vena
+
+// Fades kept apart before the oldest are frozen into one pose.
+priv const ANIM_FADES: u64 = 4
+
+@derive(Copy)
+priv struct AnimTravel { step: Vec3 = Vec3 {}, turn: f32 = 0.0 }
+
+priv fn AnimTravel.then(a: AnimTravel, b: AnimTravel) -> AnimTravel {
+    AnimTravel { step: a.step.add(Quat.y_rotation(a.turn).rotate(b.step)), turn: a.turn+b.turn }
+}
+priv fn AnimTravel.mix(a: AnimTravel, b: AnimTravel, t: f32) -> AnimTravel {
+    AnimTravel { step: a.step.lerp(b.step,t), turn: a.turn+(b.turn-a.turn)*t }
+}
+
+/// A child's pose in its parent's space, moved to the space the parent is in.
+/// Shear from a turned child under uneven scale is left out.
+priv fn anim_under(parent: Transform, child: Transform) -> Transform {
+    Transform {
+        translation: parent.translation.add(parent.rotation.rotate(parent.scale.hadamard(child.translation))),
+        rotation: parent.rotation.mul(child.rotation).unit(), scale: parent.scale.hadamard(child.scale),
+    }
+}
+
+priv fn anim_mix(a: Transform, b: Transform, t: f32) -> Transform {
+    Transform { translation: a.translation.lerp(b.translation,t), rotation: a.rotation.slerp(b.rotation,t), scale: a.scale.lerp(b.scale,t) }
+}
+
+/// The difference from one pose to another. Scale is a plain difference.
+priv fn anim_difference(from: Transform, to: Transform) -> Transform {
+    Transform { translation: to.translation.sub(from.translation), rotation: from.rotation.conjugate().mul(to.rotation), scale: to.scale.sub(from.scale) }
+}
+priv fn anim_add(a: Transform, d: Transform, t: f32) -> Transform {
+    let turn = if t < 0.0 { d.rotation.conjugate() } else { d.rotation }
+    Transform {
+        translation: a.translation.add(d.translation.mul(t)), rotation: a.rotation.mul(Quat {}.slerp(turn,t.abs())).unit(),
+        scale: a.scale.add(d.scale.mul(t)),
+    }
+}
+
+/// Overwrite what the clip moves and leave the rest of the pose.
+priv fn anim_sample(clip: Clip, time: f32, mask: [bool], mut pose: Vec<Transform>) {
+    for t in clip.tracks {
+        if !mask[t.node] { continue }
+        let v = t.sample(time)
+        match t.channel {
+            .Translation => pose[t.node].translation = v.xyz(),
+            .Scale => pose[t.node].scale = v.xyz(),
+            .Rotation => pose[t.node].rotation = quaternion(v),
+        }
+    }
+}
+
+priv fn anim_weight(p: AnimEntry) -> f32 {
+    if p.age >= p.fade { return 1.0 }
+    let x = p.age/p.fade
+    match p.curve { .Linear => x, .Smooth => x*x*(3.0-2.0*x), .EaseOut => 1.0-(1.0-x)*(1.0-x) }
+}
+
+priv fn anim_flat(v: Vec3) -> Vec3 { v3(v.x,0.0,v.z) }
+
+/// Where a clip has taken the root since its start, in the model's space.
+priv fn anim_root(rig: AnimRig, id: u64, local: Transform, turning: bool) -> AnimTravel {
+    let now = anim_under(rig.above,local)
+    let start = anim_under(rig.above,rig.first[id][rig.root])
+    let turn: f32 = 0.0
+    if turning {
+        let q = now.rotation.mul(start.rotation.conjugate())
+        turn = std.f32.atan2(q.y,q.w)*2.0
+    }
+    AnimTravel { step: anim_flat(now.translation).sub(Quat.y_rotation(turn).rotate(anim_flat(start.translation))), turn }
+}
+
+/// Movement between two times of one clip, as seen by the body at the first.
+priv fn anim_travel(rig: AnimRig, id: u64, from: f32, to: f32, turning: bool) -> AnimTravel {
+    let ends = [rig.rest[rig.root],rig.rest[rig.root]]
+    for t in rig.clips[id].tracks {
+        if t.node != rig.root { continue }
+        for i in 0..2 {
+            let v = t.sample(if i == 0 { from } else { to })
+            match t.channel {
+                .Translation => ends[i].translation = v.xyz(),
+                .Scale => ends[i].scale = v.xyz(),
+                .Rotation => ends[i].rotation = quaternion(v),
+            }
+        }
+    }
+    let a = anim_root(rig,id,ends[0],turning)
+    let b = anim_root(rig,id,ends[1],turning)
+    let turn = b.turn-a.turn
+    if turn > std.f32.PI { turn -= 2.0*std.f32.PI } else if turn < -std.f32.PI { turn += 2.0*std.f32.PI }
+    AnimTravel { step: Quat.y_rotation(-a.turn).rotate(b.step.sub(a.step)), turn }
+}
+
+/// Take the travel out of a pose, so the root stays above where it started.
+priv fn anim_hold_root(rig: AnimRig, id: u64, mut pose: Vec<Transform>, turning: bool) {
+    let local = pose[rig.root]
+    let gone = anim_root(rig,id,local,turning)
+    let back = Quat.y_rotation(-gone.turn)
+    let now = anim_under(rig.above,local)
+    let undo = rig.above.rotation.conjugate()
+    let v = undo.rotate(back.rotate(now.translation.sub(gone.step)).sub(rig.above.translation))
+    let s = rig.above.scale
+    pose[rig.root].translation = v3(v.x/s.x,v.y/s.y,v.z/s.z)
+    pose[rig.root].rotation = undo.mul(back.mul(now.rotation)).unit()
+}
+
+/// The two gaits around a speed, how far it lies between them, and the metres
+/// covered by one cycle of that mix.
+priv fn anim_gait(rig: AnimRig, state: AnimRigState, speed: f32) -> (u64, u64, f32, f32) {
+    let n = state.clips.len()
+    let hi: u64 = 0
+    while hi+1 < n && state.spec.gaits[hi].pace < speed { hi += 1 }
+    let lo = if hi == 0 || state.spec.gaits[hi].pace <= 0.0 { hi } else { hi-1 }
+    let a = state.spec.gaits[lo].pace
+    let b = state.spec.gaits[hi].pace
+    let f = if hi == lo { 0.0 } else { ((speed-a)/(b-a)).clamp(0.0,1.0) }
+    let stride = a*rig.clips[state.clips[lo]].duration*(1.0-f)+b*rig.clips[state.clips[hi]].duration*f
+    (state.clips[lo],state.clips[hi],f,stride)
+}
+
+/// Move a clip along. Each stretch of time starts where the last one ended, so
+/// a marker is inside exactly one of them.
+priv fn anim_advance(rig: AnimRig, mut p: AnimEntry, speed: f32, rate: f32, dt: f32, report: bool, base: bool, mut out: AnimTick) -> AnimTravel {
+    let travel = AnimTravel {}
+    let .Some(i) = p.state else { return travel }
+    if p.done { return travel }
+    let state: view AnimRigState = rig.states[i]
+    let clip: view Clip = rig.clips[state.clips[0]]
+    let len = clip.duration
+    let step = dt*rate*state.spec.speed
+    let (lo,hi,f) = (state.clips[0],state.clips[0],0.0f32)
+    if !state.spec.gaits.is_empty() {
+        let pace = p.pace ?? speed
+        pace += (speed-pace)*(1.0-std.f32.exp(-dt/state.spec.settle.max(0.0001)))
+        p.pace = .Some(pace)
+        let g = anim_gait(rig,state,pace)
+        lo = g.0
+        hi = g.1
+        f = g.2
+        step *= len*speed/g.3
+    }
+    step = if step.is_finite() { step.clamp(0.0,len*1000.0) } else { 0.0 }
+    while true {
+        let end = p.time+step
+        let to = end.min(len)
+        if report {
+            for m in clip.markers {
+                if (m.at > p.time || p.fresh && m.at == p.time) && m.at <= to { out.events.push(m.name.clone()) }
+            }
+        }
+        if base && state.spec.root != .None && to > p.time {
+            let turning = state.spec.root == .MoveAndTurn
+            let a = rig.clips[lo].duration/len
+            let part = anim_travel(rig,lo,p.time*a,to*a,turning)
+            if f > 0.0 {
+                let b = rig.clips[hi].duration/len
+                part = part.mix(anim_travel(rig,hi,p.time*b,to*b,turning),f)
+            }
+            travel = travel.then(part)
+        }
+        p.fresh = false
+        if end < len {
+            p.time = end
+            return travel
+        }
+        if !state.spec.looping {
+            p.time = len
+            p.done = true
+            return travel
+        }
+        if len == 0.0 { return travel }
+        step = (step-(len-p.time)).max(0.0)
+        p.time = 0.0
+        p.fresh = true
+    }
+    travel
+}
+
+/// The pose of one clip or gait mix. An additive layer gets the difference.
+priv fn anim_pose(rig: AnimRig, layer: AnimRigLayer, p: AnimEntry, i: u64, base: bool) -> Vec<Transform> {
+    let state: view AnimRigState = rig.states[i]
+    let len = rig.clips[state.clips[0]].duration
+    let (lo,hi,f) = (state.clips[0],state.clips[0],0.0f32)
+    if p.pace is .Some(pace) {
+        let g = anim_gait(rig,state,pace)
+        lo = g.0
+        hi = g.1
+        f = g.2
+    }
+    let pose = anim_one(rig,layer,state.spec,p.time,len,lo,base)
+    if f > 0.0 {
+        let other = anim_one(rig,layer,state.spec,p.time,len,hi,base)
+        for n in 0..pose.len() { if layer.mask[n] { pose[n] = anim_mix(pose[n],other[n],f) } }
+    }
+    pose
+}
+
+priv fn anim_one(rig: AnimRig, layer: AnimRigLayer, spec: AnimState, time: f32, len: f32, id: u64, base: bool) -> Vec<Transform> {
+    let clip: view Clip = rig.clips[id]
+    let pose = rig.rest.clone()
+    anim_sample(clip,if len > 0.0 { time/len*clip.duration } else { 0.0 },layer.mask,mut pose)
+    if base && spec.root != .None { anim_hold_root(rig,id,mut pose,spec.root == .MoveAndTurn) }
+    if layer.additive { for n in 0..pose.len() { pose[n] = anim_difference(rig.first[id][n],pose[n]) } }
+    pose
+}
+
+/// Advance one layer and put it over the pose from the layers below.
+priv fn anim_layer(rig: AnimRig, id: u64, mut l: AnimLayerState, speed: f32, rate: f32, dt: f32, mut pose: Vec<Transform>, mut out: AnimTick) {
+    let layer: view AnimRigLayer = rig.layers[id]
+    let base = id == 0
+    // Whatever is under a finished fade cannot be seen any more.
+    let solid: u64 = 0
+    for i in 0..l.entries.len() {
+        l.entries[i].age += dt
+        if anim_weight(l.entries[i]) >= 1.0 { solid = i }
+    }
+    if solid > 0 {
+        l.entries.drop_front(solid)
+        l.still.clear()
+    }
+    let n = l.entries.len()
+    if n == 0 { return }
+    let nothing = Transform { scale: Vec3 {} }
+    let under: Vec<Transform> = if layer.additive { Vec.filled(pose.len(),nothing) } else { pose.clone() }
+    let mix = if l.still.is_empty() { under.clone() } else { l.still.clone() }
+    let travel = AnimTravel {}
+    for i in 0..n {
+        let moved = anim_advance(rig,mut l.entries[i],speed,rate,dt,i+1 == n,base,mut out)
+        let t = anim_weight(l.entries[i])
+        travel = travel.mix(moved,t)
+        let shown: Vec<Transform> = if l.entries[i].state is .Some(s) { anim_pose(rig,layer,l.entries[i],s,base) } else { [] }
+        for b in 0..mix.len() {
+            if !layer.mask[b] { continue }
+            let to = if shown.is_empty() { under[b] } else { shown[b] }
+            mix[b] = if t >= 1.0 { to } else { anim_mix(mix[b],to,t) }
+        }
+        if n > ANIM_FADES && i+ANIM_FADES+1 == n { l.still = mix.clone() }
+    }
+    if n > ANIM_FADES { l.entries.drop_front(n-ANIM_FADES) }
+    if base {
+        out.root = travel.step
+        out.turn = travel.turn
+        pose = move mix
+    } else {
+        for b in 0..mix.len() {
+            if !layer.mask[b] { continue }
+            pose[b] = if layer.additive { anim_add(pose[b],mix[b],l.weight) } else { anim_mix(pose[b],mix[b],l.weight.max(0.0)) }
+        }
+        // A finished one-shot leaves. An empty layer costs nothing.
+        let top: view AnimEntry = l.entries[l.entries.len()-1]
+        if top.state is .Some(s) {
+            if top.done { l.entries.push(AnimEntry { fade: rig.states[s].spec.fade, curve: rig.states[s].spec.curve }) }
+        } else if l.entries.len() == 1 && l.still.is_empty() && anim_weight(top) >= 1.0 { l.entries.clear() }
+    }
+}
