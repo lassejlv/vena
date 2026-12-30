@@ -6,15 +6,16 @@ This is a proposed sequence. Each phase ends with something playable and a test 
 
 ## What works today
 
-Vena is an early, code-first engine. The Blood workspace includes a reusable library, a generated game template, an interactive physics lab, a model viewer, Relay, a hover racer with a complete win and loss loop, and Trail, a third-person traversal course.
+Vena is an early, code-first engine. The Blood workspace includes a reusable library, a generated game template, an interactive physics lab, a model viewer, Relay, a hover racer with a complete win and loss loop, Trail, a third-person traversal course, and Vigil, a third-person fight with one guard.
 
 | Area | Working baseline | Current constraint |
 |---|---|---|
 | Runtime | Generational entities, dense component stores, typed game resources, plugins, queued changes and fixed ticks | Systems execute serially. Custom stores need explicit cleanup |
 | Physics | Rigid bodies, mesh and compound colliders, multi-point contacts, joints, motors, sensors, sleeping, sweeps, contact traces and a walking character | Finite iteration budgets. Queries test every body in turn. Walkers do not push crates or each other |
+| Characters | Blended clips with layers, root motion, markers and bone sockets, foot placement and aiming, melee and bolts, sight and hearing, and navigation around gates that move | One worked-out opponent. Cloth is baked into the clips. No jumps or drops in navigation |
 | Graphics | Metal on macOS, SDL3 GPU with Vulkan on Windows and Linux, instancing, shadows, HDR, bloom and GPU skinning | One camera, one directional shadow map and four point lights |
 | Content | Level files with live reload and saving, binary glTF meshes, skeletons, textures, animation clips and a Blender source asset | Levels load on the main thread. The loader implements a glTF subset |
-| Player experience | Keyboard, mouse and controllers through rebindable actions, a follow camera, input replays, sound effects, a HUD, a playable race and a traversal course | No physical controller tested. No mouse capture, rumble, save system or accessibility menu |
+| Player experience | Keyboard, mouse and controllers through rebindable actions, a follow camera, mouse capture, input replays, sound effects, a HUD, a playable race, a traversal course and a fight with checkpoints | No physical controller tested. No rumble, save system or accessibility menu |
 | Distribution | Native desktop executables, offline tests and a local game generator | Signed public releases, installer upgrades and physical device coverage are future work |
 
 ## Start here — A level that survives an edit
@@ -64,12 +65,14 @@ Before this, Relay's course, spawn rules, and visuals lived in separate function
 
 **Outcome** — A small combat or exploration encounter that rewards movement and timing. It depends on phase 2 for predictable controls and on phase 1 for reusable encounters.
 
-- [ ] Add animation states, transition curves, additive layers, root motion, events, bone attachments and two-foot IK. Test with a rig more complex than Beacon.
-- [ ] Support authored hitboxes, hurtboxes, invulnerability windows, damage events, cooldowns and reusable interaction prompts.
-- [ ] Add a navigation mesh import path, path requests, local avoidance, perception queries and a minimal example opponent.
-- [ ] Keep gameplay authority in fixed ticks. Expose visual interpolation and event markers separately.
+- [x] Add animation states, transition curves, additive layers, root motion, events, bone attachments and two-foot IK. Test with a rig more complex than Beacon.
+- [x] Support authored hitboxes, hurtboxes, invulnerability windows, damage events, cooldowns and reusable interaction prompts.
+- [x] Add a navigation mesh import path, path requests, local avoidance, perception queries and a minimal example opponent.
+- [x] Keep gameplay authority in fixed ticks. Expose visual interpolation and event markers separately.
 
 **Exit test** — Walk, run, stop, jump, aim and interact in one scene. An opponent routes around a changing obstacle. Animation transitions do not duplicate damage events, and resuming a checkpoint restores the encounter.
+
+**Exit test status** — Passed on Linux x64, in [Vigil](examples/vigil/src). The guard walks round to the other gate when one closes in a chase. No swing or bolt hurts twice while its clips are cut off, restarted and blended at random. Checkpoints taken in the middle of a swing, with a bolt in the air and with a gate moving each play on the same twice. The [recorded run](examples/vigil/src/route_tests.blood) gives the same bones in every tick at 30, 60 and 144 fps and at uneven frame times. Still to run: a Mac, a physical Windows PC and a physical controller. No person has judged the feel, and nobody has heard the sounds.
 
 ### 4 · Give artists control over the final frame and sound
 
@@ -141,7 +144,7 @@ Games on macOS can already [bring their own renderer](docs/rendering.md#bring-yo
 - `vena/src/desktop.blood`, `vena/src/renderer.blood`, `vena/src/vulkan/`, `vena/src/render_plan.blood` and `vena/src/uniforms.blood` show the platform split, draw paths and light limits.
 - `vena/src/glb.blood`, `vena/src/animation.blood`, `vena/src/audio.blood` and `vena/src/hud.blood` show current content and presentation features.
 - `vena/src/scene/` holds the level format, reload, file watching and their tests.
-- `games/starter/src/`, `examples/relay/src/level_tests.blood`, `examples/relay/src/race_tests.blood`, `examples/trail/src/route_tests.blood` and `src/gallery_tests.blood` provide gameplay and asset regression cases.
+- `games/starter/src/`, `examples/relay/src/level_tests.blood`, `examples/relay/src/race_tests.blood`, `examples/trail/src/route_tests.blood`, `examples/vigil/src/vigil_tests.blood` and `src/gallery_tests.blood` provide gameplay and asset regression cases.
 
 - `examples/lab/src`, `docs/physics.md` and `docs/desktop.md` show the verified physics stations and the native test environments.
-- `make test` and `blood test --asan --release --offline` pass 270 tests on Linux x64. On an M4 Mac they passed before the last merge of `main`. `Lab --verify` and Trail's recorded run pass in the Windows binary under Wine and in the Linux binary inside Debian. The windowed checks of Phase 1, custom rendering and Phase 2 pass on an M4 Mac. Hardware-specific validation remains open.
+- `make test` and `blood test --asan --release --offline` pass 436 tests on Linux x64. On an M4 Mac the 270 tests of Phase 2 passed, before its last merge of `main`. Phase 3 has only been compiled for macOS. `Lab --verify` and the recorded runs of Trail and Vigil pass in the Windows binary under Wine and in the Linux binary inside Debian. The windowed checks of Phase 1, custom rendering and Phase 2 pass on an M4 Mac. Hardware-specific validation remains open.
