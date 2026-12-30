@@ -2,7 +2,7 @@
 
 Vena is a code-first 3D game engine in **Blood 0.0.26**. It runs natively on macOS, Windows, and Linux. It includes a typed ECS, a pure Blood rigid-body solver, two GPU backends, a playable racing game, and a starter you can turn into your own game.
 
-[Roadmap](ROADMAP.md) · [Desktop setup](docs/desktop.md) · [Game programming](docs/guide.md) · [Physics](docs/physics.md) · [Rendering](docs/rendering.md) · [Benchmarks](docs/performance.md)
+[Roadmap](ROADMAP.md) · [Desktop setup](docs/desktop.md) · [Game programming](docs/guide.md) · [Levels](docs/levels.md) · [Physics](docs/physics.md) · [Rendering](docs/rendering.md) · [Benchmarks](docs/performance.md)
 
 ![A fast sphere knocks crates out of a wall in Vena Lab](docs/impact.png)
 
@@ -41,7 +41,7 @@ On Windows, run the following in a configured Developer PowerShell.
 blood run game_orbit.main --release
 ```
 
-Edit `games/orbit/src/main.blood`. Change `pickups` to place targets, `setup` to spawn entities, `drive` to tune controls, and `collect` for post-physics events. The generator runs the new game's first test. The [starter](games/starter/src/main.blood) shows how the pieces fit together. The smaller [Spin example](examples/spin/src/spin.blood) is a useful first read.
+Open `games/orbit/assets/levels/orbit/yard.level.json` while the game runs and move something. It reloads when you save. The rules are in `games/orbit/src/main.blood`, where `drive` handles the controls and `touch` handles coins, the switch, the checkpoint and the goal. The generator runs the new game's tests. [How levels work](docs/levels.md) The [starter](games/starter/src/main.blood) shows how the pieces fit together. The smaller [Spin example](examples/spin/src/spin.blood) is a useful first read.
 
 ## Play Relay
 
@@ -54,6 +54,8 @@ blood run relay.main --release
 Collect at least 16 of 24 cyan gates, avoid red barriers and reach the finish with your hull intact. Gates refill boost. Three hits end the run.
 
 Space starts and boosts. A and D steer. S brakes. Arrow keys also work. P pauses, R restarts, M mutes and Escape quits.
+
+Both courses are [level files](examples/relay/assets/levels/relay). L switches between them and H shows the level keys. Edit one during a race and the race carries on.
 
 ## Explore the renderer
 
@@ -77,7 +79,7 @@ The [Blender scene](assets/Beacon.blend) and [runtime GLB](assets/beacon.glb) ar
 | `make test` | Check and lint all supplied packages and run uncached release tests |
 | `make build` | Build the viewer, racer and lab |
 | `make apps` | Package macOS apps or Linux executables |
-| `make smoke` | Capture 11 frames and verify game and physics replays |
+| `make smoke` | Capture 12 frames, verify game and physics replays and cycle levels 100 times |
 | `make bench` | Measure CPU physics, render extraction and offscreen graphics |
 | `blood run lab.main --release -- --verify` | Exercise four physics scenes without a GPU or a window |
 | `blood run lab.main --release -- --bench 1000` | Profile 1,000 awake dynamic bodies |
@@ -90,11 +92,12 @@ On Windows, use [scripts/windows.ps1](scripts/windows.ps1). The [desktop guide](
 |---|---|
 | [vena/src](vena/src) | Engine, ECS, asset loading, renderer and runtime |
 | [vena/src/physics](vena/src/physics) | Geometry, collision detection, constraint solver, controller and tests |
+| [vena/src/scene](vena/src/scene) | Level files, live reload, saving and the level panel |
 | [vena/src/vulkan](vena/src/vulkan) | SDL3 GPU host, input, mixer, font and generated shaders |
 | [vena/shaders](vena/shaders) | Editable GLSL for Vulkan |
 | [src](src) | Model viewer, material demo and instancing benchmark |
 | [examples/lab](examples/lab) | Interactive physics stations and headless replays |
 | [examples/relay](examples/relay) | Complete arcade hover racer |
-| [games/starter](games/starter) | Collectible game used by the generator |
+| [games/starter](games/starter) | Small platform level used by the generator |
 
-Vena is early. Systems run serially, levels are authored in Blood, and the asset importer covers a glTF subset. The [roadmap](ROADMAP.md) proposes a reloadable level as the next milestone.
+Vena is early. Systems run serially, levels load on the main thread, and the asset importer covers a glTF subset. The [roadmap](ROADMAP.md) lists what comes next.

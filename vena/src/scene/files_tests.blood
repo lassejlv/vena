@@ -257,3 +257,19 @@ test "long messages wrap inside the card and never split a character" {
     for line in lines { assert line.len() <= 16 && !line.is_empty() }
     assert lines[0] == "gate-07 /"
 }
+
+test "a change is not lost when a second file is still being written" {
+    provide { std.sys.MemFs } {
+        write_yard()?
+        let w = World.new()
+        w.load_scene("levels/yard.level.json",any_scene)?
+        std.sys.Fs.write_atomic("levels/tiles.png",tile(41))?
+        assert !w.poll_scene(any_scene)
+        // The texture settles on the poll that first sees the prefab change.
+        let same = std.sys.Fs.read_text("levels/gate.prefab.json")?
+        std.sys.Fs.write_atomic("levels/gate.prefab.json","half")?
+        assert !w.poll_scene(any_scene)
+        std.sys.Fs.write_atomic("levels/gate.prefab.json",same)?
+        assert poll_twice(mut w) && texture_at(w.assets,0).rgba[0] == 41
+    }
+}

@@ -26,6 +26,8 @@ priv struct SceneFiles {
     conflict: bool = false,
     problem: str = "",
     watched: Vec<Watched> = [],
+    /// A change was read while another file was still being written.
+    pending: bool = false,
 }
 
 priv fn file_stamp(path: str) -> FileStamp needs { std.sys.Fs } {
@@ -73,7 +75,6 @@ priv fn add_assets(mut paths: Vec<str>, folder: str, doc: Scene) {
 
 // True when some watched file has different contents than at the last attempt.
 priv fn files_changed(mut files: SceneFiles) -> bool needs { std.sys.Fs } {
-    let changed = false
     let waiting = false
     for w in mut files.watched {
         let now = file_stamp(w.path)
@@ -90,10 +91,12 @@ priv fn files_changed(mut files: SceneFiles) -> bool needs { std.sys.Fs } {
         let mark: Option<FileMark> = if now.present { read_mark(w.path) } else { .None }
         if mark != w.mark {
             w.mark = mark
-            changed = true
+            files.pending = true
         }
     }
-    changed && !waiting
+    if waiting || !files.pending { return false }
+    files.pending = false
+    true
 }
 
 /// Read, check and load everything a level names. The world is only read here.
@@ -128,12 +131,16 @@ pub fn World.load_scene(mut w: World, file: str, rules: fn(Scene) -> Option<Engi
     try {
         let path = forward_slashes(file)
         let (doc,mark) = read_level(path)?
+        // Note the files before their contents are read. An edit that lands in
+        // between then looks different on the next poll.
+        let watch = SceneFiles {}
+        watch_files(mut watch,scene_files(path,doc,.None))
+        watch.watched[0].mark = .Some(mark)
         let next = prepare_scene(mut w,path,move doc,rules,false)?
-        let paths = scene_files(path,next.doc,.None)
         commit_scene(mut w,move next,.Replace)
         w.scene.files.path = path.clone()
-        w.scene.files.watched.clear()
-        watch_files(mut w.scene.files,paths)
+        w.scene.files.watched = move watch.watched
+        w.scene.files.pending = false
         settle_files(mut w.scene.files,.Some(mark))
     } catch {
         EngineError {message} => {

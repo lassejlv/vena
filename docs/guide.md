@@ -40,16 +40,17 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
 }
 ```
 
-See [desktop setup](desktop.md) for the platform libraries and build tools. The workspace package needs `Dep { name: "vena", allow_ffi: true }`. The generated game already includes it. Only the application entry point supplies `vena.Platform`. Game systems themselves have no host service requirement. Load files before calling `vena.run` if startup code needs filesystem access.
+See [desktop setup](desktop.md) for the platform libraries and build tools. The workspace package needs `Dep { name: "vena", allow_ffi: true }`. The generated game already includes it. Only the application entry point supplies `vena.Platform`. Game systems themselves have no host service requirement. Load files before calling `vena.run` if startup code needs filesystem access. For a level that reloads while you play, use `vena.run_live` and see [levels](levels.md).
 
 ## Schedule
 
-Register systems individually or group them in a plugin, a function taking `mut app: vena.App<Game>`. See `game_plugin` in the [starter](../games/starter/src/main.blood). Within a stage systems run in registration order. Changes in `world.commands` are flushed at each stage boundary.
+Register systems individually or group them in a plugin, a function taking `mut app: vena.App<Game>`. The [starter](../games/starter/src/main.blood) registers its systems in `open_game`. Within a stage systems run in registration order. Changes in `world.commands` are flushed at each stage boundary.
 
 | Stage | When | Typical work |
 |---|---|---|
 | `.Startup` | Once, before the first tick | Spawn entities and register assets |
 | `.FixedUpdate` | Zero or more times per frame | Read input and set velocities |
+| Level travel | Before `.FixedUpdate` | Aim moving platforms at their next pose |
 | Physics | Once per fixed tick | Integrate, find contacts, resolve solid boxes |
 | `.AfterPhysics` | After each physics step | Apply damage, collect pickups, inspect grounded state |
 | `.Update` | Once per frame | Animate models and move cameras |

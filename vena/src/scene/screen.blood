@@ -155,7 +155,7 @@ priv fn draw_scene_notices(mut w: World, aspect: f32) {
     w.hud.notices.clear()
     let .Some(m) = w.scene.mounted else { return }
     let canvas = w.hud.height*aspect
-    let at = Card {x:24.0,y:112.0,width:(canvas-48.0).min(460.0)}
+    let at = Card {x:24.0,y:112.0,width:(canvas-48.0).min(360.0)}
     let files: view SceneFiles = w.scene.files
     if !files.problem.is_empty() {
         // The level card already names the open file.
@@ -164,7 +164,8 @@ priv fn draw_scene_notices(mut w: World, aspect: f32) {
     }
     if files.conflict {
         at.y += message_card(mut w.hud,at,"The file changed on disk",splat(1.0),
-            "Your unsaved edits are still here.","Shift K keeps them. Shift J loads the file")
+            if files.dirty { "Your unsaved edits are still here." } else { "The running level is older than the file." },
+            "Shift K writes the running level. Shift J loads the file")
     }
     let screen: view SceneScreen = w.scene.screen
     if screen.panel { at.y += level_card(mut w.hud,at,m.doc,files) }

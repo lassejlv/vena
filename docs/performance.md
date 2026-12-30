@@ -52,4 +52,4 @@ blood test --release --asan
 make smoke
 ```
 
-The smoke test renders real GPU frames. On a Mac it enables Metal API validation. It compares two animated poses, checks the winning state of the automated race and confirms that a missing GLB fails. Examine the images in `build/review/` after any visual change.
+The smoke test renders real GPU frames. On a Mac it enables Metal API validation. It loads Relay's two levels 100 times through one renderer and checks that live GPU handles repeat exactly. It compares two animated poses, checks the winning state of the automated race and confirms that a missing GLB fails. Examine the images in `build/review/` after any visual change.

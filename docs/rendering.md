@@ -73,5 +73,5 @@ If your game also ships as an app, use `vena.asset_path("assets/beacon.glb")` in
 
 - One camera, one directional shadow map and up to four active point lights. Tune `shadow_center` and `shadow_extent` for the region that needs detail.
 - Reflections use a procedural environment. The renderer does not trace reflected geometry.
-- Meshes and textures are append-only for the lifetime of the asset store. Replace the world to release a level. The renderer detects a new asset store on the next frame.
+- Meshes and textures you add yourself are append-only for the lifetime of the asset store. Assets that belong to a [level](levels.md) are released when it closes or is replaced. The renderer detects a new asset store on the next frame.
 - The packaged targets are macOS arm64, Windows x64 and Linux x86-64. Shader changes require a rebuild. The Vulkan path requires the SDL3 Vulkan feature set.
