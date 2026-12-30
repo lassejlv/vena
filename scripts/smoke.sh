@@ -21,7 +21,7 @@ grep -F 'Phase.Won / 24 gates' build/review/result.txt
 grep -F 'Phase.Won / 14 gates' build/review/canyon.txt
 ./build/relay --cycle 100
 ./build/trail --snapshot build/review/trail-start.png
-./build/trail --demo --time 9.2 --snapshot build/review/trail-gaps.png
+./build/trail --demo --time 10.8 --snapshot build/review/trail-gaps.png
 ./build/trail --demo --time 21.5 --snapshot build/review/trail-ferry.png
 ./build/trail --replay examples/trail/assets/replays/quarry.replay --time 120 --snapshot build/review/trail-finish.png > build/review/trail.txt
 grep -F 'Phase.Finished / 8 checkpoints / 0 falls' build/review/trail.txt
