@@ -1,0 +1,15 @@
+#!/bin/sh
+# Every game contains parts of Blood's standard library, so every package
+# carries the notices of the toolchain pinned in workspace.blood.
+set -eu
+cd "$(dirname "$0")/.."
+dest=${1:?Use scripts/notices.sh FOLDER}
+pin=$(sed -n 's/^ *toolchain: *"\([^"]*\)".*/\1/p' workspace.blood)
+blood=$(readlink -f "$(command -v blood)")
+from="$(dirname "$blood")/../v$pin"
+for file in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
+    test -s "$from/$file" || { echo "Missing Blood $pin notice: $from/$file" >&2; exit 1; }
+done
+cp "$from/LICENSE" "$dest/BLOOD-LICENSE.txt"
+cp "$from/THIRD-PARTY-NOTICES.md" "$dest/BLOOD-THIRD-PARTY-NOTICES.md"
+cp "$from/UNICODE-LICENSE.txt" "$dest/UNICODE-LICENSE.txt"
