@@ -196,6 +196,8 @@ test "a platform cannot carry the walker through a wall or a ceiling" {
         let y = if i <= 100 { 0.015*i.to_f32() } else { 0.015*(200-i).to_f32() }
         let _ = walker_ride_to(mut lift,p,at(0.0,y-0.5,0.0))
         assert walker_feet(lift).y <= 1.2001 && lift.w.alive(roof)
+        // Body and skins need 1.802 m, so room runs out at 1.198 m.
+        assert lift.p.crushed == (y > 1.198)
     }
     assert lift.p.grounded && walker_near(walker_feet(lift).y,0.002,0.0001)
 }
@@ -234,6 +236,20 @@ test "a moving wall and a closing door push the walker ahead" {
     }
     // The wall's face went from -1.5 to 4.55 m.
     assert walker_near(walker_feet(t).x,4.55+0.35,0.01)
+}
+
+test "a press that comes down holds the walker instead of spitting it out" {
+    let t = walker_trial(0.3,0.0,0.0)
+    walker_floor(mut t)
+    let press = t.w.spawn(at(0.0,3.0,0.0))
+    assert t.w.add_body(press,half:v3(1.0,0.3,1.0),motion:.Kinematic)
+    for i in 1..=240 {
+        // Down to 0.4 m above the floor and back up.
+        let y = if i <= 120 { 3.0-i.to_f32()*2.3/120.0 } else { 0.7+(i-120).to_f32()*2.3/120.0 }
+        let _ = walker_ride_to(mut t,press,at(0.0,y,0.0))
+        assert walker_near(walker_feet(t).x,0.3,0.0001) && walker_near(walker_feet(t).y,0.002,0.0001)
+        assert t.p.crushed == (y-0.3 < 1.802)
+    }
 }
 
 test "a platform that vanishes, teleports or is left by a respawn lets go cleanly" {

@@ -169,7 +169,8 @@ priv fn try_step(w: World, g: Geometry, remaining: Vec3, cfg: Character, query: 
     raised.center = raised.center.add(dir.mul(ahead))
     let .Some(tread) = walk_floor(w,raised,lift,cfg,query) else { return .None }
     let rise = lift-tread.drop
-    if rise <= 2.0*skin || rise > cfg.step_height+0.5*skin { return .None }
+    // A tread above the lifted foot needs room that the ceiling did not leave.
+    if tread.drop < 0.0 || rise <= 2.0*skin || rise > cfg.step_height+0.5*skin { return .None }
     raised.center.y -= tread.drop
     .Some(raised.center)
 }
@@ -301,18 +302,25 @@ priv fn shift_character(mut w: World, entity: Entity, motion: Vec3, carrier: Opt
     moved
 }
 
+/// Whether anything is left inside a body that had no room to get out: nothing,
+/// its outer layer, or its core.
+@derive(Copy, Eq)
+priv enum Squeeze { Free, Tight, Pinned }
+
 /// Move a body out of anything that was driven into it. Dynamic bodies are the
 /// solver's job, and triangle meshes are static.
-priv fn eject_character(mut w: World, entity: Entity, skin: f32) -> Vec3 {
+priv fn eject_character(mut w: World, entity: Entity, skin: f32) -> (Vec3,Squeeze) {
     let total = Vec3 {}
-    let .Some(body) = w.physics.bodies.get(entity) else { return total }
+    let .Some(body) = w.physics.bodies.get(entity) else { return (total,.Free) }
     let query = Query { mask:body.mask,ignore:.Some(entity) }
-    for _i in 0..3 {
+    for turn in 0..4 {
         let .Some(pose) = w.transforms.get(entity) else { break }
         let g = body_geometry(body,pose)
         let bounds = geometry_bounds(g)
         let depth = 0.05*skin
         let push = Vec3 {}
+        // Once the core is reached, the shortest way out may be the far side.
+        let core = 0.9*(walk_round(g) ?? g.half.x.min(g.half.y).min(g.half.z))
         for i in 0..w.physics.bodies.len() {
             if !eligible(w,i,query) || w.physics.bodies.values[i].motion == .Dynamic { continue }
             let other = w.physics.bodies.owners[i]
@@ -328,8 +336,10 @@ priv fn eject_character(mut w: World, entity: Entity, skin: f32) -> Vec3 {
                 }
             }
         }
-        if push.dot(push) == 0.0 { break }
+        if push.dot(push) == 0.0 { return (total,.Free) }
+        if depth > core { return (total,.Pinned) }
+        if turn == 3 { break }
         total = total.add(shift_character(mut w,entity,push,.None,skin))
     }
-    total
+    (total,.Tight)
 }

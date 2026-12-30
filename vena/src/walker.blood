@@ -59,6 +59,9 @@ pub struct Walker {
     jumping: bool = false,
     /// On a slope too steep to stand on.
     sliding: bool = false,
+    /// Something moved into the body and left it no way out. The walker holds
+    /// still once its core is reached. What else happens is up to the game.
+    crushed: bool = false,
     /// Seconds since the ground was last underfoot.
     air_time: f32 = 0.0,
     /// Add this to the height of the visible model so stairs look like a ramp.
@@ -191,7 +194,16 @@ pub fn World.walk(mut w: World, entity: Entity, mut walker: Walker, intent: Walk
     let floor_y = std.f32.cos(s.max_slope)
     let cfg = Character { step_height:s.step_height,max_slope:s.max_slope,ground_snap:0.0 }
     walker_ride(mut w,entity,mut walker,cfg.skin,dt)
-    let pushed = eject_character(mut w,entity,cfg.skin)
+    let (pushed,squeeze) = eject_character(mut w,entity,cfg.skin)
+    walker.crushed = squeeze != .Free
+    if squeeze == .Pinned {
+        walker.velocity = Vec3 {}
+        walker.carry = Vec3 {}
+        walker.grounded = false
+        walker.ground = .None
+        let held = w.transforms.get(entity) ?? start
+        return Movement { translation:held.translation.sub(start.translation) }
+    }
 
     let wish = if finite3(intent.direction) { walker_flat(intent.direction) } else { Vec3 {} }
     wish = wish.mul(s.speed/wish.length().max(1.0))
