@@ -1,0 +1,330 @@
+namespace vena
+
+/// How feet meet the ground. Metres, seconds and radians. The defaults suit a
+/// person about 1.75 m tall who climbs steps up to 0.32 m.
+@derive(Copy)
+pub struct FeetSettings {
+    /// Physics layers to stand on. Keep characters on a layer of their own.
+    mask: u32 = std.u32.MAX,
+    /// How far above and below the model's origin to look for ground.
+    reach_up: f32 = 0.6,
+    reach_down: f32 = 0.36,
+    /// How far the hips may sink for the lower foot.
+    max_drop: f32 = 0.36,
+    /// Steeper ground than this does not tilt a foot further.
+    max_tilt: f32 = 0.7,
+    /// From below the ankle to the ball of the foot, the part that stays planted
+    /// while the heel lifts.
+    ball: f32 = 0.14,
+    /// A foot this close to the floor of its animation, and this slow against
+    /// the ground, is planted. It stays until the animation lifts it.
+    plant_height: f32 = 0.025,
+    plant_speed: f32 = 0.9,
+    /// A planted foot takes a small step once the body has moved or turned this far from it.
+    max_slip: f32 = 0.22,
+    max_twist: f32 = 0.6,
+    /// No foot is planted above this speed.
+    plant_below: f32 = 3.5,
+    /// Foot placement fades out between these two speeds.
+    full_speed: f32 = 5.0,
+    zero_speed: f32 = 8.0,
+    /// Time to fade in on landing and out in the air.
+    fade: f32 = 0.1,
+    /// Time constant of the hips.
+    hip_smoothing: f32 = 0.08,
+}
+
+// Seconds a foot takes from a planted spot back to its animation, and how high it lifts.
+priv const LIMB_STEP: f32 = 0.2
+priv const LIMB_RAISE: f32 = 0.05
+// Time constants for ground that comes up to a moving foot or falls away from it.
+priv const LIMB_RISE: f32 = 0.02
+priv const LIMB_FALL: f32 = 0.03
+priv const LIMB_TILT: f32 = 0.05
+// A walking body sinks no further than this for a foot it leaves behind.
+priv const LIMB_TRAIL: f32 = 0.1
+// The hips move no faster than this against the animation, in metres a second.
+priv const LIMB_SINK: f32 = 1.5
+// A moving foot looks this many seconds ahead for the next stair.
+priv const LIMB_LEAD: f32 = 0.08
+
+@derive(Copy)
+priv struct LimbFoot {
+    // Points are in the space of the ground entity, so they ride along exactly.
+    ground: Option<Entity> = .None,
+    /// Where the ground carries the foot. Only its height is smoothed.
+    prop: Vec3 = Vec3 {},
+    normal: Vec3 = Vec3 { y: 1.0 },
+    /// Where the animation put the sole in the last tick.
+    last: Vec3 = Vec3 {},
+    planted: bool = false,
+    /// The planted ball of the foot, its slope and heading, and the point of ground that was found for it.
+    spot: Vec3 = Vec3 {},
+    rest: Vec3 = Vec3 { y: 1.0 },
+    heading: Vec3 = Vec3 {},
+    witness: Vec3 = Vec3 {},
+    /// After a plant: how far the foot was from its animation, and the time since.
+    from: Vec3 = Vec3 {},
+    twist: f32 = 0.0,
+    since: f32 = LIMB_STEP,
+    /// How far the hips have to sink for this foot, and by how much they did not.
+    need: f32 = 0.0,
+    short: f32 = 0.0,
+}
+
+priv struct LimbFeet {
+    feet: [LimbFoot; 2] = [LimbFoot {},LimbFoot {}],
+    ready: bool = false,
+    weight: f32 = 0.0,
+    drop: f32 = 0.0,
+    root: Vec3 = Vec3 {},
+}
+
+/// The ground below one foot: a height under the sole and a slope.
+@derive(Copy)
+priv struct LimbGround { entity: Option<Entity> = .None, y: f32 = 0.0, normal: Vec3 = Vec3 { y: 1.0 }, witness: Vec3 = Vec3 {} }
+
+/// What the animation asks of one foot in this tick.
+@derive(Copy)
+priv struct LimbFootPose { ankle: Transform, sole: Vec3, heading: Vec3, lift: f32 }
+
+priv fn limb_foot_out(base: Transform, p: Vec3) -> Vec3 { base.translation.add(base.rotation.rotate(p)) }
+priv fn limb_foot_in(base: Transform, p: Vec3) -> Vec3 { base.rotation.inverse_rotate(p.sub(base.translation)) }
+
+priv fn limb_foot_base(w: World, ground: Option<Entity>) -> Transform {
+    if ground is .Some(e) && w.transforms.get(e) is .Some(t) { t } else { Transform {} }
+}
+
+/// Signed angle about the vertical from one horizontal direction to another.
+priv fn limb_foot_angle(from: Vec3, to: Vec3) -> f32 { std.f32.atan2(from.cross(to).y,from.dot(to)) }
+
+priv fn limb_foot_animated(w: World, rig: LimbRig, leg: LimbLeg, base: Transform, ball: f32) -> LimbFootPose {
+    let ankle = limb_pose(w,leg.limb.end)
+    let toe = ankle.rotation.rotate(leg.toe)
+    let sole = ankle.translation.sub(ankle.rotation.rotate(leg.up).mul(leg.ankle)).add(toe.mul(ball))
+    let heading = safe_unit(v3(toe.x,0.0,toe.z),base.rotation.rotate(rig.forward))
+    LimbFootPose { ankle,sole,heading,lift:sole.y-base.translation.y }
+}
+
+/// Rise per metre along a horizontal direction.
+priv fn limb_foot_grade(normal: Vec3, along: Vec3) -> f32 { -normal.dot(along)/normal.y }
+
+/// The ground below a point, unless it is as steep as a wall.
+priv fn limb_foot_cast(w: World, p: Vec3, query: Query) -> Option<Hit> {
+    let hit = w.cast(Ray { origin:p,direction:v3(0.0,-1.0,0.0) },query)
+    if hit is .Some(h) && h.normal.y > 0.36 { hit } else { .None }
+}
+
+/// Look under the ball, under the heel and where a moving foot goes next. On one
+/// surface the foot follows it. Across a step it stands flat on the higher part,
+/// as a stiff sole would.
+priv fn limb_foot_probe(w: World, s: FeetSettings, sole: Vec3, heading: Vec3, lead: Vec3, floor: f32, query: Query) -> LimbGround {
+    let from = v3(sole.x,floor+s.reach_up,sole.z)
+    let out = LimbGround { y:floor,witness:v3(sole.x,floor,sole.z) }
+    if limb_foot_cast(w,from,query) is .Some(h) { out = LimbGround { entity:.Some(h.entity),y:h.point.y,normal:h.normal,witness:h.point } }
+    let under = out.normal
+    let points = [heading.mul(-s.ball),lead]
+    for k in 0..2 {
+        let away = points[k]
+        let far = away.length()
+        if far < 0.02 { continue }
+        let .Some(h) = limb_foot_cast(w,from.add(away),query) else { continue }
+        let there = LimbGround { entity:.Some(h.entity),y:h.point.y,normal:h.normal,witness:h.point }
+        if out.entity is .None {
+            out = there
+            continue
+        }
+        let along = away.mul(1.0/far)
+        let grade = (h.point.y-out.y)/far
+        let a = limb_foot_grade(under,along)
+        let b = limb_foot_grade(h.normal,along)
+        if grade >= a.min(b)-0.05 && grade <= a.max(b)+0.05 {
+            // A bend in the ground: bridge it from heel to ball.
+            if k == 0 {
+                let side = along.cross(axis3(1))
+                out.normal = side.add(v3(0.0,limb_foot_grade(under,side),0.0)).cross(along.add(v3(0.0,grade,0.0))).unit()
+            }
+        } else if h.point.y > out.y+0.01 { out = there }
+    }
+    out
+}
+
+/// The ground that was found for a planted foot is still there.
+priv fn limb_foot_holds(w: World, foot: LimbFoot, base: Transform, query: Query) -> bool {
+    let .Some(e) = foot.ground else { return false }
+    if !w.physics.bodies.contains(e) { return false }
+    let from = limb_foot_out(base,foot.witness).add(v3(0.0,0.1,0.0))
+    let short = query
+    short.distance = 0.15
+    w.cast(Ray { origin:from,direction:v3(0.0,-1.0,0.0) },short) is .Some(h) && h.entity == e && (h.distance-0.1).abs() < 0.02
+}
+
+/// What one foot does about it: how far it is moved and turned from the
+/// animation, the ground under it and how far it is lifted for a small step.
+@derive(Copy)
+priv struct LimbFootPlace { offset: Vec3, twist: f32, y: f32, normal: Vec3, raise: f32 }
+
+priv fn limb_foot_release(mut foot: LimbFoot, offset: Vec3, twist: f32) {
+    foot.planted = false
+    foot.from = offset
+    foot.twist = twist
+    foot.since = 0.0
+}
+
+priv fn limb_foot_tick(w: World, s: FeetSettings, mut foot: LimbFoot, pose: LimbFootPose, floor: f32, lockable: bool, free: bool, fresh: bool, query: Query, dt: f32) -> LimbFootPlace {
+    let base = limb_foot_base(w,foot.ground)
+    let lost = fresh || (foot.ground is .Some(e) && !w.transforms.contains(e))
+    let was = limb_foot_out(base,foot.prop)
+    let slope = base.rotation.rotate(foot.normal)
+    let pace = pose.sole.sub(limb_foot_out(base,foot.last)).mul(1.0/dt)
+    if foot.planted {
+        let spot = limb_foot_out(base,foot.spot)
+        let offset = v3(spot.x-pose.sole.x,0.0,spot.z-pose.sole.z)
+        let twist = limb_foot_angle(pose.heading,base.rotation.rotate(foot.heading))
+        let strain = (offset.length()/s.max_slip.max(0.001)).max(twist.abs()/s.max_twist.max(0.001))
+        // The feet take turns stepping, unless one is left far behind.
+        let held = strain <= (if free { 1.0 } else { 1.5 }) && pose.lift <= 1.2*s.plant_height
+        if held && lockable && !lost && limb_foot_holds(w,foot,base,query) {
+            let y = was.y+(spot.y-was.y)*limb_ease(LIMB_RISE,dt)
+            if (spot.y-y).abs() < 0.0002 { y = spot.y }
+            let rest = base.rotation.rotate(foot.rest)
+            let normal = slope.lerp(rest,limb_ease(LIMB_TILT,dt)).unit()
+            if normal.sub(rest).length() < 0.001 { normal = rest }
+            foot.prop = limb_foot_in(base,v3(spot.x,y,spot.z))
+            foot.normal = base.rotation.inverse_rotate(normal)
+            foot.last = limb_foot_in(base,pose.sole)
+            return LimbFootPlace { offset,twist,y,normal,raise:0.0 }
+        }
+        limb_foot_release(mut foot,offset,twist)
+    }
+    if lost { foot.since = LIMB_STEP }
+    let part = foot.since/LIMB_STEP
+    let left = 1.0-limb_ramp(0.0,1.0,part)
+    let offset = foot.from.mul(left)
+    let twist = foot.twist*left
+    let size = (foot.from.length()/0.15+foot.twist.abs()/0.5).min(1.0)
+    let raise = LIMB_RAISE*size*4.0*part*(1.0-part)*(1.0-limb_ramp(0.0,0.1,pose.lift))
+    let landed = foot.since >= LIMB_STEP
+    foot.since = (foot.since+dt).min(LIMB_STEP)
+
+    let sole = pose.sole.add(offset)
+    let flat = v3(pace.x,0.0,pace.z)
+    let still = lost || flat.length() < s.plant_speed
+    let lead = if still && pose.lift < s.plant_height { Vec3 {} } else { flat.mul(LIMB_LEAD.min(0.3/flat.length().max(0.01))) }
+    // A leg pulled along by the body goes up the next stair with its toes first.
+    if foot.short > 0.01 && !landed { lead = lead.add(pose.heading.mul(0.12)) }
+    let found = limb_foot_probe(w,s,sole,pose.heading,lead,floor,query)
+    let y = found.y
+    let normal = found.normal
+    if !lost {
+        // Follow a slope exactly and smooth only what differs from it.
+        let ahead = was.y-(slope.x*(sole.x-was.x)+slope.z*(sole.z-was.z))/slope.y
+        y = ahead+(found.y-ahead)*limb_ease(if found.y > ahead { LIMB_RISE } else { LIMB_FALL },dt)
+        normal = slope.lerp(found.normal,limb_ease(LIMB_TILT,dt)).unit()
+    }
+    let next = limb_foot_base(w,found.entity)
+    foot.ground = found.entity
+    foot.prop = limb_foot_in(next,v3(sole.x,y,sole.z))
+    foot.normal = next.rotation.inverse_rotate(normal)
+    foot.last = limb_foot_in(next,pose.sole)
+    if lockable && landed && still && found.entity is .Some(_) && pose.lift < s.plant_height
+        && (lost || (foot.short < 0.01 && (y-found.y).abs() < 0.01)) {
+        foot.planted = true
+        foot.spot = limb_foot_in(next,v3(sole.x,found.y,sole.z))
+        foot.rest = next.rotation.inverse_rotate(found.normal)
+        foot.heading = next.rotation.inverse_rotate(pose.heading)
+        foot.witness = limb_foot_in(next,found.witness)
+    }
+    LimbFootPlace { offset,twist,y,normal,raise }
+}
+
+priv fn limb_feet_tick(mut w: World, rig: LimbRig, s: FeetSettings, mut state: LimbFeet, goal: LimbGoal, dt: f32) {
+    let base = limb_pose(w,rig.root)
+    let floor = base.translation.y
+    let fresh = !state.ready || base.translation.sub(state.root).length() > 2.0
+    state.ready = true
+    state.root = base.translation
+    let pace = if goal.speed.is_finite() { goal.speed.abs() } else { 0.0 }
+    let wanted = if goal.grounded { 1.0-limb_ramp(s.full_speed,s.zero_speed,pace) } else { 0.0 }
+    let step = dt/s.fade.max(0.0001)
+    if fresh { state.weight = wanted }
+    // Out of the air there is nothing to be smooth about.
+    let blind = fresh || state.weight == 0.0
+    state.weight += (wanted-state.weight).clamp(-step,step)
+    let weight = state.weight
+    if weight == 0.0 {
+        state.drop = 0.0
+        state.feet = [LimbFoot {},LimbFoot {}]
+        return
+    }
+    let query = Query { distance:s.reach_up+s.reach_down,mask:s.mask,ignore:limb_body(w,rig.root) }
+
+    let poses = [limb_foot_animated(w,rig,rig.legs[0],base,s.ball),limb_foot_animated(w,rig,rig.legs[1],base,s.ball)]
+    let places = [LimbFootPlace { offset:Vec3 {},twist:0.0,y:floor,normal:axis3(1),raise:0.0 }; 2]
+    // Where each ankle has to be, and how far the hips must sink to get it there.
+    let ankles = [Transform {},Transform {}]
+    let sink: f32 = 0.0
+    for i in 0..2 {
+        let lockable = goal.grounded && pace <= s.plant_below*(if state.feet[i].planted { 1.1 } else { 1.0 })
+        let free = state.feet[1-i].planted
+        places[i] = limb_foot_tick(w,s,mut state.feet[i],poses[i],floor,lockable,free,blind,query,dt)
+        let leg = rig.legs[i]
+        let p = poses[i]
+        let at = places[i]
+        let low = if state.feet[i].planted { 1.0 } else { 1.0-limb_ramp(0.0,0.12,p.lift) }
+        let tilt = limb_arc(axis3(1),at.normal,s.max_tilt)
+        let turn = Quat {}.slerp(tilt,weight*(0.25+0.75*low)).mul(Quat.y_rotation(at.twist)).mul(p.ankle.rotation).unit()
+        let sole = p.sole.add(at.offset).add(v3(0.0,weight*(at.y-floor)+at.raise,0.0))
+        let target = sole.add(turn.rotate(leg.up).mul(leg.ankle)).sub(turn.rotate(leg.toe).mul(s.ball))
+        ankles[i] = Transform { translation:target,rotation:turn }
+        let hip = limb_pose(w,leg.limb.upper).translation
+        let knee = limb_pose(w,leg.limb.lower).translation
+        let length = knee.sub(hip).length()+p.ankle.translation.sub(knee).length()
+        // No straighter than the animation has it, or almost straight.
+        let reach = ((LIMB_REACH-LIMB_SOFT)*length).max(p.ankle.translation.sub(hip).length())
+        let gap = target.sub(hip)
+        let need = (gap.y+(reach*reach-gap.x*gap.x-gap.z*gap.z).max(0.0).sqrt()).min(0.0)
+        let limit = s.max_drop+(LIMB_TRAIL.min(s.max_drop)-s.max_drop)*limb_ramp(0.2,1.0,pace)
+        // Let go of a foot that is left too far behind.
+        if state.feet[i].planted && need < -limit && need < state.feet[i].need { limb_foot_release(mut state.feet[i],at.offset,at.twist) }
+        state.feet[i].need = need
+        sink = sink.min(low*need)
+    }
+    sink = sink.max(-s.max_drop)
+    // Sink ahead of a low foot and come up slowly. A planted foot gets what it needs.
+    let time = if sink < state.drop { 0.5*s.hip_smoothing } else { s.hip_smoothing }
+    let drop = if blind { sink } else { state.drop+(sink-state.drop)*limb_ease(time,dt) }
+    for foot in state.feet { if foot.planted { drop = drop.min(foot.need.max(-s.max_drop)) } }
+    state.drop = if blind { drop } else { drop.clamp(state.drop-LIMB_SINK*dt,state.drop+LIMB_SINK*dt) }
+    let sunk = weight*state.drop
+    for i in 0..2 {
+        state.feet[i].short = sunk-state.feet[i].need
+        if state.feet[i].planted && state.feet[i].short > 0.01 { limb_foot_release(mut state.feet[i],places[i].offset,places[i].twist) }
+    }
+    if sunk != 0.0 { limb_shift(mut w,rig.hips,v3(0.0,sunk,0.0)) }
+    for i in 0..2 {
+        let limb = rig.legs[i].limb
+        let hip = limb_pose(w,limb.upper).translation
+        let ankle = limb_pose(w,limb.end)
+        let target = ankles[i]
+        // On flat ground with nothing to correct, the animation stays as it is.
+        if target.translation.sub(ankle.translation).length() < 0.00001 && places[i].twist == 0.0 && places[i].normal == axis3(1) { continue }
+        // Bend the way the animation does. A straight leg bends forward.
+        let axis = safe_unit(ankle.translation.sub(hip),v3(0.0,-1.0,0.0))
+        let bow = limb_across(limb_pose(w,limb.lower).translation.sub(hip),axis)
+        let ahead = safe_unit(limb_across(base.rotation.rotate(rig.forward),axis),Vec3 {})
+        let bend = bow.add(ahead.mul((0.02-bow.length()).max(0.0)))
+        w.reach(limb,target.translation,Quat.y_rotation(0.5*places[i].twist).rotate(bend))
+        limb_face(mut w,limb.end,target.rotation)
+    }
+}
+
+/// The body the model rides on, so feet never stand on their own character.
+priv fn limb_body(w: World, root: Entity) -> Option<Entity> {
+    let up = Option.Some(root)
+    while up is .Some(e) {
+        if w.physics.bodies.contains(e) { return up }
+        up = w.parent(e)
+    }
+    .None
+}

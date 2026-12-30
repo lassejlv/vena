@@ -1,0 +1,106 @@
+namespace vena
+
+test "two bones keep their lengths and reach any point they can" {
+    let seed: u64 = 7
+    for i in 0..4000 {
+        let root = v3(walker_roll(mut seed),walker_roll(mut seed),walker_roll(mut seed)).mul(4.0)
+        let a = 0.1+walker_roll(mut seed)*0.6
+        let b = 0.1+walker_roll(mut seed)*0.6
+        let some = v3(walker_roll(mut seed)-0.5,walker_roll(mut seed)-0.5,walker_roll(mut seed)-0.5)
+        let other = v3(walker_roll(mut seed)-0.5,walker_roll(mut seed)-0.5,walker_roll(mut seed)-0.5)
+        let joint = root.add(safe_unit(some,axis3(0)).mul(a))
+        let end = joint.add(safe_unit(other,axis3(1)).mul(b))
+        let bend = v3(walker_roll(mut seed)-0.5,walker_roll(mut seed)-0.5,walker_roll(mut seed)-0.5)
+        let to = v3(walker_roll(mut seed)-0.5,walker_roll(mut seed)-0.5,walker_roll(mut seed)-0.5).mul(3.0)
+        let (knee,foot) = two_bone(root,joint,end,root.add(to),bend)
+        assert walker_near(knee.sub(root).length(),a,0.00001) && walker_near(foot.sub(knee).length(),b,0.00001)
+        // It points at the target and bends toward the given side.
+        let axis = to.unit()
+        assert foot.sub(root).unit().dot(axis) > 0.99999
+        assert limb_across(knee.sub(root),axis).dot(limb_across(bend,axis)) >= -0.00001
+        let d = to.length()
+        if d < 0.98*(a+b) && d > (a-b).abs()+0.001 && d > 0.15*(a+b) { assert foot.sub(root.add(to)).length() < 0.00001 }
+    }
+}
+
+test "a target out of reach, on the root or not a number leaves a steady limb" {
+    let (hip,knee,foot) = (Vec3 {},v3(0.0,-0.42,-0.02),v3(0.0,-0.82,0.0))
+    let bend = v3(0.0,0.0,-1.0)
+    for far in [1.0f32,5.0,1000.0,1.0e9] {
+        let (k,f) = two_bone(hip,knee,foot,v3(far,0.0,0.0),bend)
+        assert f.x > 0.818 && f.x < 0.8201 && walker_near(f.y,0.0,0.00001) && k.z < -0.005
+    }
+    for near in [0.0f32,1.0e-12,0.00001,0.01] {
+        let (k,f) = two_bone(hip,knee,foot,v3(0.0,-near,0.0),bend)
+        assert finite3(k) && finite3(f) && walker_near(f.length(),0.123,0.001) && k.z < -0.3
+    }
+    let (k,f) = two_bone(hip,knee,foot,v3(std.f32.NAN,0.0,0.0),bend)
+    assert k == knee && f == foot
+    // Bending along the limb has no side, so the joint keeps the one it has.
+    let (side,_) = two_bone(hip,knee,foot,v3(0.0,-0.6,0.0),v3(0.0,1.0,0.0))
+    assert side.z < -0.2
+}
+
+test "a limb straightens and folds without a jump" {
+    let (hip,knee,foot) = (Vec3 {},v3(0.0,-0.4,-0.1),v3(0.0,-0.75,0.0))
+    let (last,_) = two_bone(hip,knee,foot,v3(0.0,-0.02,0.0),v3(0.0,0.0,-1.0))
+    let most: f32 = 0.0
+    for i in 0..1200 {
+        let (k,_) = two_bone(hip,knee,foot,v3(0.0,-0.02-0.001*i.to_f32(),0.0),v3(0.0,0.0,-1.0))
+        most = most.max(k.sub(last).length())
+        last = k
+    }
+    // The end moves 1 mm at a time. A plain solution moves the knee 20 mm in the step before it is straight.
+    assert most < 0.004
+}
+
+/// Two bones with crooked rest rotations below a turned and moved root.
+priv fn limb_doll_limb(mut w: World) -> Limb {
+    let root = w.spawn(Transform { translation:v3(3.0,1.0,-2.0),rotation:Quat.y_rotation(0.8).mul(Quat.x_rotation(0.4)),scale:splat(1.5) })
+    let nodes = limb_doll_spawn(mut w,root)
+    Limb { upper:nodes[13],lower:nodes[14],end:nodes[15] }
+}
+
+test "reach puts the end of a rig's arm on a point and keeps the hand's rotation" {
+    let w = World.new()
+    let arm = limb_doll_limb(mut w)
+    let seed: u64 = 3
+    for _i in 0..400 {
+        let from = limb_pose(w,arm.upper).translation
+        let hand = limb_pose(w,arm.end).rotation
+        let to = v3(walker_roll(mut seed)-0.5,walker_roll(mut seed)-0.5,walker_roll(mut seed)-0.5).unit().mul(0.2+0.55*walker_roll(mut seed))
+        let bend = v3(walker_roll(mut seed)-0.5,walker_roll(mut seed)-0.5,walker_roll(mut seed)-0.5)
+        w.reach(arm,from.add(to),bend)
+        let end = limb_pose(w,arm.end)
+        assert end.translation.sub(from.add(to)).length() < 0.00002
+        assert (end.rotation.x*hand.x+end.rotation.y*hand.y+end.rotation.z*hand.z+end.rotation.w*hand.w).abs() > 0.99999
+        let elbow = limb_pose(w,arm.lower).translation
+        assert limb_across(elbow.sub(from),to.unit()).unit().dot(limb_across(bend,to.unit()).unit()) > 0.999
+    }
+}
+
+test "a weight goes part of the way and zero changes nothing" {
+    let w = World.new()
+    let arm = limb_doll_limb(mut w)
+    let before = [limb_pose(w,arm.upper),limb_pose(w,arm.lower),limb_pose(w,arm.end)]
+    let target = before[0].translation.add(v3(0.3,0.1,0.4))
+    w.reach(arm,target,v3(0.0,-1.0,0.0),0.0)
+    assert limb_pose(w,arm.lower).translation.sub(before[1].translation).length() < 0.03
+    assert limb_pose(w,arm.end).translation.sub(before[2].translation).length() < 0.00001
+    w.reach(arm,target,v3(0.0,-1.0,0.0),0.5)
+    assert limb_pose(w,arm.end).translation.sub(before[2].translation.lerp(target,0.5)).length() < 0.00001
+}
+
+test "bones do not roll while a target circles" {
+    let w = World.new()
+    let arm = limb_doll_limb(mut w)
+    let from = limb_pose(w,arm.upper).translation
+    let was = Quat {}
+    for i in 0..720 {
+        let (s,c) = std.f32.sin_cos(i.to_f32()*std.f32.PI/180.0)
+        w.reach(arm,from.add(v3(0.5*c,-0.2,0.5*s)),v3(0.0,-1.0,0.0))
+        let now = limb_pose(w,arm.upper).rotation
+        if i > 0 { assert rotation_vector(now.mul(was.conjugate())).length() < 0.03 }
+        was = now
+    }
+}
