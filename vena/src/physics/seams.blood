@@ -37,7 +37,7 @@ priv fn level_covers(p: Physics, mover: u64, base: u64, part: u64, x: Vec3, towa
         at = p.near[at].next
         let entity = p.states[k].entity
         if p.surfaces.get_view(entity) is .Some(tree) {
-            if k != base && mesh_ray(tree,p.states[k].geo,x,toward,reach) is .Some(_) { return true }
+            if mesh_ray(tree,p.states[k].geo,x,toward,reach) is .Some(_) { return true }
             continue
         }
         for child in 0..part_count(p,entity) {

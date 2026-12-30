@@ -273,3 +273,32 @@ test "character sweeps report no wall on level pieces" {
         }
     }
 }
+
+test "a mesh whose faces do not share every vertex is still one floor" {
+    for kind in 0..3 {
+        let w = World.new()
+        let m = Mesh.new()
+        // Two-metre strips cut at different places along Z, so edges only partly match.
+        for i in 0..12 {
+            let cuts = if i%2 == 0 { [-3.0f32,-0.4,3.0] } else { [-3.0f32,0.9,3.0] }
+            for j in 0..2 {
+                let base = m.vertices.len().to_u32()
+                for x in [i.to_f32()*2.0,i.to_f32()*2.0+2.0] {
+                    for z in [cuts[j],cuts[j+1]] { m.vertices.push(Vertex {position:v3(x,0.0,z),normal:axis3(1)}) }
+                }
+                m.triangle(base,base+1,base+2)
+                m.triangle(base+1,base+3,base+2)
+            }
+        }
+        let _ = seam_mesh(mut w,move m,0.0)
+        let e = w.spawn(at(1.13,seam_rest(kind)+0.5,0.21))
+        let b = seam_mover(kind,0.0)
+        b.velocity = v3(6.0,-3.0,0.3)
+        assert w.add_body(e,b)
+        for i in 0..340 {
+            simulate(mut w,1)
+            if i > 60 { assert (seam_pose(w,e).y-seam_rest(kind)).abs() < 0.0005 }
+        }
+        assert seam_velocity(w,e).sub(v3(6.0,0.0,0.3)).length() < 0.01
+    }
+}

@@ -21,10 +21,10 @@ priv struct SurfaceTree {
 priv struct Rim { start: u64 = 0, count: u64 = 0 }
 
 @derive(Copy)
-priv struct EdgeUse { a: [i64; 3], b: [i64; 3], slot: u64 }
+priv struct CornerUse { key: [i64; 3], slot: u64 }
 
 @derive(Copy)
-priv struct CornerUse { key: [i64; 3], slot: u64 }
+priv struct EdgeUse { key: u64, slot: u64 }
 
 priv fn weld_key(p: Vec3) -> [i64; 3] {
     [(p.x*8192.0).round().to_i64(),(p.y*8192.0).round().to_i64(),(p.z*8192.0).round().to_i64()]
@@ -36,55 +36,52 @@ priv fn weld_order(a: [i64; 3], b: [i64; 3]) -> std.Ordering {
 
 priv fn triangle_corner(t: Triangle, i: u64) -> Vec3 { if i == 0 { t.a } else if i == 1 { t.b } else { t.c } }
 
-/// Match edges by position, since exported faces rarely share vertex indices.
+/// Record what surrounds every corner and edge. Corners match by position, since
+/// exported faces rarely share vertex indices.
 priv fn link_faces(mut tree: SurfaceTree) {
-    let uses: Vec<EdgeUse> = Vec.with_capacity(3*tree.faces.len())
-    for i in 0..tree.faces.len() {
-        for e in 0..3 {
-            let a = weld_key(triangle_corner(tree.faces[i],e))
-            let b = weld_key(triangle_corner(tree.faces[i],(e+1)%3))
-            let flip = weld_order(a,b) == .Greater
-            uses.push(EdgeUse {a:if flip { b } else { a },b:if flip { a } else { b },slot:3*i+e})
-            tree.rims.push(Rim {})
-        }
+    let n = 3*tree.faces.len()
+    let corners: Vec<CornerUse> = Vec.with_capacity(n)
+    let ids: Vec<u64> = Vec.with_capacity(n)
+    for slot in 0..n {
+        corners.push(CornerUse {key:weld_key(triangle_corner(tree.faces[slot/3],slot%3)),slot})
+        ids.push(0)
+        tree.fans.push(Rim {})
+        tree.rims.push(Rim {})
     }
-    uses.sort_unstable_by { x,y => weld_order(x.a,y.a).then(weld_order(x.b,y.b)).then(x.slot.cmp(y.slot)) }
+    corners.sort_unstable_by { x,y => weld_order(x.key,y.key).then(x.slot.cmp(y.slot)) }
     let first: u64 = 0
-    while first < uses.len() {
-        let last = first+1
-        while last < uses.len() && weld_order(uses[first].a,uses[last].a) == .Equal && weld_order(uses[first].b,uses[last].b) == .Equal { last += 1 }
-        for i in first..last {
-            tree.rims[uses[i].slot] = Rim {start:tree.corners.len(),count:last-first-1}
-            for j in first..last {
-                if i == j { continue }
-                let other = uses[j].slot
-                tree.corners.push(triangle_corner(tree.faces[other/3],(other%3+2)%3))
-            }
-        }
-        first = last
-    }
-}
-
-/// Collect the vertices around each corner, shared by every face that meets there.
-priv fn link_corners(mut tree: SurfaceTree) {
-    let uses: Vec<CornerUse> = Vec.with_capacity(3*tree.faces.len())
-    for i in 0..tree.faces.len() {
-        for e in 0..3 {
-            uses.push(CornerUse {key:weld_key(triangle_corner(tree.faces[i],e)),slot:3*i+e})
-            tree.fans.push(Rim {})
-        }
-    }
-    uses.sort_unstable_by { x,y => weld_order(x.key,y.key).then(x.slot.cmp(y.slot)) }
-    let first: u64 = 0
-    while first < uses.len() {
+    while first < n {
         let last = first
         let start = tree.corners.len()
-        while last < uses.len() && weld_order(uses[first].key,uses[last].key) == .Equal {
-            let slot = uses[last].slot
+        while last < n && weld_order(corners[first].key,corners[last].key) == .Equal {
+            let slot = corners[last].slot
             for turn in 1..3 { tree.corners.push(triangle_corner(tree.faces[slot/3],(slot%3+turn)%3)) }
             last += 1
         }
-        for i in first..last { tree.fans[uses[i].slot] = Rim {start,count:tree.corners.len()-start} }
+        for i in first..last {
+            tree.fans[corners[i].slot] = Rim {start,count:tree.corners.len()-start}
+            ids[corners[i].slot] = first
+        }
+        first = last
+    }
+    let edges: Vec<EdgeUse> = Vec.with_capacity(n)
+    for slot in 0..n {
+        let i = ids[slot]
+        let j = ids[slot/3*3+(slot%3+1)%3]
+        edges.push(EdgeUse {key:if i < j { (i << 32) | j } else { (j << 32) | i },slot})
+    }
+    edges.sort_unstable_by { x,y => x.key.cmp(y.key).then(x.slot.cmp(y.slot)) }
+    first = 0
+    while first < n {
+        let last = first+1
+        while last < n && edges[last].key == edges[first].key { last += 1 }
+        for i in first..last {
+            tree.rims[edges[i].slot] = Rim {start:tree.corners.len(),count:last-first-1}
+            for j in first..last {
+                let other = edges[j].slot
+                if i != j { tree.corners.push(triangle_corner(tree.faces[other/3],(other%3+2)%3)) }
+            }
+        }
         first = last
     }
 }
@@ -177,7 +174,6 @@ pub fn World.add_mesh_collider(mut w: World, entity: Entity, id: MeshId, options
     if n == 0 { return false }
     build_tree(mut tree,0,n,0)
     link_faces(mut tree)
-    link_corners(mut tree)
     let bounds = tree.nodes[0].bounds
     let extent = bounds.lo.abs().max(bounds.hi.abs()).max(splat(0.0001))
     let body = Body {shape:.Box,half:extent,offset:options.offset.add(origin.hadamard(pose.scale)),..options.clone()}
