@@ -37,6 +37,10 @@ pub struct App<G> {
     priv tick: u64 = 0,
     priv frame: u64 = 0,
     priv pending: Input = Input {},
+    priv tape: ReplayTape = ReplayTape {},
+    priv observer: Option<fn(World, G, mut RunTrace) -> ()> = .None,
+    /// What the observer set with watch has reported so far.
+    trace: RunTrace = RunTrace {},
     fixed_dt: f64 = 0.016666666666666666,
     max_steps: u64 = 8,
     dropped_ticks: u64 = 0,
@@ -80,22 +84,31 @@ pub fn App.step<G: std.Storable>(mut a: App<G>, delta: f64, input: Input = Input
     a.clock += dt
     a.carry += dt
     a.pending.accumulate(input)
+    replay_tape_begin_frame(mut a.tape)
     let steps: u64 = 0
     while a.carry >= a.fixed_dt && steps < a.max_steps {
+        if replay_tape_holds(mut a.tape,a.tick,a.world.scene_revision()) { break }
         a.carry -= a.fixed_dt
         a.fixed_clock += a.fixed_dt
         let tick = Frame {
             time: Time { delta: a.fixed_dt.to_f32(), elapsed: a.fixed_clock.to_f32(), tick: a.tick, frame: a.frame },
-            input: a.pending,
+            input: replay_tape_input(mut a.tape,a.tick,a.pending),
         }
         a.world.advance_scene(a.fixed_dt)
         dispatch(mut a, .FixedUpdate, tick)
         a.world.physics.step(mut a.world.transforms, tick.time.delta)
         dispatch(mut a, .AfterPhysics, tick)
+        if a.observer is .Some(observe) {
+            a.trace.tick = a.tick
+            observe(a.world, a.game, mut a.trace)
+        }
+        a.tape.revision = a.world.scene_revision()
         a.pending.clear_edges()
         a.tick += 1
         steps += 1
     }
+    let holding = replay_tape_holds(mut a.tape,a.tick,a.world.scene_revision())
+    if holding { a.carry = 0.0 }
     if a.carry >= a.fixed_dt {
         let skipped = std.f64.floor(a.carry / a.fixed_dt)
         a.dropped_ticks += skipped.to_u64()
@@ -103,9 +116,10 @@ pub fn App.step<G: std.Storable>(mut a: App<G>, delta: f64, input: Input = Input
     }
     let time = Time {
         delta: dt.to_f32(), elapsed: a.clock.to_f32(), tick: a.tick, frame: a.frame,
-        alpha: (a.carry / a.fixed_dt).to_f32(),
+        // A finished playback rests on its last tick, not on the one before.
+        alpha: if holding { 1.0 } else { (a.carry / a.fixed_dt).to_f32() },
     }
-    let frame = Frame { time, input }
+    let frame = Frame { time, input: replay_tape_frame_input(a.tape,input) }
     dispatch(mut a, .Update, frame)
     dispatch(mut a, .PostUpdate, frame)
     a.frame += 1

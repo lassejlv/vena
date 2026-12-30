@@ -1,0 +1,185 @@
+namespace vena
+
+/// Raise this only when old files can no longer be read. A new input field is
+/// optional in the text and does not need a new version.
+pub const REPLAY_VERSION: u64 = 1
+
+/// Input from this tick on. Its edges and deltas last for this tick only.
+@derive(Copy)
+priv struct ReplayStamp { tick: u64, input: Input }
+
+/// The input every fixed tick saw, starting at the first tick of a game.
+pub struct Replay {
+    /// Seconds per tick.
+    fixed_dt: f64 = 0.0,
+    /// ID and content hash of the open level. Both are empty without one.
+    level: str = "",
+    level_hash: str = "",
+    ticks: u64 = 0,
+    priv stamps: Vec<ReplayStamp> = [],
+}
+
+// Every field of Input appears in these two lists. A field that is missing
+// here is lost in a recording, so a test checks the size of Input.
+priv const REPLAY_MASKS: [str; 3] = ["held","pressed","released"]
+priv const REPLAY_VALUES: [str; 7] = ["x","y","dx","dy","scroll","aspect","focused"]
+
+priv fn replay_mask(input: Input, field: u64) -> u64 {
+    match field { 0 => input.held, 1 => input.pressed, 2 => input.released, _ => 0 }
+}
+
+priv fn set_replay_mask(mut input: Input, field: u64, bits: u64) {
+    match field { 0 => input.held = bits, 1 => input.pressed = bits, 2 => input.released = bits, _ => {} }
+}
+
+priv fn replay_value(input: Input, field: u64) -> f32 {
+    match field {
+        0 => input.x, 1 => input.y, 2 => input.dx, 3 => input.dy, 4 => input.scroll, 5 => input.aspect,
+        6 => if input.focused { 1.0 } else { 0.0 },
+        _ => 0.0,
+    }
+}
+
+priv fn set_replay_value(mut input: Input, field: u64, value: f32) {
+    match field {
+        0 => input.x = value, 1 => input.y = value, 2 => input.dx = value, 3 => input.dy = value,
+        4 => input.scroll = value, 5 => input.aspect = value,
+        6 => input.focused = value != 0.0,
+        _ => {},
+    }
+}
+
+// Compare bits. NaN then equals itself and minus zero is not lost.
+priv fn replay_same(a: Input, b: Input) -> bool {
+    for i in 0..REPLAY_MASKS.len() { if replay_mask(a,i) != replay_mask(b,i) { return false } }
+    for i in 0..REPLAY_VALUES.len() {
+        if std.f32.to_bits(replay_value(a,i)) != std.f32.to_bits(replay_value(b,i)) { return false }
+    }
+    true
+}
+
+priv fn replay_append(mut r: Replay, input: Input) {
+    let expected = Input {}
+    if !r.stamps.is_empty() { expected = r.stamps[r.stamps.len()-1].input }
+    expected.clear_edges()
+    if !replay_same(expected,input) { r.stamps.push(ReplayStamp {tick:r.ticks,input}) }
+    r.ticks += 1
+}
+
+/// What one tick saw. Ticks after the end repeat the last held state.
+pub fn Replay.input(r: Replay, tick: u64) -> Input {
+    let low: u64 = 0
+    let high = r.stamps.len()
+    while low < high {
+        let middle = (low+high)/2
+        if r.stamps[middle].tick <= tick { low = middle+1 } else { high = middle }
+    }
+    if low == 0 { return Input {} }
+    let input = r.stamps[low-1].input
+    if r.stamps[low-1].tick != tick { input.clear_edges() }
+    input
+}
+
+/// A copy where one tick sees something else. The ticks around it keep theirs.
+pub fn Replay.with_input(r: Replay, tick: u64, input: Input) -> Replay {
+    let next = Replay {fixed_dt:r.fixed_dt,level:r.level.clone(),level_hash:r.level_hash.clone()}
+    for i in 0..r.ticks { replay_append(mut next,if i == tick { input } else { r.input(i) }) }
+    next
+}
+
+/// One line for each tick whose input is not simply the tick before it with
+/// the edges and deltas cleared.
+pub fn Replay.encode(r: Replay) -> str {
+    let out = "vena-replay $REPLAY_VERSION\ntick ${r.fixed_dt}\nlevel"
+    if r.level.is_empty() { out.push(" none") } else { out.push(" ${r.level_hash} ${r.level}") }
+    out.push("\n")
+    let last = Input {}
+    for s in r.stamps {
+        last.clear_edges()
+        out.push("${s.tick}")
+        for i in 0..REPLAY_MASKS.len() {
+            let bits = replay_mask(s.input,i)
+            if bits != replay_mask(last,i) { out.push(" ${REPLAY_MASKS[i]}=${std.text.fmt_hex_u64(bits,1)}") }
+        }
+        for i in 0..REPLAY_VALUES.len() {
+            let value = replay_value(s.input,i)
+            if std.f32.to_bits(value) != std.f32.to_bits(replay_value(last,i)) { out.push(" ${REPLAY_VALUES[i]}=$value") }
+        }
+        out.push("\n")
+        last = s.input
+    }
+    out.push("end ${r.ticks}\n")
+    out
+}
+
+priv fn replay_error(line: u64, message: str) -> EngineError { scene_error("replay","line $line",message) }
+
+priv fn replay_number(line: u64, text: str) -> u64 fails { EngineError } {
+    std.num.parse_u64(text) catch {
+        std.Malformed {..} | std.Overflow {} => fail replay_error(line,"expected a whole number, found \"$text\""),
+    }
+}
+
+priv fn replay_field(mut input: Input, line: u64, word: str) fails { EngineError } {
+    let pair = std.text.split_once(word,"=") catch { std.NotFound {} => fail replay_error(line,"expected field=value, found \"$word\"") }
+    let bad = replay_error(line,"\"${pair.after}\" is not a value for ${pair.before}")
+    for i in 0..REPLAY_MASKS.len() {
+        if REPLAY_MASKS[i] != pair.before { continue }
+        let bits = std.num.parse_u64_radix(pair.after,16) catch { std.Malformed {..} | std.Overflow {} => fail bad }
+        set_replay_mask(mut input,i,bits)
+        return
+    }
+    for i in 0..REPLAY_VALUES.len() {
+        if REPLAY_VALUES[i] != pair.before { continue }
+        let value = std.num.parse_f32(pair.after) catch { std.Malformed {..} => fail bad }
+        set_replay_value(mut input,i,value)
+        return
+    }
+    fail replay_error(line,"unknown field ${pair.before}. A newer Vena may have recorded this")
+}
+
+pub fn Replay.decode(text: str) -> Replay fails { EngineError } {
+    let lines = [line.trim() for line in std.text.lines(text)]
+    if lines.is_empty() || !lines[0].starts_with("vena-replay ") { fail EngineError {message:"replay: this is not a Vena recording"} }
+    let version = replay_number(1,lines[0][12..])?
+    // The version decides how to read the rest, so it is checked first. The
+    // last line comes next, because a cut file also has a broken line in it.
+    let last = lines.len()-1
+    let whole = text.ends_with("\n") && last > 2 && lines[last].starts_with("end ")
+    if version != REPLAY_VERSION && text.contains("\n") {
+        fail EngineError {message:"replay: format version $version, but this Vena reads version $REPLAY_VERSION"}
+    }
+    if !whole { fail EngineError {message:"replay: the file is cut off after line ${lines.len()}. It has no end line"} }
+    let r = Replay {ticks:replay_number(last+1,lines[last][4..])?}
+    if !lines[1].starts_with("tick ") { fail replay_error(2,"expected tick and its length in seconds") }
+    r.fixed_dt = std.num.parse_f64(lines[1][5..]) catch { std.Malformed {..} => fail replay_error(2,"expected the tick length in seconds") }
+    if !r.fixed_dt.is_finite() || r.fixed_dt <= 0.0 { fail replay_error(2,"expected a tick length above zero") }
+    if lines[2] != "level none" {
+        let words = std.text.split_whitespace(lines[2])
+        if words.len() != 3 || words[0] != "level" { fail replay_error(3,"expected level, its hash and its ID") }
+        r.level_hash = words[1].clone()
+        r.level = words[2].clone()
+    }
+    let input = Input {}
+    for i in 3..last {
+        let words = std.text.split_whitespace(lines[i])
+        if words.is_empty() { fail replay_error(i+1,"expected a tick number") }
+        let tick = replay_number(i+1,words[0])?
+        if !r.stamps.is_empty() && tick <= r.stamps[r.stamps.len()-1].tick { fail replay_error(i+1,"tick $tick is out of order") }
+        if tick >= r.ticks { fail replay_error(i+1,"tick $tick is past the end at ${r.ticks}") }
+        input.clear_edges()
+        for k in 1..words.len() { replay_field(mut input,i+1,words[k])? }
+        r.stamps.push(ReplayStamp {tick,input})
+    }
+    r
+}
+
+pub fn Replay.save(r: Replay, path: str) needs { std.sys.Fs } fails { EngineError } {
+    std.sys.Fs.write_atomic(path,r.encode()) catch { e => fail EngineError {message:"Cannot save $path: $e"} }
+}
+
+pub fn Replay.load(path: str) -> Replay needs { std.sys.Fs } fails { EngineError } {
+    let bytes = scene_bytes(path,67108864)?
+    let text = bytes.into_str() catch { std.Malformed {at} => fail scene_error(path,"UTF-8","invalid byte $at") }
+    Replay.decode(text) catch { EngineError {message} => fail EngineError {message:"$path: $message"} }
+}
