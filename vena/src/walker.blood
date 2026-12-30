@@ -1,0 +1,303 @@
+namespace vena
+
+/// How a Walker feels. Metres, seconds and radians. The defaults suit a person
+/// about 1.8 m tall. Keep it with the game's data and copy it into the walker.
+@derive(Copy)
+pub struct WalkSettings {
+    /// Top speed along the ground, uphill and downhill alike.
+    speed: f32 = 5.5,
+    /// How fast the ground speed rises while a direction is held.
+    acceleration: f32 = 45.0,
+    /// How fast it falls on release or when reversing.
+    braking: f32 = 60.0,
+    air_acceleration: f32 = 20.0,
+    /// Braking in the air with no direction held. Low values keep momentum.
+    air_braking: f32 = 6.0,
+    /// Rise of a jump held to the top, and of one released at once.
+    jump_height: f32 = 1.3,
+    tap_height: f32 = 0.45,
+    /// Pull while rising and while falling. A stronger fall feels less floaty.
+    gravity: f32 = 22.0,
+    fall_gravity: f32 = 32.0,
+    fall_speed: f32 = 30.0,
+    /// A jump pressed this long before landing still counts.
+    jump_buffer: f32 = 0.12,
+    /// A jump still works this long after walking off an edge.
+    coyote_time: f32 = 0.10,
+    /// The tallest step climbed or followed down without a jump.
+    step_height: f32 = 0.32,
+    /// Steeper ground than this cannot be stood on.
+    max_slope: f32 = 0.80,
+    /// Time constant that spreads stairs out in step_offset.
+    step_smoothing: f32 = 0.05,
+    /// Ground that moves faster than this was teleported and leaves the walker behind.
+    carry_limit: f32 = 40.0,
+}
+
+@derive(Copy)
+pub struct WalkIntent {
+    /// World space, horizontal, length 0 to 1. Longer is clamped and y is ignored.
+    direction: Vec3 = Vec3 {},
+    jump_pressed: bool = false,
+    jump_held: bool = false,
+}
+
+/// State of one walking character. Keep it in the game beside the entity and
+/// start over with Walker.new after a respawn.
+pub struct Walker {
+    settings: WalkSettings = WalkSettings {},
+    /// Velocity relative to carry. Horizontal on the ground, where its length is
+    /// the speed along the surface.
+    velocity: Vec3 = Vec3 {},
+    /// Velocity of the ground underfoot. In the air, the horizontal velocity
+    /// the ground passed on at takeoff.
+    carry: Vec3 = Vec3 {},
+    grounded: bool = false,
+    ground: Option<Entity> = .None,
+    ground_normal: Vec3 = Vec3 {},
+    /// In the air because of a jump.
+    jumping: bool = false,
+    /// On a slope too steep to stand on.
+    sliding: bool = false,
+    /// Something moved into the body and left it no way out. The walker holds
+    /// still once its core is reached. What else happens is up to the game.
+    crushed: bool = false,
+    /// Seconds since the ground was last underfoot.
+    air_time: f32 = 0.0,
+    /// Add this to the height of the visible model so stairs look like a ramp.
+    step_offset: f32 = 0.0,
+    priv may_jump: bool = false,
+    priv released: bool = false,
+    priv press_age: f32 = std.f32.MAX,
+    priv lift: f32 = 0.0,
+    // The ground changed, so its velocity is not part of carry yet.
+    priv arrived: bool = false,
+    priv slope: Vec3 = Vec3 {},
+    // Where the walker stands in the space of its ground, and the poses then.
+    priv anchored: bool = false,
+    priv local: Vec3 = Vec3 {},
+    priv base: Transform = Transform {},
+    priv spot: Vec3 = Vec3 {},
+}
+
+pub fn Walker.new(settings: WalkSettings = WalkSettings {}) -> Walker { Walker { settings } }
+
+/// Velocity in the world, including moving ground.
+pub fn Walker.world_velocity(p: Walker) -> Vec3 { p.velocity.add(p.carry) }
+
+priv fn walker_flat(v: Vec3) -> Vec3 { v3(v.x,0.0,v.z) }
+
+priv fn walker_approach(from: Vec3, to: Vec3, step: f32) -> Vec3 {
+    let gap = to.sub(from)
+    let dist = gap.length()
+    if dist <= step { to } else { from.add(gap.mul(step/dist)) }
+}
+
+/// The rotation of q about the vertical axis alone.
+priv fn walker_yaw(q: Quat) -> Quat { Quat { y:q.y,w:q.w }.unit() }
+
+/// The point that rides with tilting ground: the center of a round foot, or
+/// the middle of a box's underside.
+priv fn walker_foot(body: Body, at: Transform) -> Vec3 {
+    let g = body_geometry(body,at)
+    let height = g.center.y-geometry_bounds(g).lo.y
+    g.center.sub(v3(0.0,height-(walk_round(g) ?? 0.0),0.0))
+}
+
+/// Follow the ground to where it is now. Standing still, the foot returns to
+/// one fixed point of the ground, so hundreds of ticks add no error.
+priv fn walker_ride(mut w: World, entity: Entity, mut p: Walker, skin: f32, dt: f32) {
+    if !p.grounded { return }
+    let before = Vec3 {}
+    if w.transforms.get(entity) is .Some(t) { before = t.translation }
+    let pace = Vec3 {}
+    if p.ground is .Some(e) && w.physics.bodies.contains(e) && w.transforms.get(e) is .Some(now)
+        && before.sub(p.spot).length() <= 4.0*skin && (now.translation != p.base.translation || now.rotation != p.base.rotation) {
+        let was = p.base.translation.add(p.base.rotation.rotate(p.local))
+        let motion = now.translation.add(now.rotation.rotate(p.local)).sub(was)
+        if motion.length() <= p.settings.carry_limit*dt {
+            let carried = shift_character(mut w,entity,motion,.Some(e),skin)
+            pace = carried.mul(1.0/dt)
+            if carried.sub(motion).length() > 0.00001 { p.anchored = false }
+            let turn = walker_yaw(now.rotation.mul(p.base.rotation.conjugate()))
+            let _ = w.transforms.edit(entity) { t => t.rotation = turn.mul(t.rotation).unit() }
+        } else { p.anchored = false }
+    } else if before.sub(p.spot).length() > 4.0*skin { p.anchored = false }
+    if p.arrived { p.velocity = walker_flat(p.velocity.add(p.carry).sub(pace)) }
+    p.arrived = false
+    p.carry = pace
+    p.lift = pace.y
+}
+
+/// Height change over one tick, exact for constant pull at any tick rate.
+priv fn walker_fall(mut p: Walker, dt: f32) -> f32 {
+    let s = p.settings
+    let left = dt
+    let rise: f32 = 0.0
+    if p.velocity.y > 0.0 {
+        let pull = s.gravity
+        // Released early, brake just hard enough to top out at the tap height.
+        if p.jumping && p.released { pull *= (s.jump_height/s.tap_height.max(0.01)).max(1.0) }
+        let up = (p.velocity.y/pull).min(left)
+        rise = p.velocity.y*up-0.5*pull*up*up
+        p.velocity.y = if up < left { 0.0 } else { p.velocity.y-pull*up }
+        left -= up
+    }
+    if left > 0.0 {
+        let next = (p.velocity.y-s.fall_gravity*left).max(-s.fall_speed)
+        rise += 0.5*(p.velocity.y+next)*left
+        p.velocity.y = next
+    }
+    rise
+}
+
+/// Take what a move ran into out of the velocity.
+priv fn walker_collide(mut p: Walker, m: Movement, floor_y: f32) {
+    let n = m.wall_normal
+    if n.dot(n) > 0.5 && !m.stepped {
+        let total = if p.grounded { p.velocity } else { p.velocity.add(p.carry) }
+        let next = walk_deflect(walk_deflect(total,m.corner_normal,floor_y),n,floor_y)
+        next = walk_crease(total,next,n,m.corner_normal)
+        if p.grounded { p.velocity = walker_flat(next) }
+        else {
+            for wall in [m.corner_normal,n] {
+                let side = walker_flat(wall).unit()
+                p.carry = p.carry.sub(side.mul(p.carry.dot(side).min(0.0)))
+            }
+            p.velocity = next.sub(p.carry)
+        }
+    }
+    if m.ceiling { p.velocity.y = p.velocity.y.min(0.0) }
+}
+
+/// Keep track of a slope that is too steep to stand on. The skin leaves a gap
+/// that a slow slide does not close every tick, so look for the slope as well.
+priv fn walker_slope(w: World, entity: Entity, mut p: Walker, m: Movement, skin: f32) {
+    if m.wall_normal.y > 0.05 { p.slope = m.wall_normal }
+    else if !p.sliding || p.velocity.y > 0.0 { p.slope = Vec3 {} }
+    else if w.physics.bodies.get(entity) is .Some(body) && w.transforms.get(entity) is .Some(t) {
+        let near = w.sweep(body,t,p.slope.mul(-4.0*skin),mask:body.mask,ignore:.Some(entity))
+        p.slope = if near is .Some(hit) && hit.normal.y > 0.05 { hit.normal } else { Vec3 {} }
+        p.velocity = walk_deflect(p.velocity,p.slope,std.f32.cos(p.settings.max_slope))
+    }
+    p.sliding = p.slope.y > 0.0
+}
+
+/// Walk, jump, ride and slide for one fixed tick. The body must be kinematic
+/// with no velocity of its own. Call it in .AfterPhysics, where moving ground
+/// has reached its place for the tick, or in .FixedUpdate, one tick behind it.
+pub fn World.walk(mut w: World, entity: Entity, mut walker: Walker, intent: WalkIntent, dt: f32) -> Movement {
+    let .Some(body) = w.physics.bodies.get(entity) else { return Movement {} }
+    let .Some(start) = w.transforms.get(entity) else { return Movement {} }
+    if body.motion != .Kinematic || !body.active || !dt.is_finite() || dt <= 0.0 { return Movement {} }
+    let s = walker.settings
+    let floor_y = std.f32.cos(s.max_slope)
+    let cfg = Character { step_height:s.step_height,max_slope:s.max_slope,ground_snap:0.0 }
+    walker_ride(mut w,entity,mut walker,cfg.skin,dt)
+    let (pushed,squeeze) = eject_character(mut w,entity,cfg.skin)
+    walker.crushed = squeeze != .Free
+    if squeeze == .Pinned {
+        walker.velocity = Vec3 {}
+        walker.carry = Vec3 {}
+        walker.grounded = false
+        walker.ground = .None
+        let held = w.transforms.get(entity) ?? start
+        return Movement { translation:held.translation.sub(start.translation) }
+    }
+
+    let wish = if finite3(intent.direction) { walker_flat(intent.direction) } else { Vec3 {} }
+    wish = wish.mul(s.speed/wish.length().max(1.0))
+    if walker.sliding {
+        let side = walker_flat(walker.slope).unit()
+        wish = wish.sub(side.mul(wish.dot(side).min(0.0)))
+    }
+    // Ticks add up in floating point, so allow a hair more than the setting.
+    let slack: f32 = 0.0001
+    if intent.jump_pressed { walker.press_age = 0.0 }
+    let rode = walker.grounded
+    let may_jump = walker.may_jump && (walker.grounded || walker.air_time <= s.coyote_time+slack)
+    if may_jump && walker.press_age <= s.jump_buffer+slack {
+        walker.velocity.y = (2.0*s.gravity*s.jump_height).max(0.0).sqrt()+walker.lift
+        walker.carry = walker_flat(walker.carry)
+        walker.grounded = false
+        walker.sliding = false
+        walker.jumping = true
+        walker.released = false
+        walker.may_jump = false
+        walker.press_age = std.f32.MAX
+    }
+    walker.press_age += dt
+    if !intent.jump_held { walker.released = true }
+
+    let from = walker_flat(walker.velocity)
+    let slower = wish.length() < from.length()-0.0001 || wish.dot(from) < 0.0
+    let rate = if walker.grounded { if slower { s.braking } else { s.acceleration } }
+        else if slower { s.air_braking } else { s.air_acceleration }
+    if !walker.grounded && wish.dot(wish) > 0.0 { rate = s.air_acceleration }
+    else if walker.sliding { rate = 0.0 }
+    let to = walker_approach(from,wish,rate.max(0.0)*dt)
+    let travel = from.add(to).mul(0.5*dt)
+    walker.velocity.x = to.x
+    walker.velocity.z = to.z
+
+    let was_grounded = walker.grounded
+    let delta = travel
+    if was_grounded {
+        cfg.stick = true
+        cfg.ground_snap = s.step_height.max(travel.length()*std.f32.tan(s.max_slope))
+        // Turn the motion along the ground without changing its length.
+        let n = walker.ground_normal
+        if n.y > 0.0 { delta = walk_along(travel,n,travel.length()) }
+    } else {
+        delta.y = walker_fall(mut walker,dt)
+        // At takeoff the ground has already moved the walker for this tick.
+        if rode { delta.y -= walker.lift*dt } else { delta = delta.add(walker_flat(walker.carry).mul(dt)) }
+    }
+    let m = w.move_character(entity,delta,cfg)
+    walker_collide(mut walker,m,floor_y)
+
+    if m.grounded && (was_grounded || walker.velocity.y <= 0.0) {
+        if !was_grounded || m.ground != walker.ground {
+            walker.arrived = true
+            walker.anchored = false
+        }
+        walker.grounded = true
+        walker.ground = m.ground
+        walker.ground_normal = m.ground_normal
+        walker.velocity.y = 0.0
+        walker.jumping = false
+        walker.sliding = false
+        walker.may_jump = true
+        walker.air_time = 0.0
+    } else {
+        if was_grounded {
+            walker.velocity.y = walker.lift
+            walker.carry = walker_flat(walker.carry)
+        }
+        walker.grounded = false
+        walker.ground = .None
+        walker.ground_normal = Vec3 {}
+        walker.air_time += dt
+        walker_slope(w,entity,mut walker,m,cfg.skin)
+        // Wedged between steep faces: nothing to stand on and nowhere to fall.
+        if !was_grounded && delta.y < 0.0 && m.translation.y > 0.1*delta.y {
+            walker.velocity.y = 0.0
+            walker.air_time = 0.0
+            walker.may_jump = true
+        }
+    }
+
+    walker.step_offset = (walker.step_offset-m.step)*std.f32.exp(-dt/s.step_smoothing.max(0.0001))
+    let .Some(end) = w.transforms.get(entity) else { return m }
+    walker.spot = end.translation
+    if walker.ground is .Some(e) && w.transforms.get(e) is .Some(base) {
+        if !walker.anchored || pushed.length() > 0.0 || m.translation.length() > 0.0 {
+            walker.local = base.rotation.inverse_rotate(walker_foot(body,end).sub(base.translation))
+            walker.anchored = true
+        }
+        walker.base = base
+    }
+    let total = m
+    total.translation = end.translation.sub(start.translation)
+    total
+}
