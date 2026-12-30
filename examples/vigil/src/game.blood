@@ -298,7 +298,7 @@ priv fn player_turn(mut w: vena.World, mut g: Vigil, dt: f32) {
     match g.now.player.act {
         .Free => {},
         // A step into the swing as it comes round, and nothing before or after.
-        .Swing => intent = vena.WalkIntent { direction: forward_of(g.now.player.facing).mul(if g.now.player.acting.time > 0.08 && g.now.player.acting.time < 0.24 { 0.55 } else { 0.0 }) },
+        .Swing => intent = vena.WalkIntent { direction: forward_of(g.now.player.facing).mul(if g.now.player.acting.time > 0.06 && g.now.player.acting.time < 0.24 { 0.6 } else { 0.0 }) },
         .Cast => intent = vena.WalkIntent { direction: wish.walk.direction.mul(0.5) },
         // To the spot where the hand meets the handle.
         .Use => intent = vena.WalkIntent { direction: if g.usable(w) == .Some(.Lever) { flat(g.course.stand.sub(at)).mul(9.0/g.course.speed) } else { vena.Vec3 {} } },
@@ -405,7 +405,12 @@ priv fn guard_turn(mut w: vena.World, mut g: Vigil, dt: f32) {
                 blind = heading
             }
         } else { g.now.way.halt() }
+        // It leaves its stance at full speed.
+        if g.now.foe.state == .Strike && g.now.foe.age == 0 { let leap = g.now.intent.step; g.now.guard.walker.velocity = leap }
         intent = g.now.intent.walk(heading,g.now.guard.walker)
+        // A lunge brakes in front of the player, so the maul lands and not the guard.
+        let gap = flat(middle(w,g.now.player.body).sub(at))
+        if g.now.foe.state == .Strike && g.now.foe.plan == .Lunge && g.now.player.up() && gap.length() < 1.55 && gap.unit().dot(g.now.foe.forward()) > 0.8 { intent = vena.WalkIntent {} }
         // Navigation did not look at this way, so it ends at an edge.
         if blind.length() > 0.0 && w.cast(vena.Ray { origin: at.add(blind.mul(0.8)), direction: v(0.0,-1.0,0.0) },distance: HIP+0.5,ignore: .Some(me)) is .None { intent = vena.WalkIntent {} }
     }

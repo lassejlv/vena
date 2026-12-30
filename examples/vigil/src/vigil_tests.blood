@@ -45,7 +45,14 @@ priv fn state_of(app: vena.App<Vigil>) -> str {
     let n: view Encounter = app.game.now
     let (a,b) = (app.world.transforms.get(n.player.body),app.world.transforms.get(n.guard.body))
     let bolts = [ "${b.position} ${b.velocity}" for b in n.combat.bolts]
-    let gates = [middle(app.world,e).y for e in movers(app.world,app.game)]
+    // Every bone too, weapons included.
+    let gates: u64 = 14695981039346656037
+    for e in movers(app.world,app.game) {
+        let pose = app.world.transforms.get(e) ?? vena.Transform {}
+        for x in [pose.translation.x,pose.translation.y,pose.translation.z,pose.rotation.x,pose.rotation.y,pose.rotation.z,pose.rotation.w] {
+            gates = (gates ^ x.to_bits().to_u64()).wrapping_mul(1099511628211)
+        }
+    }
     "$a $b ${n.player.act} ${n.player.acting.clip} ${n.player.acting.time} ${n.player.walker.velocity} ${n.guard.act} ${n.guard.acting.clip} ${n.guard.acting.time} ${n.guard.walker.velocity} ${n.combat.state(n.player.body)} ${n.combat.state(n.guard.body)} ${n.combat.cooldown(n.player.body,"bolt")} $bolts $gates ${n.gates} ${n.foe.state} ${n.foe.time} ${n.foe.alert} ${n.foe.plan} ${n.follow.yaw} ${n.follow.pitch} ${n.follow.height} ${n.follow.distance} ${n.phase} ${n.since} ${n.ticks} ${n.reached} ${n.learned}"
 }
 
@@ -265,6 +272,7 @@ test "a checkpoint in the middle of a fight keeps cooldowns, bolts in flight, a 
         let app = open()?
         let pilot = Pilot {}
         let moments: Vec<u64> = []
+        let (flying,lifting,warned,struck): (u64,u64,u64,u64) = (0,0,0,0)
         while app.game.now.phase == .Playing && tape.len() < 6000 {
             let input = pilot.steer(app.world,app.game)
             app.step(TICK,input)
@@ -274,29 +282,37 @@ test "a checkpoint in the middle of a fight keeps cooldowns, bolts in flight, a 
             // A bolt in the air, a gate on its way, a blow about to land, and the player hurt or swinging.
             let moving = n.gates[1] > 0.0 && n.gates[1] < 0.5
             let blow = n.foe.state == .Windup && n.foe.age == 20
+            let cast = !n.combat.bolts.is_empty() && n.combat.cooldown(n.player.body,"bolt") == 50
             let swinging = n.player.act == .Swing && n.combat.state(n.player.body) is .Some(s) && s.swing is .Some(x) && x.phase == .Active
-            if (!n.combat.bolts.is_empty() && n.combat.cooldown(n.player.body,"bolt") == 50) || (moving && tick%40 == 0) || blow || (swinging && moments.len() < 9) { moments.push(tick) }
+            if cast { flying += 1 }
+            if moving && tick%20 == 0 { lifting += 1 }
+            if blow { warned += 1 }
+            if swinging { struck += 1 }
+            if cast || (moving && tick%20 == 0) || blow || (swinging && struck%3 == 1) { moments.push(tick) }
         }
-        assert app.game.now.phase == .Won && moments.len() > 5
+        assert app.game.now.phase == .Won && flying > 0 && lifting > 0 && warned > 0 && struck > 0
         let bolts: u64 = 0
-        for moment in moments {
-            let again = open()?
-            for i in 0..moment { again.step(TICK,tape[i]) }
+        // Once more over the same input, with two detours of 200 ticks at each of them.
+        let again = open()?
+        for i in 0..tape.len() {
+            again.step(TICK,tape[i])
+            let moment = i+1
+            if !moments.contains(moment) { continue }
             again.game.remember(again.world)
             let here = state_of(again)
             if !again.game.now.combat.bolts.is_empty() { bolts += 1 }
             let first: Vec<str> = []
             for round in 0..2 {
-                let until = std.num.min(moment+200,tape.len())
-                for i in moment..until {
-                    again.step(TICK,tape[i])
+                for k in moment..std.num.min(moment+200,tape.len()) {
+                    again.step(TICK,tape[k])
                     let now = state_of(again)
-                    if round == 0 { first.push(now) } else { assert first[i-moment] == now }
+                    if round == 0 { first.push(now) } else { assert first[k-moment] == now }
                 }
                 again.game.resume(mut again.world)
                 assert state_of(again) == here
             }
         }
+        assert again.game.now.phase == .Won
         assert bolts > 0
     }
 }
@@ -583,5 +599,134 @@ test "a controller runs, looks, aims, casts and swings" {
         input.pad.move_axis(.RightTrigger,1.0)
         app.step(TICK,input)
         assert app.game.now.player.act == .Cast
+    }
+}
+
+/// One guard blow at a player who does not move, or who runs one way from a
+/// tick before the weapon comes round. True if it hits.
+priv fn blow_lands(m: FoeMove, gap: f32, way: vena.Key, early: u64) -> bool needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let app = open()?
+    let (player,guard) = (app.game.now.player.body,app.game.now.guard.body)
+    face_off(mut app,gap)
+    for _i in 0..600 {
+        if app.game.now.foe.state == .Windup { break }
+        app.game.now.foe.plan = m
+        app.game.now.foe.alert = 1.0
+        put_at(mut app,guard,v(0.0,0.0,12.0-gap),std.f32.PI)
+        put_at(mut app,player,v(0.0,0.0,12.0),0.0)
+        hold(mut app,[],1)
+    }
+    assert app.game.now.foe.state == .Windup && app.game.now.foe.plan == m
+    let tell = app.game.now.foe.attack(m).tell
+    for i in 0..160 {
+        if early > 0 && i+early >= tell { hold(mut app,[way],1) } else { hold(mut app,[],1) }
+        if count(app,"hit") > 0 { return true }
+        if app.game.now.foe.state == .Recover { return false }
+    }
+    false
+}
+
+test "the weapons reach whoever stands still, and each blow has its own answer" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        for gap in [0.8f32,1.3,1.74] { assert blow_lands(.Sweep,gap,.S,0)? }
+        for gap in [2.3f32,2.8,3.35] { assert blow_lands(.Lunge,gap,.S,0)? }
+        // Back from a sweep, a third of a second ahead. A step to the side its weapon comes from is no help.
+        assert !blow_lands(.Sweep,1.3,.S,20)? && blow_lands(.Sweep,1.3,.A,6)?
+        // Aside from a lunge, even late. Straight back is too slow.
+        assert !blow_lands(.Lunge,2.4,.D,6)? && !blow_lands(.Lunge,2.4,.A,6)? && blow_lands(.Lunge,2.4,.S,6)?
+    }
+}
+
+test "the clips of the attacks last as long as the swings, and hit while the weapon comes round" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let w = vena.World.new()
+        let t = Tuning {}
+        let sentry = vena.load_glb(mut w.assets,"assets/sentry.glb")?
+        for (name,a) in [("sweep",t.foe.sweep),("lunge",t.foe.lunge)] {
+            assert ((a.tell+a.strike+a.opening).to_f32()/60.0-length_of(sentry,name)).abs() < 0.001
+        }
+        // The hit window of the staff is 0.350 to 0.467 s of a clip of 1 s.
+        let warden = vena.load_glb(mut w.assets,"assets/warden.glb")?
+        assert length_of(warden,"swing") == 1.0
+        assert (t.swing.windup.to_f32()*QUICK/60.0-0.35).abs() < 0.017 && ((t.swing.windup+t.swing.active).to_f32()*QUICK/60.0-0.467).abs() < 0.03
+    }
+}
+
+test "no swing or bolt hurts twice when its clip is cut off, started over or blended away" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let seen: Vec<(u64,vena.Entity)> = []
+        let mess: u64 = 0
+        for round in 0..24 {
+            let app = open()?
+            seen.clear()
+            let heavy = round%2 == 0
+            let gap: f32 = if round%4 < 2 { 1.4 } else { 2.6 }
+            face_off(mut app,if heavy { gap } else { 1.4 })
+            app.game.now.foe.plan = if gap < 2.0 { .Sweep } else { .Lunge }
+            let input = vena.Input.new()
+            for i in 0..420 {
+                if !heavy {
+                    // The guard stands open, and the player keeps swinging and casting.
+                    app.game.now.foe.state = .Recover
+                    app.game.now.foe.age = 1
+                    input.set(.MouseRight,i%140 > 90)
+                    input.set(.MouseLeft,i%20 == 0)
+                }
+                app.step(TICK,input)
+                input.clear_edges()
+                // Any clip at all, in either model, in the middle of whatever is going on.
+                if noise(i+1000*round+7) > 0.72 {
+                    mess += 1
+                    let clips = ["idle","run","hurt","stop","fall","land"]
+                    let k = (noise(i*3+round)*5.99).to_u64()
+                    if heavy { app.game.now.guard.acting.start(if k%2 == 0 { "sweep" } else { clips[k] }) }
+                    else { app.game.now.player.acting.start(if k%2 == 0 { "swing" } else { clips[k] }) }
+                }
+                for c in app.game.cues {
+                    let .Hit(h) = c else { continue }
+                    assert !(seen.any { s => s.0 == h.swing && s.1 == h.victim })
+                    seen.push((h.swing,h.victim))
+                }
+            }
+        }
+        assert mess > 1000
+    }
+}
+
+test "standing in a gateway does not keep the guard away" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        for z in [0.0f32,1.6,-1.6] {
+            let app = open()?
+            let (player,guard) = (app.game.now.player.body,app.game.now.guard.body)
+            app.game.now.raised = .Some(0)
+            app.game.now.gates[0] = 1.0
+            let x = app.game.course.gates[0].at.x
+            put_at(mut app,player,v(x,0.0,z),0.0)
+            put_at(mut app,guard,v(x,1.5,-6.8),std.f32.PI)
+            let struck = false
+            for _i in 0..900 {
+                hold(mut app,[],1)
+                if count(app,"hit") > 0 { struck = true; break }
+            }
+            assert struck
+        }
+    }
+}
+
+test "a gate counts as open when a body fits under it, for the guard and for the player" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let app = open()?
+        alone(mut app)
+        app.game.now.raised = .Some(0)
+        let (at,half) = (app.game.course.gates[0].at,app.game.course.gates[0].half)
+        let gate = Gateway { id: "", at, half }
+        for _i in 0..150 {
+            hold(mut app,[],1)
+            let bottom = gate_pose(gate,app.game.now.gates[0]).y-gate.half.y
+            let way = app.game.mesh.path(v(0.0,0.0,10.0),v(0.0,0.0,-10.0),0.4) is .Some(_)
+            // 1.75 m of player, 1.8 m for the mesh.
+            assert way == (bottom >= 1.8)
+        }
+        assert app.game.now.gates[0] == 1.0
     }
 }

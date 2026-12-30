@@ -67,6 +67,8 @@ pub fn Pilot.plan(mut p: Pilot, w: vena.World, g: Vigil) -> Plan {
     let first = g.now.raised == .Some(g.course.first)
     let far = guard.add(feet).sub(at).length()
     let left = g.now.health(g.now.guard.body)
+    // Up here or down there: once it is this close, it is a fight.
+    if far <= 4.5 && g.now.foe.state != .Patrol { return p.fight(w,g,at,guard) }
     if first && left == 1.0 {
         // Up to the second lantern, and the first bolt from behind the parapet.
         if !g.now.reached.contains("checkpoint-2") { return p.visit(g,at,v(-11.3,1.5,-7.3),false) }

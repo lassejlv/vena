@@ -11,7 +11,7 @@ The script fetches Blender 4.5.18 LTS for Linux x64 and checks its SHA-256 (`110
 
 | File | Holds |
 |---|---|
-| `warden.py`, `sentry.py` | Bones, mesh, colors and the 13 clips of one character |
+| `warden.py`, `sentry.py` | Bones, mesh, colors and clips of one character |
 | `motion.py` | Leg and arm reach, the walk cycle, loose cloth |
 | `shapes.py` | Mesh parts and baked contact shading |
 | `build.py`, `trim.py` | Blender file, GLB export and repacking |
@@ -50,5 +50,13 @@ Metres and seconds, 60 ticks a second. Positions are in the model's own space: x
 | `interact` | 1.45 | 1.90 | left hand, `idle` to `idle` |
 | `hurt` | 0.55 | 0.60 | hit from the front, `idle` to `idle` |
 | `defeat` | 2.20 | 2.60 | hold the last frame |
+
+Sentry has three more, made for Vigil:
+
+| Clip | Seconds | |
+|---|---:|---|
+| `sweep` | 2.25 | Flat, right to left. Out to the side by 0.42, hits from 0.80 to 0.95, bent over the maul until 1.67. 48, 9 and 78 ticks |
+| `lunge` | 2.433 | Overhead with a leap. Up by 0.60, off the ground at 0.88, down at 1.205, stuck until 1.70. 53, 21 and 72 ticks. The game moves the body |
+| `ward` | 2.00 | Loop. The maul across the chest, for the upper body over any walk |
 
 Extra nodes on both: `neck`, `toe`, `shoulder`, `fingers`, `tips` and `thumb`. The front and hip panels of Warden's robe hang from the leg bones, so they follow a leg that foot placement corrects.

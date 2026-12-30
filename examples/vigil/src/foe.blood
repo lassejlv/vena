@@ -27,8 +27,9 @@ pub struct FoeAttack {
     strike: u64,
     /// How long the guard stands open afterwards.
     opening: u64,
-    /// Metres per second forward during the strike.
+    /// Metres per second forward during the strike, and for how many of its ticks.
     advance: f32,
+    carry: u64 = 1000,
 }
 
 pub struct FoeSettings {
@@ -429,7 +430,7 @@ pub fn Foe.decide(mut f: Foe, v: FoeView, dt: f32) -> FoeIntent {
         .Windup => on_windup(mut f,mut i,at,dt),
         .Strike => {
             let a = f.attack(f.plan)
-            if f.age < a.strike { i.step = f.forward().mul(a.advance) } else { foe_enter(mut f,.Recover,.Opening) }
+            if f.age < a.strike { if f.age < a.carry { i.step = f.forward().mul(a.advance) } } else { foe_enter(mut f,.Recover,.Opening) }
         },
         .Recover => if f.age >= f.attack(f.plan).opening { foe_regroup(mut f,.Sure) },
         .Search => on_search(mut f,mut i,at,dt),

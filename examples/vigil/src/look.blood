@@ -291,13 +291,13 @@ priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
                 let back = b.direction.mul(-1.4).add(up)
                 if mine {
                     let _ = s.sounds.play(mut w,.Hurt,0.7)
-                    s.player.flash = 0.6
+                    s.player.flash = 0.4
                     g.look.hurt = 1.0
                     burst(mut g.look,.Dust,10,b.at,back,2.2,0.06,0.45)
                     g.now.follow.shake(0.55)
                 } else {
                     let _ = s.sounds.play(mut w,.Hit,if b.bolt { near_volume(w,g,b.at,0.8) } else { 0.6 },side_of(g,w,b.at))
-                    s.guard.flash = 1.0
+                    s.guard.flash = 0.5
                     burst(mut g.look,.Warm,12,b.at,back,2.6,0.045,0.38)
                     g.now.follow.shake(if b.bolt { 0.16 } else { 0.26 })
                 }
@@ -406,8 +406,8 @@ priv fn dress(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     let winding = g.now.blow() == .Some(.Windup)
     let state = g.now.foe.state
     if !g.now.guard.up() || state is .Recover | .Stagger { relight(mut w,s.guard.light,0x2c6355,0.25) }
-    else if state is .Chase | .Windup | .Strike { relight(mut w,s.guard.light,0xff4a1c,if winding { 5.0+13.0*ease(0.05,0.6,g.now.guard.acting.time) } else { 5.0 }) }
-    else { relight(mut w,s.guard.light,if g.now.foe.alert > 0.02 { 0xffb347 } else { 0x58c9ae },1.2+5.0*g.now.foe.alert) }
+    else if state is .Chase | .Windup | .Strike { relight(mut w,s.guard.light,0xff4a1c,if winding { 2.2+6.0*ease(0.05,0.6,g.now.guard.acting.time) } else { 2.2 }) }
+    else { relight(mut w,s.guard.light,if g.now.foe.alert > 0.02 { 0xffb347 } else { 0x58c9ae },0.8+1.6*g.now.foe.alert) }
     g.look.block *= std.f32.exp(-9.0*dt)
     s.player.fade(mut w,dt)
     s.guard.fade(mut w,dt)
@@ -508,13 +508,15 @@ priv fn step_aside(mut w: vena.World, mut g: Vigil, dt: f32) {
     let player = g.now.player.body
     let side = g.now.follow.heading(1.0,0.0)
     let eye = w.camera.eye
-    let wanted = g.tuning.shoulder*(g.now.follow.gap()/2.0).min(1.0)
+    // Farther out in a fight at close quarters, or the player hides the guard.
+    let close = g.now.guard.up() && !g.now.wish.aiming && g.now.foe.state != .Patrol && middle(w,g.now.guard.body).sub(middle(w,player)).length() < 5.0
+    let wanted = (g.tuning.shoulder+(if close { g.tuning.brawl } else { 0.0 }))*(g.now.follow.gap()/2.0).min(1.0)
     let probe = vena.Body { shape: .Sphere(0.2) }
     let free = if w.sweep(probe,vena.Transform { translation: eye },side.mul(wanted),ignore: .Some(player)) is .Some(hit) { (hit.distance-0.02).max(0.0) } else { wanted }
     let head = middle(w,player).add(v(0.0,g.now.follow.height,0.0))
     let back = eye.add(side.mul(free)).sub(head)
     if w.sweep(probe,vena.Transform { translation: head },back,ignore: .Some(player)) is .Some(_) { free = 0.0 }
-    g.look.aside = free.min(g.look.aside+(wanted-g.look.aside)*(1.0-std.f32.exp(-5.0*dt)))
+    g.look.aside = free.min(g.look.aside+(wanted-g.look.aside)*(1.0-std.f32.exp(-4.0*dt)))
     let shift = side.mul(g.look.aside)
     w.camera.eye = eye.add(shift)
     w.camera.target = w.camera.target.add(shift)

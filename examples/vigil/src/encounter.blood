@@ -81,16 +81,17 @@ pub struct Encounter {
 /// How it plays. Plain numbers in metres, seconds and radians, and moves in ticks.
 pub struct Tuning {
     /// The guard stops hits from the front while it fights, so all of these are
-    /// for its openings and for shots that it does not see coming.
-    swing: vena.Swing = vena.Swing { windup: 21, active: 8, recovery: 31, damage: 24.0, push: 3.0, stagger: 18 },
+    /// for its openings and for shots that it does not see coming. The swing plays
+    /// its clip a third faster, and a step can follow before the clip is over.
+    swing: vena.Swing = vena.Swing { windup: 16, active: 6, recovery: 16, damage: 24.0, push: 3.0, stagger: 18 },
     bolt: vena.Bolt = vena.Bolt { speed: 24.0, cooldown: 66, damage: 20.0, push: 1.5, stagger: 18 },
     /// The guard walks and runs at the pace of its clips, and an attack takes as
-    /// long as its clip: 1.9 s and 2.43 s. It searches long enough to walk round
+    /// long as its clip: 2.25 s and 2.43 s. It searches long enough to walk round
     /// to the other gate.
     foe: FoeSettings = FoeSettings {
         walk: 1.1, hurry: 3.4, search: 22.0,
-        sweep: FoeAttack { near: 0.0, far: 1.9, tell: 48, lock: 10, strike: 9, opening: 57, advance: 3.0 },
-        lunge: FoeAttack { near: 2.2, far: 3.4, tell: 53, lock: 12, strike: 21, opening: 72, advance: 8.0 },
+        sweep: FoeAttack { near: 0.0, far: 1.75, tell: 48, lock: 10, strike: 9, opening: 78, advance: 4.5 },
+        lunge: FoeAttack { near: 2.2, far: 3.4, tell: 53, lock: 12, strike: 21, opening: 72, advance: 9.5, carry: 12 },
     },
     sweep: vena.Swing = vena.Swing { damage: 28.0, push: 6.0, stagger: 22 },
     lunge: vena.Swing = vena.Swing { damage: 34.0, push: 7.0, stagger: 26 },
@@ -118,10 +119,12 @@ pub struct Tuning {
     far: f32 = 4.7,
     close: f32 = 2.4,
     /// Height of the camera's pivot above the hips.
-    high: f32 = 1.0,
+    high: f32 = 1.15,
     higher: f32 = 1.24,
     /// How far the camera stands to the right, so the player does not hide the guard.
-    shoulder: f32 = 0.62,
+    shoulder: f32 = 0.70,
+    /// This much farther with the guard close by.
+    brawl: f32 = 0.55,
     wide: f32 = 0.98,
     narrow: f32 = 0.76,
 }

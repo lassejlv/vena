@@ -12,12 +12,14 @@ priv struct RigFacts {
     path: str, joints: u64, walk: f32, run: f32,
     /// First and last tick of the swing that can hit, and the tick a cast lets go.
     hit: (u64, u64), release: u64,
+    /// Clips that only this character has.
+    extra: Vec<str>,
 }
 priv struct RigStage { world: vena.World, model: vena.Prefab, body: vena.ModelInstance }
 
 priv fn rig_cast() -> [RigFacts; 2] {
-    [RigFacts { path: "assets/warden.glb", joints: 46, walk: 1.5, run: 5.0, hit: (21,28), release: 17 },
-     RigFacts { path: "assets/sentry.glb", joints: 31, walk: 1.1, run: 3.4, hit: (53,57), release: 39 }]
+    [RigFacts { path: "assets/warden.glb", joints: 46, walk: 1.5, run: 5.0, hit: (21,28), release: 17, extra: [] },
+     RigFacts { path: "assets/sentry.glb", joints: 31, walk: 1.1, run: 3.4, hit: (53,57), release: 39, extra: ["sweep","lunge","ward"] }]
 }
 
 priv fn rig_stage(path: str) -> RigStage needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
@@ -89,8 +91,10 @@ test "both rigs import as one skinned model with the shared bones and clips" {
             let s = rig_stage(facts.path)?
             assert s.model.skin_count() == 1 && s.model.skeleton(0).joints.len() == facts.joints
             assert s.body.primitives.len() == 4 && s.world.assets.texture_count() == 0
-            assert s.model.clips.len() == RIG_CLIPS.len()
-            for i in 0..RIG_CLIPS.len() { assert s.model.clips[i].name == RIG_CLIPS[i] && s.model.clips[i].duration > 0.3 }
+            let names = RIG_CLIPS.to_vec()
+            for x in facts.extra { names.push(x.clone()) }
+            assert s.model.clips.len() == names.len()
+            for i in 0..names.len() { assert s.model.clips[i].name == names[i] && s.model.clips[i].duration > 0.3 }
             for (child, parent) in RIG_CHAIN {
                 assert s.model.find(child) is .Some(c) && s.model.find(parent) is .Some(p) && s.model.node_parent(c) == .Some(p)
             }
@@ -180,6 +184,27 @@ test "the weapon is fast inside the hit window, slow before it, and furthest for
             for tick in 0..facts.release-3 {
                 rig_pose(mut s,"cast",tick.to_f32()/60.0)
                 assert rig_at(s,"weapon_tip").z > release
+            }
+        }
+    }
+}
+
+test "Sentry's two attacks look different long before they land" {
+    provide { std.sys.Host, vena.Platform } {
+        let s = rig_stage("assets/sentry.glb")?
+        for name in ["sweep","lunge"] {
+            let end = rig_clip(s,name).duration
+            assert rig_gap(mut s,name,end,"idle",0.0) < 0.02
+            // From half a second before either blow, the maul is far out to one side or high above the head.
+            for tick in 25..46u64 {
+                rig_pose(mut s,name,tick.to_f32()/60.0)
+                let p = rig_at(s,"weapon_tip")
+                if name == "sweep" { assert p.x > 0.85 && p.y < 1.55 } else { assert p.x.abs() < 0.3 && p.y > 2.0 }
+            }
+            for i in 0..40 {
+                rig_pose(mut s,name,end*i.to_f32()/40.0)
+                let (lo, _) = rig_height(s)
+                assert lo > -0.012
             }
         }
     }
