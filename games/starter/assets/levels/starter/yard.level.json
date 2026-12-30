@@ -1,0 +1,50 @@
+{
+  "version": 2,
+  "id": "yard",
+  "name": "The Yard",
+  "settings": [
+    {"key": "speed", "value": 5.2},
+    {"key": "jump", "value": 7.0}
+  ],
+  "meshes": [
+    {"id": "island", "primitive": "box", "size": {"x":9.0,"y":0.5,"z":9.0}, "bevel": 0.1},
+    {"id": "ledge", "primitive": "box", "size": {"x":9.0,"y":0.5,"z":6.0}, "bevel": 0.1},
+    {"id": "raft", "primitive": "box", "size": {"x":2.6,"y":0.3,"z":2.6}, "bevel": 0.06},
+    {"id": "ramp", "primitive": "box", "size": {"x":2.6,"y":0.3,"z":4.272}, "bevel": 0.04},
+    {"id": "wall", "primitive": "box", "size": {"x":3.6,"y":1.8,"z":0.24}, "bevel": 0.04},
+    {"id": "door", "primitive": "box", "size": {"x":1.68,"y":1.7,"z":0.12}, "bevel": 0.03},
+    {"id": "plate", "primitive": "cylinder", "bevel": 0.03, "radius": 0.7, "height": 0.12},
+    {"id": "post", "primitive": "cylinder", "radius": 0.09, "height": 1.8},
+    {"id": "ring", "primitive": "torus", "radius": 0.32, "minor": 0.082},
+    {"id": "hoop", "primitive": "torus", "radius": 0.68}
+  ],
+  "materials": [
+    {"id": "slate", "color": "#26374d", "roughness": 0.62},
+    {"id": "steel", "color": "#5f7d92", "metallic": 0.3, "roughness": 0.45},
+    {"id": "chalk", "color": "#d9dde0", "roughness": 0.6},
+    {"id": "coral", "color": "#ff6046", "roughness": 0.4},
+    {"id": "gold", "color": "#ffaf20", "metallic": 0.72, "roughness": 0.24, "emission": 0.4},
+    {"id": "aqua", "color": "#19ebbf", "metallic": 0.2, "roughness": 0.3, "emission": 1.2}
+  ],
+  "prefabs": [],
+  "objects": [
+    {"id": "spawn", "role": "spawn", "position": {"x":0.0,"y":1.0,"z":0.0}},
+    {"id": "start", "position": {"x":0.0,"y":-0.25,"z":0.0}, "mesh": "island", "material": "slate", "body": {"half": {"x":4.5,"y":0.25,"z":4.5}}},
+    {"id": "ferry", "position": {"x":0.0,"y":-0.15,"z":-8.5}, "mesh": "raft", "material": "steel", "body": {"motion": "kinematic", "half": {"x":1.3,"y":0.15,"z":1.3}, "friction": 0.8}, "travel": {"delta":{"x":0.0,"y":0.0,"z":2.6},"period":7.0,"phase":0.0}},
+    {"id": "yard", "position": {"x":0.0,"y":-0.25,"z":-17.0}, "mesh": "island", "material": "slate", "body": {"half": {"x":4.5,"y":0.25,"z":4.5}}},
+    {"id": "checkpoint", "role": "checkpoint", "position": {"x":0.0,"y":0.9,"z":-14.0}, "body": {"half": {"x":4.5,"y":0.9,"z":0.4}, "sensor": true}},
+    {"id": "checkpoint-left", "parent": "checkpoint", "position": {"x":-4.2,"y":0.0,"z":0.0}, "mesh": "post", "material": "aqua"},
+    {"id": "checkpoint-right", "parent": "checkpoint", "position": {"x":4.2,"y":0.0,"z":0.0}, "mesh": "post", "material": "aqua"},
+    {"id": "ramp", "position": {"x":-2.5,"y":0.6096,"z":-19.5527}, "rotation": {"x":0.1784,"y":0.0,"z":0.0,"w":0.984}, "mesh": "ramp", "material": "steel", "body": {"half": {"x":1.3,"y":0.15,"z":2.136}}},
+    {"id": "terrace", "position": {"x":0.0,"y":1.25,"z":-24.5}, "mesh": "ledge", "material": "slate", "body": {"half": {"x":4.5,"y":0.25,"z":3.0}}},
+    {"id": "wall-left", "position": {"x":-2.7,"y":2.4,"z":-24.5}, "mesh": "wall", "material": "chalk", "body": {"half": {"x":1.8,"y":0.9,"z":0.12}}},
+    {"id": "wall-right", "position": {"x":2.7,"y":2.4,"z":-24.5}, "mesh": "wall", "material": "chalk", "body": {"half": {"x":1.8,"y":0.9,"z":0.12}}},
+    {"id": "door", "position": {"x":0.0,"y":2.4,"z":-24.5}, "mesh": "door", "material": "coral", "body": {"motion": "dynamic", "half": {"x":0.84,"y":0.85,"z":0.06}, "mass": 4.0, "gravity_scale": 0.0}, "hinge": {"anchor":"wall-left","anchor_a":{"x":1.83,"y":0.0,"z":0.0},"anchor_b":{"x":-0.87,"y":0.0,"z":0.0},"axis":{"x":0.0,"y":1.0,"z":0.0},"min":-1.9,"max":0.0,"speed":1.5,"force":60.0}},
+    {"id": "switch", "role": "switch", "target": "door", "position": {"x":2.6,"y":1.56,"z":-22.8}, "mesh": "plate", "material": "gold", "body": {"half": {"x":0.7,"y":0.4,"z":0.7}, "sensor": true}},
+    {"id": "coin-1", "role": "coin", "position": {"x":2.6,"y":0.65,"z":-2.6}, "mesh": "ring", "material": "gold", "body": {"half": {"x":0.38,"y":0.38,"z":0.38}, "sensor": true}},
+    {"id": "coin-2", "role": "coin", "position": {"x":0.0,"y":0.9,"z":-8.5}, "mesh": "ring", "material": "gold", "body": {"half": {"x":0.38,"y":0.38,"z":0.38}, "sensor": true}},
+    {"id": "coin-3", "role": "coin", "position": {"x":2.6,"y":0.65,"z":-17.0}, "mesh": "ring", "material": "gold", "body": {"half": {"x":0.38,"y":0.38,"z":0.38}, "sensor": true}},
+    {"id": "coin-4", "role": "coin", "position": {"x":-2.5,"y":1.5,"z":-19.5}, "mesh": "ring", "material": "gold", "body": {"half": {"x":0.38,"y":0.38,"z":0.38}, "sensor": true}},
+    {"id": "goal", "role": "goal", "position": {"x":0.0,"y":2.35,"z":-26.4}, "mesh": "hoop", "material": "aqua", "body": {"half": {"x":0.7,"y":0.7,"z":0.3}, "sensor": true}}
+  ]
+}

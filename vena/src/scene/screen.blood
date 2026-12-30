@@ -124,10 +124,16 @@ priv fn message_card(mut hud: Hud, at: Card, title: str, color: Vec3, body: str,
 }
 
 priv fn level_card(mut hud: Hud, at: Card, doc: Scene, files: SceneFiles) -> f32 {
-    let keys = ["J","K","L","H"]
-    let actions = ["Reload from file","Save to file","Next level","Hide"]
+    let keys: Vec<str> = ["J","K"]
+    let actions: Vec<str> = ["Reload from file","Save to file"]
+    if files.levels.len() > 1 {
+        keys.push("L")
+        actions.push("Next level")
+    }
+    keys.push("H")
+    actions.push("Hide")
     let path = wrap_text(files.path,((at.width-40.0)/8.1).to_u64())
-    let height = 100.0+path.len().to_f32()*18.0+keys.len().to_f32()*24.0
+    let height = 88.0+path.len().to_f32()*18.0+keys.len().to_f32()*24.0
     card_back(mut hud,at,height)
     card_text(mut hud,at.x+20.0,at.y+32.0,plain_text(doc.name),Label {size:18.0})
     for i in 0..path.len() {
@@ -152,7 +158,9 @@ priv fn draw_scene_notices(mut w: World, aspect: f32) {
     let at = Card {x:24.0,y:112.0,width:(canvas-48.0).min(460.0)}
     let files: view SceneFiles = w.scene.files
     if !files.problem.is_empty() {
-        at.y += message_card(mut w.hud,at,"Level not updated",srgb(0xff7a6b),files.problem,"The last good version is still running")
+        // The level card already names the open file.
+        let problem = std.text.replace(files.problem,"${files.path}: ","")
+        at.y += message_card(mut w.hud,at,"Level not updated",srgb(0xff7a6b),problem,"The last good version is still running")
     }
     if files.conflict {
         at.y += message_card(mut w.hud,at,"The file changed on disk",splat(1.0),

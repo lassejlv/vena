@@ -1,20 +1,122 @@
 namespace game_starter
 
-test "move to a pickup, collect it once and restart" {
-    let app = vena.App.new(Game {})
-    app.add_plugin(game_plugin)
+priv fn score(app: vena.App<Game>) -> u64 { [c for c in app.game.coins if c.taken].len() }
+
+priv fn hold(mut app: vena.App<Game>, keys: [vena.Key], frames: u64) {
     let input = vena.Input.new()
-    for _i in 0..40 { app.step(1.0/60.0,input) }
-    input.set(.W,true)
-    input.set(.D,true)
-    for _i in 0..43 {
+    for k in keys { input.set(k,true) }
+    for _i in 0..frames {
         app.step(1.0/60.0,input)
         input.clear_edges()
     }
-    assert app.game.score == 1
-    input.release_all()
-    input.set(.R,true)
-    app.step(1.0/60.0,input)
-    assert app.game.score == 0
-    assert app.world.len() == 6
+}
+
+priv fn at_player(app: vena.App<Game>) -> vena.Vec3 {
+    if app.world.transforms.get(app.game.player) is .Some(t) { t.translation } else { vena.Vec3 {} }
+}
+
+test "move to a pickup, collect it once and restart" {
+    provide { std.sys.SystemFs } {
+        let app = open_game("$LEVELS/$LEVEL")?
+        let count = app.world.len()
+        let input = vena.Input.new()
+        for _i in 0..40 { app.step(1.0/60.0,input) }
+        input.set(.W,true)
+        input.set(.D,true)
+        for _i in 0..43 {
+            app.step(1.0/60.0,input)
+            input.clear_edges()
+        }
+        assert score(app) == 1
+        input.release_all()
+        input.set(.R,true)
+        app.step(1.0/60.0,input)
+        assert score(app) == 0
+        assert app.world.len() == count
+    }
+}
+
+// Steer towards a point until close. Jumping is not needed on this route.
+priv fn walk(mut app: vena.App<Game>, x: f32, z: f32) -> bool {
+    for _i in 0..600 {
+        let p = at_player(app)
+        let dx = x-p.x
+        let dz = z-p.z
+        if dx.abs() < 0.2 && dz.abs() < 0.2 { return true }
+        let input = vena.Input.new()
+        input.set(.D,dx > 0.12)
+        input.set(.A,dx < -0.12)
+        input.set(.S,dz > 0.12)
+        input.set(.W,dz < -0.12)
+        app.step(1.0/60.0,input)
+    }
+    false
+}
+
+priv fn wait_for_ferry(mut app: vena.App<Game>, near: bool) {
+    let .Some(ferry) = app.world.scene_entity("ferry") else { return }
+    for _i in 0..900 {
+        app.step(1.0/60.0)
+        if app.world.transforms.get(ferry) is .Some(t) {
+            if (near && t.translation.z > -6.0) || (!near && t.translation.z < -11.0) { return }
+        }
+    }
+}
+
+test "the whole route works: ferry, checkpoint, ramp, switch, door and goal" {
+    provide { std.sys.SystemFs } {
+        let app = open_game("$LEVELS/$LEVEL")?
+        assert walk(mut app,0.0,-3.6)
+        wait_for_ferry(mut app,true)
+        assert walk(mut app,0.0,-5.9)
+        // Standing still, the platform has to carry the player across.
+        wait_for_ferry(mut app,false)
+        assert at_player(app).y > 0.3 && at_player(app).z < -10.0
+        assert walk(mut app,0.0,-14.0)
+        assert app.game.home.z == -14.0
+        move_to(mut app.world,app.game.player,vena.v3(20.0,-2.9,0.0))
+        hold(mut app,[],30)
+        assert (at_player(app).z+14.0).abs() < 0.3
+        assert walk(mut app,-2.5,-16.5) && walk(mut app,-2.5,-22.4)
+        assert at_player(app).y > 1.8
+        // The door is shut until the switch is pressed.
+        assert walk(mut app,0.0,-23.4) && !walk(mut app,0.0,-26.0)
+        assert walk(mut app,2.6,-22.8) && app.game.opened
+        hold(mut app,[],90)
+        assert walk(mut app,-0.1,-23.4) && walk(mut app,0.0,-26.2)
+        assert app.game.won
+    }
+}
+
+test "a moved platform and a broken file, edited while playing" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = dir.join(LEVEL)?
+        let doc = vena.Scene.load("$LEVELS/$LEVEL")?
+        doc.save(path)?
+        let app = open_game(path)?
+        hold(mut app,[],40)
+        hold(mut app,[.W,.D],43)
+        let before = at_player(app)
+        assert score(app) == 1
+        let .Some(ferry) = app.world.scene_entity("ferry") else { assert false; return }
+        let .Some(i) = doc.find("ferry") else { assert false; return }
+        doc.objects[i].position.x = 2.0
+        doc.save(path)?
+        let _ = app.world.poll_scene(rules)
+        let _ = app.world.poll_scene(rules)
+        app.step(0.0)
+        assert app.world.scene_entity("ferry") == .Some(ferry)
+        assert app.world.transforms.get(ferry) is .Some(t) && t.translation.x == 2.0
+        assert at_player(app) == before && score(app) == 1
+        doc.objects[i].position.x = 0.0
+        let .Some(goal) = doc.find("goal") else { assert false; return }
+        doc.objects[goal].role = ""
+        doc.save(path)?
+        let _ = app.world.poll_scene(rules)
+        assert !app.world.poll_scene(rules) && app.world.scene_problem().contains("goal")
+        hold(mut app,[.A],10)
+        assert at_player(app).x < before.x && score(app) == 1
+    }
 }

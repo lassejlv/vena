@@ -1,6 +1,6 @@
 Package {
     name: "game_starter"
     entry: "game_starter.main"
-    caps: [.Stdio]
+    caps: [.Stdio, .Fs, .Env]
     deps: [Dep { name: "vena", allow_ffi: true }]
 }

@@ -1,106 +1,225 @@
 namespace game_starter
 
-// Change the level here. Each point becomes a collectible trigger.
-priv fn pickups() -> [vena.Vec3; 4] {
-    [
-        vena.v3(-2.6,0.65,-2.6), vena.v3(2.6,0.65,-2.6),
-        vena.v3(-2.6,0.65,2.6), vena.v3(2.6,0.65,2.6),
-    ]
-}
+// The level lives in this file. Edit it while the game runs and it reloads.
+priv const LEVEL: str = "yard.level.json"
+priv const LEVELS: str = "games/starter/assets/levels/starter"
+// The camera looks past the player so the next jump is in view.
+priv const AHEAD: vena.Vec3 = vena.Vec3 { z: -2.5 }
+
+@derive(Copy)
+priv struct Coin { entity: vena.Entity, taken: bool = false }
 
 priv struct Game {
-    player: Option<vena.Entity> = .None,
-    coins: Vec<vena.Entity> = [],
-    score: u64 = 0,
+    player: vena.Entity,
+    coins: Vec<Coin> = [],
+    home: vena.Vec3 = vena.Vec3 {},
+    ground: Option<vena.Entity> = .None,
+    ground_position: vena.Vec3 = vena.Vec3 {},
+    carry: vena.Vec3 = vena.Vec3 {},
+    opened: bool = false,
+    won: bool = false,
+    revision: u64 = 0,
 }
 
-priv fn setup(mut w: vena.World, mut g: Game, _frame: vena.Frame) {
-    w.camera.eye = vena.v3(0.0,9.0,9.8)
-    w.sun.shadow_extent = 7.0
-    let floor = w.assets.add_mesh(vena.cuboid(vena.v3(9.0,0.5,9.0),0.1))
-    let stone = w.assets.add_material(vena.Material { color: vena.srgb(0x26374d), roughness: 0.62 })
-    let ground = w.spawn_mesh(floor,stone,vena.at(0.0,-0.25,0.0))
-    assert w.add_body(ground, half: vena.v3(4.5,0.25,4.5))
-
-    let pawn = w.assets.add_mesh(vena.cuboid(vena.splat(0.8),0.12))
-    let mint = w.assets.add_material(vena.Material { color: vena.srgb(0x19ebbf), metallic: 0.35 })
-    let player = w.spawn_mesh(pawn,mint,vena.at(0.0,1.0,0.0))
-    assert w.add_body(player, half: vena.splat(0.4), motion: .Dynamic, lock_rotation: true, gravity_scale: 2.0)
-    g.player = .Some(player)
-
-    let coin = w.assets.add_mesh(vena.torus(0.32,0.082,40,12))
-    let gold = w.assets.add_material(vena.Material {
-        color: vena.srgb(0xffaf20), metallic: 0.72, roughness: 0.24, emission: vena.v3(0.45,0.19,0.01),
-    })
-    for p in pickups() {
-        let e = w.spawn_mesh(coin,gold,vena.Transform { translation: p })
-        assert w.add_body(e, half: vena.splat(0.38), sensor: true)
-        g.coins.push(e)
+// Every version of the level must pass this before it loads.
+priv fn rules(doc: vena.Scene) -> Option<vena.EngineError> {
+    for role in ["spawn","goal"] {
+        let found = [o.id.clone() for o in doc.objects if o.role == role].len()
+        if found != 1 { return .Some(vena.EngineError { message: "$role · role: expected exactly one, found $found" }) }
     }
+    for o in doc.objects {
+        match o.role {
+            "" | "spawn" => {},
+            "coin" | "goal" | "checkpoint" | "switch" => {
+                if !(o.body is .Some(b) && b.sensor) { return .Some(vena.EngineError { message: "${o.id} · body: expected a sensor" }) }
+            },
+            _ => return .Some(vena.EngineError { message: "${o.id} · role: choose spawn, goal, coin, checkpoint or switch" }),
+        }
+        if o.role == "switch" {
+            let door = doc.find(o.target)
+            if !(door is .Some(i) && doc.objects[i].hinge is .Some(_)) {
+                return .Some(vena.EngineError { message: "${o.id} · target: expected an object with a hinge" })
+            }
+        }
+    }
+    .None
+}
+
+priv fn with_role(w: vena.World, role: str) -> Vec<str> {
+    let .Some(doc) = w.scene_doc() else { return [] }
+    [o.id.clone() for o in doc.objects if o.role == role]
+}
+
+priv fn role_of(w: vena.World, e: vena.Entity) -> str {
+    let .Some(doc) = w.scene_doc() else { return "" }
+    for o in doc.objects { if !o.role.is_empty() && w.scene_entity(o.id) == .Some(e) { return o.role.clone() } }
+    ""
+}
+
+// Pick up a new version of the level. Coins that were taken stay taken.
+priv fn follow_level(mut w: vena.World, mut g: Game, _frame: vena.Frame) {
+    if g.revision == w.scene_revision() { return }
+    g.revision = w.scene_revision()
+    let coins: Vec<Coin> = []
+    for id in with_role(w,"coin") {
+        let .Some(e) = w.scene_entity(id) else { continue }
+        let taken = g.coins.any { c => c.entity == e && c.taken }
+        coins.push(Coin { entity: e, taken })
+    }
+    g.coins = move coins
+    if g.opened { open_doors(mut w) }
+}
+
+// A door closes with the hinge speed in the level. Its switch reverses it.
+priv fn open_doors(mut w: vena.World) {
+    let motors: Vec<(vena.JointId, vena.Motor)> = []
+    let .Some(doc) = w.scene_doc() else { return }
+    for o in doc.objects {
+        if o.role != "switch" { continue }
+        let .Some(i) = doc.find(o.target) else { continue }
+        if doc.objects[i].hinge is .Some(h) && w.scene_joint(o.target) is .Some(id) {
+            motors.push((id,vena.Motor { speed: -h.speed, max_force: h.force }))
+        }
+    }
+    for m in motors { let _ = w.physics.set_motor(m.0,m.1) }
+}
+
+priv fn spawn_point(w: vena.World) -> vena.Vec3 {
+    for id in with_role(w,"spawn") {
+        if w.scene_entity(id) is .Some(e) && w.transforms.get(e) is .Some(t) { return t.translation }
+    }
+    vena.v3(0.0,1.0,0.0)
+}
+
+priv fn move_to(mut w: vena.World, e: vena.Entity, position: vena.Vec3) {
+    let _ = w.transforms.edit(e) { pose => pose.translation = position }
+    let _ = w.physics.bodies.edit(e) { body =>
+        body.velocity = vena.Vec3 {}
+        body.wake()
+    }
+}
+
+priv fn restart(mut w: vena.World, mut g: Game) {
+    w.restore_scene() catch { vena.EngineError { .. } => return }
+    for coin in mut g.coins { coin.taken = false }
+    g.revision = w.scene_revision()
+    g.home = spawn_point(w)
+    g.opened = false
+    g.won = false
+    g.carry = vena.Vec3 {}
+    move_to(mut w,g.player,g.home)
 }
 
 priv fn drive(mut w: vena.World, mut g: Game, frame: vena.Frame) {
-    let .Some(e) = g.player else { return }
-    let .Some(t) = w.transforms.get(e) else { return }
+    let .Some(t) = w.transforms.get(g.player) else { return }
     let keys = frame.input
-    if t.translation.y < -3.0 || keys.just_pressed(.R) {
-        let _ = w.transforms.edit(e) { pose => pose.translation = vena.v3(0.0,1.0,0.0) }
-        let _ = w.physics.bodies.edit(e) { body => body.velocity = vena.Vec3 {} }
-        g.score = 0
-        for coin in g.coins {
-            w.set_visible(coin,true)
-            let _ = w.physics.bodies.edit(coin) { b => b.active = true }
-        }
+    if keys.just_pressed(.R) {
+        restart(mut w,mut g)
         return
     }
+    if t.translation.y < -3.0 { move_to(mut w,g.player,g.home) }
     let dir = vena.Vec3 {}
     if keys.down(.W) || keys.down(.Up) { dir.z -= 1.0 }
     if keys.down(.S) || keys.down(.Down) { dir.z += 1.0 }
     if keys.down(.A) || keys.down(.Left) { dir.x -= 1.0 }
     if keys.down(.D) || keys.down(.Right) { dir.x += 1.0 }
-    let speed = dir.unit().mul(5.2)
-    let _ = w.physics.bodies.edit(e) { body =>
+    let (pace,jump) = if w.scene_doc() is .Some(doc) { (doc.setting("speed",5.2),doc.setting("jump",7.0)) } else { (5.2f32,7.0f32) }
+    let speed = dir.unit().mul(pace).add(g.carry)
+    let _ = w.physics.bodies.edit(g.player) { body =>
+        body.wake()
         body.velocity.x = speed.x
         body.velocity.z = speed.z
-        if body.grounded && keys.just_pressed(.Space) { body.velocity.y = 7.0 }
+        if body.grounded && keys.just_pressed(.Space) { body.velocity.y = jump }
     }
 }
 
-priv fn collect(mut w: vena.World, mut g: Game, _frame: vena.Frame) {
-    let .Some(player) = g.player else { return }
+priv fn touch(mut w: vena.World, mut g: Game, frame: vena.Frame) {
+    let ground: Option<vena.Entity> = .None
     for i in 0..w.physics.contacts.len() {
         let contact = w.physics.contacts[i]
-        if !contact.sensor { continue }
-        let .Some(coin) = contact.other(player) else { continue }
-        w.set_visible(coin,false)
-        let _ = w.physics.bodies.edit(coin) { b => b.active = false }
-        g.score += 1
+        let .Some(other) = contact.other(g.player) else { continue }
+        if !contact.sensor {
+            if contact.normal.y.abs() > 0.55 { ground = .Some(other) }
+            continue
+        }
+        match role_of(w,other) {
+            "coin" => {
+                for coin in mut g.coins { if coin.entity == other { coin.taken = true } }
+                w.set_visible(other,false)
+                let _ = w.physics.bodies.edit(other) { b => b.active = false }
+            },
+            "checkpoint" => if w.transforms.get(other) is .Some(t) { g.home = t.translation },
+            "switch" => if !g.opened {
+                g.opened = true
+                open_doors(mut w)
+            },
+            "goal" => g.won = true,
+            _ => {},
+        }
     }
+    ride(w,mut g,ground,frame.time.delta)
+}
+
+// Stand on a moving platform and it takes the player along.
+priv fn ride(w: vena.World, mut g: Game, ground: Option<vena.Entity>, dt: f32) {
+    let same = ground is .Some(_) && ground == g.ground
+    g.ground = ground
+    let .Some(e) = ground else { return }
+    let .Some(t) = w.transforms.get(e) else { return }
+    let moved = t.translation.sub(g.ground_position).mul(1.0/dt)
+    g.ground_position = t.translation
+    g.carry = if same { vena.v3(moved.x,0.0,moved.z) } else { vena.Vec3 {} }
 }
 
 priv fn draw(mut w: vena.World, mut g: Game, frame: vena.Frame) {
     let spin = vena.Quat.y_rotation(frame.time.elapsed*2.2).mul(vena.Quat.x_rotation(std.f32.HALF_PI))
-    for coin in g.coins { let _ = w.transforms.edit(coin) { t => t.rotation = spin } }
+    for coin in g.coins { let _ = w.transforms.edit(coin.entity) { t => t.rotation = spin } }
+    if w.transforms.get(g.player) is .Some(t) {
+        let blend = 1.0-std.f32.exp(-6.0*frame.time.delta)
+        w.camera.target = w.camera.target.lerp(t.translation.add(AHEAD),blend)
+        w.camera.eye = w.camera.target.add(vena.v3(0.0,8.0,11.0))
+        w.sun.shadow_center = w.camera.target
+    }
     let center = w.hud.height*frame.input.aspect*0.5
+    let taken = [c for c in g.coins if c.taken].len()
     w.hud.clear()
-    let label = if g.score == g.coins.len() { "CLEARED" } else { "${g.score} / ${g.coins.len()}" }
-    w.hud.rect(center-114.0,26.0,228.0,58.0,color: vena.srgb(0x122139),radius: 14.0)
-    w.hud.text(center,66.0,label,size: 32.0,font: .Display,align: .Center)
-    w.hud.text(center,689.0,"WASD  MOVE     SPACE  JUMP     R  RESET",size: 17.0,align: .Center,font: .Mono,color: vena.srgb(0x102034))
+    let label = if g.won { "You made it" } else { "$taken / ${g.coins.len()}" }
+    w.hud.rect(center-90.0,22.0,180.0,42.0,color: vena.srgb(0x161616),opacity: 0.9,radius: 12.0)
+    w.hud.text(center,50.0,label,size: 20.0,align: .Center)
+    w.hud.text(center,689.0,"WASD  Move     Space  Jump     R  Restart     H  Level",size: 16.0,align: .Center)
 }
 
-priv fn game_plugin(mut app: vena.App<Game>) {
-    app.add_system(.Startup,setup)
+priv fn open_game(path: str) -> vena.App<Game> needs { std.sys.Fs } fails { vena.EngineError } {
+    let w = vena.World.new()
+    w.load_scene(path,rules)?
+    let pawn = w.assets.add_mesh(vena.cuboid(vena.splat(0.8),0.12))
+    let mint = w.assets.add_material(vena.Material { color: vena.srgb(0x19ebbf), metallic: 0.35 })
+    let home = spawn_point(w)
+    let player = w.spawn_mesh(pawn,mint,vena.Transform { translation: home })
+    assert w.add_body(player, half: vena.splat(0.4), motion: .Dynamic, lock_rotation: true, gravity_scale: 2.0, friction: 0.0)
+    w.camera.target = home.add(AHEAD)
+    w.sun.shadow_extent = 11.0
+    let app = vena.App.new(Game { player, home })
+    app.world = move w
+    app.add_system(.FixedUpdate,follow_level)
     app.add_system(.FixedUpdate,drive)
-    app.add_system(.AfterPhysics,collect)
+    app.add_system(.AfterPhysics,touch)
+    app.add_system(.Update,follow_level)
     app.add_system(.Update,draw)
+    app
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
-    let app = vena.App.new(Game {})
-    app.add_plugin(game_plugin)
+priv fn play(args: [str]) needs { vena.Platform, std.sys.Fs, std.sys.Env } fails { vena.EngineError } {
+    let path = if args.len() == 2 && args[0] == "--level" { args[1].clone() }
+        else if args.is_empty() { vena.level_path(LEVEL,name: "starter",source: LEVELS)? }
+        else { fail vena.EngineError { message: "Use --level FILE to play another level" } }
+    let app = open_game(path)?
+    vena.run_live(mut app,rules,title: "Starter",width: 1000,height: 740,show_stats: false)?
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     provide { vena.Platform } {
-        vena.run(mut app,title: "Starter",width: 1000,height: 740,show_stats: false) catch {
+        play(std.os.args()) catch {
             vena.EngineError { message } => {
                 std.sys.Stdio.eprintln(message)
                 return 1
