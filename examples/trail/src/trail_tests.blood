@@ -63,7 +63,7 @@ test "a recording of the autopilot's input replays to the same place, and never 
         let pilot = Pilot {}
         let found: Vec<vena.Entity> = []
         while live.game.phase != .Finished && tape.len() < 6000 {
-            let input = pilot.steer(live.world,live.game.player,live.game.course,live.game.follow,live.game.movement.grounded)
+            let input = pilot.steer(live.world,live.game.player,live.game.course,live.game.follow,live.game.walker)
             live.step(TICK,input)
             tape.push(input)
             path.push(at_player(live.world,live.game))
@@ -172,6 +172,8 @@ test "platforms carry a player who stands still" {
         for ride in [("ferry",v(17.7,8.0,-53.0)),("lift",v(7.2,10.0,-53.0))] {
             let app = open()?
             put_at(mut app,ride.1,0.0)
+            // Coming to rest on a platform that is already moving takes a moment.
+            hold(mut app,[],30)
             let .Some(e) = app.world.scene_entity(ride.0) else { assert false; return }
             let .Some(start) = app.world.transforms.get(e) else { assert false; return }
             let offset = at_player(app.world,app.game).sub(start.translation)
@@ -221,7 +223,7 @@ test "an edit while playing keeps progress, and a broken one keeps the last good
         let _ = app.world.poll_scene(trail_rules)
         assert !app.world.poll_scene(trail_rules)
         assert app.world.scene_problem().contains("route-24") && app.world.scene_problem().contains("travel")
-        hold(mut app,[.S],10)
+        hold(mut app,[.S],30)
         assert at_player(app.world,app.game).z > before.z
     }
 }

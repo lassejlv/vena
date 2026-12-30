@@ -88,7 +88,7 @@ priv fn level_system(mut w: vena.World, mut g: Hike, _frame: vena.Frame) { follo
 
 // The autopilot looks at the world before a tick, as a driver outside does.
 priv fn autopilot(mut w: vena.World, mut g: Hike, _frame: vena.Frame) {
-    if g.demo { g.feed = g.pilot.steer(w,g.player,g.course,g.follow,g.movement.grounded) }
+    if g.demo { g.feed = g.pilot.steer(w,g.player,g.course,g.follow,g.walker) }
 }
 
 priv fn fall(mut w: vena.World, mut g: Hike) {

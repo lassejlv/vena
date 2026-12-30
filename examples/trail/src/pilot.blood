@@ -7,6 +7,8 @@ pub struct Pilot {
     riding: bool = false,
     gap: f32 = 1000.0,
     hold: u64 = 0,
+    /// Ticks left at the edge to turn into the next jump.
+    turning: u64 = 0,
     keys: vena.Input = vena.Input.new(),
 }
 
@@ -34,13 +36,12 @@ priv fn dock(o: vena.SceneObject, to: vena.Vec3) -> vena.Vec3 {
     if a.sub(to).length() < b.sub(to).length() { a } else { b }
 }
 
-pub fn Pilot.steer(mut p: Pilot, w: vena.World, player: vena.Entity, c: Course, follow: vena.Follow, grounded: bool) -> vena.Input {
+pub fn Pilot.steer(mut p: Pilot, w: vena.World, player: vena.Entity, c: Course, follow: vena.Follow, walker: vena.Walker) -> vena.Input {
     let keys = p.keys
     keys.clear_edges()
     p.hold = if p.hold > 0 { p.hold-1 } else { 0 }
     let here = if w.transforms.get(player) is .Some(t) { t.translation } else { vena.Vec3 {} }
-    let goal = p.aim(w,c,here,grounded)
-    keys.set(.Space,p.hold > 0)
+    let goal = p.aim(w,c,here,walker.grounded)
     let away = if goal is .Some(to) { flat(to.sub(here)) } else { vena.Vec3 {} }
     let distance = away.length()
     let moving = distance > 0.12
@@ -56,6 +57,13 @@ pub fn Pilot.steer(mut p: Pilot, w: vena.World, player: vena.Entity, c: Course, 
         let turn = if distance > 0.9 { std.f32.atan2(side,ahead) } else { 0.0 }
         keys.dx = std.f32.round((turn*0.16/LOOK).clamp(-14.0,14.0))
     }
+    // Jump once the run points the way, or when there is no more time for it.
+    if p.turning > 0 {
+        p.turning -= 1
+        if !walker.grounded || walker.velocity.dot(away) > 0.9*c.speed*distance { p.turning = 0 }
+        if p.turning == 0 { p.hold = 24 }
+    }
+    keys.set(.Space,p.hold > 0)
     keys.set(.MouseRight,true)
     keys.set(.D,x > 0.0)
     keys.set(.A,x < 0.0)
@@ -74,7 +82,7 @@ pub fn Pilot.aim(mut p: Pilot, w: vena.World, c: Course, here: vena.Vec3, ground
         .Go => if gap < 0.35 && grounded { p.next += 1 },
         .Leap => if gap < 0.35 && grounded {
             p.next += 1
-            p.hold = 24
+            p.turning = 12
         },
         .Ride => return p.ride(w,c,point,gap),
     }
