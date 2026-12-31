@@ -125,6 +125,11 @@ pub struct Tuning {
     shoulder: f32 = 0.70,
     /// This much farther with the guard close by.
     brawl: f32 = 0.55,
+    /// With less than this behind the player the camera goes up, at most this far,
+    /// and opens its view by at most this many radians.
+    room: f32 = 2.6,
+    loft: f32 = 2.5,
+    open: f32 = 0.34,
     wide: f32 = 0.98,
     narrow: f32 = 0.76,
 }
@@ -164,7 +169,7 @@ priv fn new_encounter(w: vena.World, c: Course, t: Tuning, player: (vena.Entity,
         way: vena.NavAgent.new(speed: foe.settings.run,stop: 0.3),
         foe: move foe,
         combat: move combat,
-        follow: vena.Follow { yaw: c.start_yaw, height: t.high, distance: t.far, fov: t.wide, pitch: 0.28, max_pitch: 1.0 },
+        follow: vena.Follow { yaw: c.start_yaw, height: t.high, distance: t.far, fov: t.wide, pitch: 0.28, max_pitch: 1.0, mask: GROUND_LAYER | GATE_LAYER },
         gates: Vec.filled(c.gates.len(),0.0),
     }
 }

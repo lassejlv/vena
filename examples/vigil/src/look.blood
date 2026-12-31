@@ -19,9 +19,16 @@ priv struct Look {
     /// Seconds left to say why a hit did nothing.
     warned: f32 = 0.0,
     warded: vena.Vec3 = vena.Vec3 {},
-    /// How far the camera stands to the side now.
-    aside: f32 = 0.0,
-    arm: f32 = 0.0,
+    /// From above the player's head to the camera: right, up and back. How far up it
+    /// wants to be, how much farther down it looks, and how much wider.
+    arm: vena.Vec3 = vena.Vec3 {},
+    lift: f32 = 0.0,
+    tilt: f32 = 0.0,
+    open: f32 = 0.0,
+    /// The two bodies after the last two ticks, to look at where they are drawn.
+    mine_at: [vena.Vec3; 2] = [vena.Vec3 {},vena.Vec3 {}],
+    his_at: [vena.Vec3; 2] = [vena.Vec3 {},vena.Vec3 {}],
+    needle: f32 = 0.0,
     fire: f32 = 0.0,
     ready: f32 = 1.0,
     /// Where both weapons have been in the last ticks, the newest last.
@@ -268,6 +275,8 @@ priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
     g.now.follow.shake_strength = if g.menu.shake { 1.0 } else { 0.0 }
     let guard = middle(w,g.now.guard.body)
     let me = middle(w,g.now.player.body)
+    g.look.mine_at = [g.look.mine_at[1],me]
+    g.look.his_at = [g.look.his_at[1],guard]
     let up = v(0.0,1.6,0.0)
     for cue in g.cues.clone() {
         match cue {
@@ -459,8 +468,8 @@ priv fn dress(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
         if i < 2 { shine(mut w,s.lights[i],middle(w,e),0xffa552,if on { 9.0+0.8*std.f32.sin(now*9.0+i.to_f32()) } else { 0.0 },7.0) }
     }
     let lean: f32 = if g.now.raised is .Some(r) { if g.course.gates[r].at.x < g.course.lever.x { 0.62 } else { -0.62 } } else { 0.0 }
-    g.look.arm += (lean-g.look.arm)*(1.0-std.f32.exp(-9.0*dt))
-    let arm = vena.Quat.z_rotation(g.look.arm)
+    g.look.needle += (lean-g.look.needle)*(1.0-std.f32.exp(-9.0*dt))
+    let arm = vena.Quat.z_rotation(g.look.needle)
     if s.lever is .Some(e) { let _ = w.transforms.edit(e) { t => t.rotation = arm } }
     let pulls = g.now.player.act == .Use && g.usable(w) == .Some(.Lever)
     let time = g.now.player.acting.time+ahead
@@ -499,31 +508,160 @@ priv fn dress(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
 
     let player = g.now.player.body
     g.now.follow.update(mut w,player,frame.time.delta,frame.time.alpha)
-    step_aside(mut w,mut g,frame.time.delta)
-    // With its back to a wall the camera is inside the hood.
-    w.set_visible(g.warden.root,g.now.follow.gap() > 0.75)
+    frame_both(mut w,mut g,frame.time.delta,frame.time.alpha)
     w.sun.shadow_center = middle(w,player).add(g.now.follow.heading(0.0,8.0))
     g.look.on = .Some(move s)
 }
 
-/// Move the camera to the right, as far as there is room beside it and a clear
-/// view from there to the player.
-priv fn step_aside(mut w: vena.World, mut g: Vigil, dt: f32) {
-    let player = g.now.player.body
-    let side = g.now.follow.heading(1.0,0.0)
+/// How far a small ball gets from a point before it meets the level.
+priv fn room_for(w: vena.World, from: vena.Vec3, way: vena.Vec3) -> f32 {
+    let far = way.length()
+    if far < 0.001 { return 0.0 }
+    let probe = vena.Body { shape: .Sphere(0.17) }
+    let .Some(hit) = w.sweep(probe,vena.Transform { translation: from },way.mul((far+0.02)/far),mask: GROUND_LAYER | GATE_LAYER) else { return far }
+    (hit.distance-0.02).clamp(0.0,far)
+}
+
+priv fn clear(w: vena.World, from: vena.Vec3, to: vena.Vec3) -> bool { room_for(w,from,to.sub(from)) > to.sub(from).length()-0.03 }
+
+/// A place above the pivot and as far behind it as there is room.
+priv fn perch(w: vena.World, pivot: vena.Vec3, back: vena.Vec3, up: f32) -> vena.Vec3 {
+    let top = pivot.add(v(0.0,room_for(w,pivot,v(0.0,up,0.0)),0.0))
+    top.add(back.unit().mul(room_for(w,top,back)))
+}
+
+/// How close the line to a point passes to somebody who stands in front of it.
+priv fn covers(eye: vena.Vec3, to: vena.Vec3, body: vena.Vec3) -> f32 {
+    let along = to.sub(eye)
+    if body.sub(eye).length() > along.length() { return 100.0 }
+    let least: f32 = 100.0
+    for i in 0..=8 {
+        let p = body.add(v(0.0,-0.8+0.2*i.to_f32(),0.0)).sub(eye)
+        let k = (p.dot(along)/along.dot(along)).clamp(0.0,1.0)
+        least = least.min(p.sub(along.mul(k)).length())
+    }
+    least
+}
+
+/// What hides the guard from a place: a wall counts more than the player.
+priv fn in_the_way(w: vena.World, from: vena.Vec3, him: vena.Vec3, body: vena.Vec3) -> f32 {
+    let mask = him.add(v(0.0,0.65,0.0))
+    let way = mask.sub(from)
+    let bad: f32 = if covers(from,mask,body) < 0.25 { 3.0 } else { 0.0 }
+    if w.cast(vena.Ray { origin: from, direction: way },distance: way.length(),mask: GROUND_LAYER | GATE_LAYER) is .Some(_) { bad += 4.0 }
+    bad
+}
+
+/// How far the camera can step aside and still have a clear line to the player.
+priv fn beside(w: vena.World, pivot: vena.Vec3, from: vena.Vec3, way: vena.Vec3) -> f32 {
+    let far = room_for(w,from,way)
+    for k in 0..5 {
+        let step = far*(1.0-0.25*k.to_f32())
+        if clear(w,pivot,from.add(way.unit().mul(step))) { return step }
+    }
+    0.0
+}
+
+/// How far down one has to look from a place to see a point, facing one way.
+priv fn below(eye: vena.Vec3, ahead: vena.Vec3, p: vena.Vec3) -> f32 { std.f32.atan2(eye.y-p.y,p.sub(eye).dot(ahead).max(0.05)) }
+
+/// Take the camera that follows the player and make room in the picture for both
+/// fighters. It stands to one side. With a wall at the player's back it cannot
+/// go back, so it goes up instead and looks down on them.
+priv fn frame_both(mut w: vena.World, mut g: Vigil, dt: f32, alpha: f32) {
+    let t: view Tuning = g.tuning
     let eye = w.camera.eye
-    // Farther out in a fight at close quarters, or the player hides the guard.
-    let close = g.now.guard.up() && !g.now.wish.aiming && g.now.foe.state != .Patrol && middle(w,g.now.guard.body).sub(middle(w,player)).length() < 5.0
-    let wanted = (g.tuning.shoulder+(if close { g.tuning.brawl } else { 0.0 }))*(g.now.follow.gap()/2.0).min(1.0)
-    let probe = vena.Body { shape: .Sphere(0.2) }
-    let free = if w.sweep(probe,vena.Transform { translation: eye },side.mul(wanted),ignore: .Some(player)) is .Some(hit) { (hit.distance-0.02).max(0.0) } else { wanted }
-    let head = middle(w,player).add(v(0.0,g.now.follow.height,0.0))
-    let back = eye.add(side.mul(free)).sub(head)
-    if w.sweep(probe,vena.Transform { translation: head },back,ignore: .Some(player)) is .Some(_) { free = 0.0 }
-    g.look.aside = free.min(g.look.aside+(wanted-g.look.aside)*(1.0-std.f32.exp(-4.0*dt)))
-    let shift = side.mul(g.look.aside)
-    w.camera.eye = eye.add(shift)
-    w.camera.target = w.camera.target.add(shift)
+    let gap = g.now.follow.gap()
+    let gaze = w.camera.target.sub(eye).unit()
+    let pivot = eye.add(gaze.mul(gap))
+    let aiming = g.now.wish.aiming
+    let him = g.look.his_at[0].lerp(g.look.his_at[1],alpha)
+    let body = g.look.mine_at[0].lerp(g.look.mine_at[1],alpha)
+    let close = g.now.guard.up() && !aiming && g.now.foe.state != .Patrol && him.sub(body).length() < 5.0
+
+    // Up in a fight, by as much as is missing behind. Alone, the way ahead matters more.
+    let short = 1.0-flat(eye.sub(pivot)).length()/t.room
+    let goal = if close { ease(0.0,0.8,short).max(0.2+0.3*ease(-2.0,-0.8,-him.sub(body).length())) } else { 0.0 }
+    g.look.lift += (goal-g.look.lift)*(1.0-std.f32.exp(-(if goal > g.look.lift { 9.0f32 } else { 2.5 })*dt))
+    let head = body.add(v(0.0,0.65,0.0))
+    let back = eye.sub(pivot)
+    let ahead = flat(gaze).unit()
+    let side = g.now.follow.heading(1.0,0.0)
+    // Of six heights, the one that shows both best. At a gateway that is a low one.
+    let spot = eye
+    let least_bad: f32 = 1000.0
+    for k in 0..6 {
+        let there = if k < 5 { perch(w,pivot,back,t.loft*g.look.lift*(1.0-0.25*k.to_f32())) } else { perch(w,pivot,flat(back),0.0) }
+        let bad = 0.1*k.to_f32()+(if clear(w,pivot,there) { 0.0f32 } else { 100.0 })
+        if close {
+            let spread = below(there,ahead,body.add(v(0.0,0.3,0.0)))-below(there,ahead,him.add(v(0.0,0.6,0.0)))
+            bad += 10.0*(spread-0.8*(w.camera.fov_y+t.open)).max(0.0)
+            bad += in_the_way(w,there,him,body)
+        }
+        if bad < least_bad {
+            least_bad = bad
+            spot = there
+        }
+    }
+
+    // Aside, to the right if there is room. An aim always looks past the right shoulder.
+    // Not so far that the player leaves the picture on the other side.
+    let wide = (t.shoulder+(if close { t.brawl } else { 0.0 })).min(0.45*spot.sub(head).length())
+    let (right,left) = (beside(w,pivot,spot,side.mul(wide)),beside(w,pivot,spot,side.mul(-wide)))
+    let across = right
+    if !aiming {
+        least_bad = 1000.0
+        for step in [right,-left,0.4*right,-0.4*left] {
+            // Out on the side where it is, unless the other one is clearly better.
+            let bad = 1.6*(wide-step.abs())+(if step*g.look.arm.x < 0.0 { 0.5f32 } else { 0.0 })+(if step < 0.0 { 0.2 } else { 0.0 })
+            if close { bad += in_the_way(w,spot.add(side.mul(step)),him,body) }
+            if bad < least_bad {
+                least_bad = bad
+                across = step
+            }
+        }
+    }
+    let goal_arm = spot.sub(pivot).add(side.mul(across))
+
+    // It swings over to there, as seen by the player, and never through a wall.
+    let want = v(goal_arm.dot(side),goal_arm.y,-goal_arm.dot(ahead))
+    let fresh = g.look.arm.length() == 0.0 || g.look.mine_at[0].sub(g.look.mine_at[1]).length() > 2.0
+    g.look.arm = if fresh { want } else { g.look.arm.lerp(want,1.0-std.f32.exp(-8.0*dt)) }
+    let arm = side.mul(g.look.arm.x).add(v(0.0,g.look.arm.y,0.0)).sub(ahead.mul(g.look.arm.z))
+    let stand = pivot.add(arm)
+    if !clear(w,pivot,stand) {
+        // Give up as little of it as it takes. Where the camera came from is free.
+        let (lo,hi): (f32,f32) = (0.0,1.0)
+        for _i in 0..7 {
+            let mid = 0.5*(lo+hi)
+            if clear(w,pivot,stand.lerp(eye,mid)) { hi = mid } else { lo = mid }
+        }
+        // In a few quick frames, or at once if it would be inside a wall meanwhile.
+        let quick = stand.lerp(eye,hi*(1.0-std.f32.exp(-28.0*dt)))
+        let found: Vec<vena.Entity> = []
+        w.overlaps(vena.Body { shape: .Sphere(0.2) },vena.Transform { translation: quick },mut found,mask: GROUND_LAYER | GATE_LAYER)
+        stand = if found.is_empty() { quick } else { stand.lerp(eye,hi) }
+        let kept = stand.sub(pivot)
+        g.look.arm = v(kept.dot(side),kept.y,-kept.dot(ahead))
+    }
+
+    // Down, so that the player stays in the lower part and the guard above.
+    let mine = below(stand,ahead,head.sub(v(0.0,0.35,0.0)))
+    let seen = std.f32.asin((-gaze.y).clamp(-1.0,1.0))
+    let his = below(stand,ahead,him.add(v(0.0,0.6,0.0)))
+    let tilt = if close { ease(0.0,0.45,g.look.lift)*((0.5*(mine+his)).max(seen)-seen) } else { 0.0 }
+    g.look.tilt += (tilt-g.look.tilt)*(1.0-std.f32.exp(-9.0*dt))
+    // Between a wall and a far guard it takes a wider view as well.
+    let open = if close { ((mine-his)/0.84-w.camera.fov_y).clamp(0.0,t.open) } else { 0.0 }
+    g.look.open += (open-g.look.open)*(1.0-std.f32.exp(-(if open > g.look.open { 10.0f32 } else { 3.0 })*dt))
+    w.camera.fov_y += g.look.open
+    // Whatever else happens, the player's chest stays above the lower edge.
+    let least = seen+ease(0.0,0.2,g.look.lift)*(mine-0.38*w.camera.fov_y-seen).max(0.0)
+    let (down,level) = std.f32.sin_cos((seen+g.look.tilt).max(least).min(1.5))
+    w.camera.eye = stand
+    w.camera.target = stand.add(ahead.mul(level)).add(v(0.0,-down,0.0))
+    // What is left of the player at this distance is the inside of the hood.
+    w.set_visible(g.warden.root,stand.sub(head).length() > 0.62)
 }
 
 /// How many ticks a weapon's trail lasts.
