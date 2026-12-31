@@ -54,7 +54,7 @@
     {"key": "undercroft.shadows", "value": 30.0},
     {"key": "undercroft.wind", "value": 0.04},
     {"key": "undercroft.room", "value": 0.5},
-    {"key": "undercroft.staff", "value": 3.0},
+    {"key": "undercroft.staff", "value": 4.2},
     {"key": "dark.ambient", "value": 0.03},
     {"key": "dark.fog", "value": 0.004},
     {"key": "dark.exposure", "value": 1.15},
