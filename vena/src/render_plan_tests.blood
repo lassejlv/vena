@@ -23,7 +23,7 @@ test "mixed materials share a batch and off-camera casters remain in the light p
     w.sun.shadows = false
     plan.extract(w, 1.0)
     assert plan.stats.shadow_draws == 0
-    assert std.mem.size_of<Instance>() == 112
+    assert std.mem.size_of<Instance>() == SHADER_INSTANCE_BYTES
 }
 
 test "frustum accepts touching bounds and rejects depth outside the clip interval" {
@@ -51,10 +51,23 @@ test "material cutouts and reflected winding split batches, replacing assets res
     assert plan.stats.draws == 0 && plan.color.heads.len() == 0
 }
 
-test "all host layouts match the Metal shader strides" {
-    assert std.mem.size_of<Vertex>() == 48
-    assert std.mem.size_of<Instance>() == 112
+test "all host layouts match the shaders" {
+    assert std.mem.size_of<Vertex>() == SHADER_VERTEX_BYTES && SHADER_VERTEX_BYTES == 48
+    assert std.mem.size_of<Instance>() == SHADER_INSTANCE_BYTES && SHADER_INSTANCE_BYTES == 128
     assert std.mem.size_of<Influence>() == 32
-    assert std.mem.size_of<Uniforms>() == 400
     assert std.mem.size_of<HudQuad>() == 64
+    assert SHADER_LAMP_BYTES == 32
+    let parts = [
+        std.mem.size_of<ViewPart>(), std.mem.size_of<AirPart>(), std.mem.size_of<SunPart>(), std.mem.size_of<ShadowPart>(),
+        std.mem.size_of<LampPart>(), std.mem.size_of<PicturePart>(), std.mem.size_of<EffectPart>(),
+    ]
+    assert parts.len() == SHADER_FRAME_PARTS.len()
+    let at: u64 = 0
+    for i in 0..parts.len() {
+        assert SHADER_FRAME_PARTS[i] == at
+        at += parts[i]
+    }
+    assert at == SHADER_FRAME_BYTES && std.mem.size_of<Uniforms>() == at
+    // Metal copies at most this much without a buffer.
+    assert at <= 4096
 }

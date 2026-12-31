@@ -1,0 +1,25 @@
+namespace vena
+
+// Effects: decals, see-through surfaces, particles and trails.
+//
+// These three run inside the scene pass, after the opaque surfaces, with their
+// depth in place. Build pipelines with depth .Tested and blend .Alpha or
+// .Additive, and make them in open_effects, where r.samples is known. Shaders
+// that should be lit can use surface.frag with a define of their own. Decals
+// that change a surface before it is lit belong in decals.glsl instead.
+//
+// See-through meshes: add a DrawList to RenderPlan, fill it in extract from
+// Material.opacity below one, sort it from far to near, and draw it with
+// draw_list. Keep such meshes out of plan.color.
+//
+// Depth cannot be read inside this pass. Soft particles need the picture that
+// motion_pass will make, in slot MAP_DEPTH.
+
+@repr(C) @derive(Copy)
+priv struct EffectPart { spare: Vec4 }
+
+priv fn effect_part(_w: World) -> EffectPart { EffectPart { spare: Vec4 {} } }
+
+priv fn decal_layer(_r: Renderer, _d: Drawing, _plan: RenderPlan) {}
+priv fn transparent_layer(_r: Renderer, _d: Drawing, _plan: RenderPlan) {}
+priv fn particle_layer(_r: Renderer, _d: Drawing, _plan: RenderPlan) {}

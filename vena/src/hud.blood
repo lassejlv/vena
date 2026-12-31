@@ -69,37 +69,6 @@ pub fn Hud.text(mut hud: Hud, x: f32, baseline: f32, text: str, style: Label = L
 
 @repr(C) @derive(Copy)
 priv struct HudQuad { rect: Vec4, uv: Vec4, color: Vec4, shape: Vec4 }
-priv struct Atlas { texture: Id, glyphs: GlyphCache }
-
-priv fn prepare_hud(mut r: Renderer, hud: Hud, height: u64) needs { Platform } fails { EngineError } {
-    r.quads.clear()
-    if hud_empty(hud) { return }
-    if r.atlases.is_empty() {
-        r.atlases.push(Atlas { texture:new_texture(r.device, width: 1, height: 1, format: 10, shared: true, usage: 1)?, glyphs: new_glyphs() })
-    }
-    layout_overlay(mut r.quads,mut r.atlases[0].glyphs,hud,height)
-    send_glyphs(r.device,mut r.atlases[0])?
-}
-
-// Frames on their way to the screen may still read the texture. New glyphs only
-// go where nothing was drawn yet, and a renewed sheet gets a texture of its own.
-priv fn send_glyphs(device: Id, mut atlas: Atlas) needs { Platform } fails { EngineError } {
-    let sheet: view GlyphSheet = atlas.glyphs.sheet
-    let side = sheet.side
-    if sheet.renewed {
-        let texture = new_texture(device, width: side, height: side, format: 10, shared: true, usage: 1)?
-        Platform.write_pixels(texture, Region { width: side, height: side }, 0, sheet.pixels, side)
-        Platform.release(atlas.texture)
-        atlas.texture = texture
-    } else {
-        for p in sheet.patches {
-            Platform.write_pixels(atlas.texture, Region { x: p.x, y: p.y, width: p.width, height: p.height }, 0, sheet.pixels.view_of()[(p.y*side+p.x)..], side)
-        }
-    }
-    atlas.glyphs.sheet.renewed = false
-    atlas.glyphs.sheet.patches.clear()
-}
-
 /// False when the glyphs of this frame do not fit the sheet.
 priv fn layout_ops(mut quads: Vec<HudQuad>, mut glyphs: GlyphCache, set: FontSet, ops: [HudOp], grid: f32) -> bool {
     for op in ops {
@@ -129,17 +98,4 @@ priv fn layout_ops(mut quads: Vec<HudQuad>, mut glyphs: GlyphCache, set: FontSet
         }
     }
     true
-}
-
-priv fn encode_hud(r: Renderer, enc: Id, instances: Id, offset: u64, canvas: Vec4) needs { Platform } {
-    if r.quads.is_empty() { return }
-    let bytes = r.quads.len() * std.mem.size_of<HudQuad>()
-    let capacity = Platform.length(instances)
-    assert offset <= capacity && bytes <= capacity - offset
-    let _ = Platform.copy_quads(Platform.contents(instances) + offset, r.quads, bytes)
-    Platform.set_pipeline(enc, r.pipelines.hud)
-    Platform.vertex_buffer(enc, instances, offset, 0)
-    Platform.canvas_size(enc, canvas, 16, 1)
-    Platform.fragment_texture(enc, r.atlases[0].texture, 0)
-    Platform.overlay_draw(enc, 3, 0, 6, r.quads.len())
 }

@@ -1,0 +1,43 @@
+namespace vena
+
+/// How much a frame may cost. Set it on World. It can change while a game runs.
+@derive(Copy, Eq, Show)
+pub enum Quality { Low, Medium, High }
+
+/// What a setting allows. A game's own Graphics still counts: the smaller wins.
+@derive(Copy, Eq, Show)
+pub struct QualityLevel {
+    /// Samples per pixel on the edges of meshes.
+    samples: u64,
+    /// Widest shadow map of the sun, in pixels.
+    sun_shadow: u64,
+    /// Lamps drawn in one frame.
+    lamps: u64,
+    // Reserved. Whoever builds a feature decides its numbers and says so in docs/rendering.md.
+    /// Lights: parts the sun's shadow is split into, and lamps that cast shadows.
+    cascades: u64,
+    lamp_shadows: u64,
+    /// Image: width of the reflected environment, and smoothing over several frames.
+    reflections: u64,
+    temporal: bool,
+    /// Effects: share of the particles that a game asks for, and decals in view.
+    particles: f32,
+    decals: u64,
+}
+
+pub fn Quality.level(q: Quality) -> QualityLevel {
+    match q {
+        .Low => QualityLevel {
+            samples: 1, sun_shadow: 1024, lamps: 16,
+            cascades: 1, lamp_shadows: 0, reflections: 64, temporal: false, particles: 0.35, decals: 32,
+        },
+        .Medium => QualityLevel {
+            samples: 4, sun_shadow: 2048, lamps: 32,
+            cascades: 3, lamp_shadows: 2, reflections: 128, temporal: false, particles: 0.7, decals: 64,
+        },
+        .High => QualityLevel {
+            samples: 4, sun_shadow: 8192, lamps: 64,
+            cascades: 4, lamp_shadows: 4, reflections: 256, temporal: true, particles: 1.0, decals: 128,
+        },
+    }
+}

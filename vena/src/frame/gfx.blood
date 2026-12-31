@@ -1,0 +1,342 @@
+namespace vena
+
+// One small layer over Metal and SDL3 GPU, so that every pass is written once.
+// It holds only what the passes use. Handles are raw addresses, and 0 is none.
+// Slots are the numbers in vena/shaders/bindings.glsl on both backends.
+
+@derive(Copy)
+priv struct Gfx {
+    device: u64,
+    /// Metal only: the queue, and depth states for .Ignored, .Tested and .Written.
+    queue: u64 = 0,
+    depth_states: [u64; 3] = [0; 3],
+    /// The command buffer of the frame being drawn.
+    command: u64 = 0,
+    /// Metal only: which of the frames in flight this is.
+    slot: u64 = 0,
+    /// SDL only: the format of the window or capture.
+    display: u32 = 0,
+}
+
+@derive(Copy, Eq)
+priv enum Pixels {
+    None,
+    /// sRGB in the texture, linear in the shader.
+    Color,
+    /// Bytes that are not colors: normals, roughness, metal.
+    Data,
+    Hdr,
+    Depth,
+    Display,
+}
+
+priv fn metal_pixels(p: Pixels) -> u64 {
+    match p { .None => 0, .Color => SRGB_RGBA, .Data => 70, .Hdr => HDR_RGBA, .Depth => DEPTH32, .Display => SRGB_BGRA }
+}
+priv fn vk_pixels(g: Gfx, p: Pixels) -> u32 {
+    match p { .None => 0, .Color => VK_SRGB, .Data => VK_RGBA, .Hdr => VK_FLOAT, .Depth => VK_DEPTH, .Display => g.display }
+}
+
+@derive(Copy)
+priv struct TargetSpec {
+    pixels: Pixels, width: u64, height: u64, samples: u64 = 1,
+    /// Shaders read it after the pass that draws it.
+    sampled: bool = true,
+}
+
+/// An image that passes draw into. Release it with gfx_free_texture.
+priv fn gfx_target(g: Gfx, s: TargetSpec) -> u64 needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs {
+        let usage: u64 = if s.sampled { 5 } else { 4 }
+        new_texture(Id { raw: g.device }, width: s.width, height: s.height, samples: s.samples, format: metal_pixels(s.pixels), usage: usage)?.raw
+    } else {
+        let target: u32 = if s.pixels == .Depth { 4 } else { 2 }
+        vk_texture(g.device,TextureInfo {
+            format:vk_pixels(g,s.pixels),usage:if s.sampled { target+1 } else { target },
+            width:s.width.to_u32(),height:s.height.to_u32(),samples:vk_samples(s.samples),
+        })?
+    }
+}
+
+/// An image with mipmaps from pixels in memory.
+priv fn gfx_image(g: Gfx, rgba: [u8], width: u64, height: u64, pixels: Pixels) -> u64 needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs {
+        let spec = TextureSpec { width, height, format: metal_pixels(pixels), shared: true, usage: 1, mipmapped: width > 1 || height > 1 }
+        let id = new_texture(Id { raw: g.device }, spec)?
+        Platform.write_pixels(id, Region { width, height }, 0, rgba, width*4)
+        if spec.mipmapped { generate_mips(Id { raw: g.queue }, id) }
+        id.raw
+    } else { vk_upload_image(g.device,g.command,rgba,width.to_u32(),height.to_u32(),vk_pixels(g,pixels))? }
+}
+
+priv fn gfx_free_texture(g: Gfx, id: u64) needs { Platform } {
+    if id == 0 { return }
+    if std.os.target() is .MacOs { Platform.release(Id { raw: id }) } else { Platform.free_texture(g.device,id) }
+}
+
+@derive(Copy, Eq)
+priv enum Sampling { Repeat, Clamp, Compare }
+
+priv fn gfx_sampler(g: Gfx, kind: Sampling) -> u64 needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs {
+        let desc = Platform.auto(Platform.create(Platform.sampler_class()))
+        Platform.sampler_min(desc, 1)
+        Platform.sampler_mag(desc, 1)
+        if kind != .Compare { Platform.sampler_mip(desc, 2) }
+        let edge: u64 = if kind == .Repeat { 2 } else { 0 }
+        Platform.sampler_s(desc, edge)
+        Platform.sampler_t(desc, edge)
+        if kind == .Compare { Platform.sampler_compare(desc, 3) }
+        let .Some(state) = Platform.sampler_state(Id { raw: g.device }, desc) else { fail EngineError { message: "Metal sampler failed" } }
+        state.raw
+    } else {
+        let edge: u32 = if kind == .Repeat { 0 } else { 2 }
+        let info = SamplerInfo {u:edge,v:edge,w:edge,comparison:kind == .Compare,compare:if kind == .Compare { 4 } else { 0 }}
+        vk_need(Platform.gpu_sampler(g.device,info),"Create sampler")?
+    }
+}
+priv fn gfx_free_sampler(g: Gfx, id: u64) needs { Platform } {
+    if id == 0 { return }
+    if std.os.target() is .MacOs { Platform.release(Id { raw: id }) } else { Platform.free_sampler(g.device,id) }
+}
+
+priv fn gfx_shader(g: Gfx, s: Shader) -> u64 needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs { metal_shader(Id { raw: g.device }, s)?.raw } else { vk_shader(g.device,s)? }
+}
+priv fn gfx_free_shader(g: Gfx, id: u64) needs { Platform } {
+    if id == 0 { return }
+    if std.os.target() is .MacOs { Platform.release(Id { raw: id }) } else { Platform.free_shader(g.device,id) }
+}
+
+@derive(Copy, Eq)
+priv enum DepthUse {
+    /// The pass has no depth image.
+    None,
+    /// It has one, and this pipeline draws over everything without changing it.
+    Ignored,
+    /// Hidden behind what is there, without changing it. For see-through surfaces.
+    Tested,
+    Written,
+}
+
+/// Which triangles to drop. Mirrored objects wind the other way round.
+@derive(Copy, Eq)
+priv enum Faces { Front, Mirrored, Both }
+
+/// Everything a pipeline is made of. SDL builds all of it in. Metal sets the
+/// last four when the pipeline is chosen, so gfx_use does that.
+@derive(Copy, Eq)
+priv struct PipeSpec {
+    vertex: Shader,
+    fragment: Shader,
+    output: Pixels = .Hdr,
+    samples: u64 = 1,
+    blend: Blend = .Opaque,
+    depth: DepthUse = .None,
+    faces: Faces = .Both,
+    wire: bool = false,
+    /// Push depth away from the light, for shadow maps.
+    slope: bool = false,
+}
+
+@derive(Copy)
+priv struct Pipe { id: u64 = 0, depth: DepthUse = .None, faces: Faces = .Both, wire: bool = false, slope: bool = false }
+
+/// `vertex` and `fragment` are the built shaders that the spec names.
+priv fn gfx_pipe(g: Gfx, spec: PipeSpec, vertex: u64, fragment: u64) -> Pipe needs { Platform } fails { EngineError } {
+    let id = if std.os.target() is .MacOs { metal_pipe(Id { raw: g.device }, spec, Id { raw: vertex }, Id { raw: fragment })?.raw }
+        else { vk_pipeline(g,vertex,fragment,spec)? }
+    Pipe { id, depth: spec.depth, faces: spec.faces, wire: spec.wire, slope: spec.slope }
+}
+priv fn gfx_free_pipe(g: Gfx, pipe: Pipe) needs { Platform } {
+    if pipe.id == 0 { return }
+    if std.os.target() is .MacOs { Platform.release(Id { raw: pipe.id }) } else { Platform.free_pipeline(g.device,pipe.id) }
+}
+
+/// What a pass draws into. Its contents before the pass are lost.
+@derive(Copy)
+priv struct PassInto {
+    color: u64 = 0,
+    /// Where a multisampled color image ends up. Only this survives the pass.
+    resolve: u64 = 0,
+    depth: u64 = 0,
+    keep_depth: bool = false,
+}
+
+/// A pass being recorded. End it with gfx_end before the next one begins.
+@derive(Copy)
+priv struct Drawing { pass: u64, command: u64, metal_depth: [u64; 3] }
+
+priv fn gfx_begin(g: Gfx, into: PassInto) -> Drawing needs { Platform } {
+    let pass = if std.os.target() is .MacOs { metal_begin(g, into).raw } else { vk_begin(g,into) }
+    Drawing { pass, command: g.command, metal_depth: g.depth_states }
+}
+priv fn gfx_end(d: Drawing) needs { Platform } {
+    if std.os.target() is .MacOs { Platform.end_encoding(Id { raw: d.pass }) } else { Platform.end_pass(d.pass) }
+}
+
+priv fn gfx_use(d: Drawing, pipe: Pipe) needs { Platform } {
+    if std.os.target() is .MacOs {
+        let enc = Id { raw: d.pass }
+        Platform.set_pipeline(enc, Id { raw: pipe.id })
+        let state: u64 = match pipe.depth { .None => 0, .Ignored => d.metal_depth[0], .Tested => d.metal_depth[1], .Written => d.metal_depth[2] }
+        if state != 0 { Platform.set_depth(enc, Id { raw: state }) }
+        Platform.winding(enc, if pipe.faces == .Mirrored { 0 } else { 1 })
+        Platform.culling(enc, if pipe.faces == .Both { 0 } else { 2 })
+        Platform.fill_mode(enc, if pipe.wire { 1 } else { 0 })
+        if pipe.slope { Platform.depth_bias(enc, 0.00015, 1.4, 0.002) }
+    } else { Platform.bind_pipeline(d.pass,pipe.id) }
+}
+
+/// Draw into a part of the image, in pixels from the top left.
+priv fn gfx_viewport(d: Drawing, x: f32, y: f32, width: f32, height: f32) needs { Platform } {
+    if std.os.target() is .MacOs {
+        Platform.viewport(Id { raw: d.pass }, Viewport { x: x.to_f64(), y: y.to_f64(), width: width.to_f64(), height: height.to_f64() })
+    } else { Platform.sdl_viewport(d.pass,VkViewport {x,y,width,height}) }
+}
+
+/// The frame block, in uniform slot 0 of both stages. SDL keeps it for the whole
+/// frame, Metal for one pass, so every pass that reads it sets it once.
+priv fn gfx_frame(d: Drawing, u: Uniforms) needs { Platform } {
+    let size = std.mem.size_of<Uniforms>()
+    if std.os.target() is .MacOs {
+        Platform.vertex_uniforms(Id { raw: d.pass }, u, size, METAL_UNIFORMS)
+        Platform.fragment_uniforms(Id { raw: d.pass }, u, size, METAL_UNIFORMS)
+    } else {
+        Platform.push_vertex(d.command,0,u,size.to_u32())
+        Platform.push_fragment(d.command,0,u,size.to_u32())
+    }
+}
+/// A few values of one's own for the vertex stage, at most 4096 bytes.
+priv fn gfx_vertex_rows(d: Drawing, slot: u64, rows: [Vec4]) needs { Platform } {
+    let size = rows.len()*16
+    if std.os.target() is .MacOs { Platform.vertex_rows(Id { raw: d.pass }, rows, size, METAL_UNIFORMS+slot) }
+    else { Platform.push_vertex_rows(d.command,slot.to_u32(),rows,size.to_u32()) }
+}
+priv fn gfx_fragment_rows(d: Drawing, slot: u64, rows: [Vec4]) needs { Platform } {
+    let size = rows.len()*16
+    if std.os.target() is .MacOs { Platform.fragment_rows(Id { raw: d.pass }, rows, size, METAL_UNIFORMS+slot) }
+    else { Platform.push_fragment_rows(d.command,slot.to_u32(),rows,size.to_u32()) }
+}
+
+/// Storage buffers for the vertex stage, from slot 0.
+priv fn gfx_vertex_buffers(d: Drawing, buffers: [u64]) needs { Platform } {
+    if std.os.target() is .MacOs {
+        for i in 0..buffers.len() { Platform.vertex_buffer(Id { raw: d.pass }, Id { raw: buffers[i] }, 0, i) }
+    } else { Platform.bind_storage(d.pass,0,buffers,buffers.len().to_u32()) }
+}
+priv fn gfx_fragment_buffers(d: Drawing, buffers: [u64]) needs { Platform } {
+    if std.os.target() is .MacOs {
+        for i in 0..buffers.len() { Platform.fragment_buffer(Id { raw: d.pass }, Id { raw: buffers[i] }, 0, i) }
+    } else { Platform.bind_fragment_storage(d.pass,0,buffers,buffers.len().to_u32()) }
+}
+/// Images for the fragment stage, from slot `first`.
+priv fn gfx_images(d: Drawing, first: u64, images: [SamplerBinding]) needs { Platform } {
+    if std.os.target() is .MacOs {
+        for i in 0..images.len() {
+            Platform.fragment_texture(Id { raw: d.pass }, Id { raw: images[i].texture }, first+i)
+            Platform.fragment_sampler(Id { raw: d.pass }, Id { raw: images[i].sampler }, first+i)
+        }
+    } else { Platform.bind_samplers(d.pass,first.to_u32(),images,images.len().to_u32()) }
+}
+
+priv fn gfx_draw(d: Drawing, vertices: u64, instances: u64 = 1) needs { Platform } {
+    if std.os.target() is .MacOs { Platform.overlay_draw(Id { raw: d.pass }, 3, 0, vertices, instances) }
+    else { Platform.draw_primitives(d.pass,vertices.to_u32(),instances.to_u32(),0,0) }
+}
+priv fn gfx_draw_mesh(d: Drawing, indices: u64, count: u64, instances: u64) needs { Platform } {
+    if std.os.target() is .MacOs { Platform.indexed(Id { raw: d.pass }, 3, count, 1, Id { raw: indices }, 0, instances) }
+    else {
+        Platform.bind_indices(d.pass,BufferAddress {buffer:indices},1)
+        Platform.draw_indices(d.pass,count.to_u32(),instances.to_u32(),0,0,0)
+    }
+}
+
+/// One pass that covers `output` with a fragment shader reading `images`.
+priv fn gfx_fullscreen(g: Gfx, pipe: Pipe, output: u64, images: [SamplerBinding]) needs { Platform } {
+    let d = gfx_begin(g,color:output)
+    gfx_use(d,pipe)
+    gfx_images(d,0,images)
+    gfx_draw(d,3)
+    gfx_end(d)
+}
+
+/// A storage buffer that is written again every frame. Metal keeps one for each
+/// frame in flight, and SDL swaps them itself.
+@derive(Copy)
+priv struct Stream { ring: [u64; 3] = [0; 3], sizes: [u64; 3] = [0; 3], sdl: VkBuffer = VkBuffer {} }
+
+/// Make room, and return where to write this frame's bytes. Write all of them,
+/// then call gfx_send. Do both before the first pass begins.
+priv fn gfx_write(g: Gfx, mut s: Stream, bytes: u64) -> u64 needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs {
+        let i = g.slot
+        if s.ring[i] == 0 || s.sizes[i] < bytes {
+            let capacity: u64 = 4096
+            while capacity < bytes { capacity *= 2 }
+            let .Some(buffer) = Platform.buffer(Id { raw: g.device }, capacity, 0) else {
+                fail EngineError { message: "Insufficient Metal memory for $capacity bytes of frame data" }
+            }
+            if s.ring[i] != 0 { Platform.release(Id { raw: s.ring[i] }) }
+            s.ring[i] = buffer.raw
+            s.sizes[i] = capacity
+        }
+        Platform.contents(Id { raw: s.ring[i] })
+    } else {
+        vk_reserve(g.device,mut s.sdl,std.num.max(bytes,16),8)?
+        vk_need(Platform.map_transfer(g.device,s.sdl.staging,true),"Map frame data")?
+    }
+}
+priv fn gfx_send(g: Gfx, s: Stream, bytes: u64) needs { Platform } {
+    if std.os.target() is .MacOs { return }
+    let pass = Platform.begin_copy(g.command)
+    vk_send(g.device,pass,s.sdl,std.num.max(bytes,16))
+    Platform.end_copy(pass)
+}
+/// The buffer that holds this frame's bytes.
+priv fn gfx_stream(g: Gfx, s: Stream) -> u64 { if std.os.target() is .MacOs { s.ring[g.slot] } else { s.sdl.gpu } }
+priv fn gfx_stream_count(s: Stream) -> u64 {
+    if std.os.target() is .MacOs {
+        let n: u64 = 0
+        for id in s.ring { if id != 0 { n += 1 } }
+        n
+    } else if s.sdl.gpu != 0 { 2 } else { 0 }
+}
+priv fn gfx_free_stream(g: Gfx, s: Stream) needs { Platform } {
+    if std.os.target() is .MacOs { for id in s.ring { if id != 0 { Platform.release(Id { raw: id }) } } }
+    else { vk_free_buffer(g.device,s.sdl) }
+}
+
+@derive(Copy, Eq)
+priv enum MeshPart { Vertices, Indices, Weights }
+
+/// One buffer of a mesh, or 0 when the mesh has none of it.
+priv fn gfx_mesh_buffer(g: Gfx, m: Mesh, part: MeshPart) -> u64 needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs {
+        if part == .Weights && m.influences.is_empty() { return 0 }
+        let device = Id { raw: g.device }
+        let made = match part {
+            .Vertices => Platform.vertices(device, m.vertices, m.vertices.len()*std.mem.size_of<Vertex>(), 0),
+            .Indices => Platform.indices(device, m.indices, m.indices.len()*4, 0),
+            .Weights => Platform.influences(device, m.influences, m.influences.len()*std.mem.size_of<Influence>(), 0),
+        }
+        let .Some(buffer) = made else { fail EngineError { message: "Insufficient Metal memory for a mesh" } }
+        buffer.raw
+    } else {
+        let which: u32 = match part { .Vertices => 0, .Indices => 1, .Weights => 2 }
+        vk_static_buffer(g.device,g.command,m,which)?
+    }
+}
+/// A storage buffer that never changes.
+priv fn gfx_rows(g: Gfx, rows: [Vec4]) -> u64 needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs {
+        let .Some(buffer) = Platform.rows(Id { raw: g.device }, rows, rows.len()*16, 0) else {
+            fail EngineError { message: "Insufficient Metal memory for a mesh" }
+        }
+        buffer.raw
+    } else { vk_static_rows(g.device,g.command,rows)? }
+}
+priv fn gfx_free_buffer(g: Gfx, id: u64) needs { Platform } {
+    if id == 0 { return }
+    if std.os.target() is .MacOs { Platform.release(Id { raw: id }) } else { Platform.free_buffer(g.device,id) }
+}

@@ -16,6 +16,7 @@ priv fn adopt_bank(move staging: Assets) -> SceneBank {
     for m in mut materials {
         if m.texture is .Some(t) { m.texture = .Some(TextureId {index:t.index, generation:identity}) }
         if m.normal_texture is .Some(t) { m.normal_texture = .Some(TextureId {index:t.index, generation:identity}) }
+        if m.emission_texture is .Some(t) { m.emission_texture = .Some(TextureId {index:t.index, generation:identity}) }
         if m.surface_texture is .Some(t) { m.surface_texture = .Some(TextureId {index:t.index, generation:identity}) }
     }
     SceneBank {generation:identity, meshes:move meshes,bounds:move bounds,materials:move materials,textures:move textures}

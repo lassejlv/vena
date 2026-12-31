@@ -38,6 +38,7 @@ priv fn file_material(m: FileMaterial, doc: Glb, images: [TextureId]) -> Materia
         normal_texture: file_map(m.normal,doc,images)?,
         normal_scale: if m.normal is .Some(n) { n.scale } else { 1.0 },
         surface_texture: file_map(m.pbr.surface,doc,images)?,
+        emission_texture: file_map(m.glow,doc,images)?,
         clearcoat: coat.factor, clearcoat_roughness: coat.roughness,
     }
 }
@@ -67,6 +68,8 @@ priv fn file_mesh(doc: Glb, data: [u8], p: FilePrimitive) -> Mesh fails { Engine
     let n = pos.count
     if pos.component != 5126 || n > 4000000 { fail invalid("expected at most four million FLOAT positions") }
     let normals = optional_access(doc,p.attributes.normal,3,n)?
+    // glTF says to ignore tangents that come without normals.
+    let tangents: Option<Access> = if normals is .Some(_) { optional_access(doc,p.attributes.tangent,4,n)? } else { .None }
     let uv = optional_access(doc,p.attributes.uv,2,n)?
     let uv1 = optional_access(doc,p.attributes.uv1,2,n)?
     let colors = optional_access(doc,p.attributes.color,0,n)?
@@ -80,10 +83,15 @@ priv fn file_mesh(doc: Glb, data: [u8], p: FilePrimitive) -> Mesh fails { Engine
     let mesh = Mesh.new()
     mesh.vertices.reserve(n)
     if joints is .Some(_) { mesh.influences.reserve(n) }
+    if tangents is .Some(_) { mesh.tangents.reserve(n) }
     for i in 0..n {
         let point = vec_at(pos,data,i,0)?.xyz()
         let vertex = Vertex { position: point, normal: Vec3 {} }
         if normals is .Some(a) { vertex.normal = vec_at(a,data,i,0)?.xyz().unit() }
+        if tangents is .Some(a) {
+            let t = vec_at(a,data,i,0)?
+            mesh.tangents.push(t.xyz().unit().extend(if t.w < 0.0 { -1.0 } else { 1.0 }))
+        }
         if colors is .Some(c) { vertex.color = vec_at(c,data,i,0)? }
         if uv is .Some(t) {
             vertex.u = component(t,data,i,0)?
@@ -146,6 +154,7 @@ priv fn load_primitives(mut a: Assets, doc: Glb, data: [u8], move decoded: Vec<T
                 mat = materials[index]
             }
             let mesh = file_mesh(doc,data,p)?
+            if mesh.tangents.is_empty() && a.material(mat).normal_texture is .Some(_) { mesh.generate_tangents() }
             vertices += mesh.vertices.len()
             if vertices > 8000000 { fail invalid("combined mesh budget exceeded") }
             let id = a.add_mesh(move mesh)

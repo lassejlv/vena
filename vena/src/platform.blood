@@ -433,6 +433,25 @@ pub extern service Platform {
     fn driver_name(device: u64) -> u64 = "SDL_GetGPUDeviceDriver"
     fn init_sdl_part(flags: u32) -> bool = "SDL_InitSubSystem"
     fn set_minimum(win: u64, w: i32, h: i32) -> bool = "SDL_SetWindowMinimumSize"
+
+    // The frame layer in frame/gfx.blood
+    @objc_class("MTLSamplerDescriptor") fn sampler_class() -> Id
+    @objc("setMinFilter:") fn sampler_min(desc: Id, filter: u64)
+    @objc("setMagFilter:") fn sampler_mag(desc: Id, filter: u64)
+    @objc("setMipFilter:") fn sampler_mip(desc: Id, filter: u64)
+    @objc("setSAddressMode:") fn sampler_s(desc: Id, mode: u64)
+    @objc("setTAddressMode:") fn sampler_t(desc: Id, mode: u64)
+    @objc("setCompareFunction:") fn sampler_compare(desc: Id, op: u64)
+    @objc("newSamplerStateWithDescriptor:") fn sampler_state(device: Id, desc: Id) -> Option<Id>
+    @objc("setFragmentSamplerState:atIndex:") fn fragment_sampler(enc: Id, state: Id, slot: u64)
+    @objc("setVertexBytes:length:atIndex:") fn vertex_rows(enc: Id, @ptr data: [Vec4], size: u64, slot: u64)
+    @objc("setFragmentBytes:length:atIndex:") fn fragment_rows(enc: Id, @ptr data: [Vec4], size: u64, slot: u64)
+    @objc("newBufferWithBytes:length:options:") fn rows(device: Id, @ptr data: [Vec4], size: u64, options: u64) -> Option<Id>
+    fn copy_rows(dst: u64, @ptr data: [Vec4], size: u64) -> u64 = "memcpy"
+    fn push_vertex_rows(cmd: u64, slot: u32, @ptr data: [Vec4], size: u32) = "SDL_PushGPUVertexUniformData"
+    fn push_fragment_rows(cmd: u64, slot: u32, @ptr data: [Vec4], size: u32) = "SDL_PushGPUFragmentUniformData"
+    fn bind_fragment_storage(enc: u64, first: u32, @ptr buffers: [u64], count: u32) = "SDL_BindGPUFragmentStorageBuffers"
+    fn sdl_viewport(enc: u64, area: VkViewport) = "SDL_SetGPUViewport"
 }
 
 priv fn pool() -> Id needs { Platform } { Platform.create(Platform.pool_class()) }

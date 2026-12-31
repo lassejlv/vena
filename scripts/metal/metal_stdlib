@@ -1,0 +1,168 @@
+// Just enough of Metal's standard library for clang to check generated shaders
+// on a machine without Apple's compiler. scripts/shaders.py compiles against it
+// as C++ for OpenCL, which knows address spaces and vector swizzles. It proves
+// syntax, names, types and most address spaces. It says nothing about Apple's own
+// limits, warnings or code generation. Add a declaration when a shader needs a
+// function that is missing, with the signature from Apple's specification.
+#pragma once
+
+#define device global
+#define thread __generic
+#define threadgroup local
+#define vertex
+#define fragment
+#define discard_fragment() ((void)0)
+
+typedef unsigned int uint;
+typedef unsigned short ushort;
+typedef __SIZE_TYPE__ size_t;
+
+#define VENA_VECTORS(T) \
+    typedef T T##2 __attribute__((ext_vector_type(2))); \
+    typedef T T##3 __attribute__((ext_vector_type(3))); \
+    typedef T T##4 __attribute__((ext_vector_type(4)));
+VENA_VECTORS(float)
+VENA_VECTORS(int)
+VENA_VECTORS(uint)
+VENA_VECTORS(ushort)
+// Clang compares vectors into vectors of int.
+typedef int2 bool2;
+typedef int3 bool3;
+typedef int4 bool4;
+
+// Clang has no constructor with several arguments for its own vectors, so the
+// script writes make_float3(...) where Metal has float3(...).
+#define VENA_MAKE(T) \
+    T##2 make_##T##2(T x) { return (T##2)(x); } \
+    T##2 make_##T##2(T x, T y) { T##2 v; v.x = x; v.y = y; return v; } \
+    T##3 make_##T##3(T x) { return (T##3)(x); } \
+    T##3 make_##T##3(T x, T y, T z) { T##3 v; v.x = x; v.y = y; v.z = z; return v; } \
+    T##3 make_##T##3(T##2 a, T z) { return make_##T##3(a.x,a.y,z); } \
+    T##3 make_##T##3(T x, T##2 a) { return make_##T##3(x,a.x,a.y); } \
+    T##4 make_##T##4(T x) { return (T##4)(x); } \
+    T##4 make_##T##4(T x, T y, T z, T w) { T##4 v; v.x = x; v.y = y; v.z = z; v.w = w; return v; } \
+    T##4 make_##T##4(T##3 a, T w) { return make_##T##4(a.x,a.y,a.z,w); } \
+    T##4 make_##T##4(T x, T##3 a) { return make_##T##4(x,a.x,a.y,a.z); } \
+    T##4 make_##T##4(T##2 a, T##2 b) { return make_##T##4(a.x,a.y,b.x,b.y); } \
+    T##4 make_##T##4(T##2 a, T z, T w) { return make_##T##4(a.x,a.y,z,w); } \
+    T##4 make_##T##4(T x, T y, T##2 b) { return make_##T##4(x,y,b.x,b.y); } \
+    T##4 make_##T##4(T x, T##2 a, T w) { return make_##T##4(x,a.x,a.y,w); }
+VENA_MAKE(float)
+VENA_MAKE(int)
+VENA_MAKE(uint)
+
+#define VENA_CONVERT(T,F) \
+    T##2 make_##T##2(F##2 a) { return __builtin_convertvector(a,T##2); } \
+    T##3 make_##T##3(F##3 a) { return __builtin_convertvector(a,T##3); } \
+    T##4 make_##T##4(F##4 a) { return __builtin_convertvector(a,T##4); }
+VENA_CONVERT(float,float)
+VENA_CONVERT(float,int)
+VENA_CONVERT(float,uint)
+VENA_CONVERT(int,float)
+VENA_CONVERT(int,int)
+VENA_CONVERT(int,uint)
+VENA_CONVERT(uint,float)
+VENA_CONVERT(uint,int)
+VENA_CONVERT(uint,uint)
+
+#define VENA_MATRIX(N,ARGS,FILL) \
+struct float##N##x##N { \
+    float##N columns[N]; \
+    float##N##x##N() = default; \
+    float##N##x##N(ARGS) { FILL } \
+    float##N##x##N(const thread float##N##x##N& m) { for (int i=0;i<N;i++) columns[i] = m.columns[i]; } \
+    float##N##x##N(const constant float##N##x##N& m) { for (int i=0;i<N;i++) columns[i] = m.columns[i]; } \
+    thread float##N##x##N& operator=(const thread float##N##x##N& m) { for (int i=0;i<N;i++) columns[i] = m.columns[i]; return *this; } \
+    thread float##N##x##N& operator=(const constant float##N##x##N& m) { for (int i=0;i<N;i++) columns[i] = m.columns[i]; return *this; } \
+    thread float##N& operator[](int i) { return columns[i]; } \
+    const thread float##N& operator[](int i) const { return columns[i]; } \
+    const constant float##N& operator[](int i) const constant { return columns[i]; } \
+}; \
+float##N operator*(const thread float##N##x##N& m, float##N v) { return v; } \
+float##N operator*(const constant float##N##x##N& m, float##N v) { return v; } \
+float##N##x##N operator*(const thread float##N##x##N& m, float s) { return m; } \
+float##N##x##N operator*(const constant float##N##x##N& m, float s) { return m; } \
+float##N##x##N operator*(const thread float##N##x##N& a, const thread float##N##x##N& b) { return a; } \
+float##N##x##N operator*(const constant float##N##x##N& a, const thread float##N##x##N& b) { return b; } \
+float##N##x##N transpose(const thread float##N##x##N& m) { return m; }
+#define VENA_COMMA ,
+VENA_MATRIX(2,float2 a VENA_COMMA float2 b,columns[0]=a; columns[1]=b;)
+VENA_MATRIX(3,float3 a VENA_COMMA float3 b VENA_COMMA float3 c,columns[0]=a; columns[1]=b; columns[2]=c;)
+VENA_MATRIX(4,float4 a VENA_COMMA float4 b VENA_COMMA float4 c VENA_COMMA float4 d,columns[0]=a; columns[1]=b; columns[2]=c; columns[3]=d;)
+
+namespace metal {
+#define VENA_EACH(F) F(float) F(float2) F(float3) F(float4)
+#define VENA_ONE(T) \
+    T abs(T); T sqrt(T); T rsqrt(T); T exp(T); T exp2(T); T log(T); T log2(T); T pow(T,T); T sin(T); T cos(T); T tan(T); \
+    T atan2(T,T); T acos(T); T asin(T); T floor(T); T ceil(T); T fract(T); T round(T); T trunc(T); T fmod(T,T); T sign(T); T step(T,T); \
+    T mix(T,T,T); T smoothstep(T,T,T); T fma(T,T,T); T min(T,T); T max(T,T); T clamp(T,T,T); T saturate(T); \
+    T dfdx(T); T dfdy(T); T fwidth(T);
+VENA_EACH(VENA_ONE)
+#define VENA_SPACE(T) \
+    float dot(T,T); float length(T); float length_squared(T); float distance(T,T); T normalize(T); T reflect(T,T); T refract(T,T,float);
+VENA_SPACE(float2) VENA_SPACE(float3) VENA_SPACE(float4)
+float3 cross(float3,float3);
+#define VENA_WHOLE(T) T min(T,T); T max(T,T); T clamp(T,T,T); T abs(T);
+VENA_WHOLE(int) VENA_WHOLE(int2) VENA_WHOLE(int3) VENA_WHOLE(int4)
+#define VENA_POSITIVE(T) T min(T,T); T max(T,T); T clamp(T,T,T);
+VENA_POSITIVE(uint) VENA_POSITIVE(uint2) VENA_POSITIVE(uint3) VENA_POSITIVE(uint4)
+bool any(bool2); bool any(bool3); bool any(bool4);
+bool all(bool2); bool all(bool3); bool all(bool4);
+#define VENA_SELECT(T,B) T select(T,T,B);
+VENA_SELECT(float,bool) VENA_SELECT(float2,bool2) VENA_SELECT(float3,bool3) VENA_SELECT(float4,bool4)
+bool isnan(float); bool isinf(float);
+uint as_type_uint(float); float as_type_float(uint);
+
+namespace fast {
+#define VENA_FAST(T) T min(T,T); T max(T,T); T clamp(T,T,T);
+VENA_EACH(VENA_FAST)
+float2 normalize(float2); float3 normalize(float3); float4 normalize(float4);
+float length(float2); float length(float3); float length(float4);
+float distance(float2,float2); float distance(float3,float3);
+}
+namespace precise {
+VENA_EACH(VENA_FAST)
+}
+
+struct sampler {};
+struct bias { explicit bias(float); };
+struct level { explicit level(float); };
+struct gradient2d { gradient2d(float2,float2); };
+struct gradientcube { gradientcube(float3,float3); };
+
+template<typename T> struct texel;
+template<> struct texel<float> { typedef float4 four; };
+template<> struct texel<int> { typedef int4 four; };
+template<> struct texel<uint> { typedef uint4 four; };
+
+template<typename T> struct texture2d {
+    typedef typename texel<T>::four four;
+    four sample(sampler,float2) const; four sample(sampler,float2,int2) const;
+    four sample(sampler,float2,bias) const; four sample(sampler,float2,level) const; four sample(sampler,float2,gradient2d) const;
+    four read(uint2,uint level = 0) const;
+    uint get_width(uint level = 0) const; uint get_height(uint level = 0) const; uint get_num_mip_levels() const;
+};
+template<typename T> struct texture2d_array {
+    typedef typename texel<T>::four four;
+    four sample(sampler,float2,uint) const; four sample(sampler,float2,uint,level) const; four sample(sampler,float2,uint,bias) const;
+    four read(uint2,uint,uint level = 0) const;
+    uint get_width(uint level = 0) const; uint get_height(uint level = 0) const; uint get_array_size() const; uint get_num_mip_levels() const;
+};
+template<typename T> struct texturecube {
+    typedef typename texel<T>::four four;
+    four sample(sampler,float3) const; four sample(sampler,float3,level) const; four sample(sampler,float3,bias) const; four sample(sampler,float3,gradientcube) const;
+    uint get_width(uint level = 0) const; uint get_height(uint level = 0) const; uint get_num_mip_levels() const;
+};
+template<typename T> struct depth2d {
+    float sample(sampler,float2) const; float sample(sampler,float2,level) const;
+    float sample_compare(sampler,float2,float) const; float sample_compare(sampler,float2,float,level) const;
+    float sample_compare(sampler,float2,float,int2) const;
+    float read(uint2,uint level = 0) const;
+    uint get_width(uint level = 0) const; uint get_height(uint level = 0) const; uint get_num_mip_levels() const;
+};
+template<typename T> struct depth2d_array {
+    float sample(sampler,float2,uint) const; float sample(sampler,float2,uint,level) const;
+    float sample_compare(sampler,float2,uint,float) const; float sample_compare(sampler,float2,uint,float,level) const;
+    uint get_width(uint level = 0) const; uint get_height(uint level = 0) const; uint get_array_size() const;
+};
+}
