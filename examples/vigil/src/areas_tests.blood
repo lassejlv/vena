@@ -67,8 +67,8 @@ test "every mapped material has its three maps, in tiles of a power of two" {
                 assert image.width == image.height && (image.width & (image.width-1)) == 0 && image.width <= 512
             }
         }
-        // Several materials share the stone maps.
-        assert w.assets.texture_count() <= 16
+        // Several materials share the stone maps. Cracks and what puddles reflect come on top.
+        assert w.assets.texture_count() <= 17
     }
 }
 
@@ -92,31 +92,53 @@ test "the faces of the stones look outward and their maps are not mirrored" {
     for p in room.vertices { if p.normal.y < -0.9 { assert p.position.y > 0.0 } }
 }
 
-test "a light fades before it gives up its place, so none of them pops" {
+test "every light of the level burns at once, and the ones that ask keep their shadow while they flicker" {
     provide { std.sys.SystemFs, vena.Platform } {
         let app = game("$LEVELS/$LEVEL",false)?
-        let c: view Course = app.game.course
-        assert c.lights.len() > SHOWN && c.lights.any({ l => l.shadow }) && c.lights.any({ l => l.waits })
-        let all = burning(c,1.0,0.0)
-        assert burning(c,0.0,0.0).len()+1 == all.len()
-        let .Some(s) = app.game.look.on else { assert false; return }
-        // Walk from the hall to the court and add up what reaches the player.
-        let last: Option<f32> = .None
-        for i in 0..2400 {
-            let at = v(0.6,-3.5+3.5*ease(47.0,30.0,76.0-0.03*i.to_f32()),76.0-0.03*i.to_f32())
-            light_up(mut app.world,s.lights,all,at)
-            let sum: f32 = 0.0
-            for k in 0..SHOWN {
-                let (spot,shine) = (app.world.transforms.get(s.lights[k]),app.world.lights.get(s.lights[k]))
-                if spot is .Some(t) && shine is .Some(l) && l.range > 0.0 {
-                    let d = t.translation.sub(at).length()
-                    let fade = (1.0-d*d/(l.range*l.range)).max(0.0)
-                    sum += l.light.x.max(l.light.y)*fade*fade/(0.12+d*d)
-                }
+        // The brazier and both lanterns come on top.
+        assert app.game.course.lights.len()+3 <= LAMPS && app.game.course.lights.len()+4 <= vena.Quality.Low.level().lamps
+        assert app.game.course.lights.any({ l => l.shadow }) && app.game.course.lights.any({ l => l.waits })
+        for kindled in [false,true] {
+            app.game.now.kindled = kindled
+            hold(mut app,[],150)
+            let .Some(s) = app.game.look.on else { assert false; return }
+            let (lit,shadows,first): (u64,u64,u64) = (0,0,0)
+            for e in s.lights {
+                let .Some(l) = app.world.lights.get(e) else { assert false; return }
+                if l.range > 0.0 && l.light.length() > 0.0 { lit += 1 }
+                if l.shadows { shadows += 1 }
+                if l.shadows && l.priority > 2.5 { first += 1 }
             }
-            if last is .Some(before) { assert (sum-before).abs() < 0.12+0.12*before }
-            last = .Some(sum)
+            // One more goes with the staff. The lamp that the player lights comes before the others.
+            let waiting: u64 = if kindled { 0 } else { 1 }
+            assert lit == app.game.course.lights.len()-waiting+1
+            assert shadows == [l.id.clone() for l in app.game.course.lights if l.shadow].len()-waiting && first == 1-waiting
         }
+    }
+}
+
+test "effects end with the game that made them, and never pile up" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let app = game("$LEVELS/$LEVEL",false)?
+        app.play(vena.Replay.load(ROUTE)?)?
+        let input = vena.Input.new()
+        let (most,marks): (u64,u64) = (0,0)
+        while app.game.now.phase != .Won && app.game.now.ticks < 9000 {
+            app.step(TICK,input)
+            most = std.num.max(most,app.world.effects.count())
+            marks = std.num.max(marks,app.world.effects.mark_count())
+        }
+        assert app.game.now.phase == .Won && most > 100 && most < 2000 && marks > 2 && app.world.effects.figures.len() == 2
+        begin(mut app.world,mut app.game)
+        hold(mut app,[],2)
+        assert app.world.effects.mark_count() == 0 && app.world.effects.figures.len() == 2
+        // The menu stops them where they are.
+        let paused = game("$LEVELS/$LEVEL",false)?
+        hold(mut paused,[],30)
+        tap(mut paused,.C)
+        let still = paused.world.effects.count()
+        hold(mut paused,[],30)
+        assert paused.world.effects.pace == 0.0 && still > 20 && paused.world.effects.count() == still
     }
 }
 

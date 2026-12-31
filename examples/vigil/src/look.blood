@@ -8,9 +8,9 @@ priv fn flat(a: vena.Vec3) -> vena.Vec3 { v(a.x,0.0,a.z) }
 priv struct Look {
     on: Option<Scenery> = .None,
     revision: u64 = 0,
-    sparks: Vec<Spark> = [],
-    next: u64 = 0,
+    /// Counts the marks, so that no two are turned alike.
     seed: u64 = 1,
+    ticks: u64 = 0,
     /// Red edges after a hit, and black after a defeat.
     hurt: f32 = 0.0,
     wake: f32 = 0.0,
@@ -32,9 +32,11 @@ priv struct Look {
     needle: f32 = 0.0,
     fire: f32 = 0.0,
     ready: f32 = 1.0,
-    /// Where both weapons have been in the last ticks, the newest last.
-    my_trail: Vec<vena.Vec3> = [],
-    his_trail: Vec<vena.Vec3> = [],
+    /// Where the tips of both weapons were after the last two ticks, and whether they hit.
+    my_tips: [vena.Vec3; 2] = [vena.Vec3 {},vena.Vec3 {}],
+    his_tips: [vena.Vec3; 2] = [vena.Vec3 {},vena.Vec3 {}],
+    my_draw: bool = false,
+    his_draw: bool = false,
     moving: bool = false,
     // For the HUD.
     mine: f32 = 1.0,
@@ -57,12 +59,10 @@ priv struct Scenery {
     guard: Skin,
     sounds: Sounds,
     bolts: Vec<vena.Entity>,
-    /// Links of the trail behind each weapon.
-    trails: (Vec<vena.Entity>,Vec<vena.Entity>),
+    shows: Shows,
     marker: vena.Entity,
     /// A ring that opens where the guard stops a hit.
     ward: vena.Entity,
-    flames: Vec<vena.Entity>,
     tongue: Tongue,
     ambience: Ambience,
     /// The stones, vaults and cloth that the level only names.
@@ -75,16 +75,9 @@ priv struct Scenery {
     handle: Option<vena.Entity> = .None,
     lit: vena.MaterialId,
     glass: vena.MaterialId,
-    /// The lights of the level that matter now, and one that goes with the staff and its bolts.
+    /// One for each light that can burn, and one that goes with the staff and its bolts.
     lights: Vec<vena.Entity>,
 }
-
-@derive(Copy)
-priv struct Spark { entity: vena.Entity, at: vena.Vec3 = vena.Vec3 {}, velocity: vena.Vec3 = vena.Vec3 {}, age: f32 = 1.0, life: f32 = 0.0, size: f32 = 0.0, weight: f32 = 9.0 }
-
-@derive(Copy, Eq)
-priv enum Glow { Warm, Pale, Dust }
-priv const EACH: u64 = 28
 
 priv fn noise(index: u64) -> f32 {
     let n = index.wrapping_mul(2654435761)
@@ -92,21 +85,10 @@ priv fn noise(index: u64) -> f32 {
     ((h ^ (h >> 13)) & 65535).to_f32()/65535.0
 }
 
-priv fn chance(mut look: Look) -> f32 {
+/// A turn that differs from mark to mark.
+priv fn any_turn(mut look: Look) -> f32 {
     look.seed += 1
-    noise(look.seed)*2.0-1.0
-}
-
-priv fn burst(mut look: Look, kind: Glow, count: u64, at: vena.Vec3, way: vena.Vec3, spread: f32, size: f32, life: f32, weight: f32 = 9.0) {
-    let base: u64 = match kind { .Warm => 0, .Pale => EACH, .Dust => 2*EACH }
-    for _i in 0..count {
-        look.next = (look.next+1)%EACH
-        let i = base+look.next
-        if i >= look.sparks.len() { return }
-        let off = v(chance(mut look),chance(mut look),chance(mut look)).mul(spread)
-        let scale = 0.7+0.3*chance(mut look)
-        look.sparks[i] = Spark { entity: look.sparks[i].entity, at, velocity: way.add(off), age: 0.0, life: life*scale, size: size*scale, weight }
-    }
+    noise(look.seed)*std.f32.TAU
 }
 
 priv fn country(mut w: vena.World) {
@@ -150,64 +132,58 @@ priv fn country(mut w: vena.World) {
 // throw shadows into the courts and a lantern shows up when it is lit.
 priv fn daylight(mut w: vena.World) {
     w.environment = vena.Environment {
-        horizon: vena.srgb(0xdcd6ca), zenith: vena.srgb(0x7f9aa6), ground: vena.srgb(0x625e52),
-        fog: 0.0062, ambient: 0.44, exposure: 0.95, bloom: 0.06,
+        horizon: vena.srgb(0xdcd2c0), zenith: vena.srgb(0x8797a0), ground: vena.srgb(0x6a6250),
+        reflections: true,
     }
+    w.picture = vena.Picture { adapt: vena.Adaptation { on: true, least: 0.7, most: 1.7 }, smooth: true, contrast: 1.06, warmth: 0.12 }
     w.camera.near = 0.08
     w.camera.far = 420.0
 }
 
-priv fn build(mut w: vena.World, g: Vigil) -> (Scenery,Vec<Spark>) {
-    let warm = glow(mut w,0xffa24d,5.0)
+priv fn build(mut w: vena.World, g: Vigil) -> Scenery {
     let pale = glow(mut w,0xffe2b8,6.0)
-    let dust = paint(mut w,0xb8ab93,1.0)
     let bead = w.assets.add_mesh(vena.sphere(1.0,12,8))
-    let sparks: Vec<Spark> = []
-    for mat in [warm,pale,dust] { for _i in 0..EACH { sparks.push(Spark { entity: w.spawn_mesh(bead,mat) }) } }
     let bolts: Vec<vena.Entity> = []
     for _i in 0..4 { bolts.push(w.spawn_mesh(bead,pale)) }
     let marker = w.spawn_mesh(bead,pale)
-    let flames: Vec<vena.Entity> = []
-    for i in 0..7 { flames.push(w.spawn_mesh(bead,if i%2 == 0 { warm } else { pale })) }
     let lights: Vec<vena.Entity> = []
-    for _i in 0..=SHOWN { lights.push(w.spawn_light(v(0.0,-50.0,0.0),vena.PointLight { light: vena.Vec3 {}, range: 0.0 })) }
-    let link = w.assets.add_mesh(vena.sphere(0.5,8,6))
-    let trails = ([w.spawn_mesh(link,pale) for _i in 0..TRAIL-1],[w.spawn_mesh(link,warm) for _i in 0..TRAIL-1])
+    for _i in 0..=LAMPS { lights.push(w.spawn_light(v(0.0,-50.0,0.0),vena.PointLight { light: vena.Vec3 {}, range: 0.0 })) }
     let hoop = w.assets.add_mesh(vena.torus(1.0,0.07,36,8))
     let ward = w.spawn_mesh(hoop,pale)
     w.set_visible(ward,false)
-    for s in sparks { w.set_visible(s.entity,false) }
     for e in bolts { w.set_visible(e,false) }
-    for e in flames { w.set_visible(e,false) }
-    for e in trails.0 { w.set_visible(e,false) }
-    for e in trails.1 { w.set_visible(e,false) }
     w.set_visible(marker,false)
-    let s = Scenery {
+    Scenery {
         player: Skin.new(w,g.warden), guard: Skin.new(w,g.sentry),
-        sounds: Sounds.new(mut w), bolts: move bolts, trails: move trails, marker, ward, flames: move flames,
+        sounds: Sounds.new(mut w), bolts: move bolts, marker, ward,
+        shows: Shows { crack: w.assets.add_texture(crack_image()) },
         tongue: Tongue.new(mut w), ambience: Ambience.new(mut w), shop: Workshop {},
         lit: glow(mut w,0xffb45e,7.0), glass: paint(mut w,0x8d8571,0.35), lights: move lights,
     }
-    (s,sparks)
 }
 
 /// After every change to the level: find its moving parts again, and furnish it.
-priv fn find_parts(mut w: vena.World, mut s: Scenery, c: Course) {
+priv fn find_parts(mut w: vena.World, mut s: Scenery, g: Vigil) {
     s.lamps.clear()
     s.lever = .None
     s.handle = .None
     s.wick = .None
+    let bowls: Vec<vena.Entity> = []
     if w.scene_doc() is .Some(doc) {
         for o in doc.objects {
             let .Some(e) = w.scene_entity(o.id) else { continue }
-            if o.role == "lamp" && c.checkpoints.find_index({ x => x.id == o.target }) is .Some(k) { s.lamps.push((e,k)) }
+            if o.role == "lamp" && g.course.checkpoints.find_index({ x => x.id == o.target }) is .Some(k) { s.lamps.push((e,k)) }
             if o.role == "arm" { s.lever = .Some(e) }
             if o.role == "handle" { s.handle = .Some(e) }
             if o.role == "wick" { s.wick = .Some(e) }
+            // A flame is light, and the bowl under it would throw a shadow as wide as the room.
+            if o.role == "flame" || o.role == "wick" || o.id.ends_with("-bowl") || o.id.ends_with("-arm") || o.id == "brazier-rim" || o.id == "brazier-coal" { bowls.push(e) }
         }
     }
+    for e in bowls { let _ = w.renderables.edit(e) { r => r.casts_shadow = false } }
     furnish(mut w,mut s.shop)
-    s.ambience.start(mut w,c.sources)
+    s.ambience.start(mut w,g.course.sources)
+    start_effects(mut w,mut s.shows,g)
 }
 
 /// The camera's direction, at the player's place.
@@ -243,11 +219,11 @@ priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
             .Land(drop) => {
                 let hit = (drop/9.0).clamp(0.0,1.0)
                 let _ = s.sounds.play(mut w,.Land,0.16+0.24*hit)
-                burst(mut g.look,.Dust,5,me.sub(v(0.0,HIP-0.05,0.0)),v(0.0,0.5,0.0),1.2,0.05,0.35)
+                burst(mut w,.Dust,5,me.sub(v(0.0,HIP-0.05,0.0)),v(0.0,0.5,0.0),1.2,0.05,0.35)
             },
             .Cast(at) => {
                 let _ = s.sounds.play(mut w,.Cast,0.4)
-                burst(mut g.look,.Pale,6,at,vena.Vec3 {},1.6,0.03,0.22,2.0)
+                burst(mut w,.Pale,6,at,vena.Vec3 {},1.6,0.03,0.22,2.0)
                 g.now.follow.shake(0.10)
             },
             .Hit(b) => {
@@ -257,20 +233,22 @@ priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
                     let _ = s.sounds.play(mut w,.Hurt,0.7)
                     s.player.flash = 0.4
                     g.look.hurt = 1.0
-                    burst(mut g.look,.Dust,10,b.at,back,2.2,0.06,0.45)
+                    burst(mut w,.Dust,10,b.at,back,2.2,0.06,0.45)
                     g.now.follow.shake(0.55)
                 } else {
                     let _ = s.sounds.play(mut w,.Hit,if b.bolt { 0.8 } else { 0.6 },.Some(b.at))
                     s.guard.flash = 0.5
                     if g.now.guard.up() { speak(mut w,mut s,mut g,.Found) }
-                    burst(mut g.look,.Warm,12,b.at,back,2.6,0.045,0.38)
+                    burst(mut w,.Warm,12,b.at,back,2.6,0.045,0.38)
+                    flash(mut w,b.at,0xffb060,0.5)
                     g.now.follow.shake(if b.bolt { 0.16 } else { 0.26 })
                 }
             },
             .Blocked { at, bolt } => {
                 // Iron, white sparks that fly wide, and no flash on the guard.
                 let _ = s.sounds.play(mut w,.Block,0.7,.Some(at))
-                burst(mut g.look,.Pale,18,at,forward_of(g.now.guard.facing).mul(1.6).add(v(0.0,1.2,0.0)),4.6,0.042,0.36,6.0)
+                burst(mut w,.Pale,18,at,forward_of(g.now.guard.facing).mul(1.6).add(v(0.0,1.2,0.0)),4.6,0.042,0.36,6.0)
+                flash(mut w,at,0xffe2b8,0.6)
                 g.look.block = 1.0
                 g.look.warned = 4.0
                 g.look.warded = at
@@ -280,30 +258,32 @@ priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
             .Dodged(at) => {
                 // The weapon meets the floor where the player was.
                 let _ = s.sounds.play(mut w,.Land,0.4)
-                burst(mut g.look,.Dust,16,at.sub(v(0.0,HIP-0.08,0.0)),v(0.0,1.6,0.0),2.4,0.085,0.6)
+                burst(mut w,.Dust,16,at.sub(v(0.0,HIP-0.08,0.0)),v(0.0,1.6,0.0),2.4,0.085,0.6)
+                crater(mut w,s.shows,at.sub(v(0.0,HIP,0.0)),any_turn(mut g.look))
                 speak(mut w,mut s,mut g,.Heavy)
                 g.now.follow.shake(0.18)
             },
             .Clang { at, normal, bolt } => {
                 let away = normal.mul(1.8).add(v(0.0,0.8,0.0))
                 let _ = s.sounds.play(mut w,if bolt { .Burst } else { .Clang },if bolt { 0.6 } else { 0.42 },.Some(at))
-                burst(mut g.look,if bolt { .Pale } else { .Warm },9,at,away,1.7,0.035,0.32)
-                burst(mut g.look,.Dust,5,at,away,1.0,0.055,0.5)
+                burst(mut w,if bolt { .Pale } else { .Warm },9,at,away,1.7,0.035,0.32)
+                burst(mut w,.Dust,5,at,away,1.0,0.055,0.5)
+                scar(mut w,s.shows,at,normal,bolt,any_turn(mut g.look))
                 if !bolt { g.now.follow.shake(0.20) }
             },
             .NotReady(at) => {
                 // A puff of grey where a bolt would have left.
                 let _ = s.sounds.play(mut w,.Fizzle,0.36)
                 let ahead = forward_of(g.now.player.facing)
-                burst(mut g.look,.Dust,6,at.add(ahead.mul(0.95)).add(v(0.0,0.5,0.0)),ahead.mul(0.6),0.7,0.04,0.4,-1.0)
+                burst(mut w,.Dust,6,at.add(ahead.mul(0.95)).add(v(0.0,0.5,0.0)),ahead.mul(0.6),0.7,0.04,0.4,-1.0)
             },
             .NotYet => {
                 let _ = s.sounds.play(mut w,.Refuse,0.4)
-                burst(mut g.look,.Dust,8,g.course.brazier.add(v(0.0,0.7,0.0)),v(0.0,0.8,0.0),0.6,0.06,0.7,-1.0)
+                burst(mut w,.Dust,8,g.course.brazier.add(v(0.0,0.7,0.0)),v(0.0,0.8,0.0),0.6,0.06,0.7,-1.0)
             },
             .Kindled => {
                 let _ = s.sounds.play(mut w,.Kindle,0.5)
-                burst(mut g.look,.Warm,16,g.course.wick,v(0.0,1.6,0.0),1.0,0.03,0.8,1.0)
+                burst(mut w,.Warm,16,g.course.wick,v(0.0,1.6,0.0),1.0,0.03,0.8,1.0)
             },
             .Pull => {
                 if g.now.guard.up() && g.now.foe.state != .Patrol { speak(mut w,mut s,mut g,.Round) }
@@ -316,13 +296,14 @@ priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
             },
             .Saved => {
                 let _ = s.sounds.play(mut w,.Saved,0.4)
-                for lamp in s.lamps { if g.now.reached.len() > 0 && g.course.checkpoints[lamp.1].id == g.now.reached[g.now.reached.len()-1] { burst(mut g.look,.Warm,14,middle(w,lamp.0),v(0.0,1.2,0.0),1.1,0.03,0.8,1.0) } }
+                for lamp in s.lamps { if g.now.reached.len() > 0 && g.course.checkpoints[lamp.1].id == g.now.reached[g.now.reached.len()-1] { burst(mut w,.Warm,14,middle(w,lamp.0),v(0.0,1.2,0.0),1.1,0.03,0.8,1.0) } }
             },
             .Defeated => {
                 let _ = s.sounds.play(mut w,.Defeat,0.45)
                 speak(mut w,mut s,mut g,.Over)
             },
             .Resumed => {
+                w.cut()
                 g.look.wake = 1.0
                 g.look.mine = 1.0
                 g.look.hurt = 0.0
@@ -330,12 +311,12 @@ priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
             .GuardDown => {
                 let _ = s.sounds.play(mut w,.Down,0.6)
                 speak(mut w,mut s,mut g,.Fallen)
-                burst(mut g.look,.Dust,18,guard.sub(v(0.0,HIP-0.1,0.0)),v(0.0,0.8,0.0),2.0,0.08,0.7)
+                burst(mut w,.Dust,18,guard.sub(v(0.0,HIP-0.1,0.0)),v(0.0,0.8,0.0),2.0,0.08,0.7)
                 g.now.follow.shake(0.35)
             },
             .Lit => {
                 let _ = s.sounds.play(mut w,.Lit,0.5)
-                burst(mut g.look,.Warm,24,g.course.brazier.add(v(0.0,0.8,0.0)),v(0.0,3.0,0.0),1.8,0.05,1.1,2.0)
+                burst(mut w,.Warm,24,g.course.brazier.add(v(0.0,0.8,0.0)),v(0.0,3.0,0.0),1.8,0.05,1.1,2.0)
                 g.now.follow.shake(0.12)
             },
         }
@@ -348,8 +329,10 @@ priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
         if after == .Search { speak(mut w,mut s,mut g,.Lost) }
         if after == .Patrol && before == .Search { speak(mut w,mut s,mut g,.Quiet) }
     }
-    trace(mut g.look.my_trail,g.now.player,w,g.now.combat)
-    trace(mut g.look.his_trail,g.now.guard,w,g.now.combat)
+    g.look.my_tips = [g.look.my_tips[1],g.now.player.acting.tip(w)]
+    g.look.his_tips = [g.look.his_tips[1],g.now.guard.acting.tip(w)]
+    g.look.my_draw = strikes(g.now.player,g.now.combat)
+    g.look.his_draw = strikes(g.now.guard,g.now.combat)
     // The gates rumble for as long as one of them moves.
     let shifting = g.now.raised is .Some(r) && (g.now.gates[r] < 1.0 || g.now.gates[(r+1)%GATES] > 0.0)
     let moving = !g.menu.open && (shifting || (g.now.kindled && g.now.grille < 1.0))
@@ -392,9 +375,14 @@ priv fn dress(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     if g.look.revision != g.revision {
         g.look.revision = g.revision
         w.audio.listener = listener(w,g)
-        find_parts(mut w,mut s,g.course)
+        find_parts(mut w,mut s,g)
         g.look.air.set = false
+    } else if g.now.phase == .Playing && g.now.ticks < g.look.ticks && g.now.reached.is_empty() {
+        // A new game: nothing of the last one is left.
+        start_effects(mut w,mut s.shows,g)
+        w.cut()
     }
+    g.look.ticks = g.now.ticks
     let dt = if g.menu.open { 0.0 } else { frame.time.delta }
     let now = frame.time.elapsed
     let ahead = (frame.time.alpha-1.0)*0.0166667
@@ -429,25 +417,12 @@ priv fn dress(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
         let _ = w.transforms.edit(s.ward) { t => t = vena.Transform { translation: at, rotation: turn, scale: v(size,thin,size) } }
     } else { w.set_visible(s.ward,false) }
 
-    for pair in [(s.trails.0.clone(),g.look.my_trail.clone(),0.05f32),(s.trails.1.clone(),g.look.his_trail.clone(),0.10)] {
-        for i in 0..pair.0.len() {
-            if i+1 >= pair.1.len() || pair.1[i].sub(pair.1[i+1]).length() < 0.02 { w.set_visible(pair.0[i],false); continue }
-            let (a,b) = (pair.1[i],pair.1[i+1])
-            let along = b.sub(a)
-            let thin = pair.2*(i+1).to_f32()/TRAIL.to_f32()
-            w.set_visible(pair.0[i],true)
-            let turn = vena.Quat.y_rotation(yaw_to(along)).mul(vena.Quat.x_rotation(std.f32.atan2(along.y,flat(along).length())))
-            let _ = w.transforms.edit(pair.0[i]) { t => t = vena.Transform { translation: a.lerp(b,0.5), rotation: turn, scale: v(thin,thin,along.length()*1.25) } }
-        }
-    }
-
     // Bolts are drawn between ticks, like the bodies.
     for i in 0..s.bolts.len() {
         if i >= g.now.combat.bolts.len() { w.set_visible(s.bolts[i],false); continue }
         let b = g.now.combat.bolts[i]
         let at = b.position.add(b.velocity.mul(ahead))
         show(mut w,s.bolts[i],at,vena.splat(0.085))
-        if dt > 0.0 { burst(mut g.look,.Warm,1,at,vena.Vec3 {},0.35,0.035,0.26,0.5) }
     }
     // A point of light where the bolt will land, the same size at any distance.
     let far = g.now.aim.sub(w.camera.eye).length()
@@ -460,7 +435,7 @@ priv fn dress(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
         let on = g.now.reached.contains(g.course.checkpoints[k].id)
         let mat = if on { s.lit } else { s.glass }
         let _ = w.renderables.edit(e) { r => r.material = mat }
-        if on { lights.push(Burning { at: middle(w,e), color: vena.srgb(0xffa552).mul(9.0+0.8*std.f32.sin(now*9.0+i.to_f32())), range: 7.0 }) }
+        if on { lights.push(Burning { at: middle(w,e), color: vena.srgb(0xffa552).mul(9.0+0.8*std.f32.sin(now*9.0+i.to_f32())), range: 7.0, shadow: false, priority: 1.0 }) }
     }
     let lean: f32 = if g.now.raised is .Some(r) { if g.course.gates[r].at.x < g.course.lever.x { 0.62 } else { -0.62 } } else { 0.0 }
     g.look.needle += (lean-g.look.needle)*(1.0-std.f32.exp(-9.0*dt))
@@ -474,42 +449,22 @@ priv fn dress(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
 
     g.look.fire += ((if g.now.phase == .Won { 1.0f32 } else { 0.0 })-g.look.fire)*(1.0-std.f32.exp(-2.2*dt))
     let bowl = g.course.brazier.add(v(0.0,0.62,0.0))
-    for i in 0..s.flames.len() {
-        if g.look.fire < 0.03 { w.set_visible(s.flames[i],false); continue }
-        let a = i.to_f32()*2.4
-        let beat = 0.75+0.25*std.f32.sin(now*(7.0+i.to_f32())+a*3.0)
-        let out: f32 = if i == 0 { 0.0 } else { 0.27 }
-        let tall = g.look.fire*beat*(if i == 0 { 0.62 } else { 0.40 })
-        show(mut w,s.flames[i],bowl.add(v(out*std.f32.cos(a),0.6*tall,out*std.f32.sin(a))),v(0.15*g.look.fire,tall,0.15*g.look.fire))
-    }
-    if g.look.fire > 0.2 && dt > 0.0 && chance(mut g.look) > 0.55 { burst(mut g.look,.Warm,1,bowl.add(v(0.0,0.5,0.0)),v(0.2,1.8,0.0),0.5,0.03,1.4,-0.6) }
-    if g.look.fire > 0.0 { lights.push(Burning { at: bowl.add(v(0.0,0.9,0.0)), color: vena.srgb(0xff9340).mul(g.look.fire*(34.0+5.0*std.f32.sin(now*11.0))), range: 16.0 }) }
+    if g.look.fire > 0.0 { lights.push(Burning { at: bowl.add(v(0.0,0.9,0.0)), color: vena.srgb(0xff9340).mul(g.look.fire*(34.0+5.0*std.f32.sin(now*11.0))), range: 16.0, shadow: true, priority: 2.0 }) }
     let hand = g.now.player.acting.tip(w)
     let at = if g.now.combat.bolts.is_empty() { hand } else { g.now.combat.bolts[0].position }
     let strength = if g.now.combat.bolts.is_empty() { (if g.now.wish.aiming { 1.6*g.look.ready } else { 0.0 }).max(g.look.air.staff) } else { 7.0 }
-    let _ = w.transforms.edit(s.lights[SHOWN]) { t => t.translation = at }
-    let _ = w.lights.edit(s.lights[SHOWN]) { l => l = vena.PointLight { light: vena.srgb(0xffd9a0).mul(strength), range: if strength > 0.0 { 6.0 } else { 0.0 } } }
+    let _ = w.transforms.edit(s.lights[LAMPS]) { t => t.translation = at }
+    let _ = w.lights.edit(s.lights[LAMPS]) { l => l = vena.PointLight { light: vena.srgb(0xffd9a0).mul(strength), range: if strength > 0.0 { 6.0 } else { 0.0 } } }
 
-    for i in 0..g.look.sparks.len() {
-        if g.look.sparks[i].age >= g.look.sparks[i].life {
-            w.set_visible(g.look.sparks[i].entity,false)
-            continue
-        }
-        g.look.sparks[i].age += dt
-        g.look.sparks[i].velocity.y -= g.look.sparks[i].weight*dt
-        g.look.sparks[i].velocity = g.look.sparks[i].velocity.mul(std.f32.exp(-1.6*dt))
-        g.look.sparks[i].at = g.look.sparks[i].at.add(g.look.sparks[i].velocity.mul(dt))
-        let x = g.look.sparks[i]
-        show(mut w,x.entity,x.at,vena.splat((x.size*(1.0-x.age/x.life)).max(0.0005)))
-    }
+    w.effects.pace = if g.menu.open { 0.0 } else { 1.0 }
+    lead_effects(mut w,mut s.shows,g,ahead,frame.time.alpha)
 
     let player = g.now.player.body
     g.now.follow.update(mut w,player,frame.time.delta,frame.time.alpha)
     frame_both(mut w,mut g,frame.time.delta,frame.time.alpha)
-    w.sun.shadow_center = middle(w,player).add(g.now.follow.heading(0.0,8.0))
     breathe(mut w,mut g.look.air,g.course,frame.time.delta)
     g.look.burning = lights.clone()
-    light_up(mut w,s.lights,lights,middle(w,player).add(g.now.follow.heading(0.0,2.5)))
+    light_up(mut w,s.lights,lights)
     w.audio.listener = listener(w,g)
     s.ambience.tick(mut w,g.course.sources,g.look.air.wind,g.look.air.room,dt)
     s.tongue.stay(mut w,middle(w,g.now.guard.body))
@@ -677,15 +632,8 @@ priv fn frame_both(mut w: vena.World, mut g: Vigil, dt: f32, alpha: f32) {
     w.set_visible(g.warden.root,stand.sub(head).length() > 0.62)
 }
 
-/// How many ticks a weapon's trail lasts.
-priv const TRAIL: u64 = 9
-
-/// Remember where a weapon went while it hits, and let go of it afterwards.
-priv fn trace(mut trail: Vec<vena.Vec3>, a: Actor, w: vena.World, c: vena.Combat) {
-    let hits = c.state(a.body) is .Some(s) && s.swing is .Some(x) && x.phase == .Active
-    if hits { trail.push(a.acting.tip(w)) }
-    if !trail.is_empty() && (!hits || trail.len() > TRAIL) { trail = trail.view_of()[1..].to_vec() }
-}
+/// A weapon draws its trail for as long as it can hit.
+priv fn strikes(a: Actor, c: vena.Combat) -> bool { c.state(a.body) is .Some(s) && s.swing is .Some(x) && x.phase == .Active }
 
 /// The materials of a model that change while it plays.
 priv struct Skin {
@@ -737,9 +685,8 @@ priv fn ease(from: f32, to: f32, t: f32) -> f32 {
 
 priv fn game(level: str, demo: bool) -> vena.App<Vigil> needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
     let app = simulation(level,demo)?
-    let (scenery,sparks) = build(mut app.world,app.game)
+    let scenery = build(mut app.world,app.game)
     app.game.look.on = .Some(move scenery)
-    app.game.look.sparks = move sparks
     app.world.blend_motion = true
     country(mut app.world)
     daylight(mut app.world)

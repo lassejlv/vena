@@ -423,3 +423,17 @@ priv fn falls(noisy: bool) -> Vec<Vec3> {
 }
 
 test "effects leave the simulation alone" { assert falls(true) == falls(false) }
+
+test "particles never ask for a depth image that the quality leaves out" {
+    for quality in [Quality.Low,.Medium,.High] {
+        let w = World.new()
+        w.quality = quality
+        w.camera = Camera { eye: v3(0.0,0.0,5.0), target: Vec3 {} }
+        w.effects.burst(Emitter { burst: 200, soft: 0.3, spread: 0.5 },Transform {})
+        w.effects.advance(0.1)
+        let plan = drawn_order(mut w)
+        let quads = plan.effects.rows.len()/QUAD_ROWS
+        assert quads > 20 && plan.wants_depth == quality.level().soft_particles
+        for i in 0..quads { assert (plan.effects.rows[i*QUAD_ROWS+2].w > 0.0) == plan.wants_depth }
+    }
+}

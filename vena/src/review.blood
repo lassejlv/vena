@@ -100,10 +100,14 @@ pub fn review<G: std.Storable>(mut app: App<G>, r: Review, subjects: G -> Vec<Re
     let log = ""
     for f in path.frames {
         let due = std.f64.round(f.at.to_f64()/app.fixed_dt).to_u64()
+        let settled = false
         while true {
             if tick+path.settle >= due {
                 let shot = aim_shot(mut app.world,path,(tick.to_f64()*app.fixed_dt).to_f32(),r.fault)
                 app.world.quality = quality
+                // The camera jumped here from the frame before.
+                if !settled { app.world.cut() }
+                settled = true
                 if tick == due {
                     log.push("${f.name}: tick $due, ${view_text(app.world.camera,f.at)}\n")
                     let found = subjects(app.game)

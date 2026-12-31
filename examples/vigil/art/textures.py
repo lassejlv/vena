@@ -10,6 +10,7 @@ Writes three PNG files per material to assets/levels/vigil/textures:
     NAME_color.png    sRGB color
     NAME_normal.png   tangent-space normal, green up
     NAME_surface.png  linear: red is occlusion, green is roughness, blue is metal
+and undercroft_around.png, which the undercroft's puddles reflect.
 The same version of numpy writes the same pixels every time.
 """
 import pathlib
@@ -75,9 +76,9 @@ def occlusion(height, reach):
 def png(path, pixels, coarse):
     """8-bit RGB. Coarser steps in the noise make a much smaller file."""
     data = np.clip(np.round(pixels / coarse) * coarse, 0, 255).astype(np.uint8)
-    size, _, depth = data.shape
-    rows = data.reshape(size, -1).astype(int)
-    left = np.hstack([np.zeros((size, depth), int), rows[:, :-depth]])
+    height, width, depth = data.shape
+    rows = data.reshape(height, -1).astype(int)
+    left = np.hstack([np.zeros((height, depth), int), rows[:, :-depth]])
     up = np.vstack([np.zeros((1, rows.shape[1]), int), rows[:-1]])
     corner = np.vstack([np.zeros((1, rows.shape[1]), int), left[:-1]])
     guess = left + up - corner
@@ -91,7 +92,7 @@ def png(path, pixels, coarse):
     def chunk(kind, body):
         return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
 
-    head = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
+    head = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
     path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
 
 
@@ -179,8 +180,26 @@ def cloth(size=256):
     save("cloth", color, height + 0.08 * slub, 0.8, 0.90 + 0.03 * slub, 0.0, 3.0)
 
 
+def around(width=256):
+    """What the undercroft looks like from its middle: north in the middle, twice as wide as high.
+    Puddles and metal reflect it. The vault has ribs, and warm lamps hang on both long walls."""
+    height = width // 2
+    y, x = np.mgrid[0:height, 0:width]
+    turn = (x + 0.5) / width * 2 * np.pi
+    up = 0.5 * np.pi - (y + 0.5) / height * np.pi
+    wall = np.exp(-((up - 0.15) / 0.45) ** 2)[..., None]
+    color = np.where(up[..., None] > 0, mix((40, 31, 24), (104, 78, 52), wall[..., 0]), mix((52, 41, 29), (104, 78, 52), wall[..., 0]))
+    # Ribs run over the vault from wall to wall, across the way north.
+    along = np.cos(turn) / np.maximum(np.tan(np.maximum(up, 0.05)), 0.05)
+    color *= np.where(up > 0.35, 1.0 - 0.45 * (np.cos(along * 4.2) > 0.8), 1.0)[..., None]
+    for at, far in ((0.70, 1.0), (0.80, 0.8), (0.27, 1.0), (0.19, 0.7), (0.58, 0.5)):
+        d = np.hypot(np.angle(np.exp(1j * (turn - at * 2 * np.pi))) * np.cos(up), up - 0.22) / far
+        color += np.array((255, 176, 92)) * (1.3 * np.exp(-(d / 0.10) ** 2) + 0.42 * np.exp(-d / 0.28))[..., None]
+    png(OUT / "undercroft_around.png", color, 1)
+
+
 if __name__ == "__main__":
-    for make in (stone, wet, metal, wood, cloth):
+    for make in (stone, wet, metal, wood, cloth, around):
         make()
     files = sorted(OUT.glob("*.png"))
     for file in files:

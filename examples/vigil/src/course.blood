@@ -20,7 +20,7 @@ pub struct Light {
     /// Linear, power included.
     color: vena.Vec3,
     range: f32,
-    /// Worth a shadow map once there is one for lamps.
+    /// Asks for a shadow. The quality decides how many get one.
     shadow: bool,
     /// How much a flame moves it, 0 to 1.
     flicker: f32,
@@ -31,13 +31,13 @@ pub struct Light {
 /// A part of the level with its own air. Where two overlap, the last one counts.
 pub struct Area {
     id: str, at: vena.Vec3, half: vena.Vec3,
-    ambient: f32, fog: f32, exposure: f32, bloom: f32,
-    /// How far around the player the sun casts shadows, in metres.
-    shadows: f32,
+    fog: f32, bloom: f32,
     /// How loud the wind and the room are.
     wind: f32, room: f32,
     /// How bright the staff burns by itself here, so the player stands out.
     staff: f32,
+    /// Specks of dust in the air, for each second.
+    motes: f32,
 }
 
 @derive(Copy, Eq)
@@ -68,6 +68,9 @@ pub struct Course {
     wick: vena.Vec3 = vena.Vec3 {},
     grille: Gateway = Gateway { id: "", at: vena.Vec3 {}, half: vena.Vec3 {} },
     sun: vena.Sun = vena.Sun {},
+    /// How much light comes from the sky, and how bright the picture is.
+    ambient: f32 = 0.0,
+    exposure: f32 = 1.0,
     lights: Vec<Light> = [],
     areas: Vec<Area> = [],
     sources: Vec<Source> = [],
@@ -148,10 +151,9 @@ priv fn read_area(doc: vena.Scene, o: vena.SceneObject) -> Area fails { vena.Eng
     let id = o.id.clone()
     Area {
         at: o.position, half: sensor(o)?,
-        ambient: number(doc,"$id.ambient",0.0,10.0)?, fog: number(doc,"$id.fog",0.0,1.0)?,
-        exposure: number(doc,"$id.exposure",0.05,20.0)?, bloom: number(doc,"$id.bloom",0.0,1.0)?,
-        shadows: number(doc,"$id.shadows",1.0,200.0)?, wind: number(doc,"$id.wind",0.0,1.0)?, room: number(doc,"$id.room",0.0,1.0)?,
-        staff: number(doc,"$id.staff",0.0,20.0)?, id,
+        fog: number(doc,"$id.fog",0.0,1.0)?, bloom: number(doc,"$id.bloom",0.0,1.0)?,
+        wind: number(doc,"$id.wind",0.0,1.0)?, room: number(doc,"$id.room",0.0,1.0)?,
+        staff: number(doc,"$id.staff",0.0,20.0)?, motes: number(doc,"$id.motes",0.0,200.0)?, id,
     }
 }
 
@@ -177,7 +179,9 @@ priv fn read_course(doc: vena.Scene) -> Course fails { vena.EngineError } {
     }
     c.wick = doc.objects[one(doc,"wick")?].position
     c.grille = gateway(doc.objects[one(doc,"grille")?])?
-    c.sun = vena.Sun { direction: doc.objects[one(doc,"sun")?].position, light: color_of(doc,"sun")? }
+    c.sun = vena.Sun { direction: doc.objects[one(doc,"sun")?].position, light: color_of(doc,"sun")?, shadow_distance: number(doc,"sun.shadows",1.0,200.0)? }
+    c.ambient = number(doc,"sky.ambient",0.0,10.0)?
+    c.exposure = number(doc,"sky.exposure",0.05,20.0)?
     let handle: view vena.SceneObject = doc.objects[one(doc,"handle")?]
     if role_of(doc,handle.parent) != "lever" { fail refuse(handle.id,"parent","expected the lever") }
     let pose = doc.objects[lever].pose()

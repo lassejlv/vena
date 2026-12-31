@@ -425,6 +425,8 @@ priv fn gather_effects(mut p: EffectPlan, w: World, camera: Frustum) -> bool {
         p.figures.push(middle.add(up).extend(f.keep.clamp(0.0,1.0)))
     }
     p.keys.sort_u64()
+    // Without the motion pass there is no depth to fade at.
+    let soft = w.quality.level().soft_particles
     let slot: u64 = 0
     for key in p.keys {
         while slot < (key >> 52) {
@@ -437,7 +439,7 @@ priv fn gather_effects(mut p: EffectPlan, w: World, camera: Frustum) -> bool {
         else { p.runs.push(EffectRun { first: p.rows.len()/QUAD_ROWS, count: 1, texture: q.texture }) }
         p.rows.push(q.a.extend(q.sprite))
         p.rows.push(q.b.extend(q.glow))
-        p.rows.push(q.c.extend(q.soft))
+        p.rows.push(q.c.extend(if soft { q.soft } else { 0.0 }))
         p.rows.push(q.d.extend(q.seed))
         p.rows.push(q.from)
         p.rows.push(q.to)
@@ -448,5 +450,5 @@ priv fn gather_effects(mut p: EffectPlan, w: World, camera: Frustum) -> bool {
         p.runs.push(EffectRun { glass: true, first: slot, count: 1 })
         slot += 1
     }
-    w.quality.level().soft_particles && p.soft
+    soft && p.soft
 }
