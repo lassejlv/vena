@@ -102,8 +102,9 @@ pub struct Figure {
     center: Vec3 = Vec3 {},
     height: f32 = 1.8,
     radius: f32 = 0.45,
-    /// What is left of an effect in front of the figure.
-    keep: f32 = 0.25,
+    /// What is left of a large effect in front of the figure. Small ones, such as
+    /// sparks, keep the square root of it.
+    keep: f32 = 0.06,
 }
 /// Figures that a frame looks after. The first ones win.
 pub const MAX_FIGURES: u64 = 4
@@ -155,6 +156,8 @@ priv struct TrailState {
 pub struct Effects {
     /// 1 is normal speed, 0 stands still.
     pace: f32 = 1.0,
+    /// False draws none of it, while time goes on.
+    shown: bool = true,
     figures: Vec<Figure> = [],
     /// Particles kept at once. The oldest make room.
     limit: u64 = 8192,
@@ -456,29 +459,33 @@ priv fn advance_trail(mut t: TrailState, now: f64) {
     if t.lifted && !t.points.is_empty() && t.points[t.points.len()-1].time < oldest { t.points.clear() }
 }
 
-/// A smooth curve through points that are not evenly spaced in time.
-priv fn trail_curve(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t0: f32, t1: f32, t2: f32, t3: f32, t: f32) -> Vec3 {
-    let span = (t2-t1).max(0.000001)
-    let m1 = p2.sub(p0).mul(span/(t2-t0).max(0.000001))
-    let m2 = p3.sub(p1).mul(span/(t3-t1).max(0.000001))
-    let u = ((t-t1)/span).clamp(0.0,1.0)
+/// Between two points of a stroke, with the speed at each end. At the ends of a
+/// stroke there is no neighbour, and the curve bends on as it did.
+priv fn trail_curve(before: Option<(Vec3,f32)>, a: Vec3, b: Vec3, after: Option<(Vec3,f32)>, span: f32, t: f32) -> Vec3 {
+    let slope = b.sub(a).mul(1.0/span)
+    let start: Option<Vec3> = if before is .Some(p) { .Some(b.sub(p.0).mul(1.0/(span+p.1))) } else { .None }
+    let end: Option<Vec3> = if after is .Some(p) { .Some(p.0.sub(a).mul(1.0/(span+p.1))) } else { .None }
+    let from = start ?? slope.mul(2.0).sub(end ?? slope)
+    let to = end ?? slope.mul(2.0).sub(from)
+    let u = (t/span).clamp(0.0,1.0)
     let uu = u*u
     let uuu = uu*u
-    p1.mul(2.0*uuu-3.0*uu+1.0).add(m1.mul(uuu-2.0*uu+u)).add(p2.mul(3.0*uu-2.0*uuu)).add(m2.mul(uuu-uu))
+    a.mul(2.0*uuu-3.0*uu+1.0).add(from.mul(span*(uuu-2.0*uu+u))).add(b.mul(3.0*uu-2.0*uuu)).add(to.mul(span*(uuu-uu)))
 }
 
 /// Both ends at a moment between points k and k+1 of one stroke.
 priv fn trail_at(points: [TrailPoint], k: u64, time: f64) -> (Vec3,Vec3) {
-    let p1 = points[k]
-    let p2 = points[k+1]
-    // Past an end of the stroke, go on in a straight line.
-    let p0 = if k > 0 && !p1.first { points[k-1] }
-        else { TrailPoint { time: 2.0*p1.time-p2.time, a: p1.a.mul(2.0).sub(p2.a), b: p1.b.mul(2.0).sub(p2.b), first: true } }
-    let p3 = if k+2 < points.len() && !points[k+2].first { points[k+2] }
-        else { TrailPoint { time: 2.0*p2.time-p1.time, a: p2.a.mul(2.0).sub(p1.a), b: p2.b.mul(2.0).sub(p1.b), first: false } }
-    let t0 = (p0.time-p1.time).to_f32()
-    let t2 = (p2.time-p1.time).to_f32()
-    let t3 = (p3.time-p1.time).to_f32()
-    let t = (time-p1.time).to_f32()
-    (trail_curve(p0.a,p1.a,p2.a,p3.a,t0,0.0,t2,t3,t),trail_curve(p0.b,p1.b,p2.b,p3.b,t0,0.0,t2,t3,t))
+    let p = points[k]
+    let q = points[k+1]
+    let span = (q.time-p.time).to_f32().max(0.000001)
+    let t = (time-p.time).to_f32()
+    let (a0,b0): (Option<(Vec3,f32)>,Option<(Vec3,f32)>) = if k > 0 && !p.first {
+        let gap = (p.time-points[k-1].time).to_f32()
+        (.Some((points[k-1].a,gap)),.Some((points[k-1].b,gap)))
+    } else { (.None,.None) }
+    let (a3,b3): (Option<(Vec3,f32)>,Option<(Vec3,f32)>) = if k+2 < points.len() && !points[k+2].first {
+        let gap = (points[k+2].time-q.time).to_f32()
+        (.Some((points[k+2].a,gap)),.Some((points[k+2].b,gap)))
+    } else { (.None,.None) }
+    (trail_curve(a0,p.a,q.a,a3,span,t),trail_curve(b0,p.b,q.b,b3,span,t))
 }

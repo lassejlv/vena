@@ -25,6 +25,9 @@ priv struct Config {
     /// Frames per second on the way to `time`, for scenes with effects.
     rate: u64 = 60,
     no_figures: bool = false,
+    /// Degrees to walk around the scene before it starts.
+    turn: f32 = 0.0,
+    show: vena.PictureView = .Final,
 }
 
 priv struct Usage { message: str }
@@ -40,9 +43,11 @@ priv fn help() -> str {
   --frames N         Frame limit (benchmark default 180)
   --width W --height H --samples 1|4
   --quality low|medium|high
+  --show motion|depth  Draw movement or distance instead of the picture
   --no-retina --no-vsync --no-shadows --no-bloom
   --rate N           Play effects up to --time at N frames per second
   --no-figures       Let effects cover the figures
+  --turn DEGREES     Start from another side
 
 Drag to orbit, right drag to pan, scroll to zoom, R to reset.
 Space pauses motion, L toggles shadows, F toggles wireframe,
@@ -85,6 +90,10 @@ priv fn options(args: [str]) -> Config fails { Usage } {
                         "low" => .Low, "medium" => .Medium, "high" => .High,
                         _ => fail Usage { message: "Unknown quality '$arg'" },
                     },
+                    "--show" => c.show = match arg {
+                        "motion" => .Motion, "depth" => .Depth,
+                        _ => fail Usage { message: "Unknown view '$arg'" },
+                    },
                     "--clip" => c.clip = number(arg,0,100000)?,
                     "--model" => {
                         c.scene = .Model
@@ -97,6 +106,10 @@ priv fn options(args: [str]) -> Config fails { Usage } {
                     "--count" => c.count = number(arg, 1, 1000000)?,
                     "--width" => c.width = number(arg, 64, 8192)?,
                     "--height" => c.height = number(arg, 64, 8192)?,
+                    "--turn" => {
+                        c.turn = std.num.parse_f32(arg) ?? std.f32.MAX
+                        if c.turn.abs() > 360.0 { fail Usage { message: "Expected -360 to 360 degrees" } }
+                    },
                     "--rate" => c.rate = number(arg, 1, 1000)?,
                     "--frames" => c.frames = number(arg, 1, 1000000)?,
                     "--samples" => {

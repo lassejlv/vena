@@ -1,0 +1,404 @@
+namespace vena
+
+priv fn drifting() -> Emitter {
+    Emitter { rate: 53.0, life: 0.9, vary: 0.4, spread: 1.5, velocity: v3(0.0,2.0,0.0), gravity: 4.0, drag: 1.3, wind: v3(0.4,0.0,0.0), area: splat(0.2), seed: 5 }
+}
+
+/// Two seconds of a stream that moves and a burst every sixth of a second,
+/// which is a whole number of frames at 30, 60 and 144.
+priv fn two_seconds(rate: u64) -> Effects {
+    let e = Effects {}
+    let id = e.emit(drifting(),at(0.0,1.0,0.0))
+    // It starts at the end of the frame it was asked for in.
+    e.advance(0.0)
+    for i in 0..rate*2 {
+        let t = (i+1).to_f32()/rate.to_f32()
+        let _ = e.place(id,at(3.0*t,1.0,-t))
+        if (i+1)%(rate/6) == 0 { e.burst(Emitter { burst: 40, life: 0.7, spread: 3.0, gravity: 9.8 },at(t,0.0,0.0)) }
+        e.advance(1.0/rate.to_f64())
+    }
+    e
+}
+
+/// Every particle by its own number, with where it is now.
+priv fn places(e: Effects) -> Vec<(f32,Vec3)> {
+    let out = [(p.pick,flight(e.sources[p.source.to_u64()].look,p.at,p.velocity,(e.clock-p.born).to_f32()).0) for p in e.particles]
+    out.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    out
+}
+
+test "particles are in the same places at 30, 60 and 144 frames per second" {
+    let slow = places(two_seconds(30))
+    assert slow.len() > 150
+    for rate in [60u64,144] {
+        let other = places(two_seconds(rate))
+        assert other.len() == slow.len()
+        for i in 0..slow.len() {
+            assert slow[i].0 == other[i].0
+            assert slow[i].1.sub(other[i].1).length() < 0.0005
+        }
+    }
+}
+
+test "the same seed gives the same burst and another one does not" {
+    let throw = Emitter { burst: 20, spread: 2.0, seed: 9 }
+    let a = Effects {}
+    let b = Effects {}
+    // What else happens does not matter to a burst with a seed of its own.
+    b.burst(Emitter { burst: 7 },Transform {})
+    a.burst(throw,Transform {})
+    b.burst(throw,Transform {})
+    for i in 0..20 { assert a.particles[i].velocity == b.particles[i+7].velocity }
+    a.burst(Emitter { burst: 20, spread: 2.0 },Transform {})
+    assert a.particles[20].velocity != a.particles[0].velocity
+}
+
+test "drag and gravity follow the formula they stand for" {
+    // Against small steps of the same forces.
+    for drag in [0.0f32,0.0005,0.4,6.0] {
+        let m = Emitter { gravity: 9.0, drag, wind: v3(2.0,0.0,0.0) }
+        let p = Vec3 {}
+        let u = v3(1.0,5.0,-2.0)
+        for _i in 0..20000 {
+            let push = v3(0.0,-9.0,0.0).add(m.wind.sub(u).mul(drag))
+            p = p.add(u.mul(0.00005)).add(push.mul(0.5*0.00005*0.00005))
+            u = u.add(push.mul(0.00005))
+        }
+        let (at,speed) = flight(m,Vec3 {},v3(1.0,5.0,-2.0),1.0)
+        assert at.sub(p).length() < 0.01 && speed.sub(u).length() < 0.01
+    }
+}
+
+test "nothing is left after 10,000 bursts" {
+    let e = Effects {}
+    let trail = e.add_trail(Trail {})
+    let most: u64 = 0
+    for i in 0..10000 {
+        e.burst(Emitter { burst: 30, life: 0.2 },at(i.to_f32(),0.0,0.0))
+        let _ = e.lead(trail,v3(i.to_f32(),0.0,0.0))
+        e.advance(1.0/60.0)
+        most = std.num.max(most,e.particles.len())
+        if i == 5000 {
+            assert e.remove_trail(trail)
+            trail = e.add_trail(Trail {})
+        }
+    }
+    // Slots are used again: never more than bursts that are alive at one time.
+    assert most <= 30*17 && e.sources.len() <= 18 && e.trails.len() == 1
+    assert e.trails[0].points.len() < 20
+    let _ = e.lift(trail)
+    for _i in 0..60 { e.advance(1.0/60.0) }
+    assert e.count() == 0 && e.free.len() == e.sources.len() && e.trails[0].points.is_empty()
+    // All of them in one frame stay within the limit.
+    for _i in 0..10000 { e.burst(Emitter { burst: 2000 },Transform {}) }
+    assert e.particles.len() <= e.limit*2
+    e.advance(0.01)
+    assert e.count() == e.limit
+    e.clear()
+    assert e.count() == 0 && e.free.len() == e.sources.len()
+}
+
+test "streams start warm, stop, change their rate and refuse old handles" {
+    let e = Effects {}
+    let look = Emitter { rate: 100.0, life: 1.0, vary: 0.0 }
+    let cold = e.emit(look,Transform {})
+    look.warm = true
+    let warm = e.emit(look,Transform {})
+    e.advance(0.0)
+    assert e.count() == 100
+    e.advance(0.5)
+    assert e.count() == 150
+    assert e.set_rate(warm,0.0) && e.stop(cold) && !e.stop(cold)
+    e.advance(0.25)
+    // 75 of the warm one, which has stopped too, and all 50 of the cold one.
+    assert e.count() == 125
+    assert !e.place(cold,Transform {})
+    e.advance(2.0)
+    assert e.count() == 0 && e.place(warm,Transform {})
+    // A long pause does not bring everything that was missed.
+    assert e.set_rate(warm,1000.0)
+    e.advance(3600.0)
+    assert e.count() >= 999 && e.count() <= 1001
+    e.pace = 0.0
+    e.advance(10.0)
+    assert e.count() >= 999
+}
+
+priv fn drawn(mut w: World) -> RenderPlan {
+    let plan = RenderPlan.new()
+    w.propagate()
+    plan.extract(w,16.0/9.0)
+    plan
+}
+
+/// Corner a and b of each quad, in the order they are drawn.
+priv fn quad_corner(p: EffectPlan, i: u64, k: u64) -> Vec3 { p.rows[i*QUAD_ROWS+k].xyz() }
+priv fn quad_middle(p: EffectPlan, i: u64) -> Vec3 { quad_corner(p,i,0).add(quad_corner(p,i,3)).mul(0.5) }
+
+test "a trail is the same smooth arc at 30, 60 and 144 frames per second" {
+    let counts: Vec<u64> = []
+    for rate in [30u64,60,144,1000] {
+        let w = World.new()
+        w.camera.eye = v3(0.0,0.0,6.0)
+        w.camera.target = Vec3 {}
+        let id = w.effects.add_trail(Trail { life: 0.3, width: 0.02 })
+        // A tip that goes round a circle of one metre, twice a second.
+        for i in 0..rate+1 {
+            let a = i.to_f32()/rate.to_f32()*2.0*std.f32.TAU
+            let _ = w.effects.lead(id,v3(std.f32.cos(a),std.f32.sin(a),0.0))
+            w.effects.advance(1.0/rate.to_f64())
+        }
+        let plan = drawn(mut w)
+        let n = plan.effects.rows.len()/QUAD_ROWS
+        counts.push(n)
+        for i in 0..n {
+            // Corners lie on both sides of the path. So does their middle.
+            let on = quad_corner(plan.effects,i,0).add(quad_corner(plan.effects,i,2)).mul(0.5)
+            assert (on.length()-1.0).abs() < 0.004
+        }
+    }
+    for n in counts { assert n >= 24 && n <= 25 }
+}
+
+test "strokes of a trail are not joined, and an edge sweeps its own width" {
+    let w = World.new()
+    w.camera.eye = v3(0.0,0.0,9.0)
+    w.camera.target = Vec3 {}
+    let id = w.effects.add_trail(Trail { life: 1.0 })
+    for i in 0..5 {
+        let _ = w.effects.sweep(id,v3(i.to_f32()*0.1-2.0,0.0,0.0),v3(i.to_f32()*0.1-2.0,0.5,0.0))
+        w.effects.advance(0.05)
+    }
+    assert w.effects.lift(id)
+    w.effects.advance(0.05)
+    for i in 0..5 {
+        let _ = w.effects.sweep(id,v3(i.to_f32()*0.1+2.0,0.0,0.0),v3(i.to_f32()*0.1+2.0,0.5,0.0))
+        w.effects.advance(0.05)
+    }
+    let plan = drawn(mut w)
+    let n = plan.stats.quads
+    assert n > 8
+    for i in 0..n {
+        assert quad_corner(plan.effects,i,0).sub(quad_corner(plan.effects,i,1)).length() < 0.11
+        assert (quad_corner(plan.effects,i,0).sub(quad_corner(plan.effects,i,2)).length()-0.5).abs() < 0.001
+    }
+    // All of it is one draw.
+    assert plan.stats.effect_draws == 1
+}
+
+priv fn window(mut w: World, pose: Transform) -> Entity {
+    let pane = w.assets.add_mesh(cuboid(v3(2.0,2.0,0.02)))
+    let glass = w.assets.add_material(Material { opacity: 0.3, blend: .Alpha })
+    w.spawn_mesh(pane,glass,pose)
+}
+
+/// Where the line of sight to `p` goes through a window, as a share of the way.
+/// None when it passes beside it.
+priv fn pierced(eye: Vec3, p: Vec3, m: Mat4) -> Option<f32> {
+    let n = m.z.xyz()
+    let way = p.sub(eye)
+    let slope = way.dot(n)
+    if slope.abs() < 0.00001 { return .None }
+    let t = m.w.xyz().sub(eye).dot(n)/slope
+    let q = eye.add(way.mul(t)).sub(m.w.xyz())
+    if t <= 0.0 || q.dot(m.x.xyz()).abs() > 1.0 || q.dot(m.y.xyz()).abs() > 1.0 { .None } else { .Some(t) }
+}
+
+test "smoke and overlapping windows are drawn from far to near, from every side" {
+    let checked: u64 = 0
+    for round in 0..24 {
+        let w = World.new()
+        let turn = effect_random(77,round)
+        w.camera.eye = Quat.y_rotation(turn.0*std.f32.TAU).rotate(v3(0.0,1.0+2.0*turn.1,9.0))
+        w.camera.target = Vec3 {}
+        // Windows that stand at any angle but do not cut each other.
+        for i in 0..6 {
+            let (a,_) = effect_random(round*100+i,1)
+            let _ = window(mut w,Transform { translation: v3((i%2).to_f32()*2.4-1.2,0.0,(i/2).to_f32()*2.4-2.4), rotation: Quat.y_rotation(a*std.f32.PI) })
+        }
+        w.effects.burst(Emitter { burst: 300, area: v3(3.0,1.0,4.0), size: 0.02, size_end: 0.02, opacity_end: 1.0, vary: 0.0 },Transform {})
+        w.effects.advance(0.01)
+        let plan = drawn(mut w)
+        let p: view EffectPlan = plan.effects
+        assert p.glass.len() == 6 && plan.stats.quads > 250
+        let panes: Vec<u64> = []
+        let step: u64 = 0
+        let order: Vec<(u64,u64)> = []
+        for run in p.runs {
+            if run.glass { panes.push(step); step += 1; continue }
+            for k in 0..run.count { order.push((run.first+k,step)); step += 1 }
+        }
+        let last = std.f32.MAX
+        let slot = std.u64.MAX
+        for (quad,when) in order {
+            let at = quad_middle(p,quad)
+            let passed = panes.count({ x => x < when })
+            // Between two windows, smoke is in order too.
+            let depth = w.camera.target.sub(w.camera.eye).unit().dot(at.sub(w.camera.eye))
+            if passed == slot { assert depth <= last+0.0001 }
+            slot = passed
+            last = depth
+            for g in 0..panes.len() {
+                let .Some(t) = pierced(w.camera.eye,at,p.glass[g].instance.model) else { continue }
+                if (t-1.0).abs() < 0.004 { continue }
+                assert (t < 1.0) == (panes[g] > when)
+                checked += 1
+            }
+        }
+    }
+    assert checked > 4000
+}
+
+test "a closed double-sided ball is drawn around the smoke inside it" {
+    let w = World.new()
+    w.camera.eye = v3(0.0,0.0,6.0)
+    w.camera.target = Vec3 {}
+    let ball = w.assets.add_mesh(sphere(1.0))
+    let _ = w.spawn_mesh(ball,w.assets.add_material(Material { opacity: 0.2, blend: .Alpha, double_sided: true }))
+    w.effects.burst(Emitter { burst: 50, area: splat(0.4), size: 0.02 },Transform {})
+    w.effects.advance(0.01)
+    let plan = drawn(mut w)
+    let kinds = [r.glass for r in plan.effects.runs]
+    assert kinds == [true,false,true]
+    // Back faces first. A mirrored ball winds the other way round.
+    assert plan.effects.glass[0].faces == 1 && plan.effects.glass[1].faces == 0
+    let _ = w.transforms.edit(w.renderables.entity(0)) { t => t.scale = v3(-1.0,1.0,1.0) }
+    let mirrored = drawn(mut w)
+    assert mirrored.effects.glass[0].faces == 0 && mirrored.effects.glass[1].faces == 1
+    // It is not among the opaque meshes and casts no shadow.
+    assert plan.stats.visible == 0 && plan.stats.shadow_instances == 0 && plan.stats.glass == 2
+}
+
+test "particles share one draw whether they cover or add" {
+    let w = World.new()
+    w.camera.eye = v3(0.0,0.0,6.0)
+    w.camera.target = Vec3 {}
+    let image = w.assets.add_texture(Texture { width: 1, height: 1, rgba: [255,255,255,255] })
+    w.effects.burst(Emitter { burst: 200, spread: 1.0, glow: 1.0, seed: 1 },Transform {})
+    w.effects.burst(Emitter { burst: 200, spread: 1.0, sprite: .Puff, seed: 2 },Transform {})
+    w.effects.advance(0.1)
+    assert drawn(mut w).stats.effect_draws == 1 && drawn(mut w).stats.quads == 400
+    w.effects.burst(Emitter { burst: 1, texture: .Some(image) },at(0.0,0.0,3.0))
+    w.effects.advance(0.0)
+    assert drawn(mut w).stats.effect_draws == 2
+    // A lower quality draws a share of them, and always the same ones.
+    w.quality = .Low
+    let few = drawn(mut w)
+    assert few.stats.quads > 100 && few.stats.quads < 180 && !few.wants_depth
+    w.effects.shown = false
+    assert drawn(mut w).stats.quads == 0
+}
+
+test "games without effects ask for nothing" {
+    let w = World.new()
+    let _ = w.spawn_mesh(w.assets.add_mesh(cuboid(splat(1.0))),w.assets.add_material(Material { opacity: 0.4 }))
+    let plan = drawn(mut w)
+    // Opacity alone changes nothing, as before.
+    assert plan.stats.visible == 1 && plan.stats.effect_draws == 0 && !plan.wants_depth
+}
+
+priv fn area_of(w: World) -> f32 {
+    let sum: f32 = 0.0
+    for m in w.effects.marks {
+        for piece in m.pieces {
+            let .Some(model) = w.global(piece.entity) else { continue }
+            for t in 0..piece.points.len()/3 {
+                let a = model.point(piece.points[t*3].at)
+                sum += model.point(piece.points[t*3+1].at).sub(a).cross(model.point(piece.points[t*3+2].at).sub(a)).length()*0.5
+            }
+        }
+    }
+    sum
+}
+
+test "a mark keeps its size, stops at an edge and bends round a column" {
+    let w = World.new()
+    let paint = w.assets.add_material(Material {})
+    let crate = w.spawn_mesh(w.assets.add_mesh(cuboid(splat(2.0))),paint)
+    let up = v3(0.0,1.0,0.0)
+    assert w.mark(Decal { size: 0.5 },v3(0.0,1.0,0.0),up,0.7)
+    assert (area_of(w)-0.25).abs() < 0.001
+    w.effects.marks.clear()
+    // Half of it hangs over the edge: that half is gone, not folded down the side.
+    assert w.mark(Decal { size: 0.5, reach: 0.4 },v3(1.0,1.0,0.0),up)
+    assert (area_of(w)-0.125).abs() < 0.001
+    for p in w.effects.marks[0].pieces[0].points { assert (p.at.y-1.0).abs() < 0.0001 && p.at.x <= 1.0001 }
+    // In the air there is nothing to mark.
+    assert !w.mark(Decal {},v3(0.0,3.0,0.0),up) && w.effects.mark_count() == 1
+    w.effects.marks.clear()
+    let _ = w.despawn(crate)
+    let _ = w.spawn_mesh(w.assets.add_mesh(cylinder(0.5,3.0,64)),paint)
+    assert w.mark(Decal { size: 0.6, reach: 0.3 },v3(0.0,0.0,0.5),v3(0.0,0.0,1.0))
+    for p in w.effects.marks[0].pieces[0].points {
+        // On the column, with its normal.
+        assert ((p.at.x*p.at.x+p.at.z*p.at.z).sqrt()-0.5).abs() < 0.002
+        assert p.normal.dot(v3(p.at.x,0.0,p.at.z).unit()) > 0.99
+    }
+}
+
+test "marks stay off characters and go with what they were put on" {
+    let w = World.new()
+    let paint = w.assets.add_material(Material {})
+    let box = w.assets.add_mesh(cuboid(splat(1.0)))
+    let up = v3(0.0,1.0,0.0)
+    // A figure, a body that moves with a mesh below it, and a platform.
+    let figure = w.spawn(at(0.0,0.0,0.0))
+    let hat = w.spawn_mesh(box,paint)
+    assert w.set_parent(hat,figure)
+    w.effects.figures.push(Figure { entity: figure })
+    let guard = w.spawn(at(5.0,0.0,0.0))
+    assert w.add_body(guard,motion: .Dynamic)
+    let robe = w.spawn_mesh(box,paint)
+    assert w.set_parent(robe,guard)
+    let ferry = w.spawn_mesh(box,paint,at(10.0,0.0,0.0))
+    assert w.add_body(ferry,motion: .Kinematic)
+    w.propagate()
+    for x in [0.0f32,5.0,10.0] { assert !w.mark(Decal {},v3(x,0.5,0.0),up) }
+    assert !w.mark(Decal {},v3(0.0,0.5,0.0),up,0.0,.Some(figure))
+    assert w.mark(Decal {},v3(10.0,0.5,0.0),up,0.0,.Some(ferry))
+    let _ = w.transforms.edit(ferry) { t => t.translation = v3(0.0,2.0,-3.0) }
+    w.camera.eye = v3(0.0,6.0,3.0)
+    w.camera.target = v3(0.0,2.0,-3.0)
+    let plan = drawn(mut w)
+    assert plan.stats.mark_corners >= 6
+    for i in 0..plan.stats.mark_corners { assert (plan.effects.marks[i*4].y-2.5).abs() < 0.0001 }
+    assert w.despawn(ferry)
+    assert drawn(mut w).stats.mark_corners == 0
+}
+
+test "marks fade out, and the oldest make room" {
+    let w = World.new()
+    let _ = w.spawn_mesh(w.assets.add_mesh(cuboid(v3(40.0,1.0,40.0))),w.assets.add_material(Material {}))
+    w.camera.eye = v3(0.0,30.0,0.1)
+    w.camera.target = Vec3 {}
+    for i in 0..300 { assert w.mark(Decal { life: 10.0, fade: 2.0, opacity: 1.0 },v3((i%30).to_f32()-15.0,0.5,(i/30).to_f32()-5.0),v3(0.0,1.0,0.0)) }
+    assert w.effects.mark_count() == 128
+    let opacity = [drawn(mut w).effects.marks[3].w,drawn(mut w).effects.marks[drawn(mut w).effects.marks.len()-1].w]
+    assert opacity[0] < 0.1 && opacity[1] == 1.0
+    w.quality = .Low
+    let newest: u64 = 0
+    for i in 96..128 { newest += w.effects.marks[i].pieces[0].points.len() }
+    assert drawn(mut w).stats.mark_corners == newest
+    w.effects.advance(9.0)
+    let late = drawn(mut w)
+    assert (late.effects.marks[late.effects.marks.len()-1].w-0.5).abs() < 0.001
+    w.effects.advance(1.1)
+    assert w.effects.mark_count() == 0
+}
+
+priv fn falls(noisy: bool) -> Vec<Vec3> {
+    let w = World.new()
+    let ground = w.spawn(at(0.0,-1.0,0.0))
+    assert w.add_body(ground,half: v3(10.0,1.0,10.0),motion: .Static)
+    let ball = w.spawn(at(0.0,3.0,0.0))
+    assert w.add_body(ball,shape: .Sphere(0.5),motion: .Dynamic)
+    let out: Vec<Vec3> = []
+    for i in 0..120 {
+        if noisy { w.effects.burst(Emitter { burst: 50, spread: 3.0 },at(0.0,1.0,0.0)); w.effects.advance(1.0/60.0) }
+        w.physics.step(mut w.transforms,1.0/60.0)
+        if i%10 == 0 { out.push((w.transforms.get(ball) ?? Transform {}).translation) }
+    }
+    out
+}
+
+test "effects leave the simulation alone" { assert falls(true) == falls(false) }

@@ -171,7 +171,7 @@ priv fn transparent_layer(r: Renderer, d: Drawing, plan: RenderPlan) needs { Pla
             quads = true
             gfx_use(d,r.effects.quad_pipe)
             gfx_vertex_buffers(d,[gfx_stream(r.gfx,r.effects.quads)])
-            gfx_fragment_rows(d,1,particle_rows(r,e))
+            gfx_fragment_rows(d,1,particle_rows(e))
         }
         gfx_images(d,0,[effect_image(r,run.texture,r.white),SamplerBinding { texture: r.effects.noise, sampler: r.repeat },clamped(r,r.white),clamped(r,r.white)])
         gfx_vertex_rows(d,1,[v4(run.first.to_f32(),0.0,0.0,0.0)])
@@ -179,10 +179,9 @@ priv fn transparent_layer(r: Renderer, d: Drawing, plan: RenderPlan) needs { Pla
     }
 }
 
-/// Whether depth can be read, how many figures there are, and the figures.
-priv fn particle_rows(r: Renderer, e: EffectPlan) -> Vec<Vec4> {
-    let depth: f32 = if depth_image(r).texture != r.white { 1.0 } else { 0.0 }
-    let rows: Vec<Vec4> = [v4(depth,(e.figures.len()/2).to_f32(),0.0,0.0)]
+/// How many figures there are, and the figures.
+priv fn particle_rows(e: EffectPlan) -> Vec<Vec4> {
+    let rows: Vec<Vec4> = [v4((e.figures.len()/2).to_f32(),0.0,0.0,0.0)]
     for f in e.figures { rows.push(f) }
     while rows.len() < 1+MAX_FIGURES*2 { rows.push(Vec4 {}) }
     rows

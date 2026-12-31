@@ -95,6 +95,7 @@ pub struct World {
     camera: Camera = Camera {},
     sun: Sun = Sun {},
     environment: Environment = Environment {},
+    picture: Picture = Picture {},
     /// How much a frame may cost. It can change at any time.
     quality: Quality = .High,
     /// Particles, trails and marks. Only for the eyes.

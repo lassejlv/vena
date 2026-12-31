@@ -5,7 +5,7 @@ struct Instance {
     vec4 base;      // rgb, roughness
     vec4 emission;  // rgb, metallic
     vec4 params;    // first joint or 0, alpha cutoff, -1 when mirrored, opacity
-    vec4 maps;      // x normal scale. Image: y is free for the previous transform
+    vec4 maps;      // x normal scale, y first row of the previous transform or 0
 };
 struct Influence { uvec4 indices; vec4 weights; };
 layout(std430,VERTEX_BUFFER(0)) readonly buffer Mesh { Vertex v[]; };

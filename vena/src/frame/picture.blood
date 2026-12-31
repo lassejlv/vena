@@ -6,18 +6,19 @@ namespace vena
 // Reflections: draw or work out the environment in reflection_pass when the sky
 // changes, and return it from reflection_image. gfx.blood makes flat images only,
 // so either fold the sphere into one or add cubes there.
-// Motion vectors: motion_pass draws the opaque list again without multisampling,
-// into a depth image that shaders may read and an image of screen movement.
-// Instance.maps.y is free for the row of an object's previous transform.
+// Motion vectors and readable depth are in motion.blood.
 // Temporal smoothing: jitter plan.clip in extract, keep last frame's image in
 // Images, and return the smoothed one from temporal_pass. Bloom and the finish
 // read whatever it returns.
 
 @repr(C) @derive(Copy)
-priv struct PicturePart { tone: Vec4 }
+priv struct PicturePart { before: Mat4, tone: Vec4, shift: Vec4 }
 
-priv fn picture_part(w: World) -> PicturePart {
-    PicturePart { tone: v4(w.environment.exposure,w.environment.bloom,0.0,0.0) }
+priv fn picture_part(w: World, plan: RenderPlan) -> PicturePart {
+    let view: f32 = match w.picture.show { .Final => 0.0, .Motion => 1.0, .Depth => 2.0 }
+    PicturePart {
+        before: plan.before, tone: v4(w.environment.exposure,w.environment.bloom,view,0.0), shift: Vec4 {},
+    }
 }
 
 @derive(Copy)
@@ -38,13 +39,9 @@ priv fn close_picture(mut r: Renderer) needs { Platform } {
 
 priv fn reflection_image(r: Renderer) -> SamplerBinding { unused_image(r) }
 priv fn reflection_scale_image(r: Renderer) -> SamplerBinding { unused_image(r) }
-/// Depth of the opaque surfaces, once motion_pass draws it.
-priv fn depth_image(r: Renderer) -> SamplerBinding { unused_image(r) }
 
 /// Reserved: the environment that surfaces reflect.
 priv fn reflection_pass(_r: Renderer, _u: Uniforms) needs { Platform } {}
-/// Reserved: movement and readable depth of the opaque surfaces.
-priv fn motion_pass(_r: Renderer, _plan: RenderPlan, _u: Uniforms) needs { Platform } {}
 /// Reserved: measure the scene's brightness.
 priv fn exposure_pass(_r: Renderer, _u: Uniforms) needs { Platform } {}
 /// Reserved: blend with earlier frames. Returns the image to go on with.
@@ -67,7 +64,7 @@ priv fn finish_pass(r: Renderer, scene: u64, u: Uniforms, output: u64, canvas: V
     let d = gfx_begin(r.gfx,color:output)
     gfx_frame(d,u)
     gfx_use(d,r.picture.finish)
-    gfx_images(d,0,[clamped(r,scene),clamped(r,if u.picture.tone.y > 0.0 { r.images.glow } else { scene })])
+    gfx_images(d,0,[clamped(r,scene),clamped(r,if u.picture.tone.y > 0.0 { r.images.glow } else { scene }),motion_image(r),depth_image(r)])
     gfx_draw(d,3)
     draw_hud(r,d,canvas)
     gfx_end(d)

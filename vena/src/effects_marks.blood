@@ -74,10 +74,11 @@ priv fn cut_corners(corners: [MarkCorner], axis: u64, sign: f32) -> Vec<MarkCorn
 /// Leave a mark at a point of a surface, such as the point and normal of a ray
 /// hit. `turn` rotates it. It lands on scenery that has no body or a static one.
 /// To mark something that moves, name it with `on`. False when nothing was there.
-/// Call it after the first frame, because it reads the last propagated poses.
+/// It reads the poses of the last frame.
 pub fn World.mark(mut w: World, look: Decal, at: Vec3, normal: Vec3, turn: f32 = 0.0, on: Option<Entity> = .None) -> bool {
     let n = normal.unit()
     if n.dot(n) < 0.5 || look.size <= 0.0 || look.reach <= 0.0 || look.life <= 0.0 { return false }
+    if w.globals.len() != w.transforms.len() { w.propagate() }
     let side = (if n.y.abs() < 0.9 { v3(0.0,1.0,0.0) } else { v3(0.0,0.0,1.0) }).cross(n).unit()
     let (s,c) = std.f32.sin_cos(turn)
     let x = side.mul(c).add(n.cross(side).mul(s))

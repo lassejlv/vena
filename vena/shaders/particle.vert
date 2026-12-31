@@ -12,7 +12,7 @@ struct Quad {
     vec4 from;      // color and opacity at a and c
     vec4 to;        // the same at b and d
     vec4 uv;        // corner and size in the texture
-    vec4 lamps;     // rgb light of the lamps
+    vec4 lamps;     // rgb light of the lamps, width
 };
 layout(std430,VERTEX_BUFFER(0)) readonly buffer Quads { Quad quads[]; };
 layout(std140,VERTEX_UNIFORM(1)) uniform Draw { vec4 params; } draw;    // x first quad
@@ -22,7 +22,7 @@ layout(location=1) out vec2 across;          // -1 to 1 across the quad
 layout(location=2) out vec3 world;
 layout(location=3) out vec4 color;
 layout(location=4) flat out vec4 look;      // sprite, glow, soft, own number
-layout(location=5) flat out vec3 lamps;
+layout(location=5) flat out vec4 lamps;
 
 void main() {
     const vec2 corners[6] = vec2[](vec2(0,0),vec2(0,1),vec2(1,0),vec2(1,0),vec2(0,1),vec2(1,1));
@@ -34,5 +34,5 @@ void main() {
     across = t*2.0-1.0;
     color = mix(q.from,q.to,t.x);
     look = vec4(q.a.w,q.b.w,q.c.w,q.d.w);
-    lamps = q.lamps.rgb;
+    lamps = q.lamps;
 }

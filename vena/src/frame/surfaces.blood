@@ -6,7 +6,7 @@ namespace vena
 priv const MATERIAL_MAPS: u64 = 4
 
 @derive(Copy, Eq)
-priv enum ListKind { Depth, Surface }
+priv enum ListKind { Depth, Surface, Motion }
 
 // Bits of Batch.program.
 priv const SKINNED: u64 = 1
@@ -14,9 +14,8 @@ priv const MASKED: u64 = 2
 priv const MAPPED: u64 = 4
 
 priv fn list_pipe_slot(kind: ListKind, b: Batch, wire: bool) -> u64 {
-    let k: u64 = if kind == .Surface { 1 } else { 0 }
-    let w: u64 = if wire && kind == .Surface { 1 } else { 0 }
-    ((k*2+w)*8+b.program)*3+b.faces
+    let k: u64 = match kind { .Depth => 0, .Surface => if wire { 2 } else { 1 }, .Motion => 3 }
+    (k*8+b.program)*3+b.faces
 }
 priv const LIST_PIPES: u64 = 96
 
@@ -27,6 +26,12 @@ priv fn list_pipe_spec(r: Renderer, kind: ListKind, b: Batch) -> PipeSpec {
     if kind == .Depth {
         let vertex: Shader = if masked { .DepthMaskedVs } else if skinned { .DepthSkinnedVs } else { .DepthVs }
         return PipeSpec {vertex,fragment:if masked { .DepthMaskedFs } else { .DepthFs },output:.None,depth:.Written,faces,slope:true}
+    }
+    if kind == .Motion {
+        return PipeSpec {
+            vertex:if skinned { .MotionSkinnedVs } else { .MotionVs },fragment:if masked { .MotionMaskedFs } else { .MotionFs },
+            depth:.Written,faces,
+        }
     }
     let mapped = (b.program & MAPPED) != 0
     PipeSpec {
@@ -84,8 +89,8 @@ priv fn draw_list(r: Renderer, d: Drawing, list: DrawList, kind: ListKind, start
         let m = r.meshes[b.mesh]
         // Shaders that read neither still need a buffer in the slot.
         let weights = if m.weights != 0 { m.weights } else { m.vertices }
-        let tangents = if m.tangents != 0 { m.tangents } else { m.vertices }
-        gfx_vertex_buffers(d,[m.vertices,instances,weights,palette,tangents])
+        let extra = if kind == .Motion { gfx_stream(r.gfx,r.earlier) } else if m.tangents != 0 { m.tangents } else { m.vertices }
+        gfx_vertex_buffers(d,[m.vertices,instances,weights,palette,extra])
         if kind == .Surface { bind_maps(r,d,b.maps) } else if (b.program & MASKED) != 0 { gfx_images(d,0,[map_image(r,r.color_maps,b.maps.color,r.white)]) }
         gfx_vertex_rows(d,1,[v4(first.to_f32(),0.0,0.0,0.0)])
         gfx_draw_mesh(d,m.indices,m.count,n)

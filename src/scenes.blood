@@ -105,9 +105,11 @@ priv fn make_app(cfg: Config) -> vena.App<Game> needs { std.sys.Fs, vena.Platfor
         .Effects => effects_scene(mut app.world, mut app.game),
         .Compare => compare_scene(mut app.world, mut app.game),
     }
+    app.game.orbit.yaw += cfg.turn*std.f32.PI/180.0
     app.game.initial = app.game.orbit
     app.game.elapsed = cfg.time
     app.world.quality = cfg.quality
+    app.world.picture.show = cfg.show
     if cfg.no_shadows { app.world.sun.shadows = false }
     if cfg.no_bloom { app.world.environment.bloom = 0.0 }
     app.add_system(.Update, controls)

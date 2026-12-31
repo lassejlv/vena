@@ -10,12 +10,13 @@
 #include "sky.glsl"
 #include "environment.glsl"
 #include "blend.glsl"
+#include "distance.glsl"
 #define FIGURES 4
 layout(TEXTURE(MAP_COLOR)) uniform sampler2D colorMap;
 layout(TEXTURE(MAP_NORMAL)) uniform sampler2D noiseMap;
 layout(TEXTURE(MAP_DEPTH)) uniform sampler2D depthMap;
 layout(std140,FRAGMENT_UNIFORM(1)) uniform Effect {
-    vec4 params;                // x 1 when depthMap holds the scene, y figures
+    vec4 params;                // x figures
     vec4 figures[2*FIGURES];    // foot and radius, head and what is kept
 } fx;
 layout(location=0) in vec2 uv;
@@ -23,7 +24,7 @@ layout(location=1) in vec2 across;
 layout(location=2) in vec3 world;
 layout(location=3) in vec4 color;
 layout(location=4) flat in vec4 look;
-layout(location=5) flat in vec3 lamps;
+layout(location=5) flat in vec4 lamps;      // rgb light, width of the quad
 layout(location=0) out vec4 result;
 
 float spriteShape() {
@@ -45,7 +46,7 @@ float spriteShape() {
 // Less of an effect that would cover a figure. `way` points from the eye.
 float besideFigures(vec3 eye, vec3 way) {
     float left = 1.0;
-    int count = int(fx.params.y);
+    int count = int(fx.params.x);
     for (int i=0;i<count;i++) {
         vec4 foot = fx.figures[2*i], head = fx.figures[2*i+1];
         // Closest points of the line of sight and the capsule's axis.
@@ -57,7 +58,9 @@ float besideFigures(vec3 eye, vec3 way) {
         float apart = length(eye+way*along-p);
         float over = 1.0-smoothstep(foot.w,foot.w*1.7,apart);
         float before = smoothstep(-0.5*foot.w,0.5*foot.w,along-dot(world-eye,way));
-        left = min(left,mix(1.0,head.w,over*before));
+        // A flash would hide the figure. A spark is only a point on it.
+        float kept = mix(sqrt(head.w),head.w,sat(lamps.w/foot.w));
+        left = min(left,mix(1.0,kept,over*before));
     }
     return left;
 }
@@ -69,14 +72,19 @@ void main() {
     vec3 off = world-u.view.eye.xyz;
     float distance = length(off);
     vec3 way = flatView ? u.view.forward.xyz : off/max(distance,1e-5);
-    if (fx.params.y > 0.5) a *= besideFigures(flatView ? world-way*dot(off,way) : u.view.eye.xyz,way);
+    if (look.z > 0.0) {
+        // Without a depth image this reads the far end, and edges stay hard.
+        float behind = viewDistance(texelFetch(depthMap,ivec2(gl_FragCoord.xy),0).r);
+        a *= sat((behind-dot(off,u.view.forward.xyz))/look.z);
+    }
+    if (fx.params.x > 0.5) a *= besideFigures(flatView ? world-way*dot(off,way) : u.view.eye.xyz,way);
     vec3 base = color.rgb*texel.rgb;
     vec3 shown = base;
     if (look.y < 1.0) {
         // As if it were a ball: light comes round the side.
         vec3 n = normalize(normalize(u.view.right.xyz)*across.x-normalize(u.view.up.xyz)*across.y-way*1.2);
         float wrap = sat(0.5+0.5*dot(n,u.sun.direction.xyz));
-        vec3 light = diffuseLight(n)*u.air.ground.w+lamps+u.sun.light.rgb*(wrap*sunShadow(world,u.sun.direction.xyz)/PI);
+        vec3 light = diffuseLight(n)*u.air.ground.w+lamps.rgb+u.sun.light.rgb*(wrap*sunShadow(world,u.sun.direction.xyz)/PI);
         shown = mix(base*light,base,look.y);
     }
     result = foggedOver(shown*a,a,a*(1.0-look.y),distance);
