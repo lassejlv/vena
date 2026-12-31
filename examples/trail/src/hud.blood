@@ -62,11 +62,11 @@ priv fn panel(mut hud: vena.Hud, height: f32) -> f32 {
 }
 
 // The keys or the buttons, whichever the player touched last.
-priv fn controls(mut hud: vena.Hud, actions: vena.Actions, free_look: bool, pad: bool, x: f32, y: f32) {
+priv fn controls(mut hud: vena.Hud, actions: vena.Actions, free_look: bool, device: vena.InputDevice, x: f32, y: f32) {
     let rows = [
-        (run_label(actions,pad),"Run"), (slot_label(actions,"jump",pad),"Jump"),
-        (if pad { "Right stick" } else if free_look { "Mouse" } else { "Drag the mouse" },"Look around"),
-        (slot_label(actions,"restart",pad),"Start again"), (slot_label(actions,"controls",pad),"Change controls"),
+        (actions.label("move",device),"Run"), (actions.label("jump",device),"Jump"),
+        (if device == .Gamepad { "Right stick" } else if free_look { "Mouse" } else { "Drag the mouse" },"Look around"),
+        (actions.label("restart",device),"Start again"), (actions.label("controls",device),"Change controls"),
     ]
     for i in 0..rows.len() {
         let row = y+i.to_f32()*24.0
@@ -75,50 +75,16 @@ priv fn controls(mut hud: vena.Hud, actions: vena.Actions, free_look: bool, pad:
     }
 }
 
-priv const SHEET: f32 = 560.0
-priv const LINE: f32 = 32.0
-
-priv fn controls_screen(mut hud: vena.Hud, g: Hike, pad: bool, canvas: f32) {
-    let height = 150.0+(ROWS.len()+1).to_f32()*LINE
-    let x = (canvas-SHEET)*0.5
-    let y = (hud.height-height)*0.5
-    let (first,second) = (x+248.0,x+400.0)
-    hud.rect(x,y,SHEET,height,color: vena.srgb(0x161616),opacity: 0.94,radius: 16.0)
-    hud.text(x+PAD+8.0,y+44.0,"Controls",size: 22.0)
-    quiet(mut hud,first,y+44.0,"Keyboard")
-    quiet(mut hud,second,y+44.0,"Controller")
-    for i in 0..(ROWS.len()+1) {
-        let top = y+64.0+i.to_f32()*LINE
-        let base = top+21.0
-        let here = i == g.menu.row
-        if here { hud.rect(x+8.0,top,SHEET-16.0,LINE,color: vena.splat(1.0),opacity: 0.1,radius: 8.0) }
-        hud.text(x+PAD+8.0,base,if i == LOOK_ROW { "Mouse look" } else { ROWS[i].1 },size: 15.0,opacity: if here { 1.0 } else { 0.82 })
-        if i == LOOK_ROW { hud.text(first,base,if g.free_look { "Free" } else { "Hold a button and drag" },size: 15.0) }
-        else if here && g.menu.listening { hud.text(first,base,"Press a key or a button",size: 15.0,color: vena.srgb(0xff8a6b)) }
-        else {
-            hud.text(first,base,slot_label(g.actions,ROWS[i].0,false),size: 15.0)
-            hud.text(second,base,slot_label(g.actions,ROWS[i].0,true),size: 15.0)
-        }
-    }
-    let foot = y+height-50.0
-    hud.text(x+PAD+8.0,foot,g.menu.note,size: 15.0)
-    let hint = if g.menu.listening { if pad { "Menu cancels" } else { "Esc cancels" } }
-        else if pad { "A / Cross changes,  X / Square resets,  B / Circle closes" }
-        else { "Enter changes,  Backspace resets,  Esc closes" }
-    quiet(mut hud,x+PAD+8.0,foot+26.0,hint)
-}
-
 priv fn interface(mut w: vena.World, mut g: Hike, frame: vena.Frame) {
     let blend = 1.0-std.f32.exp(-10.0*frame.time.delta)
     g.look.progress += (g.course.progress(at_player(w,g).sub(v(0.0,HIP,0.0)))-g.look.progress)*blend
-    let aspect = frame.input.aspect.max(0.1)
-    w.hud.clear()
-    w.hud.height = (800.0/aspect).max(720.0)
+    let screen = vena.Screen { aspect: frame.input.aspect }
+    screen.begin(mut w.hud)
     let left = EDGE+PAD
     let right = EDGE+PANEL-PAD
-    let pad = frame.input.device == .Gamepad
+    let device = frame.input.device
     if g.menu.open {
-        controls_screen(mut w.hud,g,pad,w.hud.height*aspect)
+        g.menu.draw(mut w.hud,g.actions,screen,device)
         return
     }
     match g.phase {
@@ -126,7 +92,7 @@ priv fn interface(mut w: vena.World, mut g: Hike, frame: vena.Frame) {
             let y = panel(mut w.hud,220.0)
             w.hud.text(left,y+48.0,"Trail",size: 34.0)
             quiet(mut w.hud,left,y+76.0,"Follow the white and red marks.")
-            controls(mut w.hud,g.actions,g.free_look,pad,left,y+108.0)
+            controls(mut w.hud,g.actions,g.free_look,device,left,y+108.0)
         },
         .Running => {
             let y = panel(mut w.hud,124.0)
@@ -138,7 +104,7 @@ priv fn interface(mut w: vena.World, mut g: Hike, frame: vena.Frame) {
             let y = panel(mut w.hud,116.0)
             w.hud.text(left,y+48.0,clock(g.seconds()),size: 34.0)
             quiet(mut w.hud,left,y+74.0,"Best ${clock(g.best)}. ${falls(g.falls)}.")
-            quiet(mut w.hud,left,y+96.0,"Press ${slot_label(g.actions,"restart",pad)} to run it again.")
+            quiet(mut w.hud,left,y+96.0,"Press ${g.actions.label("restart",device)} to run it again.")
         },
     }
 }

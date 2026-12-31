@@ -1,0 +1,240 @@
+namespace vena
+
+priv struct SpokenLine { speaker: str, line: str, seconds: f32 }
+
+@derive(Copy, Eq)
+priv enum HeardSide { Ahead, Right, Behind, Left }
+
+priv struct HeardSound { what: str, from: Option<Vec3>, side: Option<HeardSide> = .None, left: f32 }
+
+/// The words after a sound, in the player's language.
+pub struct SoundPlaces {
+    ahead: str = "ahead",
+    right: str = "to the right",
+    behind: str = "behind you",
+    left: str = "to the left",
+}
+
+/// Speech and important sounds as text. Lines of speech wait for each other, so
+/// two never show at once. Keep it with what is only for the eyes and ears.
+pub struct Subtitles {
+    /// The player's choices. Time runs on for what they hide.
+    speech: bool = true,
+    captions: bool = true,
+    places: SoundPlaces = SoundPlaces {},
+    priv queue: Vec<SpokenLine> = [],
+    /// Seconds the first line has been up. Below zero in the pause before it.
+    priv shown: f32 = 0.0,
+    priv heard: Vec<HeardSound> = [],
+}
+
+pub fn Subtitles.new() -> Subtitles { Subtitles {} }
+
+priv const SPEECH_SIZE: f32 = 30.0
+priv const SPEECH_LINES: u64 = 2
+// About 42 characters, which the eye takes in without searching for the next line.
+priv const SPEECH_WIDTH: f32 = 22.0
+// Characters a second.
+priv const READING: f32 = 17.0
+// Long enough to see that a new line has come.
+priv const SPEECH_PAUSE: f32 = 0.12
+priv const CAPTION_SIZE: f32 = 22.0
+priv const CAPTIONS: u64 = 3
+
+priv fn reading_time(text: str, seconds: f32) -> f32 {
+    let least = (0.5+ui_count(text)/READING).max(1.2)
+    if seconds.is_finite() { seconds.max(least) } else { least }
+}
+
+/// Queue a line. It stays for as long as it is spoken, or longer if nobody could
+/// read it in that time. A long line comes a few words at a time.
+pub fn Subtitles.say(mut s: Subtitles, speaker: str, line: str, seconds: f32) {
+    let words = line.trim()
+    if words.is_empty() { return }
+    if s.queue.is_empty() { s.shown = 0.0 }
+    s.queue.push(SpokenLine { speaker: speaker.trim(), seconds: reading_time(words,seconds), line: words })
+}
+
+/// Seconds until a line said now would show. Start its voice then.
+pub fn Subtitles.wait(s: Subtitles) -> f32 {
+    if s.queue.is_empty() { return 0.0 }
+    let total: f32 = 0.0
+    for l in s.queue { total += l.seconds+SPEECH_PAUSE }
+    (total-s.shown).max(0.0)
+}
+
+/// Caption a sound that matters, such as "Stone grinds". From is where it came
+/// from, and adds an arrow and "behind you". The same sound again renews its
+/// caption.
+pub fn Subtitles.hear(mut s: Subtitles, what: str, from: Option<Vec3>, seconds: f32 = 3.0) {
+    let name = what.trim()
+    if name.is_empty() { return }
+    let left = reading_time(name,seconds)
+    for h in mut s.heard {
+        if h.what != name { continue }
+        h.from = from
+        h.left = h.left.max(left)
+        return
+    }
+    if s.heard.len() >= CAPTIONS { let _ = s.heard.remove(0) catch { std.NotFound {} => return } }
+    s.heard.push(HeardSound { what: name, from, left })
+}
+
+/// Drop everything, for a restart or a cut.
+pub fn Subtitles.clear(mut s: Subtitles) {
+    s.queue.clear()
+    s.heard.clear()
+    s.shown = 0.0
+}
+
+/// Move on by dt seconds. The camera decides what is behind the player.
+pub fn Subtitles.tick(mut s: Subtitles, dt: f32, camera: Camera) {
+    if !dt.is_finite() || dt <= 0.0 { return }
+    if !s.queue.is_empty() {
+        s.shown += dt
+        if s.shown >= s.queue[0].seconds {
+            let _ = s.queue.remove(0) catch { std.NotFound {} => return }
+            s.shown = -SPEECH_PAUSE
+        }
+    }
+    for h in mut s.heard {
+        h.left -= dt
+        if h.from is .Some(from) { h.side = heard_side(camera,from,h.side) }
+    }
+    s.heard.retain { h => h.left > 0.0 }
+}
+
+/// Right and ahead of the camera on the ground, with length 1.
+priv fn heard_bearing(camera: Camera, from: Vec3) -> Option<Stick> {
+    let ahead = camera.target.sub(camera.eye)
+    // Looking straight down, the top of the picture is ahead.
+    if v3(ahead.x,0.0,ahead.z).length() < 0.001 { ahead = camera.up }
+    ahead = v3(ahead.x,0.0,ahead.z).unit()
+    let away = from.sub(camera.eye)
+    away = v3(away.x,0.0,away.z)
+    if away.length() < 0.1 { return .None }
+    away = away.unit()
+    .Some(Stick { x: away.dot(ahead.cross(v3(0.0,1.0,0.0))), y: away.dot(ahead) })
+}
+
+// The words change only well past a diagonal, so they do not flicker on it.
+priv fn heard_side(camera: Camera, from: Vec3, before: Option<HeardSide>) -> Option<HeardSide> {
+    let .Some(b) = heard_bearing(camera,from) else { return .None }
+    let across: f32 = match before { .Some(.Left | .Right) => 1.25, .Some(.Ahead | .Behind) => 0.8, .None => 1.0 }
+    .Some(if b.x.abs()*across > b.y.abs() { if b.x > 0.0 { .Right } else { .Left } }
+        else if b.y > 0.0 { .Ahead } else { .Behind })
+}
+
+/// The parts of a line that show one after the other, two rows each. Rows come
+/// out about equally long, so no part is one stray word.
+priv fn speech_parts(hud: Hud, line: str, style: Label, width: f32) -> Vec<Vec<str>> {
+    let rows = ui_wrap(hud,line,style,width)
+    if rows.len() > 1 {
+        let whole = std.text.join(rows," ")
+        for i in 1..12 {
+            let tighter = ui_wrap(hud,line,style,width*(1.0-0.05*i.to_f32()))
+            if tighter.len() != rows.len() || std.text.join(tighter," ") != whole { break }
+            rows = tighter
+        }
+    }
+    let parts: Vec<Vec<str>> = []
+    for i in 0..rows.len() {
+        if i%SPEECH_LINES == 0 { parts.push([]) }
+        let last = parts.len()-1
+        parts[last].push(rows[i].clone())
+    }
+    parts
+}
+
+/// Which part is up. Each gets its share of the time by its length.
+priv fn speech_part(parts: [Vec<str>], share: f32) -> u64 {
+    let counts = [ui_count(std.text.join(p," ")) for p in parts]
+    let total: f32 = 0.0
+    for c in counts { total += c }
+    let left = share.clamp(0.0,1.0)*total
+    for i in 0..counts.len() {
+        if left < counts[i] { return i }
+        left -= counts[i]
+    }
+    counts.len()-1
+}
+
+priv fn speech_width(screen: Screen, size: f32) -> f32 { (SPEECH_WIDTH*size).min(screen.safe().z-1.2*size) }
+
+/// Speech in the middle near the bottom, sounds above it. Both keep clear of
+/// Hud.prompt. Pass its result as above in case the prompt took more than a line.
+pub fn Subtitles.draw(s: Subtitles, mut hud: Hud, screen: Screen, camera: Camera, above: f32 = std.f32.INFINITY) {
+    let safe = screen.safe()
+    let size = screen.size(SPEECH_SIZE)
+    let floor = (safe.y+safe.w-prompt_height(screen)).min(above)-size*0.4
+    let middle = safe.x+safe.z*0.5
+    if s.speech && s.shown >= 0.0 && !s.queue.is_empty() {
+        let said: view SpokenLine = s.queue[0]
+        let style = Label { size, align: .Center }
+        let name = Label { size: size*0.74, opacity: 0.86, align: .Center }
+        let width = speech_width(screen,size)
+        let parts = speech_parts(hud,said.line,style,width)
+        let rows = parts[speech_part(parts,s.shown/said.seconds)].clone()
+        let names = ui_wrap(hud,said.speaker,name,width)
+        let across = ui_widest(hud,rows,style).max(ui_widest(hud,names,name))+size*1.2
+        let above_rows = names.len().to_f32()*name.size*UI_LINE
+        let height = above_rows+rows.len().to_f32()*size*UI_LINE+size*0.5
+        let y = floor-height
+        hud.rect(middle-across*0.5,y,across,height,color: srgb(UI_INK),opacity: UI_BACKING,radius: size*0.45)
+        for i in 0..names.len() { hud.text(middle,ui_baseline(y+size*0.25+i.to_f32()*name.size*UI_LINE,name.size),names[i],name) }
+        for i in 0..rows.len() { hud.text(middle,ui_baseline(y+size*0.25+above_rows+i.to_f32()*size*UI_LINE,size),rows[i],style) }
+    }
+    if !s.captions { return }
+    // Always above the room for a full part of speech, so they never jump.
+    let bottom = floor-size*(SPEECH_LINES.to_f32()*UI_LINE+0.74*UI_LINE+0.9)
+    // With very large text the oldest gives way.
+    let room = bottom-safe.y
+    let shown: Vec<Vec<str>> = []
+    let first = s.heard.len()
+    while first > 0 {
+        let rows = caption_rows(hud,screen,camera,s.heard[first-1],s.places)
+        room -= caption_height(screen,rows.len())+screen.size(CAPTION_SIZE)*0.3
+        if room < -screen.size(CAPTION_SIZE)*0.3 { break }
+        shown.push(rows)
+        first -= 1
+    }
+    for i in first..s.heard.len() { bottom = draw_caption(mut hud,screen,camera,s.heard[i].from,shown[s.heard.len()-1-i],middle,bottom) }
+}
+
+priv fn caption_height(screen: Screen, rows: u64) -> f32 { screen.size(CAPTION_SIZE)*(rows.to_f32()*UI_LINE+0.5) }
+
+priv fn caption_rows(hud: Hud, screen: Screen, camera: Camera, h: HeardSound, places: SoundPlaces) -> Vec<str> {
+    let side = if h.side is .None && h.from is .Some(from) { heard_side(camera,from,.None) } else { h.side }
+    let place = match side {
+        .Some(.Ahead) => places.ahead.clone(), .Some(.Right) => places.right.clone(),
+        .Some(.Behind) => places.behind.clone(), .Some(.Left) => places.left.clone(), .None => "",
+    }
+    let size = screen.size(CAPTION_SIZE)
+    ui_wrap(hud,"${h.what} $place",Label { size },screen.safe().z*0.8-size*1.5)
+}
+
+priv fn draw_caption(mut hud: Hud, screen: Screen, camera: Camera, from: Option<Vec3>, rows: [str], middle: f32, bottom: f32) -> f32 {
+    let size = screen.size(CAPTION_SIZE)
+    let style = Label { size }
+    let bearing: Option<Stick> = if from is .Some(at) { heard_bearing(camera,at) } else { .None }
+    let arrow = if bearing is .Some(_) { size*1.5 } else { 0.0 }
+    let width = arrow+ui_widest(hud,rows,style)
+    let height = caption_height(screen,rows.len())
+    let (x,y) = (middle-width*0.5,bottom-height)
+    hud.rect(x-size*0.6,y,width+size*1.2,height,color: srgb(UI_INK),opacity: UI_BACKING,radius: size*0.45)
+    if bearing is .Some(to) { draw_arrow(mut hud,x+size*0.5,y+height*0.5,to,size) }
+    for i in 0..rows.len() { hud.text(x+arrow,ui_baseline(y+size*0.25+i.to_f32()*size*UI_LINE,size),rows[i],style) }
+    y-size*0.3
+}
+
+/// Up is ahead. It turns with the camera.
+priv fn draw_arrow(mut hud: Hud, x: f32, y: f32, to: Stick, size: f32) {
+    let white = v4(1.0,1.0,1.0,1.0)
+    let (dx,dy) = (to.x*size*0.5,-to.y*size*0.5)
+    let (tx,ty) = (x+dx,y+dy)
+    let weight = size*0.13
+    hud.line(x-dx,y-dy,tx,ty,weight,white)
+    for turn in [-1.0f32,1.0] {
+        hud.line(tx,ty,tx-0.7*dx-0.7*turn*dy,ty-0.7*dy+0.7*turn*dx,weight,white)
+    }
+}

@@ -1,0 +1,22 @@
+namespace vena
+
+// Shapes from the phase 4 contract that other parts own. Delete this file when
+// they are merged. Nothing else in the interface has to change.
+
+/// Frame's setting. One value decides how much the frame may cost.
+@derive(Copy, Eq, Show)
+pub enum Quality { Low, Medium, High }
+
+/// Sound's groups of voices.
+@derive(Copy, Eq, Show)
+pub enum Bus { Effects, Voice, Music, Interface }
+
+/// Text's ruler. This one knows only the pixel font of the SDL host, where every
+/// byte is one cell. On macOS it is about right.
+pub fn Hud.measure(_hud: Hud, text: str, style: Label) -> f32 {
+    let cell: f32 = if style.font == .Display { 74.0 } else { 64.0 }
+    let total: f32 = 0.0
+    let bytes: [u8] = text
+    for b in bytes { total += (if b == 32 { 40.0 } else { cell })*style.size/104.0+style.tracking }
+    if text.is_empty() { 0.0 } else { total-style.tracking }
+}

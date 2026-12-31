@@ -1,0 +1,100 @@
+namespace vena
+
+/// What an interface is laid out on. It follows from the shape of the window and
+/// the player's text size alone, so a tick, a frame and a recording agree on
+/// where everything is.
+@derive(Copy, Eq, Show)
+pub struct Screen {
+    aspect: f32 = 1.7777778,
+    /// The player's text size, from 1 to 2.
+    text: f32 = 1.0,
+}
+
+/// Canvas height in HUD units. It is 720, and more in a narrow window, so the
+/// canvas is always at least 800 units wide.
+pub fn Screen.height(s: Screen) -> f32 { (800.0/ui_aspect(s.aspect)).max(720.0) }
+pub fn Screen.width(s: Screen) -> f32 { s.height()*ui_aspect(s.aspect) }
+
+/// x, y, width and height of the part to keep text and meters in.
+pub fn Screen.safe(s: Screen) -> Vec4 { ui_safe(s.width(),s.height()) }
+
+/// A text size in HUD units, after the player's setting.
+pub fn Screen.size(s: Screen, base: f32) -> f32 {
+    base*(if s.text.is_finite() { s.text.clamp(1.0,2.0) } else { 1.0 })
+}
+
+/// Start a frame of overlay: empty, and as tall as this screen.
+pub fn Screen.begin(s: Screen, mut hud: Hud) {
+    hud.clear()
+    hud.height = s.height()
+}
+
+/// x, y, width and height that every screen can show: 5% in from each edge, and
+/// never wider than 16:9, so nothing ends up in the corner of an eye.
+pub fn Hud.safe(hud: Hud, aspect: f32) -> Vec4 { ui_safe(hud.height*ui_aspect(aspect),hud.height) }
+
+priv fn ui_aspect(aspect: f32) -> f32 { if aspect.is_finite() { aspect.clamp(0.2,10.0) } else { 1.7777778 } }
+
+priv fn ui_safe(width: f32, height: f32) -> Vec4 {
+    let wide = width.min(height*16.0/9.0)
+    v4((width-wide)*0.5+wide*0.05,height*0.05,wide*0.9,height*0.9)
+}
+
+// Neutral on purpose. A game's own colours stay in its scene.
+priv const UI_INK: u32 = 0x161616
+priv const UI_PAPER: u32 = 0xf2f2f2
+priv const UI_LINE: f32 = 1.3
+// White on this is 11:1 over a white frame.
+priv const UI_BACKING: f32 = 0.8
+// The quietest text on a panel.
+priv const UI_QUIET: f32 = 0.7
+
+priv fn ui_inside(r: Vec4, x: f32, y: f32) -> bool { x >= r.x && x < r.x+r.z && y >= r.y && y < r.y+r.w }
+
+/// The baseline that puts capitals in the middle of a line.
+priv fn ui_baseline(top: f32, size: f32) -> f32 { top+size*(UI_LINE*0.5+0.37) }
+
+priv fn ui_first_byte(b: u8) -> bool { b < 128 || b >= 192 }
+
+priv fn ui_count(text: str) -> f32 {
+    let n: u64 = 0
+    let bytes: [u8] = text
+    for b in bytes { if ui_first_byte(b) { n += 1 } }
+    n.to_f32()
+}
+
+/// Lines no wider than the width. A word that is wider on its own is cut, so
+/// nothing runs out of its box in any language.
+priv fn ui_wrap(hud: Hud, text: str, style: Label, width: f32) -> Vec<str> {
+    let lines: Vec<str> = []
+    let line = ""
+    for word in text.split(" ") {
+        if word.is_empty() { continue }
+        let next = if line.is_empty() { word.clone() } else { "$line $word" }
+        if hud.measure(next,style) <= width {
+            line = next
+            continue
+        }
+        if !line.is_empty() { lines.push(line.clone()) }
+        line = ""
+        let from: u64 = 0
+        for i in 1..word.len() {
+            if !ui_first_byte(word.byte(i)) { continue }
+            let end = i+1
+            while end < word.len() && !ui_first_byte(word.byte(end)) { end += 1 }
+            if hud.measure(word[from..end],style) > width {
+                lines.push(word[from..i].clone())
+                from = i
+            }
+        }
+        line = word[from..].clone()
+    }
+    if !line.is_empty() { lines.push(line.clone()) }
+    lines
+}
+
+priv fn ui_widest(hud: Hud, lines: [str], style: Label) -> f32 {
+    let widest: f32 = 0.0
+    for line in lines { widest = widest.max(hud.measure(line,style)) }
+    widest
+}

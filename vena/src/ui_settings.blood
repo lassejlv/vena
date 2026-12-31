@@ -1,0 +1,171 @@
+namespace vena
+
+/// What a player can set in every game. Volumes, shake and text size are
+/// percentages, so they survive a file exactly. The game stores the text of save.
+@derive(Copy, Eq, Show)
+pub struct Settings {
+    /// Over all buses, for Audio.volume.
+    volume: u64 = 100,
+    effects: u64 = 100,
+    voice: u64 = 100,
+    music: u64 = 100,
+    interface: u64 = 100,
+    subtitles: bool = true,
+    /// Captions for important sounds.
+    captions: bool = true,
+    /// 100, 125, 150 or 200.
+    text: u64 = 100,
+    quality: Quality = .High,
+    /// Camera shake, for a game to multiply its own by.
+    shake: u64 = 100,
+}
+
+/// The words of the settings screen, in the player's language.
+pub struct SettingsWords {
+    title: str = "Settings",
+    sound: str = "Sound",
+    volume: str = "Overall",
+    effects: str = "Effects",
+    voice: str = "Voices",
+    music: str = "Music",
+    interface: str = "Interface",
+    reading: str = "Reading",
+    subtitles: str = "Subtitles",
+    captions: str = "Sound captions",
+    text: str = "Text size",
+    picture: str = "Picture",
+    quality: str = "Quality",
+    low: str = "Low",
+    medium: str = "Medium",
+    high: str = "High",
+    shake: str = "Camera shake",
+    off: str = "Off",
+    on: str = "On",
+}
+
+priv const TEXT_SIZES: [u64;4] = [100,125,150,200]
+
+pub fn Settings.screen(s: Settings, aspect: f32) -> Screen { Screen { aspect, text: s.text.to_f32()/100.0 } }
+
+/// Volume of a bus from 0 to 1, without the volume of everything.
+pub fn Settings.level(s: Settings, bus: Bus) -> f32 {
+    let percent = match bus { .Effects => s.effects, .Voice => s.voice, .Music => s.music, .Interface => s.interface }
+    percent.to_f32()/100.0
+}
+
+priv fn settings_level(id: str, label: str, percent: u64) -> MenuRow {
+    MenuRow { id: id.clone(), label: label.clone(), kind: .Slider { percent, step: 5 } }
+}
+
+priv fn settings_switch(w: SettingsWords, id: str, label: str, on: bool) -> MenuRow {
+    MenuRow { id: id.clone(), label: label.clone(), kind: .Choice { options: [w.off.clone(),w.on.clone()], at: if on { 1 } else { 0 } } }
+}
+
+/// Every setting as a row. The ids are the names in the saved text.
+pub fn Settings.rows(s: Settings, words: SettingsWords = SettingsWords {}) -> Vec<MenuRow> {
+    let w: view SettingsWords = words
+    let rows = [
+        settings_level("volume",w.volume,s.volume), settings_level("volume.effects",w.effects,s.effects), settings_level("volume.voice",w.voice,s.voice),
+        settings_level("volume.music",w.music,s.music), settings_level("volume.interface",w.interface,s.interface),
+        settings_switch(w,"subtitles",w.subtitles,s.subtitles), settings_switch(w,"captions",w.captions,s.captions),
+        MenuRow { id: "text", label: w.text.clone(), kind: .Choice {
+            options: ["$n%" for n in TEXT_SIZES], at: TEXT_SIZES.find_index { n => n == s.text } ?? 0,
+        } },
+        MenuRow { id: "quality", label: w.quality.clone(), kind: .Choice {
+            options: [w.low.clone(),w.medium.clone(),w.high.clone()], at: match s.quality { .Low => 0, .Medium => 1, .High => 2 },
+        } },
+        settings_level("shake",w.shake,s.shake),
+    ]
+    rows[0].section = w.sound.clone()
+    rows[5].section = w.reading.clone()
+    rows[8].section = w.picture.clone()
+    rows
+}
+
+/// The settings screen. Add rows of your own to it, or bindings.
+pub fn Settings.menu(s: Settings, words: SettingsWords = SettingsWords {}) -> Menu {
+    Menu.new(words.title,s.rows(words))
+}
+
+/// Take over a row that Menu.tick reported as changed. False if it is not one of
+/// these settings.
+pub fn Settings.take(mut s: Settings, menu: Menu, id: str) -> bool {
+    let value = menu.value(id)
+    match id {
+        "volume" => s.volume = value, "volume.effects" => s.effects = value, "volume.voice" => s.voice = value,
+        "volume.music" => s.music = value, "volume.interface" => s.interface = value, "shake" => s.shake = value,
+        "subtitles" => s.subtitles = value == 1, "captions" => s.captions = value == 1,
+        "text" => s.text = TEXT_SIZES[std.num.min(value,3)],
+        "quality" => s.quality = if value == 0 { .Low } else if value == 1 { .Medium } else { .High },
+        _ => return false,
+    }
+    true
+}
+
+priv const SETTINGS_HEADER: str = "vena-settings 1"
+
+priv fn switch_text(on: bool) -> str { if on { "on" } else { "off" } }
+
+/// The settings as text. Writing it to a file is up to the caller.
+pub fn Settings.save(s: Settings) -> str {
+    let quality = match s.quality { .Low => "low", .Medium => "medium", .High => "high" }
+    "$SETTINGS_HEADER\nvolume = ${s.volume}\nvolume.effects = ${s.effects}\nvolume.voice = ${s.voice}\nvolume.music = ${s.music}\nvolume.interface = ${s.interface}\nsubtitles = ${switch_text(s.subtitles)}\ncaptions = ${switch_text(s.captions)}\ntext = ${s.text}\nquality = $quality\nshake = ${s.shake}\n"
+}
+
+priv fn setting_percent(text: str, line: u64) -> u64 fails { EngineError } {
+    let n = std.num.parse_u64(text) ?? 101
+    if n > 100 { fail bad_setting(line,"expected 0 to 100") }
+    n
+}
+
+priv fn setting_switch(text: str, line: u64) -> bool fails { EngineError } {
+    if text != "on" && text != "off" { fail bad_setting(line,"expected on or off") }
+    text == "on"
+}
+
+priv fn bad_setting(line: u64, why: str) -> EngineError { EngineError { message: "Settings line $line: $why" } }
+
+/// Read what save wrote. What the text leaves out stays as it is. Names it does
+/// not know are skipped and returned. A mistake fails, and nothing changes.
+pub fn Settings.load(mut s: Settings, text: str) -> Vec<str> fails { EngineError } {
+    let next = s
+    let skipped: Vec<str> = []
+    let started = false
+    let line: u64 = 0
+    for raw in text.split("\n") {
+        line += 1
+        let row = raw.trim()
+        if row.is_empty() || row.starts_with("#") { continue }
+        if !started {
+            if row != SETTINGS_HEADER { fail bad_setting(line,"expected $SETTINGS_HEADER") }
+            started = true
+            continue
+        }
+        let pair = std.text.split_once(row,"=") catch { std.NotFound {} => fail bad_setting(line,"expected NAME = VALUE") }
+        let name = pair.before.trim()
+        let value = pair.after.trim()
+        match name {
+            "volume" => next.volume = setting_percent(value,line)?,
+            "volume.effects" => next.effects = setting_percent(value,line)?,
+            "volume.voice" => next.voice = setting_percent(value,line)?,
+            "volume.music" => next.music = setting_percent(value,line)?,
+            "volume.interface" => next.interface = setting_percent(value,line)?,
+            "shake" => next.shake = setting_percent(value,line)?,
+            "subtitles" => next.subtitles = setting_switch(value,line)?,
+            "captions" => next.captions = setting_switch(value,line)?,
+            "text" => {
+                let n = std.num.parse_u64(value) ?? 0
+                if !(TEXT_SIZES.any { t => t == n }) { fail bad_setting(line,"expected 100, 125, 150 or 200") }
+                next.text = n
+            },
+            "quality" => next.quality = match value {
+                "low" => .Low, "medium" => .Medium, "high" => .High,
+                _ => fail bad_setting(line,"expected low, medium or high"),
+            },
+            _ => skipped.push(name.clone()),
+        }
+    }
+    if !started { fail EngineError { message: "Settings are empty" } }
+    s = next
+    skipped
+}

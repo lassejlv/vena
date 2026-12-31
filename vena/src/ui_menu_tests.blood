@@ -1,0 +1,231 @@
+namespace vena
+
+priv fn menu_actions() -> Actions {
+    let a = Actions.new()
+    a.button("jump",[.Key(.Space),.Pad(.South)],group: "play")
+    a.button("use",[.Key(.E),.Pad(.West)],group: "play")
+    a.button("secret",[.Key(.K)],group: "play")
+    a.button("menu",[.Key(.C),.Pad(.Start)])
+    a
+}
+
+priv fn menu_sample() -> Menu {
+    let m = Menu.new("Pause",[
+        MenuRow { id: "resume", label: "Resume" },
+        MenuRow { id: "look", label: "Mouse look", kind: .Choice { options: ["Drag","Free","Off"], at: 0 }, section: "Controls" },
+        MenuRow { id: "jump", label: "Jump", kind: .Binding },
+        MenuRow { id: "use", label: "Use", kind: .Binding },
+        MenuRow { id: "music", label: "Music", kind: .Slider { percent: 50, step: 5 }, section: "Sound" },
+    ])
+    m.toggle = "menu"
+    m.reserved = [.H]
+    m
+}
+
+priv struct MenuBench { menu: Menu, actions: Actions = menu_actions(), input: Input = Input {}, screen: Screen = Screen {}, hud: Hud = Hud.new() }
+
+priv fn menu_bench() -> MenuBench {
+    let b = MenuBench { menu: menu_sample() }
+    b.menu.show()
+    let _ = menu_run(mut b)
+    b
+}
+
+priv fn menu_run(mut b: MenuBench) -> MenuEvent {
+    let event = b.menu.tick(b.input,mut b.actions,b.hud,b.screen)
+    b.input.clear_edges()
+    event
+}
+
+priv fn menu_press(mut b: MenuBench, control: Control, down: bool) {
+    match control { .Key(k) => b.input.set(k,down), .Pad(p) => b.input.pad.set(p,down), .Motion(_) => {} }
+}
+
+priv fn menu_tap(mut b: MenuBench, control: Control) -> MenuEvent {
+    menu_press(mut b,control,true)
+    let event = menu_run(mut b)
+    menu_press(mut b,control,false)
+    let _ = menu_run(mut b)
+    event
+}
+
+priv fn menu_place(b: MenuBench) -> MenuLayout { menu_layout(b.menu,b.actions,b.hud,b.screen,b.input.device) }
+
+priv fn menu_point(mut b: MenuBench, x: f32, y: f32) {
+    b.input.x = x/b.screen.width()
+    b.input.y = y/b.screen.height()
+}
+
+priv fn menu_hover(mut b: MenuBench, row: u64) {
+    for r in menu_place(b).rows { if r.row == row { menu_point(mut b,r.rect.x+40.0,r.rect.y+r.rect.w*0.5) } }
+}
+
+test "keys, stick, d-pad and mouse all do the same to a menu" {
+    let ways: [[Control;5];3] = [
+        [.Key(.Down),.Key(.Up),.Key(.Right),.Key(.Return),.Key(.Escape)],
+        [.Key(.S),.Key(.W),.Key(.D),.Key(.Space),.Key(.C)],
+        [.Pad(.DpadDown),.Pad(.DpadUp),.Pad(.DpadRight),.Pad(.South),.Pad(.East)],
+    ]
+    for w in ways {
+        let b = menu_bench()
+        assert menu_tap(mut b,w[3]) == .Chosen("resume")
+        assert menu_tap(mut b,w[1]) == .None && b.menu.row == 4
+        assert menu_tap(mut b,w[2]) == .Changed("music") && b.menu.value("music") == 55
+        assert menu_tap(mut b,w[0]) == .None && b.menu.row == 0
+        let _ = menu_tap(mut b,w[0])
+        assert menu_tap(mut b,w[3]) == .Changed("look") && b.menu.value("look") == 1 && b.menu.changed
+        assert menu_tap(mut b,w[4]) == .Closed && !b.menu.open
+        assert menu_tap(mut b,w[0]) == .None && b.menu.row == 1
+    }
+    let b = menu_bench()
+    menu_hover(mut b,0)
+    assert menu_tap(mut b,.Key(.MouseLeft)) == .Chosen("resume")
+    menu_hover(mut b,1)
+    let _ = menu_run(mut b)
+    assert b.menu.row == 1 && menu_tap(mut b,.Key(.MouseLeft)) == .Changed("look") && b.menu.value("look") == 1
+    // The arrow on the left goes back.
+    let place = menu_place(b)
+    menu_point(mut b,place.value+5.0,b.input.y*b.screen.height())
+    assert menu_tap(mut b,.Key(.MouseLeft)) == .Changed("look") && b.menu.value("look") == 0
+    for (does,event) in [(MenuHint.Reset,MenuEvent.Reset),(.Close,.Closed)] {
+        for h in menu_place(b).hints { if h.does == does { menu_point(mut b,h.rect.x+h.rect.z*0.5,h.rect.y+h.rect.w*0.5) } }
+        assert menu_tap(mut b,.Key(.MouseLeft)) == event
+    }
+}
+
+test "the mouse drags a slider past its ends and off its row" {
+    let b = menu_bench()
+    menu_hover(mut b,4)
+    let place = menu_place(b)
+    menu_point(mut b,place.value+place.track*0.8,b.input.y*b.screen.height())
+    b.input.set(.MouseLeft,true)
+    assert menu_run(mut b) == .Changed("music") && b.menu.value("music") == 80
+    assert menu_run(mut b) == .None
+    for (x,y,percent) in [(0.31f32,20.0f32,30u64),(9.0,300.0,100),(-9.0,0.0,0)] {
+        menu_point(mut b,place.value+place.track*x,y)
+        assert menu_run(mut b) == .Changed("music") && b.menu.value("music") == percent && b.menu.row == 4
+    }
+    b.input.set(.MouseLeft,false)
+    menu_hover(mut b,0)
+    let _ = menu_run(mut b)
+    assert b.menu.row == 0 && b.menu.value("music") == 0
+}
+
+test "a resting mouse leaves the focus to the keys, and a held key repeats and stops at the end" {
+    let b = menu_bench()
+    menu_hover(mut b,1)
+    let _ = menu_run(mut b)
+    assert b.menu.row == 1
+    let _ = menu_tap(mut b,.Key(.Down))
+    for _i in 0..30 { let _ = menu_run(mut b) }
+    assert b.menu.row == 2
+    b.input.set(.Up,true)
+    for _i in 0..200 { let _ = menu_run(mut b) }
+    assert b.menu.row == 0
+    // A key that was already down when the menu opened moves nothing.
+    b.menu.row = 2
+    b.menu.show()
+    for _i in 0..200 { let _ = menu_run(mut b) }
+    assert b.menu.row == 2
+    b.input.set(.Up,false)
+    b.input.scroll = -1.0
+    let _ = menu_run(mut b)
+    assert b.menu.row == 3
+}
+
+test "rebinding swaps, refuses what the game needs, and always lets the player out" {
+    let b = menu_bench()
+    b.menu.row = 2
+    assert menu_tap(mut b,.Key(.Return)) == .None && b.menu.listening
+    // H is reserved, K belongs to an action that is not on the menu.
+    for k in [Key.H,.K] {
+        assert menu_tap(mut b,.Key(k)) == .None && b.menu.listening
+        assert b.menu.note == "${Control.Key(k).label()} is already in use. Choose another." && !b.menu.changed
+    }
+    assert menu_tap(mut b,.Key(.E)) == .Changed("jump") && !b.menu.listening && b.menu.note == "Swapped with Use."
+    assert b.actions.label("jump",.Keyboard) == "E" && b.actions.label("use",.Keyboard) == "Space"
+    // A click opens the row and the next one is bound, not both at once.
+    menu_hover(mut b,3)
+    assert menu_tap(mut b,.Key(.MouseLeft)) == .None && b.menu.listening
+    assert menu_tap(mut b,.Key(.MouseLeft)) == .Changed("use") && b.actions.label("use",.Mouse) == "Left click"
+    for out in [Control.Key(.Escape),.Pad(.Start),.Key(.C)] {
+        let _ = menu_tap(mut b,.Key(.Return))
+        assert b.menu.listening
+        assert menu_tap(mut b,out) == .None && !b.menu.listening && b.menu.open
+    }
+    assert menu_tap(mut b,.Pad(.West)) == .Reset && b.menu.note == "Back to the defaults."
+}
+
+test "fast mixed input from three devices never loses the focus" {
+    let state: u64 = 20261231
+    let next = 0u64
+    for round in 0..24 {
+        let b = menu_bench()
+        b.screen = Screen { aspect: UI_SHAPES[round%5], text: [1.0f32,1.25,1.5,2.0][round%4] }
+        if round%2 == 1 { b.menu.rows = Settings {}.rows() }
+        for _t in 0..600 {
+            for _k in 0..3 {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                next = state >> 33
+                match next%6 {
+                    0 | 1 => b.input.set(ALL_KEYS[(next/8)%62],next%16 < 8),
+                    2 | 3 => b.input.pad.set(ALL_PAD_BUTTONS[(next/8)%24],next%16 < 8),
+                    4 => menu_point(mut b,(next/8%2000).to_f32()-100.0,(next/16000%1500).to_f32()-100.0),
+                    _ => b.input.scroll = (next/8%3).to_f32()-1.0,
+                }
+            }
+            b.input.device = [InputDevice.Keyboard,.Mouse,.Gamepad][next%3]
+            let event = menu_run(mut b)
+            if event == .Closed { b.menu.show() }
+            // The game can swap the rows at any time.
+            if next%97 == 0 { b.menu.rows = if next%2 == 0 { menu_sample().rows } else { Settings {}.rows() } }
+            if b.menu.row >= b.menu.rows.len() { continue }
+            b.hud.clear()
+            b.menu.draw(mut b.hud,b.actions,b.screen,b.input.device)
+            let safe = b.screen.safe()
+            let found: u64 = 0
+            for op in b.hud.ops {
+                let .Rect { rect, fill } = op else { continue }
+                // The turned-over row is the only solid fill with this corner.
+                if fill.color != srgb(UI_PAPER) || fill.radius != 10.0 { continue }
+                found += 1
+                assert rect.y >= safe.y && rect.y+rect.w <= safe.y+safe.w && rect.x >= safe.x && rect.x+rect.z <= safe.x+safe.z
+            }
+            assert found == 1
+        }
+    }
+    let empty = Menu.new("Empty",[])
+    empty.show()
+    let b = menu_bench()
+    b.menu = move empty
+    assert menu_tap(mut b,.Key(.Down)) == .None && menu_tap(mut b,.Key(.Escape)) == .Closed
+}
+
+test "long translated labels wrap inside the panel at every size" {
+    let words = SettingsWords {
+        title: "Barrierefreiheitseinstellungen", sound: "Lautsprecherausgabe", volume: "Gesamtlautst\u{e4}rkenregelung",
+        effects: "Umgebungseffekte und Schritte auf unterschiedlichen Untergr\u{fc}nden", voice: "Sprachausgabe der Spielfiguren",
+        captions: "Beschreibungen wichtiger Umgebungsger\u{e4}usche", quality: "Darstellungsgenauigkeit",
+        high: "Au\u{df}ergew\u{f6}hnlich hoch", off: "Ausgeschaltet", on: "Eingeschaltet",
+    }
+    for aspect in UI_SHAPES {
+        for text in [1.0f32,1.25,1.5,2.0] {
+            let b = menu_bench()
+            b.menu = Settings {}.menu(words)
+            b.menu.rows.push(MenuRow { id: "jump", label: "Springen beziehungsweise Hochklettern", kind: .Binding })
+            b.menu.words.reset = "Auf Werkseinstellungen zur\u{fc}cksetzen"
+            b.menu.note = "Leertaste wird bereits verwendet. Bitte w\u{e4}hlen Sie etwas anderes."
+            b.menu.show()
+            b.screen = Screen { aspect, text }
+            for row in 0..b.menu.rows.len() {
+                b.menu.row = row
+                b.hud.clear()
+                b.menu.draw(mut b.hud,b.actions,b.screen,.Gamepad)
+                let place = menu_place(b)
+                assert place.rows.any { r => r.row == row }
+                ui_tidy(b.hud,place.panel)
+                assert place.panel.y >= b.screen.safe().y-0.01 && place.panel.y+place.panel.w <= b.screen.safe().y+b.screen.safe().w+0.01
+            }
+        }
+    }
+}

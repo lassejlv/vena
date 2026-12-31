@@ -1,0 +1,263 @@
+namespace vena
+
+priv const MENU_TEXT: f32 = 20.0
+priv const MENU_SMALL: f32 = 17.0
+// Text and controls start this far in, and the focus reaches a little further.
+priv const MENU_EDGE: f32 = 28.0
+priv const MENU_REACH: f32 = 14.0
+
+@derive(Copy, Eq)
+priv enum MenuHint { Use, Reset, Close, Cancel }
+
+priv struct MenuHintPlace { does: MenuHint, key: str, text: str, rect: Vec4 }
+
+/// Below is how far under the label its value stands, 0 when they share a line.
+priv struct MenuRowPlace { row: u64, rect: Vec4, section: f32, below: f32, label: Vec<str>, value: Vec<str>, second: Vec<str> }
+
+/// Where everything is. The tick and the frame both use this, so a click lands
+/// on what is drawn.
+priv struct MenuLayout {
+    /// The screen that was asked for, or one with smaller text if that is what fits.
+    screen: Screen,
+    panel: Vec4,
+    title: Vec<str>,
+    /// Baseline of the column names, 0 without bindings.
+    columns: f32,
+    /// Left edges of the two columns of values, and the length of a slider.
+    value: f32,
+    second: f32,
+    track: f32,
+    rows: Vec<MenuRowPlace> = [],
+    top: u64 = 0,
+    /// The visible share of the list, from and to. The whole list is 0 to 1.
+    from: f32 = 0.0,
+    to: f32 = 1.0,
+    note: Vec<str>,
+    foot: f32,
+    hints: Vec<MenuHintPlace>,
+}
+
+priv fn menu_hint(does: MenuHint, key: str, text: str) -> MenuHintPlace { MenuHintPlace { does, key: key.clone(), text: text.clone(), rect: Vec4 {} } }
+
+priv fn menu_hints(m: Menu, device: InputDevice) -> Vec<MenuHintPlace> {
+    let pad = device == .Gamepad
+    let w: view MenuWords = m.words
+    let name = [c.label() for c in if pad { [Control.Pad(.South),.Pad(.West),.Pad(.East),.Pad(.Start)] }
+        else { [Control.Key(.Return),.Key(.Backspace),.Key(.Escape),.Key(.Escape)] }]
+    if m.listening { return [menu_hint(.Cancel,name[3],w.cancel)] }
+    let out: Vec<MenuHintPlace> = []
+    if m.row < m.rows.len() {
+        out.push(match m.rows[m.row].kind {
+            .Action => menu_hint(.Use,name[0],w.choose),
+            .Binding => menu_hint(.Use,name[0],w.change),
+            .Choice { .. } | .Slider { .. } => menu_hint(.Use,if pad { w.dpad.clone() } else { w.arrows.clone() },w.change),
+        })
+    }
+    if m.resets { out.push(menu_hint(.Reset,name[1],w.reset)) }
+    out.push(menu_hint(.Close,name[2],w.close))
+    out
+}
+
+priv fn menu_layout(m: Menu, actions: Actions, hud: Hud, screen: Screen, device: InputDevice) -> MenuLayout {
+    let smaller = Screen { aspect: screen.aspect, text: screen.size(1.0) }
+    while smaller.text > 1.0 {
+        let (place,fits) = menu_try(m,actions,hud,smaller,device)
+        if fits { return place }
+        smaller.text -= 0.125
+    }
+    menu_try(m,actions,hud,smaller,device).0
+}
+
+/// Also says whether everything fits, with any row that is scrolled to.
+priv fn menu_try(m: Menu, actions: Actions, hud: Hud, screen: Screen, device: InputDevice) -> (MenuLayout,bool) {
+    let safe = screen.safe()
+    let size = screen.size(MENU_TEXT)
+    let small = screen.size(MENU_SMALL)
+    let (body,quiet,head) = (Label { size },Label { size: small },Label { size: size*1.2 })
+    let width = safe.z.min(screen.size(720.0))
+    let x = safe.x+(safe.z-width)*0.5
+    let inner = width-2.0*MENU_EDGE
+    let left = x+MENU_EDGE
+    let value = left+inner*0.42
+    let second = left+inner*0.73
+    let binds = m.rows.any { r => r.kind is .Binding }
+    let title = ui_wrap(hud,m.title,head,inner)
+    let note = ui_wrap(hud,m.note,quiet,inner)
+
+    let hints = menu_hints(m,device)
+    let (at,line) = (left,0.0f32)
+    for i in 0..hints.len() {
+        let wide = key_width(hud,hints[i].key,small)+small*0.5+hud.measure(hints[i].text,quiet)
+        if at > left && at+wide > left+inner {
+            at = left
+            line += small*2.0
+        }
+        hints[i].rect = v4(at,line,wide,small*2.0)
+        at += wide+small*1.6
+    }
+
+    let top_room = MENU_EDGE*0.8+title.len().to_f32()*head.size*UI_LINE+(if binds { small*1.7 } else { small*0.4 })
+    let note_room = note.len().to_f32().max(1.0)*small*UI_LINE
+    let foot_room = small*0.5+note_room+small*0.3+line+small*2.0+MENU_EDGE*0.5
+    let rows: Vec<MenuRowPlace> = []
+    let heights: Vec<f32> = []
+    let total: f32 = 0.0
+    let tallest: f32 = 0.0
+    for i in 0..m.rows.len() {
+        let r: view MenuRow = m.rows[i]
+        // A word too long for the column takes the whole width instead of being cut.
+        let column = value-left-size*0.6
+        let tall = r.label.split(" ").any { word => hud.measure(word,body) > column }
+        let label = ui_wrap(hud,r.label,body,if tall { inner } else { column })
+        let (one,two): (Vec<str>,Vec<str>) = match r.kind {
+            .Action => ([],[]),
+            .Choice { options, at } => (if at < options.len() { ui_wrap(hud,options[at],body,left+inner-value-2.2*size) } else { [] },[]),
+            .Slider { percent, .. } => (["$percent%"],[]),
+            .Binding => if i == m.row && m.listening { (ui_wrap(hud,m.words.press,body,left+inner-value),[]) }
+                else { (ui_wrap(hud,side_label(actions,r.id,false),body,second-value-size*0.6),ui_wrap(hud,side_label(actions,r.id,true),body,left+inner-second)) },
+        }
+        let values = std.num.max(one.len(),two.len())
+        let lines = if tall { label.len()+values } else { std.num.max(std.num.max(label.len(),values),1) }
+        let section = if r.section.is_empty() { 0.0 } else { small*UI_LINE+size*0.8 }
+        heights.push(section+lines.to_f32()*size*UI_LINE+size*0.4)
+        total += heights[i]
+        tallest = tallest.max(heights[i])
+        rows.push(MenuRowPlace { row: i, rect: v4(x+MENU_REACH,0.0,width-2.0*MENU_REACH,0.0), section, below: if tall { label.len().to_f32()*size*UI_LINE } else { 0.0 }, label, value: one, second: two })
+    }
+    let room = safe.w-top_room-foot_room
+    let (first,count) = menu_window(heights,m.row,m.top,room)
+    let shown: f32 = 0.0
+    for h in heights[first..first+count] { shown += h }
+    let height = top_room+shown+foot_room
+    let y = safe.y+(safe.w-height).max(0.0)*0.5
+    let from: f32 = 0.0
+    for h in heights[..first] { from += h }
+    let row_y = y+top_room
+    let seen: Vec<MenuRowPlace> = []
+    for i in first..first+count {
+        let r = rows[i].clone()
+        r.rect = v4(r.rect.x,row_y+r.section,r.rect.z,heights[i]-r.section)
+        seen.push(r)
+        row_y += heights[i]
+    }
+    let foot = row_y+small*0.5
+    for h in mut hints { h.rect.y += foot+note_room+small*0.3 }
+    let place = MenuLayout {
+        screen, panel: v4(x,y,width,height), title, value, second, rows: seen, top: first, note, foot, hints: hints.clone(),
+        columns: if binds { ui_baseline(y+top_room-small*1.5,small) } else { 0.0 },
+        // Room for 100% after it.
+        track: (left+inner-value-hud.measure("100%",body)-size*0.9).max(size),
+        from: if total > 0.0 { from/total } else { 0.0 }, to: if total > 0.0 { (from+shown)/total } else { 1.0 },
+    }
+    // What does not wrap: headings, column names and the footer.
+    let wide = hints.any { h => h.rect.z > inner }
+    let heads = m.rows.any { r => hud.measure(r.section,quiet) > inner }
+    let names = binds && (hud.measure(m.words.keyboard,quiet) > second-value || hud.measure(m.words.controller,quiet) > left+inner-second)
+    (place,tallest <= room && !wide && !heads && !names)
+}
+
+/// The rows that fit, with the focused one always among them.
+priv fn menu_window(heights: [f32], row: u64, top: u64, room: f32) -> (u64,u64) {
+    let n = heights.len()
+    if n == 0 { return (0,0) }
+    let focus = std.num.min(row,n-1)
+    let first = std.num.min(top,focus)
+    let used: f32 = 0.0
+    for h in heights[first..focus+1] { used += h }
+    while used > room && first < focus {
+        used -= heights[first]
+        first += 1
+    }
+    let end = focus+1
+    while end < n && used+heights[end] <= room {
+        used += heights[end]
+        end += 1
+    }
+    // A larger window has room for rows that were scrolled away.
+    while end == n && first > 0 && used+heights[first-1] <= room {
+        first -= 1
+        used += heights[first]
+    }
+    (first,end-first)
+}
+
+priv fn menu_lines(mut hud: Hud, x: f32, top: f32, lines: [str], style: Label) {
+    for i in 0..lines.len() { hud.text(x,ui_baseline(top+i.to_f32()*style.size*UI_LINE,style.size),lines[i],style) }
+}
+
+/// Draw the menu in the middle of the screen. Pass the device of this frame's
+/// input, so the footer names the right buttons.
+pub fn Menu.draw(m: Menu, mut hud: Hud, actions: Actions, screen: Screen, device: InputDevice) {
+    if !m.open { return }
+    let place = menu_layout(m,actions,hud,screen,device)
+    let size = place.screen.size(MENU_TEXT)
+    let small = place.screen.size(MENU_SMALL)
+    let p = place.panel
+    let left = p.x+MENU_EDGE
+    let quiet = Label { size: small, opacity: UI_QUIET }
+    hud.rect(p.x,p.y,p.z,p.w,color: srgb(UI_INK),opacity: 0.94,radius: 20.0)
+    menu_lines(mut hud,left,p.y+MENU_EDGE*0.8,place.title,Label { size: size*1.2 })
+    if place.columns > 0.0 {
+        hud.text(place.value,place.columns,m.words.keyboard,quiet)
+        hud.text(place.second,place.columns,m.words.controller,quiet)
+    }
+    for r in place.rows { menu_row(mut hud,m,place,r,size,small) }
+    if place.to-place.from < 0.999 && !place.rows.is_empty() {
+        let first: view MenuRowPlace = place.rows[0]
+        let y = first.rect.y-first.section
+        let tall = place.foot-small*0.5-y
+        hud.rect(p.x+p.z-9.0,y+tall*place.from,4.0,tall*(place.to-place.from),color: splat(1.0),opacity: 0.5,radius: 2.0)
+    }
+    menu_lines(mut hud,left,place.foot,place.note,Label { size: small })
+    for h in place.hints {
+        let top = h.rect.y+(h.rect.w-small*UI_LINE)*0.5
+        draw_key(mut hud,h.rect.x,top,h.key,small,1.0)
+        hud.text(h.rect.x+key_width(hud,h.key,small)+small*0.5,ui_baseline(top,small),h.text,Label { size: small, opacity: 0.86 })
+    }
+}
+
+priv fn menu_row(mut hud: Hud, m: Menu, place: MenuLayout, r: MenuRowPlace, size: f32, small: f32) {
+    let row: view MenuRow = m.rows[r.row]
+    let left = place.panel.x+MENU_EDGE
+    let top = r.rect.y+size*0.2
+    if r.section > 0.0 { hud.text(left,ui_baseline(r.rect.y-small*UI_LINE-size*0.1,small),row.section,Label { size: small, opacity: UI_QUIET }) }
+    let here = r.row == m.row
+    // The focused row turns over, which no scene and no small window can hide.
+    if here { hud.rect(r.rect.x,r.rect.y,r.rect.z,r.rect.w,color: srgb(UI_PAPER),radius: 10.0) }
+    let color = if here { srgb(UI_INK) } else { splat(1.0) }
+    let style = Label { size, color }
+    menu_lines(mut hud,left,top,r.label,style)
+    top += r.below
+    match row.kind {
+        .Action => {},
+        .Binding => {
+            menu_lines(mut hud,place.value,top,r.value,style)
+            menu_lines(mut hud,place.second,top,r.second,style)
+        },
+        .Choice { .. } => {
+            let inset = if here { size } else { 0.0 }
+            menu_lines(mut hud,place.value+inset,top,r.value,style)
+            if here {
+                let y = top+size*UI_LINE*0.5
+                let end = place.value+inset+ui_widest(hud,r.value,style)+size*0.45
+                menu_arrow(mut hud,place.value+size*0.3,y,-size*0.24,color)
+                menu_arrow(mut hud,end+size*0.24,y,size*0.24,color)
+            }
+        },
+        .Slider { percent, .. } => {
+            let y = top+size*UI_LINE*0.5
+            let share = percent.to_f32()/100.0
+            let thick = size*0.26
+            hud.rect(place.value,y-thick*0.5,place.track,thick,color: color,opacity: 0.4,radius: thick*0.5)
+            hud.rect(place.value,y-thick*0.5,place.track*share,thick,color: color,radius: thick*0.5)
+            let knob = size*0.8
+            hud.rect(place.value+place.track*share-knob*0.5,y-knob*0.5,knob,knob,color: color,radius: knob*0.5)
+            hud.text(place.panel.x+place.panel.z-MENU_EDGE,ui_baseline(top,size),"$percent%",size: size,color: color,align: .Right)
+        },
+    }
+}
+
+/// Points left when reach is negative.
+priv fn menu_arrow(mut hud: Hud, x: f32, y: f32, reach: f32, color: Vec3) {
+    for way in [-1.0f32,1.0] { hud.line(x-reach,y+way*reach.abs()*1.2,x,y,reach.abs()*0.55,color.extend(1.0)) }
+}
