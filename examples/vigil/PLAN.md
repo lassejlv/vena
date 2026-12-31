@@ -19,21 +19,22 @@ Lights are objects in `ruin.level.json` with a role. Each kind shares its settin
 | `light-day` | Daylight in the stairwell | 1 | Yes | Stands in for light from the sky |
 | `sun` | The sun | 1 | Yes | Its position is its direction |
 
-The two lanterns, the brazier and the staff light up during play. `look.blood` adds them. The brazier should cast shadows as well.
+The two lanterns, the brazier and the staff light up during play. `look.blood` adds them. The brazier casts shadows as well. All lights burn at once, and the renderer draws each where it reaches. When more ask for a shadow than the quality allows, the lamp that the player lights comes first, then the brazier. Bowls and brackets under a flame cast no shadow, because a flame a hand above them would throw one as wide as the room.
 
-An `area` object is a box with its own air: `undercroft.ambient`, `.fog`, `.exposure`, `.bloom`, `.shadows` (how far the sun's shadow map reaches), `.wind`, `.room` and `.staff` (how bright the staff burns by itself, so the player stands out in the dark). `dark` lies inside the undercroft, from z 63.5 to 55. The dark there is on purpose: only the caps, the staff and the grille ahead.
+- **The sun** casts shadows up to `sun.shadows` metres from the camera.
+- **Light from all sides** comes from the sky, `sky.ambient` strong. The undercroft has its own, in the `areas` of the level: the whole of it, the dark passage, and a narrow one at the stairs that fades over 3.4 m, so that the way out turns bright step by step. Its puddles and wet stones reflect `undercroft_around.png`, a painted picture of the hall and not the hall itself.
+- **The eye** gets used to the light between 0.7 and 1.7 times. That is less than the engine allows, so the undercroft stays dark and the court stays bright.
+- **Smoothing** over frames is on at high quality.
 
-The picture has one air, so it changes over a second as the camera moves from one area to the next. `air.blood` burns the 15 lights that matter most around the player, and the staff makes 16, which is what the lowest quality draws. A light fades out before it loses its place.
+An object with the role `area` is a box with its own air: `undercroft.fog`, `.bloom`, `.wind`, `.room`, `.staff` (how bright the staff burns by itself, so the player stands out in the dark) and `.motes` (specks of dust for each second). `dark` lies inside the undercroft, from z 63.5 to 55. The dark there is on purpose: only the caps, the staff and the grille ahead. The air changes over a second as the camera moves from one to the next.
 
-For the next wave:
+## Effects
 
-- Shadows for lamps: `Light.shadow` in `course.blood`, from the setting `key.shadow` and `day.shadow`.
-- Reflections: the wet floor and the puddles (role `pool`) are dark until there is something to reflect.
-- Exposure that adapts, or air per place: replace `breathe()`.
+`effects.blood` has all of them. Flames, embers, smoke and dust are particles, the weapons and bolts draw trails, and blows leave marks: cracks where the maul meets the floor or a weapon meets stone, a scorch where a bolt lands. They stay for a minute. Both fighters are a `Figure`, so nothing bright covers them. The pause menu stops the effects, and a new game starts without any.
 
 ## Materials
 
-`art/textures.py` makes five sets: stone, wet, metal, wood and cloth. Run it with `uv run examples/vigil/art/textures.py`. 15 PNG files, 2.3 MB in all, 512 pixels for stone, wet and wood and 256 for metal and cloth.
+`art/textures.py` makes five sets: stone, wet, metal, wood and cloth. Run it with `uv run examples/vigil/art/textures.py`. 15 PNG files, 2.3 MB in all, 512 pixels for stone, wet and wood and 256 for metal and cloth. It also paints `undercroft_around.png`.
 
 | File | Holds |
 |---|---|
@@ -105,6 +106,6 @@ One gap: before it hunts, a guard outside the picture shows nowhere. It is on pa
 ./build/vena-review outline examples/vigil/review/ruin.path build/frames
 ```
 
-There are no stored references yet, because the next wave changes every frame. `scripts/review.sh update` makes them.
+The stored references are in `review/ruin`, `ruin-medium` and `ruin-low`, one folder for each quality. After a wanted change, `scripts/review.sh update` draws them again.
 
 After a change to the level, record the run again, pin its fingerprint in `route_tests.blood`, and look at the times of the last seven frames, which follow the fight. `gallery.replay` was played in a window by a script. If only the look of the level changed, its input still fits and only the hash in its third line has to follow.

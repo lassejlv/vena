@@ -17,12 +17,13 @@ SIZE=${SIZE:-1280x720}
 mode=${1:-check}
 failed=0
 
-# name, path file and the options that make the game play by itself
+# name, path file, quality and the options that make the game play by itself. The
+# references of low and medium are in a folder of their own beside those of high.
 paths() {
-    echo "vena assets/review/beacon.path"
-    echo "relay examples/relay/review/solar-pass.path --demo"
-    echo "trail examples/trail/review/quarry.path --demo"
-    echo "vigil examples/vigil/review/ruin.path --demo"
+    echo "vena assets/review/beacon.path high"
+    echo "relay examples/relay/review/solar-pass.path high --demo"
+    echo "trail examples/trail/review/quarry.path high --demo"
+    for quality in high medium low; do echo "vigil examples/vigil/review/ruin.path $quality --demo"; done
 }
 draw() { # folder, game, path, options
     folder=$1 game=$2 path=$3
@@ -44,29 +45,35 @@ expect() { # wanted status, label, command
 
 mkdir -p "$OUT"
 paths > "$OUT/paths.txt"
-while read -r game path options; do
+while read -r game path quality options; do
+    options="$options --review-quality $quality"
+    label=$game references=${path%.path}
+    if [ "$quality" != high ]; then label="$game $quality" references=$references-$quality; fi
+    frames=$OUT/$game-$quality
     case "$mode" in
         check)
-            draw "$OUT/$game" "$game" "$path" $options
-            expect 0 "$game" "$BIN/vena-review" compare "$path" "$OUT/$game"
-            if grep -q 'outline=' "$path"; then expect 0 "$game" "$BIN/vena-review" outline "$path" "$OUT/$game"; fi
+            draw "$frames" "$game" "$path" $options
+            expect 0 "$label" "$BIN/vena-review" compare "$path" "$references" "$frames"
+            if grep -q 'outline=' "$path"; then expect 0 "$label" "$BIN/vena-review" outline "$path" "$frames"; fi
             ;;
         update)
-            draw "$OUT/$game" "$game" "$path" $options
-            mkdir -p "${path%.path}"
+            draw "$frames" "$game" "$path" $options
+            mkdir -p "$references"
             for name in $(sed -n 's/^frame [^ ]* \([^ ]*\).*/\1/p' "$path"); do
-                cp "$OUT/$game/$name.png" "${path%.path}/$name.png"
+                cp "$frames/$name.png" "$references/$name.png"
             done
             ;;
         timing)
+            if [ "$quality" != high ]; then continue; fi
             commit=$(git describe --always --dirty 2>/dev/null || echo unknown)
-            { echo "commit   $commit"; for quality in low medium high; do
+            { echo "commit   $commit"; for level in low medium high; do
                 echo
-                "$BIN/$game" $options --review "$path" --review-out "$OUT/$game" --review-timing --review-quality "$quality" --review-size "$SIZE"
+                "$BIN/$game" $options --review "$path" --review-out "$OUT/$game" --review-timing --review-quality "$level" --review-size "$SIZE"
             done; } > "$OUT/timing-$game.txt" || failed=1
             cat "$OUT/timing-$game.txt"
             ;;
         prove)
+            if [ "$quality" != high ]; then continue; fi
             draw "$OUT/right/$game" "$game" "$path" $options
             for fault in edges shadows object texture color; do
                 # Only Beacon has a texture.

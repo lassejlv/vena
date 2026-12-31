@@ -62,6 +62,7 @@ last     885 objects, 59 draws, 72613 triangles, 115 shadow draws
 - **cpu** is the simulation, the draw lists and the submission of one frame. Waiting for the GPU is left out.
 - **gpu** is the time that Metal reports for each command buffer. SDL 3.4's GPU layer has no timestamps, so Windows and Linux say `not available`. SDL's main branch adds them for 3.6 (`SDL_GPUTimestampInfo`). Until then, use the GPU maker's profiler.
 - The driver line comes from the driver itself. On a Mac it is the macOS version, which the Metal driver ships with.
+- **mean** and **most** count the work of one frame over the path. The counts depend on the scene and the setting and not on the hardware, so they compare settings where there is no GPU to time.
 - A path needs at least 100 frames. For p99, take 10 seconds or more.
 - The sample above was drawn by Mesa on a processor. It shows the format and says nothing about speed.
 
@@ -83,7 +84,7 @@ frame 20 lever outline=player
 | `key SECONDS eye= target= fov=` | A `vena.ViewKey`. The camera moves in straight lines between keys. Without keys the game's own camera is used |
 | `frame SECONDS NAME outline=` | Save this frame, and check the outline of the characters named |
 | `size`, `settle` | Pixels, and the frames drawn before each saved one for effects that build up (8) |
-| `hud on` | Keep the overlay. It is off because every system draws text with its own fonts |
+| `hud on` | Keep the overlay. It is off so that a changed word does not count as a changed picture |
 | `tolerance`, `outline` | What this set has to stay within |
 
 Seconds count simulation from the first tick, which runs at the game's own fixed step. The autopilot or a recording plays the game and the path only looks, so nothing in the simulation changes. The same command works with Metal and Vulkan:
@@ -93,7 +94,7 @@ Seconds count simulation from the first tick, which runs at the game's own fixed
 ./build/vena-review compare examples/vigil/review/ruin.path build/frames          # with the stored references
 ./build/vena-review compare examples/vigil/review/ruin.path mac-frames linux-frames
 ./build/vena-review outline examples/vigil/review/ruin.path build/frames
-./scripts/review.sh          # all of it for every game
+./scripts/review.sh          # all of it for every game, and for Vigil at each quality
 ./scripts/review.sh update   # store new references after a wanted change
 ./scripts/review.sh prove    # break frames on purpose and see that the checks notice
 ```

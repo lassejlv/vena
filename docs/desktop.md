@@ -23,6 +23,7 @@ Every game contains parts of Blood's standard library. The package scripts copy 
 | `BLOOD-LICENSE.txt` | Blood's runtime and standard library | All |
 | `BLOOD-THIRD-PARTY-NOTICES.md` | Work the standard library derives from, including FDLIBM math, Zstandard and libdeflate compression, and number formatting | All |
 | `UNICODE-LICENSE.txt` | Unicode tables in the standard library | All |
+| `FONT-LICENSES.md` | The HUD fonts inside every program: Inter, Geist Mono and Noto, under the SIL Open Font License | All |
 | `SDL-LICENSE.txt` | The bundled SDL3 runtime | Windows, cross-built Linux |
 | `MINGW-W64-LICENSE.txt`, `ZIG-LICENSE.txt` | The runtime code Zig links into the programs | Cross-built Windows |
 
@@ -93,9 +94,9 @@ Use matching SDL3 releases for both targets and an x86-64 Linux shared object. I
 
 ## Platform details
 
-- The macOS host renders HUD text with Core Text. The Vulkan host uses a built-in pixel face for printable ASCII. The [shaders](rendering.md#shaders) follow [SDL's shader resource layout](https://wiki.libsdl.org/SDL3/SDL_CreateGPUShader). What is generated from them is checked in, so normal builds need no shader compiler.
+- Both hosts draw HUD text with the fonts inside the program. See [text](text.md). All shaders come from [one set of GLSL files](rendering.md#shaders), which follow [SDL's shader resource layout](https://wiki.libsdl.org/SDL3/SDL_CreateGPUShader). What is generated from them is checked in, so normal builds need no shader compiler.
 - Use noninterlaced 8-bit PNG base-color images in GLBs for portability. The Mac file loader additionally supports JPEG via ImageIO. The pure Blood in-memory GLB path expects PNG.
-- Use mono or stereo 16-bit PCM WAV on every platform. The SDL host mixes in Blood at 48 kHz. A missing output device is allowed. The Apple host plays through AVAudioPlayer on a background queue, because starting a sound there can take 10 to 25 ms.
+- Use mono or stereo 16-bit PCM WAV on every platform. One [mixer in Blood](sound.md) makes 48 kHz stereo everywhere. SDL3 plays it on Windows and Linux, and an audio queue on the Mac. A missing output device is allowed. On the Mac a frame that hangs for more than about 50 ms leaves a gap in the sound.
 - Use `vena.asset_path` for resources copied into a bundle or installed beside a binary. It needs `vena.Platform` and `std.sys.Fs`. A CLI game falls back to relative paths. For generated games run from the directory containing your own `assets` folder, or use the bundle script.
 - Vulkan uses 4× MSAA when the adapter supports the requested color and depth textures. Otherwise it falls back to one sample. Vulkan benchmarks report throughput and submission latency. Metal additionally reports measured GPU command time.
 

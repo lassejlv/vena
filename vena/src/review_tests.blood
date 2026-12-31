@@ -156,4 +156,7 @@ test "timings name the hardware and never guess the GPU" {
     t.software = false
     text = t.report("a.path",Benchmark {},"high")
     assert text.contains("gpu ms   p50 1.000") && !text.contains("NOT A PERFORMANCE")
+    t.work = [Stats { draws: 10, lamps: 2 },Stats { draws: 21, lamps: 2 }]
+    text = t.report("a.path",Benchmark {},"high")
+    assert text.contains("mean     0 objects, 16 draws") && text.contains("most     0 objects, 21 draws") && text.contains("2 lamps, 0 lamps with shadows")
 }

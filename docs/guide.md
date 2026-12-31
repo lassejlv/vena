@@ -129,6 +129,20 @@ On macOS a game can replace the built-in renderer, HUD and sound with its own sh
 
 ## HUD and sound
 
-Clear `world.hud` before rebuilding an overlay. `rect`, `fade`, and `text` use a top-left canvas with a default height of 720 and width `height * frame.input.aspect`. Text positions use a baseline. On macOS, Core Text rasterizes printable ASCII from local system fonts. The SDL host supplies a pixel font with every printable ASCII character. See [Relay's HUD](../examples/relay/src/hud.blood).
+Clear `world.hud` before rebuilding an overlay. `rect`, `fade` and `text` use a top-left canvas with a default height of 720 and width `height * frame.input.aspect`. Text positions use a baseline. The fonts are part of the program and look the same on every system. `Hud.measure` and `Hud.wrap` work without a window. See [text](text.md) for the scripts that work, and [interface](interface.md) for menus, settings, prompts, subtitles and captions.
 
-`world.audio.add` accepts encoded audio bytes and an optional voice count. `vena.wav` encodes mono or interleaved stereo PCM in Blood. Play with `audio.play(sound, volume: 0.3, looping: true)`, then use the returned voice handle with `adjust` or `stop`. The player pool reuses voices in order. A stale voice cannot stop its replacement. The window loop uses AVAudioPlayer on macOS and a Blood PCM mixer with SDL3 on Linux and Windows. Use 16-bit PCM WAV for portable sound. Headless simulation and snapshots are silent. See [Relay's sound system](../examples/relay/src/sound.blood) for procedural effects.
+`world.audio.add` accepts encoded audio bytes and an optional voice count. `vena.wav` encodes mono or interleaved stereo PCM in Blood. Play with `audio.play(sound, volume: 0.3, looping: true)`, then use the returned voice handle with `adjust`, `place` or `stop`. Give a sound `at` to hear it from a place, and a `bus` so that players can set its volume. A stale voice cannot stop its replacement. One mixer in Blood makes the sound on every system. Use 16-bit PCM WAV for portable sound. Headless simulation and snapshots are silent. See [sound](sound.md), and [Relay's sounds](../examples/relay/src/sound.blood) for procedural effects.
+
+## Light and effects
+
+Nothing here is on until a game asks for it. [Vigil](../examples/vigil/src) uses all of it but see-through meshes.
+
+| Want | Set | Guide |
+|---|---|---|
+| What a frame may cost | `world.quality` | [Quality](rendering.md#quality) |
+| Sun shadows that follow the camera | `world.sun.shadow_distance` | [Lamps and shadows](rendering.md#lamps-and-shadows) |
+| A lamp that casts shadows | `PointLight.shadows`, and `priority` when lamps compete | [Lamps and shadows](rendering.md#lamps-and-shadows) |
+| Reflections, and rooms with light of their own | `environment.reflections`, `areas` in the level | [Light from all sides](rendering.md#light-from-all-sides) |
+| An eye that gets used to the light, steady edges | `world.picture`, and `world.cut()` after a respawn | [The final picture](rendering.md#the-final-picture) |
+| Sparks, smoke, fire, trails, marks, glass | `world.effects`, `world.mark`, `Material.blend` | [Effects](effects.md) |
+| Fighters that stay readable behind bright effects | `world.effects.figures` | [Keep a fight readable](effects.md#keep-a-fight-readable) |

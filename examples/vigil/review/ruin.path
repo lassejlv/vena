@@ -5,7 +5,7 @@ vena-path 1
 # The times go with this run: look at the last seven frames after a change to the
 # level or the fight. From bolt-on-player to fire-on-player something bright is in
 # front of a fighter.
-size 640 360
+size 480 270
 tolerance mean=0.03 patch=0.12
 key 0.35 eye=0,-2.6,77.4 target=0.4,-3.9,66 fov=0.98
 key 0.5 eye=0,-2.6,77.4 target=0.4,-3.9,66 fov=0.98

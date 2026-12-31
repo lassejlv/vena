@@ -97,17 +97,17 @@ pub fn review<G: std.Storable>(mut app: App<G>, r: Review, subjects: G -> Vec<Re
     input.aspect = path.width.to_f32()/path.height.to_f32()
     app.step(0.0,input)
     let tick: u64 = 0
+    let drawn: Option<u64> = .None
     let log = ""
     for f in path.frames {
         let due = std.f64.round(f.at.to_f64()/app.fixed_dt).to_u64()
-        let settled = false
         while true {
-            if tick+path.settle >= due {
+            if tick+path.settle >= due && (drawn != .Some(tick) || tick == due) {
                 let shot = aim_shot(mut app.world,path,(tick.to_f64()*app.fixed_dt).to_f32(),r.fault)
                 app.world.quality = quality
-                // The camera jumped here from the frame before.
-                if !settled { app.world.cut() }
-                settled = true
+                // The camera jumped here, unless the last picture was a tick ago.
+                if drawn is .None || (drawn is .Some(last) && last+1 < tick) { app.world.cut() }
+                drawn = .Some(tick)
                 if tick == due {
                     log.push("${f.name}: tick $due, ${view_text(app.world.camera,f.at)}\n")
                     let found = subjects(app.game)
@@ -247,6 +247,7 @@ pub fn Timing.report(t: Timing, scene: str, cfg: Benchmark, quality: str) -> str
     out.push("cpu ms   ${timing_line(t.cpu)}\n")
     if t.gpu_times is .Some(p) { out.push("gpu ms   ${timing_line(p)}\n") }
     else { out.push("gpu ms   not available: SDL 3.4 has no GPU timestamps\n") }
+    if !t.work.is_empty() { out.push("mean     ${work_line(t.work,false)}\nmost     ${work_line(t.work,true)}\n") }
     out.push("last     ${t.stats.visible} objects, ${t.stats.draws} draws, ${t.stats.triangles} triangles, ${t.stats.shadow_draws} shadow draws\n")
     out
 }

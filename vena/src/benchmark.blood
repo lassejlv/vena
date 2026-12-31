@@ -38,6 +38,29 @@ pub struct Timing {
     /// The same without the waits: what the frame costs the processor.
     cpu: Percentiles,
     gpu_times: Option<Percentiles>,
+    /// What the renderer had to do in each frame, for a camera path.
+    work: Vec<Stats> = [],
+}
+
+/// The mean or the most of each kind of work over some frames.
+priv fn work_line(work: [Stats], most: bool) -> str {
+    let kinds: [(str,fn(Stats) -> u64); 9] = [
+        ("objects",{ s => s.visible }), ("draws",{ s => s.draws }), ("triangles",{ s => s.triangles }), ("shadow draws",{ s => s.shadow_draws }),
+        ("shadow maps",{ s => s.shadow_views }), ("lamps",{ s => s.lamps }), ("lamps with shadows",{ s => s.lamp_shadows }),
+        ("particles and trail pieces",{ s => s.quads }), ("effect draws",{ s => s.effect_draws }),
+    ]
+    let parts: Vec<str> = []
+    for k in kinds {
+        let count = k.1
+        let (sum,top): (u64,u64) = (0,0)
+        for s in work {
+            let n = count(s)
+            sum += n
+            top = std.num.max(top,n)
+        }
+        parts.push("${if most { top } else { (sum+work.len()/2)/std.num.max(work.len(),1) }} ${k.0}")
+    }
+    std.text.join(parts,", ")
 }
 
 /// Steady-state throughput, including simulation, submission and GPU drain.
@@ -56,6 +79,7 @@ priv fn measure<G: std.Storable>(mut app: App<G>, cfg: Benchmark, alone: bool, a
     app.start()
     let whole: Vec<f64> = Vec.with_capacity(cfg.frames)
     let cpu: Vec<f64> = Vec.with_capacity(cfg.frames)
+    let work: Vec<Stats> = []
     let start: u64 = 0
     for i in 0..cfg.warmup+cfg.frames {
         if i == cfg.warmup {
@@ -76,6 +100,7 @@ priv fn measure<G: std.Storable>(mut app: App<G>, cfg: Benchmark, alone: bool, a
         if i < cfg.warmup { continue }
         whole.push((end-t0-(t3-t2)).to_f64()/1000000.0)
         cpu.push((end-t3+(t2-t1)).to_f64()/1000000.0)
+        if alone { work.push(stage.plan.stats) }
     }
     stage_finish(mut stage)?
     let elapsed = std.perf.now_ns()-start
@@ -88,7 +113,7 @@ priv fn measure<G: std.Storable>(mut app: App<G>, cfg: Benchmark, alone: bool, a
         software: name.software(), gpu: name.gpu.clone(), driver: name.driver.clone(), stats: stage.plan.stats,
         throughput: cfg.frames.to_f64()*1000000000.0/elapsed.to_f64().max(1.0),
         gpu_ms: if stage.gpu_ms.is_empty() { .None } else { .Some(total/stage.gpu_ms.len().to_f64()) }, samples: stage_samples(stage),
-        p50_ms: all.p50, p95_ms: all.p95, p99_ms: all.p99, cpu: Percentiles.of(cpu) ?? none, gpu_times: Percentiles.of(stage.gpu_ms),
+        p50_ms: all.p50, p95_ms: all.p95, p99_ms: all.p99, cpu: Percentiles.of(cpu) ?? none, gpu_times: Percentiles.of(stage.gpu_ms), work: move work,
     }
 }
 
