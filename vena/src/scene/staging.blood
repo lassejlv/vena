@@ -34,6 +34,9 @@ priv fn read_sources(doc: Scene, base: str) -> SourceSet needs { std.sys.Fs } fa
             if !path.is_empty() { read_asset(mut sources,base,file:path.clone(),owner:m.id.clone(),field:field.clone(),limit:67108864)? }
         }
     }
+    for a in doc.areas {
+        if !a.panorama.is_empty() { read_asset(mut sources,base,file:a.panorama.clone(),owner:a.id.clone(),field:"panorama",limit:67108864)? }
+    }
     for p in doc.prefabs {
         let limit: u64 = if p.path.ends_with(".glb") { 268435456 } else { 4194304 }
         read_asset(mut sources,base,file:p.path.clone(),owner:p.id.clone(),field:"path",limit:limit)?
@@ -138,7 +141,17 @@ priv fn prepare_bank(doc: Scene, names: SceneNames, files: SourceSet) -> Publish
         total += 1+models.items[models.slots[idx]].nodes.len()
         if total > 250000 { fail scene_error(obj.id,"prefab","expanded scene exceeds 250,000 nodes") }
     }
-    Published {bank:adopt_bank(move store),models:move models}
+    let panoramas: Map<str,TextureId> = Map.new()
+    for a in doc.areas {
+        if scene_image(mut store,mut textures,files,a.id,"panorama",a.panorama)? is .Some(t) {
+            let image: view Texture = store.textures[t.index]
+            if image.width != image.height*2 { fail scene_error(a.id,"panorama","${a.panorama}: must be twice as wide as high") }
+            panoramas.insert(a.panorama.clone(),TextureId {index:t.index,generation:store.identity})
+        }
+    }
+    let bank = adopt_bank(move store)
+    bank.panoramas = move panoramas
+    Published {bank:move bank,models:move models}
 }
 
 priv fn same_content(initial: [Dependency], other: [Dependency]) -> bool {
@@ -149,6 +162,11 @@ priv fn same_content(initial: [Dependency], other: [Dependency]) -> bool {
     true
 }
 
+priv fn same_panoramas(some: [SceneArea], others: [SceneArea]) -> bool {
+    for a in some { if !a.panorama.is_empty() && !others.any({ x => x.panorama == a.panorama }) { return false } }
+    true
+}
+
 priv fn same_catalog(a: Scene, b: Scene) -> bool {
-    a.meshes == b.meshes && a.materials == b.materials && a.prefabs == b.prefabs
+    same_panoramas(a.areas,b.areas) && same_panoramas(b.areas,a.areas) && a.meshes == b.meshes && a.materials == b.materials && a.prefabs == b.prefabs
 }

@@ -43,7 +43,7 @@ void main() {
     float middle = average(-20.0,20.0);
     middle = average(middle-2.5,middle+1.5);
     // Eyes make up for only a part, so a cellar stays dark and noon stays bright.
-    float goal = clamp(0.75*(log2(0.18)-middle),eye.range.x,eye.range.y);
+    float goal = clamp(0.75*(log2(0.22)-middle),eye.range.x,eye.range.y);
     if (eye.pace.w > 0.5) { result = vec4(exp2(goal),0,0,1); return; }
     float now = log2(max(texelFetch(last,ivec2(0),0).r,0.0001));
     float gap = goal-now;

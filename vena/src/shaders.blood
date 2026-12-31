@@ -5006,7 +5006,7 @@ fragment eye_fs_out eye_fs(constant Eye& eye [[buffer(16)]], texture2d<float> sr
     float param_2 = middle - 2.5;
     float param_3 = middle + 1.5;
     middle = average(param_2, param_3, src, srcSmplr);
-    float goal = fast::clamp(0.75 * ((-2.4739310741424560546875) - middle), eye.range.x, eye.range.y);
+    float goal = fast::clamp(0.75 * ((-2.1844246387481689453125) - middle), eye.range.x, eye.range.y);
     if (eye.pace.w > 0.5)
     {
         out.result = float4(exp2(goal), 0.0, 0.0, 1.0);

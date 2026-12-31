@@ -46,7 +46,10 @@ Both games accept `--level FILE`.
 | `meshes` | `box`, `sphere`, `cylinder` or `torus` with sizes in metres |
 | `materials` | `#RRGGBB` color, `metallic`, `roughness`, `emission` and optional PNGs: `texture`, `normal_texture` with `normal_scale`, `surface_texture` and `emission_texture`. See [maps](rendering.md#maps) |
 | `prefabs` | A `.glb` model, or a `.prefab.json` list of mesh parts |
+| `areas` | Rooms with light of their own from all sides, so that they don't reflect the sky: a box (`center`, `half`, `turn`, `fade`), three colors (`horizon`, `zenith`, `ground`) or a `panorama` PNG, and `light`. See [areas](rendering.md#light-from-all-sides) |
 | `objects` | Everything placed in the level |
+
+An area, for example: `{"id": "vault", "center": {"x":0,"y":1.6,"z":-5}, "half": {"x":4,"y":1.6,"z":5}, "fade": {"x":0.3,"y":0.3,"z":0.3}, "horizon": "#5a4632", "zenith": "#1c1815", "ground": "#4a3a28", "light": 0.6}`.
 
 Every object needs a unique `id`. The rest is optional: `role` and `target` are for the game's own rules, `parent` attaches to another object, and `rotation` is a quaternion. A `body` has a `shape` (`box`, `sphere`, `capsule`, `plane`), a `motion` (`static`, `kinematic`, `dynamic`) and the usual [physics](physics.md) settings. Objects with a body must be roots.
 
@@ -66,6 +69,7 @@ Objects are matched by `id`.
 | Body settings | New collider and mass. Velocity stays if the motion type and pose did not change |
 | Mesh, material, texture or color | New look, nothing else |
 | Prefab contents | Its parts are rebuilt under the same entity |
+| Areas | New light at once |
 | Hinge, or the pose of either side | New joint. The door keeps its current angle |
 | Object added or removed | Spawned or despawned |
 

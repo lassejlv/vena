@@ -17,7 +17,8 @@ pub struct QualityLevel {
     /// Lights: parts the sun's shadow is split into, and lamps that cast shadows.
     cascades: u64,
     lamp_shadows: u64,
-    /// Image: width of the reflected environment, and smoothing over several frames.
+    /// Image: width of the reflected surroundings, and whether Picture.smooth may
+    /// blend frames. With one sample per pixel thin things flicker, so not on Low.
     reflections: u64,
     temporal: bool,
     /// Effects: share of the particles that a game asks for, and decals in view.

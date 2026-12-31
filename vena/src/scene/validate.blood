@@ -47,10 +47,11 @@ priv fn validate_pose(id: str, pos: Vec3, rotation: Option<Quat>, scale: Option<
     }
 }
 
-priv fn scene_color(m: SceneMaterial) -> Vec3 fails { EngineError } {
-    let invalid_color = scene_error(m.id,"color","use #RRGGBB")
-    if m.color.len() != 7 || m.color.byte(0) != '#' { fail invalid_color }
-    let value = std.num.parse_u64_radix(m.color[1..],16) catch {
+priv fn scene_color(m: SceneMaterial) -> Vec3 fails { EngineError } { hex_color(m.id,"color",m.color)? }
+priv fn hex_color(id: str, field: str, color: str) -> Vec3 fails { EngineError } {
+    let invalid_color = scene_error(id,field,"use #RRGGBB")
+    if color.len() != 7 || color.byte(0) != '#' { fail invalid_color }
+    let value = std.num.parse_u64_radix(color[1..],16) catch {
         std.Malformed {..} | std.Overflow {} => fail invalid_color,
     }
     if value > 16777215 { fail invalid_color }
@@ -80,6 +81,22 @@ priv fn scene_body(id: str, b: SceneBody) -> Body fails { EngineError } {
         shape,motion,half:b.half,offset:b.offset,gravity_scale:b.gravity_scale,inverse_mass:1.0/b.mass,
         friction:b.friction,restitution:b.restitution,lock_rotation:b.lock_rotation,ccd:b.ccd,
         layer:b.layer,mask:b.mask,sensor:b.sensor,
+    }
+}
+
+/// The area without its panorama, which only the loaded level knows.
+priv fn scene_area(a: SceneArea) -> Area fails { EngineError } {
+    if !valid_position(a.center) { fail scene_error(a.id,"center","expected finite coordinates within one million units") }
+    if !positive(a.half.x) || !positive(a.half.y) || !positive(a.half.z) { fail scene_error(a.id,"half","expected three positive sizes") }
+    if !a.turn.is_finite() || !a.panorama_turn.is_finite() { fail scene_error(a.id,"turn","expected radians") }
+    for v in [a.fade.x,a.fade.y,a.fade.z] { if !(v >= 0.0 && v <= 1000.0) { fail scene_error(a.id,"fade","expected 0 to 1000 metres") } }
+    if !(a.light >= 0.0 && a.light <= 1000.0) { fail scene_error(a.id,"light","expected 0 to 1000") }
+    if !a.panorama.is_empty() { scene_path(a.id,"panorama",a.panorama)? }
+    Area {
+        center:a.center,half:a.half,turn:a.turn,fade:a.fade,around:Surroundings {
+            horizon:hex_color(a.id,"horizon",a.horizon)?,zenith:hex_color(a.id,"zenith",a.zenith)?,
+            ground:hex_color(a.id,"ground",a.ground)?,light:a.light,turn:a.panorama_turn,
+        },
     }
 }
 
@@ -185,6 +202,11 @@ priv fn index_scene(doc: Scene) -> SceneNames fails { EngineError } {
         if !p.path.ends_with(".glb") && !p.path.ends_with(".prefab.json") {
             fail scene_error(p.id,"path","expected .glb or .prefab.json")
         }
+    }
+    let areas: Map<str,u64> = Map.new()
+    for i in 0..doc.areas.len() {
+        register_name(mut areas,doc.areas[i].id,"areas",i)?
+        let _ = scene_area(doc.areas[i])?
     }
     for i in 0..doc.objects.len() { register_name(mut names.objects,doc.objects[i].id,"objects",i)? }
     for o in doc.objects { validate_object(doc,names,o)? }
