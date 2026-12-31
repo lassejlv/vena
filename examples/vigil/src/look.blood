@@ -135,7 +135,8 @@ priv fn daylight(mut w: vena.World) {
         horizon: vena.srgb(0xdcd2c0), zenith: vena.srgb(0x8797a0), ground: vena.srgb(0x6a6250),
         reflections: true,
     }
-    w.picture = vena.Picture { adapt: vena.Adaptation { on: true, least: 0.7, most: 1.7 }, smooth: true, contrast: 1.06, warmth: 0.12 }
+    // Without smooth: in the fight it left up to 14 percent of the old picture behind a bolt and a hit.
+    w.picture = vena.Picture { adapt: vena.Adaptation { on: true, least: 0.7, most: 1.7 }, contrast: 1.06, warmth: 0.12 }
     w.camera.near = 0.08
     w.camera.far = 420.0
 }

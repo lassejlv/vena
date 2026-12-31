@@ -24,7 +24,7 @@ The two lanterns, the brazier and the staff light up during play. `look.blood` a
 - **The sun** casts shadows up to `sun.shadows` metres from the camera.
 - **Light from all sides** comes from the sky, `sky.ambient` strong. The undercroft has its own, in the `areas` of the level: the whole of it, the dark passage, and a narrow one at the stairs that fades over 3.4 m, so that the way out turns bright step by step. Its puddles and wet stones reflect `undercroft_around.png`, a painted picture of the hall and not the hall itself.
 - **The eye** gets used to the light between 0.7 and 1.7 times. That is less than the engine allows, so the undercroft stays dark and the court stays bright.
-- **Smoothing** over frames is on at high quality.
+- **Smoothing** over frames is off. Measured in the fight, with a pane of glass in front, 10 to 14 percent of the old picture was still there a few frames after a bolt and a hit, and `vena --check-picture` allows 6. Lunges, block sparks and blows on the player stayed under 4.
 
 An object with the role `area` is a box with its own air: `undercroft.fog`, `.bloom`, `.wind`, `.room`, `.staff` (how bright the staff burns by itself, so the player stands out in the dark) and `.motes` (specks of dust for each second). `dark` lies inside the undercroft, from z 63.5 to 55. The dark there is on purpose: only the caps, the staff and the grille ahead. The air changes over a second as the camera moves from one to the next.
 

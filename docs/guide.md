@@ -135,7 +135,7 @@ Clear `world.hud` before rebuilding an overlay. `rect`, `fade` and `text` use a 
 
 ## Light and effects
 
-Nothing here is on until a game asks for it. [Vigil](../examples/vigil/src) uses all of it but see-through meshes.
+Nothing here is on until a game asks for it. [Vigil](../examples/vigil/src) uses all of it but see-through meshes and smoothing.
 
 | Want | Set | Guide |
 |---|---|---|
