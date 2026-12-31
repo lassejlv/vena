@@ -1,0 +1,142 @@
+namespace vena
+
+/// The name to show a player: Enter, Left click, A / Cross. Keys go by their
+/// place on a US keyboard, and buttons by both common names.
+pub fn Control.label(c: Control) -> str {
+    let name = match c {
+        .Pad(b) => match b {
+            .South => "A / Cross", .East => "B / Circle", .West => "X / Square", .North => "Y / Triangle",
+            .Back => "View", .Start => "Menu", .LeftShoulder => "LB", .RightShoulder => "RB",
+            .LeftTrigger => "LT", .RightTrigger => "RT", .LeftStickClick => "L3", .RightStickClick => "R3",
+            .DpadUp => "D-pad up", .DpadDown => "D-pad down", .DpadLeft => "D-pad left", .DpadRight => "D-pad right",
+            .LeftStickUp => "L stick up", .LeftStickDown => "L stick down",
+            .LeftStickLeft => "L stick left", .LeftStickRight => "L stick right",
+            .RightStickUp => "R stick up", .RightStickDown => "R stick down",
+            .RightStickLeft => "R stick left", .RightStickRight => "R stick right",
+        },
+        .Key(k) => match k {
+            .Left => "Left arrow", .Right => "Right arrow", .Up => "Up arrow", .Down => "Down arrow",
+            .MouseLeft => "Left click", .MouseRight => "Right click", .MouseMiddle => "Middle click",
+            .Return => "Enter", .Escape => "Esc",
+            .Zero => "0", .One => "1", .Two => "2", .Three => "3", .Four => "4",
+            .Five => "5", .Six => "6", .Seven => "7", .Eight => "8", .Nine => "9",
+            .Minus => "-", .Equals => "=", .LeftBracket => "[", .RightBracket => "]", .Backslash => "\\",
+            .Semicolon => ";", .Quote => "'", .Backquote => "`", .Comma => ",", .Period => ".", .Slash => "/",
+            _ => "",
+        },
+        .Motion(m) => match m {
+            .WheelUp => "Wheel up", .WheelDown => "Wheel down",
+            .MouseMoveLeft | .MouseMoveRight | .MouseMoveDown | .MouseMoveUp => "Mouse",
+        },
+    }
+    if name.is_empty() { c.name() } else { name }
+}
+
+/// What a whole stick or axis is called when one thing drives all of it.
+priv fn control_family(c: Control) -> str {
+    match c {
+        .Pad(.LeftStickUp | .LeftStickDown | .LeftStickLeft | .LeftStickRight) => "Left stick",
+        .Pad(.RightStickUp | .RightStickDown | .RightStickLeft | .RightStickRight) => "Right stick",
+        .Pad(.DpadUp | .DpadDown | .DpadLeft | .DpadRight) => "D-pad",
+        .Key(.Up | .Down | .Left | .Right) => "Arrow keys",
+        .Motion(.WheelUp | .WheelDown) => "Mouse wheel",
+        .Motion(_) => "Mouse",
+        _ => "",
+    }
+}
+
+priv fn slot_side(a: Actions, slot: u64, pad: bool) -> Vec<Control> {
+    [c for c in a.slots[slot].controls if (c is .Pad(_)) == pad]
+}
+
+priv fn slots_label(a: Actions, slots: [u64], pad: bool) -> str {
+    let first = slot_side(a,slots[0],pad)
+    if slots.len() > 1 {
+        for c in first {
+            let family = control_family(c)
+            if family.is_empty() { continue }
+            let all = true
+            for slot in slots { if !(slot_side(a,slot,pad).any { o => control_family(o) == family }) { all = false } }
+            if all { return family }
+        }
+    }
+    let names: Vec<str> = []
+    for slot in slots {
+        let controls = slot_side(a,slot,pad)
+        if !controls.is_empty() { names.push(controls[0].label()) }
+    }
+    std.text.join(names," ")
+}
+
+/// What to press on the device used last, after the player's own bindings. Takes
+/// a slot, such as jump or move.up, or a whole stick or axis, such as move. If
+/// nothing is bound on that device it names the control that does work. Empty
+/// when there is none.
+pub fn Actions.label(a: Actions, name: str, device: InputDevice) -> str {
+    let slots: Vec<u64> = []
+    for action in a.actions {
+        if action.name != name { continue }
+        let i = action.first
+        // A stick reads up, left, down, right, so WASD comes out in that order.
+        slots = match action.kind { .Button => [i], .Axis => [i,i+1], .Stick => [i+3,i,i+2,i+1] }
+    }
+    if slots.is_empty() { slots.push(known_slot(a,name)) }
+    let pad = device == .Gamepad
+    let own = slots_label(a,slots,pad)
+    if own.is_empty() { slots_label(a,slots,!pad) } else { own }
+}
+
+/// Every control a slot has on one side, for a table of bindings.
+priv fn side_label(a: Actions, slot: str, pad: bool) -> str {
+    let names = [c.label() for c in slot_side(a,known_slot(a,slot),pad)]
+    if names.is_empty() { "-" } else { std.text.join(names,", ") }
+}
+
+priv const PROMPT_SIZE: f32 = 20.0
+
+// One line of prompt with its padding, which subtitles keep clear.
+priv fn prompt_height(screen: Screen) -> f32 { screen.size(PROMPT_SIZE)*2.5 }
+
+/// The width of a key as Hud.key draws it.
+priv fn key_width(hud: Hud, name: str, size: f32) -> f32 {
+    if name.is_empty() { 0.0 } else { hud.measure(name,Label { size: size*0.84 })+size }
+}
+
+/// A key cap on a line of text.
+priv fn draw_key(mut hud: Hud, x: f32, top: f32, name: str, size: f32, opacity: f32) {
+    if name.is_empty() { return }
+    let width = key_width(hud,name,size)
+    hud.rect(x,top-size*0.1,width,size*(UI_LINE+0.2),color: srgb(UI_PAPER),opacity: 0.94*opacity,radius: size*0.35)
+    hud.text(x+width*0.5,ui_baseline(top,size)-size*0.05,name,size: size*0.84,color: srgb(UI_INK),opacity: opacity,align: .Center)
+}
+
+/// The rows of a prompt's text, and the gap between them and the key.
+priv fn prompt_rows(hud: Hud, room: f32, key: str, text: str, size: f32) -> (Vec<str>,f32) {
+    let gap = if key.is_empty() || text.is_empty() { 0.0 } else { size*0.6 }
+    let width = room-1.6*size-key_width(hud,key,size)-gap
+    (ui_wrap(hud,text,Label { size },width.max(size*4.0)),gap)
+}
+
+/// A key and what it does, at the bottom in the middle of the safe area. Returns
+/// its top, so that something else can stay clear of it. An empty key draws the
+/// text alone.
+pub fn Hud.prompt(mut hud: Hud, screen: Screen, key: str, text: str, opacity: f32 = 1.0) -> f32 {
+    let safe = screen.safe()
+    let bottom = safe.y+safe.w
+    if (key.is_empty() && text.is_empty()) || opacity <= 0.0 { return bottom }
+    let scale = screen.size(1.0)
+    // Large text may take two rows. More would leave no room for subtitles.
+    while scale > 1.0 && prompt_rows(hud,safe.z,key,text,PROMPT_SIZE*scale).0.len() > 2 { scale -= 0.125 }
+    let size = PROMPT_SIZE*scale
+    let style = Label { size, opacity }
+    let pad = size*0.8
+    let (lines,gap) = prompt_rows(hud,safe.z,key,text,size)
+    let cap = key_width(hud,key,size)
+    let width = cap+gap+ui_widest(hud,lines,style)
+    let height = lines.len().to_f32().max(1.0)*size*UI_LINE+size*1.2
+    let (x,y) = (safe.x+(safe.z-width)*0.5,bottom-height)
+    hud.rect(x-pad,y,width+2.0*pad,height,color: srgb(UI_INK),opacity: UI_BACKING*opacity,radius: size*0.7)
+    draw_key(mut hud,x,y+(height-size*UI_LINE)*0.5,key,size,opacity)
+    for i in 0..lines.len() { hud.text(x+cap+gap,ui_baseline(y+size*0.6+i.to_f32()*size*UI_LINE,size),lines[i],style) }
+    y
+}

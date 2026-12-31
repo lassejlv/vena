@@ -25,7 +25,7 @@ pub struct Hike {
     walker: vena.Walker,
     follow: vena.Follow = vena.Follow {},
     actions: vena.Actions = default_actions(),
-    menu: Menu = Menu {},
+    menu: vena.Menu = controls_menu(false),
     /// The mouse looks without a button. A recording starts with dragging, as
     /// the first ones did, and a change on the controls screen is part of it.
     free_look: bool = false,
@@ -125,8 +125,8 @@ priv fn look_around(mut g: Hike, keys: vena.Input, side: f32, dt: f32) {
 
 priv fn screens(mut w: vena.World, mut g: Hike, frame: vena.Frame) {
     let keys = if g.demo { g.feed } else { frame.input }
-    if g.menu.open { navigate(mut g.menu,mut g.actions,mut g.free_look,keys) }
-    else if g.actions.pressed(keys,"controls") { g.menu = Menu { open: true, changed: g.menu.changed } }
+    if g.menu.open { navigate(mut g,w.hud,keys,vena.Screen { aspect: frame.input.aspect }) }
+    else if g.actions.pressed(keys,"controls") { open_controls(mut g) }
     else if g.actions.pressed(frame.input,"back") { w.exit_requested = true }
     // The platforms wait too, so nobody comes back to an empty quay.
     w.physics.paused = g.menu.open
