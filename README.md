@@ -79,7 +79,7 @@ Escape quits. In the controls screen, Mouse look can be set to dragging with a b
 
 ## Play Vigil
 
-![The Warden faces the Sentry as it raises its maul](docs/vigil.png)
+![The guard swings its maul out to the side and says "Get back!"](docs/vigil.png)
 
 ```sh
 blood run vigil.main --release
