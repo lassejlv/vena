@@ -1,0 +1,521 @@
+namespace vena
+
+priv fn tone(hz: f32, level: f32, seconds: f32) -> Vec<f32> {
+    [level*std.f32.sin(std.f32.TAU*((i.to_f64()*hz.to_f64()/48000.0)%1.0).to_f32()) for i in 0..(seconds*48000.0).to_u64()]
+}
+
+priv fn hiss(level: f32, seconds: f32, seed: u32) -> Vec<f32> {
+    let state = seed
+    let out: Vec<f32> = []
+    for _i in 0..(seconds*48000.0).to_u64() {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223)
+        out.push(level*((state >> 8).to_f32()/8388608.0-1.0))
+    }
+    out
+}
+
+priv fn ring_out(move xs: Vec<f32>) -> Vec<f32> {
+    let n = xs.len()
+    for i in 0..n { xs[i] = xs[i]*(1.0-i.to_f32()/n.to_f32()) }
+    xs
+}
+
+priv fn two_words() -> Vec<f32> {
+    let xs = tone(200.0,0.3,1.0)
+    for i in 20000u64..27200 { xs[i] = 0.0 }
+    xs
+}
+
+/// Mix in blocks of one size and return everything.
+priv fn mixed(mut m: PortableMixer, a: Audio, frames: u64, block: u64 = 800) -> Vec<f32> fails { EngineError } {
+    let out: Vec<f32> = []
+    while out.len() < 2*frames {
+        mix_frames(mut m,a,std.num.min(block,frames-out.len()/2),true)?
+        out.append_copy(m.scratch)
+    }
+    out
+}
+
+/// Loudness of one ear in dB below full scale.
+priv fn ear_db(xs: [f32], ear: u64, from: u64 = 0) -> f32 {
+    let sum: f64 = 0.0
+    let n: u64 = 0
+    for k in from..xs.len()/2 {
+        sum += xs[2*k+ear].to_f64()*xs[2*k+ear].to_f64()
+        n += 1
+    }
+    if sum == 0.0 { -120.0 } else { (10.0*std.f64.log10(sum/n.to_f64())).to_f32() }
+}
+
+/// The largest jump from one sample to the next in either ear.
+priv fn largest_jump(xs: [f32]) -> f32 {
+    let top: f32 = 0.0
+    for k in 2..xs.len() { top = top.max((xs[k]-xs[k-2]).abs()) }
+    top
+}
+
+priv fn near_to(a: f32, b: f32, gap: f32) -> bool { (a-b).abs() <= gap }
+
+// The mixer as it was before buses and space, for comparison.
+@derive(Copy)
+priv struct OldCursor { serial: u64 = 0, pos: f64 = 0.0, left: f32 = 0.0, right: f32 = 0.0 }
+
+priv fn old_mix(a: Audio, mut voices: Vec<OldCursor>, frames: u64) -> Vec<f32> fails { EngineError } {
+    let out: Vec<f32> = Vec.filled(2*frames,0.0)
+    while voices.len() < a.voices.len() { voices.push(OldCursor {}) }
+    let master = a.volume.clamp(0.0,1.0)
+    for s in 0..a.sounds.len() {
+        let info = read_pcm(a.sounds[s].data)?
+        for i in a.sounds[s].first..a.sounds[s].first+a.sounds[s].count {
+            let state = a.voices[i]
+            let cur = voices[i]
+            if !state.on && cur.left == 0.0 && cur.right == 0.0 { continue }
+            if state.serial != cur.serial {
+                cur.pos = 0.0
+                cur.serial = state.serial
+            }
+            let step = state.request.rate.clamp(0.5,2.0).to_f64()*info.rate.to_f64()/48000.0
+            let vol = if state.on { state.request.volume.clamp(0.0,1.0)*master } else { 0.0 }
+            let left = vol*(1.0-state.request.pan).clamp(0.0,1.0)
+            let right = vol*(1.0+state.request.pan).clamp(0.0,1.0)
+            for k in 0..frames {
+                if cur.pos >= info.frames.to_f64() {
+                    if !state.request.looping { break }
+                    cur.pos = cur.pos.rem_euclid(info.frames.to_f64())
+                }
+                let index = cur.pos.to_u64()
+                let next = if index+1 == info.frames { if state.request.looping { 0u64 } else { index } } else { index+1 }
+                let ratio = (cur.pos-index.to_f64()).to_f32()
+                let ramp = ((k+1).to_f32()/96.0).min(1.0)
+                for ear in 0u64..2 {
+                    let channel = if info.channels == 1 { 0u64 } else { ear }
+                    let x = std.bytes.load_i16_le(a.sounds[s].data,info.offset+2*(index*info.channels+channel)).to_f32()
+                    let y = std.bytes.load_i16_le(a.sounds[s].data,info.offset+2*(next*info.channels+channel)).to_f32()
+                    let gain = if ear == 0 { std.f32.lerp(cur.left,left,ramp) } else { std.f32.lerp(cur.right,right,ramp) }
+                    out[2*k+ear] += std.f32.lerp(x,y,ratio)/32768.0*gain
+                }
+                cur.pos += step
+            }
+            cur.left = left
+            cur.right = right
+            voices[i] = cur
+        }
+    }
+    for x in mut out { x = x.clamp(-1.0,1.0) }
+    out
+}
+
+test "a game without places or buses sounds as it did before" {
+    let a = Audio.new()
+    let motor = a.add(wav(hiss(0.5,0.3,7),44100))
+    // Each sound ends at silence, as the ones in the examples do.
+    let hit = a.add(wav(ring_out(tone(330.0,0.4,0.2))),2)
+    let both = a.add(wav(ring_out(tone(90.0,0.3,0.4)),24000,2))
+    let m = PortableMixer {}
+    let old: Vec<OldCursor> = []
+    let engine = a.play(motor,volume: 0.4,looping: true)
+    let gap: f32 = 0.0
+    for frame in 0u64..200 {
+        let t = frame.to_f32()/60.0
+        a.adjust(engine,Playback { volume: 0.2+0.1*std.f32.sin(t*3.0),rate: 0.8+0.5*(t*0.3).min(1.0),pan: 0.4*std.f32.sin(t),looping: true })
+        if frame%37 == 5 && frame < 170 { let _ = a.play(hit,volume: 0.7,pan: -0.5,rate: 0.94+0.001*frame.to_f32()) }
+        if frame == 60 { let _ = a.play(both,volume: 0.5) }
+        if frame == 190 { a.stop(engine) }
+        a.volume = if frame > 170 { 0.6 } else { 1.0 }
+        let frames = if frame%3 == 0 { 801u64 } else { 799 }
+        mix_frames(mut m,a,frames,true)?
+        let before = old_mix(a,mut old,frames)?
+        for k in 0..2*frames { gap = gap.max((m.scratch[k]-before[k]).abs()) }
+    }
+    // Under -96 dB, less than one step of 16-bit sound.
+    assert gap < 0.000015
+}
+
+test "volume falls with distance and stops at reach" {
+    assert sound_falloff(0.0,2.0,30.0) == 1.0 && sound_falloff(2.0,2.0,30.0) == 1.0
+    assert sound_falloff(30.0,2.0,30.0) == 0.0 && sound_falloff(99.0,2.0,30.0) == 0.0
+    assert sound_falloff(std.f32.NAN,2.0,30.0) == 0.0
+    // In the mix: metres, then dB below the source.
+    for (metres,db) in [(1.0f32,0.0f32),(2.0,0.0),(4.0,-6.07),(8.0,-12.45),(16.0,-20.56),(24.0,-29.93)] {
+        let a = Audio.new()
+        let s = a.add(wav(tone(400.0,0.5,0.4)))
+        let _ = a.play(s,at: .Some(v3(0.0,0.0,-metres)),looping: true)
+        let m = PortableMixer {}
+        let out = mixed(mut m,a,19200)?
+        // A sine at 0.5 is -9.03 dB.
+        assert near_to(ear_db(out,0,960),-9.03+db,0.05) && near_to(ear_db(out,1,960),-9.03+db,0.05)
+    }
+}
+
+test "direction follows the listener and keeps the same power" {
+    // Degrees to the right of straight ahead, then what each ear gains in dB.
+    for (degrees,left,right) in [(0.0f32,0.0f32,0.0f32),(30.0,-5.33,2.32),(90.0,-60.0,3.01),(180.0,0.0,0.0),(-90.0,3.01,-60.0)] {
+        for turn in [0.0f32,1.1] {
+            let angle = degrees*std.f32.PI/180.0-turn
+            let a = Audio.new()
+            a.listener = Transform { translation: v3(5.0,1.0,2.0),rotation: Quat.y_rotation(turn) }
+            let s = a.add(wav(tone(400.0,0.4,0.4)))
+            let _ = a.play(s,at: .Some(v3(5.0+2.0*std.f32.sin(angle),1.0,2.0-2.0*std.f32.cos(angle))),looping: true)
+            let m = PortableMixer {}
+            let out = mixed(mut m,a,19200)?
+            let base: f32 = -10.97
+            let l = ear_db(out,0,960)-base
+            let r = ear_db(out,1,960)-base
+            assert if left < -50.0 { l < -50.0 } else { near_to(l,left,0.1) }
+            assert if right < -50.0 { r < -50.0 } else { near_to(r,right,0.1) }
+        }
+    }
+    let camera = Camera { eye: v3(1.0,2.0,3.0),target: v3(4.0,2.0,3.0) }
+    let ears = camera.listener()
+    assert ears.translation == camera.eye
+    assert ears.rotation.rotate(v3(0.0,0.0,-1.0)).sub(v3(1.0,0.0,0.0)).length() < 0.0001
+    assert ears.rotation.rotate(axis3(0)).sub(v3(0.0,0.0,1.0)).length() < 0.0001
+}
+
+test "starting, stopping, moving, stealing and giving way never click" {
+    // A 100 Hz tone at 0.5 moves 0.0065 per sample. A click would jump up to 0.5.
+    let a = Audio.new()
+    let s = a.add(wav(tone(100.0,0.5,1.003)))
+    let m = PortableMixer {}
+    let v = a.play(s,looping: true)
+    let out = mixed(mut m,a,5000)?
+    // Taken over in the middle of a wave, twice, then stopped.
+    for _i in 0..2 {
+        v = a.play(s,looping: true)
+        out.append_copy(mixed(mut m,a,4321)?)
+    }
+    a.stop(v)
+    out.append_copy(mixed(mut m,a,3000)?)
+    assert out[out.len()-1] == 0.0
+    // The tone ends in the middle of a wave.
+    let _ = a.play(s)
+    out.append_copy(mixed(mut m,a,50000)?)
+    assert largest_jump(out) < 0.0182 && out[out.len()-1] == 0.0
+
+    // Right past the listener at 30 m/s, with requests at 60 per second.
+    let flyby = a.play(s,looping: true,at: .Some(v3(-15.0,0.0,-0.5)))
+    let passing: Vec<f32> = []
+    for frame in 0u64..60 {
+        a.place(flyby,v3(-15.0+0.5*frame.to_f32(),0.0,-0.5))
+        passing.append_copy(mixed(mut m,a,800)?)
+    }
+    assert largest_jump(passing) < 0.0115
+
+    // Losing the only place to a more important sound, and getting it back.
+    a.stop(flyby)
+    let _ = mixed(mut m,a,2000)?
+    let quiet = a.add(wav(tone(100.0,0.0,1.0)))
+    a.limit = 1
+    let lost = a.play(s,looping: true)
+    let turns = mixed(mut m,a,2500)?
+    let boss = a.play(quiet,looping: true,priority: 200)
+    turns.append_copy(mixed(mut m,a,2500)?)
+    assert ear_db(turns,0,4000) < -100.0 && !m.voices[lost.index].heard
+    a.stop(boss)
+    turns.append_copy(mixed(mut m,a,2500)?)
+    assert ear_db(turns,0,6000) > -10.0 && largest_jump(turns) < 0.0182
+}
+
+test "the mix turns down instead of clipping" {
+    let a = Audio.new()
+    let s = a.add(wav(tone(220.0,0.9,1.0)),8)
+    let m = PortableMixer {}
+    for i in 0u64..8 { let _ = a.play(s,looping: true,rate: 1.0+0.1*i.to_f32()) }
+    let out = mixed(mut m,a,48000)?
+    let top: f32 = 0.0
+    let flat: u64 = 0
+    for k in 0..out.len() {
+        top = top.max(out[k].abs())
+        if out[k].abs() == 1.0 { flat += 1 }
+    }
+    // Eight loud tones add up to 7.2. Cutting them off would leave most samples at the limit.
+    assert top == 1.0 && flat < out.len()/50
+    for i in 0u64..8 { a.voices[i].on = false }
+    let _ = mixed(mut m,a,30000)?
+    let _ = a.play(s,volume: 0.5,looping: true)
+    let after = mixed(mut m,a,4800)?
+    assert m.ceiling == 1.0 && near_to(ear_db(after,0,480),-9.95,0.05)
+}
+
+test "buses have their own volume" {
+    let i: u64 = 0
+    for bus in [Bus.Effects,.Voice,.Music,.Interface] {
+        let a = Audio.new()
+        let s = a.add(wav(tone(400.0,0.5,0.4)))
+        let m = PortableMixer {}
+        let _ = a.play(s,looping: true,bus: bus)
+        a.buses = BusVolumes { effects: if i == 0 { 0.25 } else { 1.0 },voice: if i == 1 { 0.25 } else { 1.0 },
+            music: if i == 2 { 0.25 } else { 1.0 },interface: if i == 3 { 0.25 } else { 1.0 } }
+        assert near_to(ear_db(mixed(mut m,a,9600)?,0,480),-21.07,0.05)
+        a.volume = 0.5
+        let _ = mixed(mut m,a,480)?
+        assert near_to(ear_db(mixed(mut m,a,9600)?,0),-27.09,0.05)
+        i += 1
+    }
+}
+
+test "effects and music step back for speech and return after it" {
+    let a = Audio.new()
+    let steady = a.add(wav(Vec.filled(48000,0.2f32)),2)
+    // One second of speech with a gap of 0.15 s in the middle.
+    let line = a.add(wav(two_words()))
+    let m = PortableMixer {}
+    let _ = a.play(steady,looping: true)
+    let _ = mixed(mut m,a,4800)?
+    assert m.duck.amount == 0.0
+    let _ = a.play(line,bus: .Voice)
+    // Milliseconds since the line began, then how far the effects are down.
+    let at: u64 = 0
+    for (ms,low,high) in [(20u64,0.03f32,0.4f32),(100,0.99,1.0),(500,0.99,1.0),(1000,0.99,1.0),(1200,0.99,1.0),(1600,0.3,0.8),(2400,0.0,0.0)] {
+        let _ = mixed(mut m,a,ms*48-at)?
+        at = ms*48
+        assert m.duck.amount >= low && m.duck.amount <= high
+    }
+    // What is left of each bus while someone speaks: -9.1 dB for effects, -12.0 for music.
+    for (bus,left) in [(Bus.Effects,0.35f32),(.Music,0.25),(.Interface,1.0)] {
+        let b = Audio.new()
+        let hum = b.add(wav(Vec.filled(4800,0.2f32)))
+        let talk = b.add(wav(tone(200.0,0.3,1.0)))
+        let n = PortableMixer { metered: true }
+        let _ = b.play(hum,looping: true,bus: bus)
+        let _ = b.play(talk,looping: true,bus: .Voice)
+        let _ = mixed(mut n,b,9600)?
+        n.meters = [0.0; 4]
+        let _ = mixed(mut n,b,4800)?
+        let level = (n.meters[bus_index(bus)]/9600.0).to_f32().sqrt()
+        assert near_to(level,0.2*left,0.0005)
+    }
+}
+
+test "speech stays above a loud fight" {
+    let a = Audio.new()
+    let blows = a.add(wav(hiss(0.8,0.5,3)),8)
+    let line = a.add(wav(tone(220.0,0.5,2.0)))
+    let mix = Mixdown.new()
+    provide { std.sys.Host, Platform } {
+        for i in 0u64..8 { let _ = a.play(blows,volume: 0.5,looping: true,rate: 0.8+0.05*i.to_f32(),at: .Some(v3(i.to_f32()-3.5,0.0,-2.0))) }
+        let _ = mix.next(a,24000)?
+        let fight = mix.loudness(.Effects)
+        let _ = a.play(line,bus: .Voice,at: .Some(v3(0.0,0.0,-2.0)))
+        let _ = mix.next(a,9600)?
+        let _ = mix.next(a,48000)?
+        let gain = mix.loudness(.Voice)-mix.loudness(.Effects)
+        a.ducking = Ducking { effects: 1.0,music: 1.0 }
+        let _ = mix.next(a,9600)?
+        let without = mix.loudness(.Voice)-mix.loudness(.Effects)
+        std.sys.Stdio.eprintln("fight $fight dB, speech $gain dB above it, $without dB without ducking")
+        assert near_to(gain-without,9.12,0.1) && gain > 6.0
+        mix.close()
+    }
+}
+
+test "the least important sounds give way and keep their time" {
+    let a = Audio.new()
+    a.limit = 4
+    let s = a.add(wav(tone(300.0,0.1,2.0)),8)
+    let speech = a.add(wav(tone(300.0,0.1,2.0)))
+    let m = PortableMixer {}
+    let voices: Vec<Voice> = []
+    for i in 0u64..8 { voices.push(a.play(s,volume: 0.2+0.1*i.to_f32(),priority: if i == 0 { 200 } else { 128 })) }
+    mix_frames(mut m,a,800,true)?
+    // The important one stays although it is the quietest, then the loudest three.
+    assert [m.voices[i].heard for i in 0u64..8] == [true,false,false,false,false,true,true,true]
+    // Quiet speech comes before loud effects of the same priority.
+    let line = a.play(speech,volume: 0.05,bus: .Voice)
+    mix_frames(mut m,a,800,true)?
+    assert m.voices[line.index].heard && !m.voices[voices[5].index].heard && m.voices[voices[0].index].heard
+    // A sound out of reach does not take a place.
+    a.adjust(voices[7],Playback { at: .Some(v3(99.0,0.0,0.0)) })
+    mix_frames(mut m,a,800,true)?
+    assert m.voices[voices[5].index].heard
+    // The waiting ones went on, so they come back where they would have been.
+    assert m.voices[voices[1].index].pos == m.voices[voices[0].index].pos && m.voices[voices[1].index].pos == 2400*MIX_ONE
+    for i in 2u64..8 { a.stop(voices[i]) }
+    a.stop(line)
+    mix_frames(mut m,a,800,true)?
+    assert m.voices[voices[1].index].heard
+}
+
+test "a wall makes a sound quieter and duller, smoothly" {
+    // Hz, then dB lost behind a wall.
+    for (hz,loss) in [(100.0f32,-7.03f32),(700.0,-9.95),(5000.0,-23.92)] {
+        let a = Audio.new()
+        let s = a.add(wav(tone(hz,0.5,1.0)))
+        let m = PortableMixer {}
+        let _ = a.play(s,looping: true,at: .Some(v3(0.0,0.0,-1.0)),blocked: 1.0)
+        assert near_to(ear_db(mixed(mut m,a,24000)?,0,2400),-9.03+loss,0.1)
+    }
+    let a = Audio.new()
+    let s = a.add(wav(tone(100.0,0.5,1.0)))
+    let m = PortableMixer {}
+    let v = a.play(s,looping: true,at: .Some(v3(0.0,0.0,-1.0)))
+    let out = mixed(mut m,a,4800)?
+    a.place(v,v3(0.0,0.0,-1.0),1.0)
+    out.append_copy(mixed(mut m,a,2400)?)
+    // A third of the way after 50 ms, there after 150 ms.
+    let c = m.voices[v.index]
+    assert c.wall_step == 2400
+    out.append_copy(mixed(mut m,a,7200)?)
+    a.place(v,v3(0.0,0.0,-1.0),0.0)
+    out.append_copy(mixed(mut m,a,9600)?)
+    assert largest_jump(out) < 0.0085 && near_to(ear_db(out,0,out.len()/2-480),-9.03,0.05)
+}
+
+test "walls and corners block a sound through physics" {
+    let w = World.new()
+    let wall = w.spawn(at(0.0,1.5,-5.0))
+    assert w.add_body(wall,Body { half: v3(3.0,1.5,0.1) })
+    w.audio.listener = at(0.0,1.5,0.0)
+    assert w.blocked(v3(0.0,1.5,-10.0)) == 1.0
+    assert w.blocked(v3(0.0,1.5,-4.0)) == 0.0
+    // At the corner of the wall some of the rays pass.
+    let corner = w.blocked(v3(6.1,1.5,-10.0))
+    assert corner > 0.0 && corner < 1.0
+    assert w.blocked(v3(0.0,1.5,-10.0),ignore: .Some(wall)) == 0.0
+    assert w.blocked(v3(0.0,1.5,0.0)) == 0.0 && w.blocked(v3(0.0,9.0,0.0)) == 0.0
+}
+
+/// Everything at once, with requests that change at the same samples whatever the block.
+priv fn busy_scene(block: u64, music: str) -> Vec<f32> needs { Platform } fails { EngineError } {
+    let a = Audio.new()
+    a.limit = 5
+    let theme = a.stream(music)?
+    let hit = a.add(wav(hiss(0.7,0.13,5),44100),6)
+    let hum = a.add(wav(tone(140.0,0.6,0.31),32000,2),3)
+    let line = a.add(wav(tone(230.0,0.5,0.4)))
+    let m = PortableMixer {}
+    defer close_streams(mut m)
+    let _ = a.play(theme,bus: .Music,looping: true,volume: 0.6)
+    let mover = a.play(hum,looping: true,at: .Some(v3(-6.0,0.0,-2.0)))
+    let out: Vec<f32> = []
+    for step in 0u64..40 {
+        let t = step.to_f32()*0.1
+        a.listener = Transform { rotation: Quat.y_rotation(t) }
+        a.place(mover,v3(-6.0+3.0*t,0.0,-2.0),if step%16 < 8 { 0.0 } else { 0.8 })
+        if step%3 == 0 { let _ = a.play(hit,rate: 0.9+0.01*step.to_f32(),priority: 100+(step%5).to_u8()) }
+        if step%11 == 4 { let _ = a.play(line,bus: .Voice,at: .Some(v3(2.0,0.0,1.0))) }
+        if step%7 == 2 { let _ = a.play(hum,pan: 0.4,volume: 0.5) }
+        let done: u64 = 0
+        while done < 2311 {
+            let n = std.num.min(block,2311-done)
+            feed_streams(mut m,a)?
+            mix_frames(mut m,a,n,true)?
+            out.append_copy(m.scratch)
+            done += n
+        }
+    }
+    out
+}
+
+/// A real file, because streams read through the system and not through a test's own disk.
+priv fn sound_file(name: str, data: [u8]) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let path = "${std.sys.temp_dir()}/vena-$name-${std.perf.now_ns()}.wav"
+    std.sys.Fs.write_atomic(path,data)?
+    path
+}
+
+test "the block size does not change a single bit" {
+    provide { std.sys.Host, Platform } {
+        let path = sound_file("theme",wav(hiss(0.4,2.0,11),48000,2))?
+        defer { let _ = try std.sys.Fs.remove(path) }
+        let whole = busy_scene(2311,path)?
+        assert whole.len() == 2*40*2311
+        for block in [1u64,64,240,509,2048] { assert busy_scene(block,path)? == whole }
+    }
+}
+
+test "a streamed file plays like one in memory and stays on disk" {
+    provide { std.sys.Host, Platform } {
+        // 3.3 seconds, so every seam of the ring and of the loop is crossed.
+        let bytes = wav(hiss(0.5,6.6,9),48000,2)
+        let path = sound_file("long",bytes)?
+        defer { let _ = try std.sys.Fs.remove(path) }
+        for (rate,looping) in [(1.0f32,true),(1.37,true),(0.8,false)] {
+            let disk = Audio.new()
+            let far = disk.stream(path)?
+            let memory = Audio.new()
+            let close = memory.add(bytes.clone())
+            assert near_to(disk.seconds(far),3.3,0.0001) && disk.seconds(far) == memory.seconds(close)
+            // Only the beginning is in memory: 64 KB of 634.
+            assert disk.sounds[0].data.len() == 65536
+            let a = PortableMixer {}
+            defer close_streams(mut a)
+            let b = PortableMixer {}
+            for lap in 0u64..2 {
+                let _ = disk.play(far,rate: rate,looping: looping)
+                let _ = memory.play(close,rate: rate,looping: looping)
+                for _i in 0u64..700+100*lap {
+                    feed_streams(mut a,disk)?
+                    mix_frames(mut a,disk,800,true)?
+                    mix_frames(mut b,memory,800,true)?
+                    assert a.scratch == b.scratch
+                }
+                assert a.voices[0].live == looping
+            }
+            assert a.streams[0].ring.len() == 262144
+        }
+        // A file that is not read in time leaves a pause, without a click.
+        let hum = sound_file("hum",wav(tone(100.0,0.5,4.0)))?
+        defer { let _ = try std.sys.Fs.remove(hum) }
+        let audio = Audio.new()
+        let slow = audio.stream(hum)?
+        let m = PortableMixer {}
+        defer close_streams(mut m)
+        let _ = audio.play(slow)
+        feed_streams(mut m,audio)?
+        let out = mixed(mut m,audio,40000)?
+        assert m.voices[0].live && out[79999] == 0.0
+        feed_streams(mut m,audio)?
+        out.append_copy(mixed(mut m,audio,8000)?)
+        assert largest_jump(out) < 0.0182 && ear_db(out,0,41000) > -10.0
+        assert (try audio.stream("$path.missing")) is .Err(_)
+        // A short file is an ordinary sound.
+        let brief = sound_file("brief",wav(tone(100.0,0.5,0.5)))?
+        defer { let _ = try std.sys.Fs.remove(brief) }
+        let blip = audio.stream(brief)?
+        assert audio.sounds[blip.index].file is .None && audio.seconds(blip) == 0.5
+    }
+}
+
+test "a mix of 128 voices allocates nothing" {
+    let a = Audio.new()
+    a.limit = 128
+    let s = a.add(wav(hiss(0.1,0.7,3),44100),64)
+    let t = a.add(wav(hiss(0.1,0.7,3)),64)
+    for i in 0u64..64 {
+        let _ = a.play(s,looping: true,at: .Some(v3(i.to_f32()*0.2,0.0,-3.0)),blocked: 0.5)
+        let _ = a.play(t,looping: true,rate: 1.1,bus: .Voice)
+    }
+    let m = PortableMixer {}
+    mix_frames(mut m,a,800,true)?
+    a.limit = 32
+    let before = std.perf.heap_allocs()
+    for _i in 0..20 { mix_frames(mut m,a,800,true)? }
+    assert std.perf.heap_allocs() == before
+}
+
+test "length of a sound" {
+    let a = Audio.new()
+    assert a.seconds(a.add(wav(tone(100.0,0.5,1.25)))) == 1.25
+    assert a.seconds(a.add(wav([0.0,0.0,0.0,0.0],4,2))) == 0.5
+    assert a.seconds(a.add([1,2,3])) == 0.0
+}
+
+/// One frame at 60 per second. Every voice has a place, moves and is half blocked.
+priv fn bench_voices(mut b: std.perf.Bencher, count: u64) -> u64 {
+    let a = Audio.new()
+    a.limit = count
+    let sounds = [a.add(wav(hiss(0.1,0.7,3),44100),64),a.add(wav(hiss(0.1,0.9,4)),64)]
+    let voices = [a.play(sounds[i%2],looping: true,rate: 0.9+0.001*i.to_f32()) for i in 0..count]
+    let m = PortableMixer {}
+    let step: u64 = 0
+    while b.step() {
+        step += 1
+        for i in 0..count { a.place(voices[i],v3(i.to_f32()*0.1-3.0,0.0,-2.0-0.001*(step%1000).to_f32()),0.5) }
+        mix_frames(mut m,a,800,true) catch { EngineError { .. } => return 0 }
+    }
+    m.clock
+}
+
+pub fn bench_mix_32_voices(mut b: std.perf.Bencher) -> u64 { bench_voices(mut b,32) }
+pub fn bench_mix_128_voices(mut b: std.perf.Bencher) -> u64 { bench_voices(mut b,128) }
