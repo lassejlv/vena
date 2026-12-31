@@ -1,9 +1,9 @@
 namespace gallery
 
 @derive(Copy, Eq, Show)
-priv enum Scene { Cube, Wave, Model, Surfaces }
+priv enum Scene { Cube, Wave, Model, Surfaces, Rooms, Moving }
 @derive(Copy, Eq)
-priv enum Mode { Window, Snapshot, Cpu, Gpu, Help }
+priv enum Mode { Window, Snapshot, Film, Check, Cpu, Gpu, Help }
 
 priv struct Config {
     scene: Scene = .Model,
@@ -22,14 +22,19 @@ priv struct Config {
     vsync: bool = true,
     no_shadows: bool = false,
     no_bloom: bool = false,
-    show: vena.PictureView = .Final,
+    picture: vena.Picture = vena.Picture {},
+    reflections: bool = false,
+    painted: bool = false,
+    areas: bool = true,
+    pan: bool = false,
+    every: u64 = 1,
 }
 
 priv struct Usage { message: str }
 
 priv fn help() -> str {
     r#"Vena | native Metal examples
-  blood run -- [--scene beacon|cube|wave|surfaces] [--count N]
+  blood run -- [--scene beacon|cube|wave|surfaces|rooms|moving] [--count N]
   --model FILE       View a binary glTF model and play a clip (--clip N)
   --snapshot FILE    Render a PNG without opening a window
   --time SECONDS     Initial scene time
@@ -38,6 +43,10 @@ priv fn help() -> str {
   --frames N         Frame limit (benchmark default 180)
   --width W --height H --samples 1|4
   --quality low|medium|high
+  --film PREFIX      Save frames as PREFIX-0000.png and so on, --frames N --every K
+  --check-picture    Measure motion vectors, trails and the eye against known answers
+  --reflections --painted-sky --no-areas --pan
+  --adapt --smooth --contrast N --saturation N --warmth N
   --show motion|depth  Draw movement or distance instead of the picture
   --no-retina --no-vsync --no-shadows --no-bloom
 
@@ -51,6 +60,12 @@ priv fn number(value: str, min: u64, max: u64) -> u64 fails { Usage } {
         std.Malformed { .. } | std.Overflow {} => fail Usage { message: "Expected an integer, got '$value'" },
     }
     if n < min || n > max { fail Usage { message: "Expected $min to $max, got '$value'" } }
+    n
+}
+
+priv fn decimal(value: str) -> f32 fails { Usage } {
+    let n = std.num.parse_f32(value) ?? std.f32.NAN
+    if !n.is_finite() { fail Usage { message: "Expected a number, got '$value'" } }
     n
 }
 
@@ -68,20 +83,27 @@ priv fn options(args: [str]) -> Config fails { Usage } {
             "--no-vsync" => c.vsync = false,
             "--no-shadows" => c.no_shadows = true,
             "--no-bloom" => c.no_bloom = true,
+            "--check-picture" => c.mode = .Check,
+            "--reflections" => c.reflections = true,
+            "--painted-sky" => c.painted = true,
+            "--no-areas" => c.areas = false,
+            "--pan" => c.pan = true,
+            "--adapt" => c.picture.adapt.on = true,
+            "--smooth" => c.picture.smooth = true,
             _ => {
                 if i >= args.len() { fail Usage { message: "Unknown or incomplete option '$flag'" } }
                 let arg: view str = args[i]
                 i += 1
                 match flag {
                     "--scene" => c.scene = match arg {
-                        "beacon" => .Model, "cube" => .Cube, "wave" => .Wave, "surfaces" => .Surfaces,
+                        "beacon" => .Model, "cube" => .Cube, "wave" => .Wave, "surfaces" => .Surfaces, "rooms" => .Rooms, "moving" => .Moving,
                         _ => fail Usage { message: "Unknown scene '$arg'" },
                     },
                     "--quality" => c.quality = match arg {
                         "low" => .Low, "medium" => .Medium, "high" => .High,
                         _ => fail Usage { message: "Unknown quality '$arg'" },
                     },
-                    "--show" => c.show = match arg {
+                    "--show" => c.picture.show = match arg {
                         "motion" => .Motion, "depth" => .Depth,
                         _ => fail Usage { message: "Unknown view '$arg'" },
                     },
@@ -94,6 +116,14 @@ priv fn options(args: [str]) -> Config fails { Usage } {
                         c.path = arg.to_owned()
                         c.mode = .Snapshot
                     },
+                    "--film" => {
+                        c.path = arg.to_owned()
+                        c.mode = .Film
+                    },
+                    "--every" => c.every = number(arg,1,1000000)?,
+                    "--contrast" => c.picture.contrast = decimal(arg)?,
+                    "--saturation" => c.picture.saturation = decimal(arg)?,
+                    "--warmth" => c.picture.warmth = decimal(arg)?,
                     "--count" => c.count = number(arg, 1, 1000000)?,
                     "--width" => c.width = number(arg, 64, 8192)?,
                     "--height" => c.height = number(arg, 64, 8192)?,
@@ -129,7 +159,7 @@ priv fn run(cfg: Config) -> str needs { vena.Platform, std.sys.Fs } fails { vena
     }
     match cfg.mode {
         .Window => {
-            let name = match cfg.scene { .Cube => "Materials", .Wave => "Wave", .Model => "Model viewer", .Surfaces => "Surfaces" }
+            let name = match cfg.scene { .Cube => "Materials", .Wave => "Wave", .Model => "Model viewer", .Surfaces => "Surfaces", .Rooms => "Rooms", .Moving => "Moving" }
             vena.run(mut app, vena.Window {
                 title: "Vena  /  $name", width: cfg.width, height: cfg.height, graphics: samples,
                 vsync: cfg.vsync, retina: cfg.retina, frame_limit: cfg.frames,
@@ -141,6 +171,19 @@ priv fn run(cfg: Config) -> str needs { vena.Platform, std.sys.Fs } fails { vena
             std.sys.Fs.write_atomic(cfg.path, data)?
             "Saved ${cfg.path} (${cfg.width} x ${cfg.height})"
         },
+        .Film => {
+            let shots: Vec<(u64,Vec<u8>)> = []
+            vena.film(mut app,vena.Film { width: cfg.width, height: cfg.height, graphics: samples },if cfg.frames == 0 { 60 } else { cfg.frames },cfg.every) { _a, i, shot =>
+                shots.push((i,shot.png()))
+            }?
+            for shot in shots {
+                let name = "${cfg.path}-"
+                std.text.push_u64_pad_start(mut name,shot.0,4,std.text.Char('0'))
+                std.sys.Fs.write_atomic("$name.png",shot.1)?
+            }
+            "Saved ${shots.len()} frames as ${cfg.path}-*.png"
+        },
+        .Check => check_picture()?,
         .Cpu => {
             let cpu = vena.benchmark_cpu(mut app, bench)
             "CPU | ${bench.frames} frames after ${bench.warmup} warmup\n${stats(cpu.stats)}\n${fmt(cpu.simulation_ms)} ms update, ${fmt(cpu.extraction_ms)} ms transforms + extraction\n${cpu.allocations} Blood heap allocations, ${cpu.copies} buffer copies"

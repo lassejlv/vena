@@ -16,6 +16,9 @@ priv struct Game {
     initial: vena.Orbit = vena.Orbit {},
     spins: vena.Components<Spin>,
     waves: vena.Components<Wave>,
+    movers: Movers = Movers {},
+    walk: bool = false,
+    moving: bool = false,
     elapsed: f32 = 0.0,
     paused: bool = false,
 }
@@ -101,15 +104,19 @@ priv fn make_app(cfg: Config) -> vena.App<Game> needs { std.sys.Fs, vena.Platfor
         .Cube => cube_scene(mut app.world, mut app.game),
         .Wave => wave_scene(mut app.world, mut app.game, cfg.count),
         .Surfaces => surface_scene(mut app.world, mut app.game),
+        .Rooms => room_scene(mut app.world, mut app.game, cfg),
+        .Moving => moving_scene(mut app.world, mut app.game, cfg)?,
     }
     app.game.initial = app.game.orbit
     app.game.elapsed = cfg.time
     app.world.quality = cfg.quality
-    app.world.picture.show = cfg.show
+    app.world.picture = cfg.picture
     if cfg.no_shadows { app.world.sun.shadows = false }
     if cfg.no_bloom { app.world.environment.bloom = 0.0 }
     app.add_system(.Update, controls)
     app.add_system(.Update, animate)
+    app.add_system(.Update, walk)
+    app.add_system(.Update, move_things)
     app.step(0.0)
     app
 }

@@ -170,11 +170,12 @@ priv fn draw_frame(mut r: Renderer, mut w: World, mut plan: RenderPlan, output: 
     needs { Platform } fails { EngineError } {
     let aspect = width.to_f32() / height.to_f32()
     w.propagate()
+    apply_quality(mut r,w.quality)?
     plan.view.width = width
     plan.view.height = height
+    plan.view.samples = r.samples
     plan.extract(w,aspect)
     w.fresh_view = false
-    apply_quality(mut r,w.quality)?
     resize_images(mut r,width,height)?
     upload_assets(mut r,w.assets)?
     ready_list(mut r,w.assets,plan.shadow,.Depth)?

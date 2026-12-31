@@ -1,0 +1,223 @@
+namespace gallery
+
+// Measures the parts of the picture that depend on earlier frames against answers
+// that are known without a GPU: motion vectors against the formulas of the moving
+// scene, trails against the same frame drawn without smoothing, and the eye
+// against itself. It runs on both backends, and any miss makes it fail.
+
+priv struct Finding { name: str, value: f32, limit: f32, unit: str }
+
+priv fn byte(s: vena.Shot, x: u64, y: u64, channel: u64) -> f32 { s.bgra[(y*s.width+x)*4+channel].to_f32() }
+priv fn blend(m: vena.Mat4, by: f32) -> vena.Mat4 { vena.Mat4 { x: m.x.mul(by), y: m.y.mul(by), z: m.z.mul(by), w: m.w.mul(by) } }
+priv fn sum(a: vena.Mat4, b: vena.Mat4) -> vena.Mat4 { vena.Mat4 { x: a.x.add(b.x), y: a.y.add(b.y), z: a.z.add(b.z), w: a.w.add(b.w) } }
+
+/// Clip-space places of points on everything in the moving scene: the corners of
+/// its boxes pulled inside a little, and every vertex of the running figure.
+priv fn places(w: vena.World, g: Game, aspect: f32) -> Vec<Vec<vena.Vec4>> {
+    let clip = w.camera.clip(aspect)
+    let out: Vec<Vec<vena.Vec4>> = []
+    for body in [g.movers.staff,g.movers.gate,g.movers.sled] {
+        let rows: Vec<vena.Vec4> = []
+        if body is .Some(e) && w.global(e) is .Some(m) {
+            for i in 0..81 {
+                let p = v((i%9).to_f32()*0.11-0.44,(i/9).to_f32()*0.11-0.44,0.5)
+                rows.push(clip.transform(m.point(p).extend(1.0)))
+            }
+        }
+        out.push(move rows)
+    }
+    let skinned: Vec<vena.Vec4> = []
+    for rig in g.rigs {
+        let bones: view vena.Skeleton = rig.model.skeleton(0)
+        let palette: Vec<vena.Mat4> = []
+        for i in 0..bones.joints.len() { palette.push((w.global(rig.instance.nodes[bones.joints[i]]) ?? vena.Mat4 {}).mul(bones.inverse[i])) }
+        for part in rig.instance.primitives {
+            let .Some(draw) = w.renderables.get(part) else { continue }
+            let mesh: view vena.Mesh = w.assets.mesh(draw.mesh)
+            for i in 0..mesh.influences.len() {
+                let f = mesh.influences[i]
+                let m = sum(sum(blend(palette[f.a.to_u64()],f.weights.x),blend(palette[f.b.to_u64()],f.weights.y)),sum(blend(palette[f.c.to_u64()],f.weights.z),blend(palette[f.d.to_u64()],f.weights.w)))
+                let p = m.point(mesh.vertices[i].position)
+                // The far side of a thin arm is too close to its near side for the depth to tell.
+                let faces = m.transform(mesh.vertices[i].normal.extend(0.0)).xyz().unit().dot(w.camera.eye.sub(p).unit()) > 0.2
+                skinned.push(if faces { clip.transform(p.extend(1.0)) } else { vena.Vec4 {} })
+            }
+        }
+    }
+    out.push(move skinned)
+    out
+}
+
+priv const CHECK_WIDTH: u64 = 960
+priv const CHECK_HEIGHT: u64 = 540
+
+priv fn check_film() -> vena.Film { vena.Film { width: CHECK_WIDTH, height: CHECK_HEIGHT } }
+priv fn moving_app(pan: bool, picture: vena.Picture) -> vena.App<Game> needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    make_app(Config { scene: .Moving, pan, picture })?
+}
+
+/// Pixels between the drawn vectors and the right ones, for what is in sight:
+/// staff, gate, sled and figure.
+priv fn vector_errors(pan: bool, smooth: bool) -> Vec<Vec<f32>> needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let errors: Vec<Vec<f32>> = [[],[],[],[]]
+    let aspect = CHECK_WIDTH.to_f32()/CHECK_HEIGHT.to_f32()
+    let far: Vec<vena.Shot> = []
+    let app = moving_app(pan,vena.Picture { show: .Depth, smooth })?
+    vena.film(mut app,check_film(),46,9) { _a, _i, shot => far.push(shot.clone()) }?
+    let poses: Vec<Vec<Vec<vena.Vec4>>> = []
+    let moves: Vec<vena.Shot> = []
+    let drawn = moving_app(pan,vena.Picture { show: .Motion, smooth })?
+    vena.film(mut drawn,check_film(),46,1) { a, i, shot =>
+        poses.push(places(a.world,a.game,aspect))
+        if i%9 == 0 { moves.push(shot.clone()) }
+    }?
+    let (width,height) = (CHECK_WIDTH.to_f32(),CHECK_HEIGHT.to_f32())
+    for n in 1..moves.len() {
+        for body in 0..errors.len() {
+            for k in 0..poses[n*9][body].len() {
+                let p = poses[n*9][body][k]
+                let q = poses[n*9-1][body][k]
+                if p.w <= 0.0 || q.w <= 0.0 { continue }
+                let x = (p.x/p.w*0.5+0.5)*width
+                let y = (0.5-p.y/p.w*0.5)*height
+                if x < 1.0 || y < 1.0 || x > width-1.0 || y > height-1.0 { continue }
+                // Hidden points say nothing.
+                let metres = -20.0*std.f32.ln((byte(far[n],x.to_u64(),y.to_u64(),0)/255.0).max(0.001))
+                if (metres-p.w).abs() > 0.08 { continue }
+                let dx = x-(q.x/q.w*0.5+0.5)*width
+                let dy = y-(0.5-q.y/q.w*0.5)*height
+                if dx.abs() > 31.0 || dy.abs() > 31.0 { continue }
+                let ex = (byte(moves[n],x.to_u64(),y.to_u64(),2)/255.0-0.5)*64.0-dx
+                let ey = (byte(moves[n],x.to_u64(),y.to_u64(),1)/255.0-0.5)*64.0-dy
+                errors[body].push(std.f32.sqrt(ex*ex+ey*ey))
+            }
+        }
+    }
+    errors
+}
+
+priv fn percentile(mut values: Vec<f32>, share: f32) -> f32 {
+    if values.is_empty() { return std.f32.MAX }
+    values.sort_by { a, b => (a*4096.0).to_u64().cmp((b*4096.0).to_u64()) }
+    values[((values.len()-1).to_f32()*share).to_u64()]
+}
+
+/// How much of a moving thing is still visible where it was a moment ago, as a
+/// share of how much it stood out there. Staff, sled and then figure with gate.
+priv fn trails(pan: bool) -> [f32; 3] needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let first: u64 = 30
+    let count: u64 = 60
+    let runs: Vec<Vec<vena.Shot>> = []
+    for picture in [vena.Picture {},vena.Picture { smooth: true },vena.Picture { show: .Motion }] {
+        let shots: Vec<vena.Shot> = []
+        let app = moving_app(pan,picture)?
+        vena.film(mut app,check_film(),count,1) { _a, i, shot => if i >= first { shots.push(shot.clone()) } }?
+        runs.push(move shots)
+    }
+    let worst = [0.0f32; 3]
+    let reach: u64 = 3
+    for n in 8..(count-first) {
+        let left = [0.0f32; 3]
+        let stood = [0.0f32; 3]
+        for y in reach..(CHECK_HEIGHT-reach) {
+            for x in reach..(CHECK_WIDTH-reach) {
+                let when = n
+                for back in 1..7 {
+                    if byte(runs[2][n-back],x,y,0) > 4.0 {
+                        when = n-back
+                        break
+                    }
+                }
+                if when == n { continue }
+                let covered = false
+                for dy in 0..7 { for dx in 0..7 { covered = covered || byte(runs[2][n],x+dx-3,y+dy-3,0) > 0.0 } }
+                if covered { continue }
+                let zone: u64 = if y < CHECK_HEIGHT*27/100 { 1 } else if x < CHECK_WIDTH/2 { 0 } else { 2 }
+                for c in 0..3 {
+                    left[zone] += (byte(runs[1][n],x,y,c)-byte(runs[0][n],x,y,c)).abs()
+                    stood[zone] += (byte(runs[0][when],x,y,c)-byte(runs[0][n],x,y,c)).abs()
+                }
+            }
+        }
+        for zone in 0..3 { if stood[zone] > 2000.0 { worst[zone] = worst[zone].max(left[zone]/stood[zone]) } }
+    }
+    worst
+}
+
+priv fn brightness(s: vena.Shot) -> f32 {
+    let total: u64 = 0
+    for i in 0..(s.width*s.height) { total += s.bgra[i*4].to_u64()+s.bgra[i*4+1].to_u64()+s.bgra[i*4+2].to_u64() }
+    total.to_f32()/(s.width*s.height*3).to_f32()
+}
+
+/// Walk from the vault to the court and return every tenth of a second.
+priv fn walk_out(rate: u64) -> Vec<vena.Shot> needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let app = make_app(Config { scene: .Rooms, reflections: true, picture: vena.Picture { adapt: vena.Adaptation { on: true } } })?
+    let shots: Vec<vena.Shot> = []
+    vena.film(mut app,vena.Film { width: 320, height: 180, step: 1.0/rate.to_f64() },rate*7,1) { _a, i, shot =>
+        if (i+1)%(rate/10) == 0 { shots.push(shot.clone()) }
+    }?
+    shots
+}
+
+/// A bright bolt goes off in front of the player for a quarter of a second. How
+/// much brighter or darker is the picture right after it, in percent?
+priv fn pumped() -> f32 needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let app = make_app(Config { scene: .Moving, picture: vena.Picture { adapt: vena.Adaptation { on: true } } })?
+    app.game.paused = true
+    let ball = app.world.assets.add_mesh(vena.sphere(0.5))
+    let paint = app.world.assets.add_material(vena.Material { emission: v(30.0,18.0,8.0) })
+    let bolt = app.world.spawn_mesh(ball,paint,vena.at(0.3,1.5,3.0))
+    let lamp = app.world.spawn_light(v(0.3,1.5,2.0),light: vena.Vec3 {},range: 14.0)
+    app.world.set_visible(bolt,false)
+    let seen: Vec<f32> = []
+    vena.film(mut app,vena.Film { width: 320, height: 180 },60,1) { a, i, shot =>
+        seen.push(brightness(shot))
+        let on = i >= 20 && i < 35
+        a.world.set_visible(bolt,on)
+        let _ = a.world.lights.edit(lamp) { l => l.light = if on { v(60.0,36.0,16.0) } else { vena.Vec3 {} } }
+    }?
+    (seen[37]/seen[19]-1.0).abs()*100.0
+}
+
+priv fn check_picture() -> str needs { vena.Platform, std.sys.Fs } fails { vena.EngineError } {
+    let found: Vec<Finding> = []
+    for (name,pan,smooth) in [("still camera",false,false),("moving camera",true,false),("moving camera, smoothed",true,true)] {
+        let errors = vector_errors(pan,smooth)?
+        for (i,body) in [(0u64,"staff"),(1,"gate"),(2,"sled"),(3,"figure")] {
+            let half = std.text.fmt_f64_fixed(percentile(mut errors[i],0.5).to_f64(),2)
+            // A pixel at the edge of a sleeve may belong to the surface next to the vertex.
+            let limit: f32 = if i == 3 { 0.75 } else { 0.5 }
+            found.push(Finding { name: "Vectors, $name: $body, ${errors[i].len()} points, half within $half px, 95% within", value: percentile(mut errors[i],0.95), limit, unit: "px" })
+        }
+    }
+    for (name,pan) in [("still camera",false),("moving camera",true)] {
+        let left = trails(pan)?
+        for (i,body) in [(0u64,"staff"),(1,"sled"),(2,"figure and gate")] {
+            found.push(Finding { name: "Trail, $name: $body, share left at worst", value: left[i]*100.0, limit: 6.0, unit: "%" })
+        }
+    }
+    let once = walk_out(60)?
+    let again = walk_out(60)?
+    let slow = walk_out(30)?
+    let odd: u64 = 0
+    let apart: f32 = 0.0
+    let step: f32 = 0.0
+    for i in 0..once.len() {
+        if once[i].bgra != again[i].bgra { odd += 1 }
+        apart = apart.max((brightness(once[i])-brightness(slow[i])).abs())
+        if i > 0 { step = step.max((brightness(once[i])-brightness(once[i-1])).abs()) }
+    }
+    found.push(Finding { name: "Eye: frames of ${once.len()} that differ in a second run", value: odd.to_f32(), limit: 0.0, unit: "" })
+    found.push(Finding { name: "Eye: 60 against 30 frames a second, brightness of 255", value: apart, limit: 2.0, unit: "" })
+    found.push(Finding { name: "Eye: change left by a flash of a quarter second", value: pumped()?, limit: 8.0, unit: "%" })
+    let text = ""
+    let bad: u64 = 0
+    for f in found {
+        let ok = f.value <= f.limit
+        if !ok { bad += 1 }
+        text.push("${if ok { "ok  " } else { "MISS" }}  ${f.name}: ${std.text.fmt_f64_fixed(f.value.to_f64(),2)} ${f.unit} (limit ${std.text.fmt_f64_fixed(f.limit.to_f64(),2)})\n")
+    }
+    if bad > 0 { fail vena.EngineError { message: "$bad picture checks failed\n$text" } }
+    "${text}Picture checks passed"
+}

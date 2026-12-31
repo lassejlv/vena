@@ -7,8 +7,8 @@ namespace vena
 /// What the picture remembers about the frames before it.
 @derive(Copy)
 priv struct ViewPlan {
-    /// Size of the image, which the renderer sets before RenderPlan.extract.
-    width: u64 = 0, height: u64 = 0,
+    /// Size and samples of the image, which the renderer sets before RenderPlan.extract.
+    width: u64 = 0, height: u64 = 0, samples: u64 = 1,
     frames: u64 = 0,
     /// Frames blended so far, and whether this one blends at all.
     smoothed: u64 = 0, smooth: bool = false,
@@ -53,8 +53,11 @@ priv fn plan_view(mut plan: RenderPlan, w: World, still: Mat4) {
     v.smooth = smooth
     v.jitter = Vec4 {}
     if smooth {
+        // Several samples already cover the pixel, so a wide jitter only blurs.
+        // Measured against a picture with 64 samples in each pixel.
+        let reach: f32 = if v.samples > 1 { 0.5 } else { 0.75 }
         let at = v.frames%8+1
-        v.jitter = v4((2.0*halton(at,2)-1.0)/v.width.to_f32(),(2.0*halton(at,3)-1.0)/v.height.to_f32(),0.0,0.0)
+        v.jitter = v4(reach*(2.0*halton(at,2)-1.0)/v.width.to_f32(),reach*(2.0*halton(at,3)-1.0)/v.height.to_f32(),0.0,0.0)
     }
     v.frames += 1
     plan.before = if plan.moves.clip is .Some(last) && !v.fresh { last } else { still }
