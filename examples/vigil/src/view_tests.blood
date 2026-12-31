@@ -6,6 +6,9 @@ priv struct Seen { fight: u64 = 0, player: u64 = 0, guard: u64 = 0, either: u64 
     /// The guard is lost because the player looks somewhere else.
     away: u64 = 0 }
 
+/// Where a body is in the picture, between its last two ticks.
+priv fn drawn(w: vena.World, e: vena.Entity) -> vena.Vec3 { (w.global(e) ?? vena.Mat4 {}).w.xyz() }
+
 /// In the frame, with nothing of the level and nobody else in front of it.
 priv fn shows(w: vena.World, at: vena.Vec3, other: vena.Vec3, wide: f32) -> bool {
     let .Some(p) = w.camera.project(at,16.0/9.0) else { return false }
@@ -19,7 +22,7 @@ priv fn shows(w: vena.World, at: vena.Vec3, other: vena.Vec3, wide: f32) -> bool
 /// Look at one tick as a player would.
 priv fn watch_view(app: vena.App<Vigil>, mut s: Seen) {
     let n: view Encounter = app.game.now
-    let (a,b) = (me(app),him(app))
+    let (a,b) = (drawn(app.world,n.player.body),drawn(app.world,n.guard.body))
     if n.phase != .Playing || !n.guard.up() || b.sub(a).length() > 5.0 || !(n.foe.state is .Chase | .Windup | .Strike | .Recover | .Stagger) { return }
     let w: view vena.World = app.world
     let (head,chest) = (v(0.0,0.65,0.0),v(0.0,0.35,0.0))

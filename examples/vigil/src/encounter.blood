@@ -129,7 +129,7 @@ pub struct Tuning {
     /// and opens its view by at most this many radians.
     room: f32 = 2.6,
     loft: f32 = 2.5,
-    open: f32 = 0.34,
+    open: f32 = 0.42,
     wide: f32 = 0.98,
     narrow: f32 = 0.76,
 }

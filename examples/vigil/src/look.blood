@@ -22,6 +22,7 @@ priv struct Look {
     /// From above the player's head to the camera: right, up and back. How far up it
     /// wants to be, how much farther down it looks, and how much wider.
     arm: vena.Vec3 = vena.Vec3 {},
+    close: bool = false,
     lift: f32 = 0.0,
     tilt: f32 = 0.0,
     open: f32 = 0.0,
@@ -543,13 +544,15 @@ priv fn covers(eye: vena.Vec3, to: vena.Vec3, body: vena.Vec3) -> f32 {
     least
 }
 
-/// What hides the guard from a place: a wall counts more than the player.
+priv fn hides(w: vena.World, from: vena.Vec3, to: vena.Vec3) -> bool {
+    let way = to.sub(from)
+    w.cast(vena.Ray { origin: from, direction: way },distance: way.length(),mask: GROUND_LAYER | GATE_LAYER) is .Some(_)
+}
+
+/// What hides the two from a place: a wall counts more than one in front of the other.
 priv fn in_the_way(w: vena.World, from: vena.Vec3, him: vena.Vec3, body: vena.Vec3) -> f32 {
     let mask = him.add(v(0.0,0.65,0.0))
-    let way = mask.sub(from)
-    let bad: f32 = if covers(from,mask,body) < 0.25 { 3.0 } else { 0.0 }
-    if w.cast(vena.Ray { origin: from, direction: way },distance: way.length(),mask: GROUND_LAYER | GATE_LAYER) is .Some(_) { bad += 4.0 }
-    bad
+    (if covers(from,mask,body) < 0.25 { 3.0f32 } else { 0.0 })+(if hides(w,from,mask) { 4.0 } else { 0.0 })+(if hides(w,from,body.add(v(0.0,0.35,0.0))) { 5.0 } else { 0.0 })
 }
 
 /// How far the camera can step aside and still have a clear line to the player.
@@ -573,21 +576,27 @@ priv fn frame_both(mut w: vena.World, mut g: Vigil, dt: f32, alpha: f32) {
     let eye = w.camera.eye
     let gap = g.now.follow.gap()
     let gaze = w.camera.target.sub(eye).unit()
-    let pivot = eye.add(gaze.mul(gap))
     let aiming = g.now.wish.aiming
     let him = g.look.his_at[0].lerp(g.look.his_at[1],alpha)
     let body = g.look.mine_at[0].lerp(g.look.mine_at[1],alpha)
-    let close = g.now.guard.up() && !aiming && g.now.foe.state != .Patrol && him.sub(body).length() < 5.0
+    // Above the player's head. The camera's own pivot trails behind and can touch a wall.
+    let above = v(body.x,eye.y+gaze.y*gap,body.z)
+    let pivot = above.add(eye.add(gaze.mul(gap)).sub(above).unit().mul(room_for(w,above,eye.add(gaze.mul(gap)).sub(above))))
+    let apart = him.sub(body).length()
+    let close = g.now.guard.up() && !aiming && g.now.foe.state != .Patrol && apart < (if g.look.close { 7.0 } else { 5.5 })
+    g.look.close = close
 
     // Up in a fight, by as much as is missing behind. Alone, the way ahead matters more.
     let short = 1.0-flat(eye.sub(pivot)).length()/t.room
-    let goal = if close { ease(0.0,0.8,short).max(0.2+0.3*ease(-2.0,-0.8,-him.sub(body).length())) } else { 0.0 }
+    let goal = if close { ease(0.0,0.8,short).max(0.2+0.5*ease(-2.2,-0.8,-apart)) } else { 0.0 }
     g.look.lift += (goal-g.look.lift)*(1.0-std.f32.exp(-(if goal > g.look.lift { 9.0f32 } else { 2.5 })*dt))
     let head = body.add(v(0.0,0.65,0.0))
     let back = eye.sub(pivot)
     let ahead = flat(gaze).unit()
     let side = g.now.follow.heading(1.0,0.0)
     // Of six heights, the one that shows both best. At a gateway that is a low one.
+    let stride = flat(g.now.player.walker.velocity).mul(0.3)
+    let soon = stride.unit().mul(room_for(w,pivot,stride))
     let spot = eye
     let least_bad: f32 = 1000.0
     for k in 0..6 {
@@ -597,6 +606,8 @@ priv fn frame_both(mut w: vena.World, mut g: Vigil, dt: f32, alpha: f32) {
             let spread = below(there,ahead,body.add(v(0.0,0.3,0.0)))-below(there,ahead,him.add(v(0.0,0.6,0.0)))
             bad += 10.0*(spread-0.8*(w.camera.fov_y+t.open)).max(0.0)
             bad += in_the_way(w,there,him,body)
+            // Not one that a lintel takes away again a moment later.
+            if !clear(w,pivot.add(soon),there.add(soon)) { bad += 2.0 }
         }
         if bad < least_bad {
             least_bad = bad
@@ -656,7 +667,7 @@ priv fn frame_both(mut w: vena.World, mut g: Vigil, dt: f32, alpha: f32) {
     g.look.open += (open-g.look.open)*(1.0-std.f32.exp(-(if open > g.look.open { 10.0f32 } else { 3.0 })*dt))
     w.camera.fov_y += g.look.open
     // Whatever else happens, the player's chest stays above the lower edge.
-    let least = seen+ease(0.0,0.2,g.look.lift)*(mine-0.38*w.camera.fov_y-seen).max(0.0)
+    let least = seen+ease(0.0,0.2,g.look.lift)*(mine-0.40*w.camera.fov_y-seen).max(0.0)
     let (down,level) = std.f32.sin_cos((seen+g.look.tilt).max(least).min(1.5))
     w.camera.eye = stand
     w.camera.target = stand.add(ahead.mul(level)).add(v(0.0,-down,0.0))
