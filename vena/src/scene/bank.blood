@@ -9,6 +9,8 @@ priv struct SceneBank {
     bounds: Vec<Bounds> = [],
     materials: Vec<Material> = [],
     textures: Vec<Texture> = [],
+    /// Panoramas of the level's areas, by file.
+    panoramas: Map<str,TextureId> = Map.new(),
 }
 
 priv fn adopt_bank(move staging: Assets) -> SceneBank {

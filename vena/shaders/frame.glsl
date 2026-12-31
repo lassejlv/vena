@@ -43,11 +43,24 @@ struct Lights {
     vec4 upward;    // xyz the same to the top edge, w offset of a slice
 };
 
+// Image: a box with light of its own.
+#define AREAS 5
+struct Area {
+    vec4 center;    // xyz, w cosine of its turn
+    vec4 box;       // xyz half its size, w sine of its turn
+    vec4 fade;      // xyz one over the metres of the fade, w row of its surroundings
+    vec4 air;       // rgb color of the fog, w strength of the light
+};
+
 // Image: exposure, bloom, and what smoothing over several frames needs.
 struct Picture {
     mat4 before;    // world to clip space in the last frame, without jitter
     vec4 tone;      // x exposure, y bloom strength, z which PictureView
-    vec4 shift;     // xy this frame's jitter in clip space
+    vec4 shift;     // xy this frame's jitter in clip space, z its share in the smoothed picture
+    vec4 grade;     // x contrast, y saturation, z warmth, w 1 when any of them does something
+    vec4 sky;       // x 1 when a panorama is the sky, yz cosine and sine of its turn
+    vec4 around;    // x 1 when surfaces reflect the sky, y areas in use, z width of a row, w row of the sky
+    Area areas[AREAS];
 };
 
 // Effects: whatever particles, trails and decals need from the frame.

@@ -11,6 +11,7 @@
 #include "shadow.glsl"
 #include "lights.glsl"
 #include "sky.glsl"
+#include "surround.glsl"
 #include "environment.glsl"
 #include "blend.glsl"
 layout(std140,FRAGMENT_UNIFORM(1)) uniform Glass { vec4 params; } glass;    // x 0 when it only adds light
@@ -35,5 +36,5 @@ void main() {
     vec3 color = (directLight(s)+environmentLight(s))*there+s.emission*a;
     float cover = mix(a,1.0,mirror*there);
 #endif
-    result = foggedOver(color,cover,cover*glass.params.x,s.distance);
+    result = foggedOver(color,cover,cover*glass.params.x,s.distance,s.position);
 }

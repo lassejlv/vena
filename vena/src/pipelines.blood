@@ -95,7 +95,7 @@ priv fn metal_begin(g: Gfx, into: PassInto) -> Id needs { Platform } {
     let desc = Platform.pass_desc(Platform.pass_class())
     if into.color != 0 {
         let color = Platform.item(Platform.colors(desc), 0)
-        Platform.load_action(color, 0)
+        Platform.load_action(color, if into.keep { 1 } else { 0 })
         Platform.attach(color, Id { raw: into.color })
         if into.resolve != 0 { Platform.resolve(color, Id { raw: into.resolve }) }
         Platform.store_action(color, if into.resolve != 0 { 2 } else { 1 })

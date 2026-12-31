@@ -4,10 +4,10 @@ namespace vena
 // in vena/src/frame, with a note on what will move in. The backends differ only
 // in frame/gfx.blood and in how a frame begins and ends.
 
-/// The order of a frame. Reserved passes do nothing yet.
+/// The order of a frame.
 @derive(Copy, Eq, Show)
 priv enum FramePass {
-    /// frame/picture.blood, reserved: image-based light.
+    /// frame/surround.blood: what surfaces reflect, when it changed.
     Reflections,
     /// frame/shadows.blood
     SunShadow,
@@ -17,9 +17,9 @@ priv enum FramePass {
     Motion,
     /// frame/surfaces.blood: SCENE_LAYERS in one multisampled pass.
     Scene,
-    /// frame/picture.blood, reserved.
+    /// frame/picture.blood: how bright the scene is, when the eye adapts.
     Exposure,
-    /// frame/picture.blood, reserved: temporal anti-aliasing.
+    /// frame/picture.blood: temporal anti-aliasing, when a game asks for it.
     Temporal,
     /// frame/picture.blood
     Bloom,
@@ -47,6 +47,8 @@ priv struct Renderer {
     images: Images = Images {},
     list_pipes: Vec<Pipe> = [],
     picture: PicturePipes = PicturePipes {},
+    surround: SurroundImage = SurroundImage {},
+    memory: ImageMemory = ImageMemory {},
     motion: MotionImages = MotionImages {},
     /// Matrices of the last frame, see frame/motion.blood.
     earlier: Stream = Stream {},
@@ -146,6 +148,8 @@ priv fn stop_renderer(mut r: Renderer) needs { Platform } {
     for id in [r.white,r.flat,r.sun_map.id,r.lamp_map.id,r.atlas] { gfx_free_texture(r.gfx,id) }
     free_images(r.gfx,r.images)
     free_motion_images(r.gfx,r.motion)
+    free_memory(r.gfx,r.memory)
+    gfx_free_texture(r.gfx,r.surround.image)
     for pipe in r.list_pipes { gfx_free_pipe(r.gfx,pipe) }
     close_picture(mut r)
     close_effects(mut r)
@@ -159,11 +163,14 @@ priv fn draw_frame(mut r: Renderer, mut w: World, mut plan: RenderPlan, output: 
     needs { Platform } fails { EngineError } {
     let aspect = width.to_f32() / height.to_f32()
     w.propagate()
+    apply_quality(mut r,w.quality)?
+    plan.view.width = width
+    plan.view.height = height
+    plan.view.samples = r.samples
     size_shadows(r,mut plan,w.quality)
     plan.lamps.split = r.graphics.lamp_cells
     plan.extract(w,aspect)
-    let u = uniforms(w,plan,width.to_f32(),height.to_f32())
-    apply_quality(mut r,w.quality)?
+    w.fresh_view = false
     resize_images(mut r,width,height)?
     upload_assets(mut r,w.assets)?
     ready_shadows(mut r,w.assets,plan)?
@@ -171,6 +178,9 @@ priv fn draw_frame(mut r: Renderer, mut w: World, mut plan: RenderPlan, output: 
     ready_motion(mut r,plan)?
     if r.motion.depth != 0 { ready_list(mut r,w.assets,plan.color,.Motion)? }
     ready_effects(mut r,w.assets,plan.effects)?
+    ready_surround(mut r,w,plan)?
+    ready_memory(mut r,w,mut plan)?
+    let u = uniforms(w,plan,width.to_f32(),height.to_f32())
     draw_scene_notices(mut w,aspect)
     prepare_overlay(mut r,w.hud)?
     send_frame(mut r,plan)?
@@ -178,12 +188,12 @@ priv fn draw_frame(mut r: Renderer, mut w: World, mut plan: RenderPlan, output: 
     let picture = r.images.color
     for pass in FRAME_PASSES {
         match pass {
-            .Reflections => reflection_pass(r,u),
+            .Reflections => reflection_pass(r),
             .SunShadow => sun_shadow_pass(r,plan),
             .LampShadows => lamp_shadow_pass(r,plan),
             .Motion => motion_pass(r,plan,u),
             .Scene => scene_pass(r,plan,u),
-            .Exposure => exposure_pass(r,u),
+            .Exposure => exposure_pass(r),
             .Temporal => picture = temporal_pass(r,u),
             .Bloom => bloom_pass(r,picture,u),
             .Finish => finish_pass(r,picture,u,output,canvas),
@@ -252,9 +262,7 @@ priv fn metal_snapshot(mut w: World, width: u64, height: u64, graphics: Graphics
     defer close_renderer(mut r)
     let dst = Platform.auto(new_texture(device, width: width, height: height, format: SRGB_BGRA, shared: true, usage: 4)?)
     let plan = RenderPlan.new()
-    render_frame(mut r, mut w, mut plan, dst, .None)?
+    for _i in 0..settling_frames(w) { render_frame(mut r, mut w, mut plan, dst, .None)? }
     flush_renderer(mut r)?
-    let pixels = Vec.zeroed_u8(width*height*4)
-    Platform.read_pixels(dst, mut pixels, width*4, Region { width, height }, 0)
-    png_bgra(width, height, pixels)
+    metal_shot(dst,width,height).png()
 }

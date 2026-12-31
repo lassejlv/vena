@@ -29,7 +29,7 @@ priv fn syntax_problem(owner: str, text: str, bad: std.json.Bad) -> EngineError 
 // stable ID and field instead. Broken JSON has no records, so name its line.
 priv fn decode_problem(text: str, bad: std.json.Bad) -> EngineError {
     let value = std.json.Value.parse(text) catch { syntax => return syntax_problem("scene",text,syntax) }
-    for section in ["objects","nodes","meshes","materials","prefabs","settings"] {
+    for section in ["objects","nodes","meshes","materials","prefabs","settings","areas"] {
         let .Some(list) = value.get_view(section) else { continue }
         if !list.is_array() { continue }
         for i in 0..list.len() {
@@ -45,6 +45,8 @@ priv fn decode_problem(text: str, bad: std.json.Bad) -> EngineError {
                 let _ = std.json.decode<SceneMaterial>(raw) catch { e => return file_problem(id,e) }
             } else if section == "prefabs" {
                 let _ = std.json.decode<ScenePrefab>(raw) catch { e => return file_problem(id,e) }
+            } else if section == "areas" {
+                let _ = std.json.decode<SceneArea>(raw) catch { e => return file_problem(id,e) }
             } else {
                 let _ = std.json.decode<SceneSetting>(raw) catch { e => return file_problem(id,e) }
             }
@@ -126,6 +128,7 @@ pub fn Scene.encode(doc: Scene) -> str fails { EngineError } {
     records(mut out,"meshes",doc.meshes,encoded_value(SceneMesh {id:"",primitive:""})?,.Null)?
     records(mut out,"materials",doc.materials,encoded_value(SceneMaterial {id:""})?,.Null)?
     records(mut out,"prefabs",doc.prefabs,.Null,.Null)?
+    if !doc.areas.is_empty() { records(mut out,"areas",doc.areas,encoded_value(SceneArea {id:""})?,.Null)? }
     records(mut out,"objects",doc.objects,.Null,encoded_value(SceneBody {})?)?
     out.push("\n}\n")
     out

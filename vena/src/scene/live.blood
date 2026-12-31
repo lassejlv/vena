@@ -21,6 +21,8 @@ priv struct SceneState {
     serial: u64 = 0,
     files: SceneFiles = SceneFiles {},
     screen: SceneScreen = SceneScreen {},
+    /// The level's own, see look.blood.
+    areas: Vec<Area> = [],
 }
 
 /// Everything that can fail has already happened. Committing one cannot fail.
@@ -278,6 +280,13 @@ priv fn commit_scene(mut w: World, move next: StagedScene, mode: CommitMode) {
     for i in 0..count {
         if mount.doc.objects[i].travel is .Some(_) { w.scene.travelers.push(Traveler {entity:mount.roots[i],row:i}) }
     }
+    w.scene.areas.clear()
+    for a in mount.doc.areas {
+        let area = scene_area(a) catch { EngineError { .. } => continue }
+        if w.assets.bank.panoramas.get_view(a.panorama) is .Some(image) { area.around.panorama = .Some(image) }
+        w.scene.areas.push(area)
+    }
+    if mode != .Reload { w.cut() }
     w.scene.mounted = .Some(move mount)
     w.scene.serial += 1
     w.propagate()
@@ -367,6 +376,7 @@ pub fn World.close_scene(mut w: World) {
         let _ = w.despawn(m.roots[i])
     }
     w.assets.bank = SceneBank {}
+    w.scene.areas.clear()
     w.scene.travelers.clear()
     w.scene.clock = 0.0
     w.scene.files = SceneFiles {}

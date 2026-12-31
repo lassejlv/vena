@@ -8,6 +8,7 @@
 #include "surface.glsl"
 #include "shadow.glsl"
 #include "sky.glsl"
+#include "surround.glsl"
 #include "environment.glsl"
 #include "blend.glsl"
 #include "distance.glsl"
@@ -84,8 +85,8 @@ void main() {
         // As if it were a ball: light comes round the side.
         vec3 n = normalize(normalize(u.view.right.xyz)*across.x-normalize(u.view.up.xyz)*across.y-way*1.2);
         float wrap = sat(0.5+0.5*dot(n,u.sun.direction.xyz));
-        vec3 light = diffuseLight(n)*u.air.ground.w+lamps.rgb+u.sun.light.rgb*(wrap*sunShadow(world,u.sun.direction.xyz)/PI);
+        vec3 light = matteLight(n,world)+lamps.rgb+u.sun.light.rgb*(wrap*sunShadow(world,u.sun.direction.xyz)/PI);
         shown = mix(base*light,base,look.y);
     }
-    result = foggedOver(shown*a,a,a*(1.0-look.y),distance);
+    result = foggedOver(shown*a,a,a*(1.0-look.y),distance,world);
 }

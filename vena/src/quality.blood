@@ -18,8 +18,8 @@ pub struct QualityLevel {
     /// Lamps that cast shadows at once, and pixels across one of their six maps.
     lamp_shadows: u64,
     lamp_shadow_size: u64,
-    // Reserved. Whoever builds a feature decides its numbers and says so in docs/rendering.md.
-    /// Image: width of the reflected environment, and smoothing over several frames.
+    /// Image: width of the reflected surroundings, and whether Picture.smooth may
+    /// blend frames. With one sample per pixel thin things flicker, so not on Low.
     reflections: u64,
     temporal: bool,
     /// Effects: share of the particles that a game asks for, and marks in view.

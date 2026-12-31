@@ -27,10 +27,10 @@
 #define MAP_EMISSION 3
 #define MAP_SUN_SHADOW 4
 #define MAP_LOCAL_SHADOW 5
-#define MAP_REFLECTION 6     // Image: reserved, prefiltered environment
-#define MAP_REFLECTION_SCALE 7 // Image: reserved, split-sum table
+#define MAP_REFLECTION 6     // Image: surroundings, see surround.glsl
+#define MAP_REFLECTION_SCALE 7 // free
 #define MAP_DECAL 8          // free
-#define MAP_DEPTH 9          // Image, Effects: reserved, depth of the opaque scene
+#define MAP_DEPTH 9          // Image, Effects: depth of the opaque scene, or white
 #define SURFACE_TEXTURES 10
 
 // Storage buffers of the surface shaders.

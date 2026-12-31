@@ -11,6 +11,7 @@ layout(TEXTURE(0)) uniform sampler2D scene;
 layout(TEXTURE(1)) uniform sampler2D glow;
 layout(TEXTURE(2)) uniform sampler2D motion;
 layout(TEXTURE(3)) uniform sampler2D depth;
+layout(TEXTURE(4)) uniform sampler2D eye;  // how much the eye brightens, or white
 
 // Numbers that arrive in the image file as they are.
 vec3 plainly(vec3 v) {
@@ -30,5 +31,5 @@ void main() {
     vec3 c=texture(scene,uv).rgb;
     float bloom=u.picture.tone.y;
     if(bloom>0.0) c+=texture(glow,uv).rgb*bloom;
-    result=vec4(displayColor(toneMapped(exposed(c))),1);
+    result=vec4(displayColor(toneMapped(graded(exposed(c)*texelFetch(eye,ivec2(0),0).r))),1);
 }

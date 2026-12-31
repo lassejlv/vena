@@ -1,0 +1,192 @@
+namespace vena
+
+// Image: the surroundings that surfaces reflect and are lit by. Every one in view
+// has a row in one image, see surround.glsl. A row is drawn when its colors or its
+// panorama change and then stays, so a still sky costs nothing.
+// GLSL side: surround.glsl, surround.frag and environment.glsl.
+
+priv const AREAS: u64 = 5
+/// One for each area, and one for the sky.
+priv const SURROUND_ROWS: u64 = 6
+priv const SURROUND_SQUARES: u64 = 6
+
+/// What a row shows. The strength of the light is not part of it.
+@derive(Copy, Eq)
+priv struct SurroundRow { store: u64, around: Surroundings }
+
+@derive(Copy)
+priv struct DrawnArea { area: Area, away: f32, row: u64 = 0 }
+
+priv struct SurroundPlan {
+    rows: [Option<SurroundRow>; 6] = [.None; 6],
+    areas: Vec<DrawnArea> = [],
+    /// Row of the sky, when surfaces reflect it.
+    sky: Option<u64> = .None,
+}
+
+@repr(C) @derive(Copy)
+priv struct AreaPart { center: Vec4 = Vec4 {}, box: Vec4 = Vec4 {}, fade: Vec4 = Vec4 {}, air: Vec4 = Vec4 {} }
+
+priv fn sky_surroundings(e: Environment) -> Surroundings {
+    Surroundings { horizon: e.horizon, zenith: e.zenith, ground: e.ground, panorama: e.panorama, turn: e.turn }
+}
+
+priv fn surround_row(a: Assets, around: Surroundings) -> SurroundRow {
+    let look = around
+    look.light = 1.0
+    if look.panorama is .Some(t) && !a.has_texture(t) { look.panorama = .None }
+    if look.panorama is .Some(_) {
+        look.horizon = Vec3 {}
+        look.zenith = Vec3 {}
+        look.ground = Vec3 {}
+    } else { look.turn = 0.0 }
+    SurroundRow { store: a.identity, around: look }
+}
+
+// Areas are kept in order, because the later one counts where two overlap. When
+// more than AREAS are in view, those furthest from the camera drop out.
+priv fn consider_area(mut list: Vec<DrawnArea>, a: Area, camera: Camera, view: Frustum) {
+    let reach = a.half.add(a.fade)
+    if !view.intersects(Bounds { center: a.center, radius: reach.length() }) { return }
+    let d = Quat.y_rotation(-a.turn).rotate(camera.eye.sub(a.center))
+    let beyond = v3((d.x.abs()-a.half.x).max(0.0),(d.y.abs()-a.half.y).max(0.0),(d.z.abs()-a.half.z).max(0.0))
+    list.push(DrawnArea { area: a, away: beyond.length() })
+    if list.len() <= AREAS { return }
+    let furthest: u64 = 0
+    for i in 1..list.len() { if list[i].away > list[furthest].away { furthest = i } }
+    let _ = list.remove(furthest) catch { std.NotFound {} => return }
+}
+
+/// Give a look a row: the one it had, or one that nothing needs any more.
+priv fn claim_row(mut p: SurroundPlan, mut used: [bool; 6], look: SurroundRow) -> u64 {
+    for i in 0..SURROUND_ROWS {
+        if p.rows[i] == .Some(look) {
+            used[i] = true
+            return i
+        }
+    }
+    for i in 0..SURROUND_ROWS {
+        if used[i] { continue }
+        used[i] = true
+        p.rows[i] = .Some(look)
+        return i
+    }
+    0
+}
+
+priv fn plan_surround(mut p: SurroundPlan, w: World, view: Frustum) {
+    p.areas.clear()
+    p.sky = .None
+    for a in w.scene.areas { consider_area(mut p.areas,a,w.camera,view) }
+    for a in w.areas { consider_area(mut p.areas,a,w.camera,view) }
+    if p.areas.is_empty() && !w.environment.reflections { return }
+    // First keep what has a row already, so that nobody else takes it.
+    let used = [false; 6]
+    let wanted: [Option<SurroundRow>; 6] = [.None; 6]
+    for i in 0..p.areas.len() { wanted[i] = .Some(surround_row(w.assets,p.areas[i].area.around)) }
+    if w.environment.reflections { wanted[AREAS] = .Some(surround_row(w.assets,sky_surroundings(w.environment))) }
+    for look in wanted {
+        for i in 0..SURROUND_ROWS { if look is .Some(_) && p.rows[i] == look { used[i] = true } }
+    }
+    for i in 0..p.areas.len() { if wanted[i] is .Some(look) { p.areas[i].row = claim_row(mut p,mut used,look) } }
+    if wanted[AREAS] is .Some(look) { p.sky = .Some(claim_row(mut p,mut used,look)) }
+}
+
+priv fn area_part(d: DrawnArea) -> AreaPart {
+    let a = d.area
+    AreaPart {
+        center: a.center.extend(std.f32.cos(a.turn)), box: a.half.extend(std.f32.sin(a.turn)),
+        fade: v4(1.0/a.fade.x.max(0.001),1.0/a.fade.y.max(0.001),1.0/a.fade.z.max(0.001),d.row.to_f32()),
+        air: a.around.horizon.extend(a.around.light),
+    }
+}
+
+@derive(Copy)
+priv struct SurroundImage {
+    size: u64 = 0, image: u64 = 0,
+    /// What each row holds, and whether this frame has to draw it.
+    rows: [Option<SurroundRow>; 6] = [.None; 6],
+    stale: [bool; 6] = [false; 6],
+    fresh: bool = false,
+    /// The panoramas of the rows and of the sky, or 0.
+    images: [u64; 6] = [0; 6], sky: u64 = 0,
+}
+
+priv fn surround_width(size: u64) -> u64 { size+size/2 }
+
+/// Make the image and upload the panoramas that this frame needs.
+priv fn ready_surround(mut r: Renderer, w: World, plan: RenderPlan) needs { Platform } fails { EngineError } {
+    let sky = upload_panorama(mut r,w.assets,w.environment.panorama)?
+    let wanted = plan.surround.sky is .Some(_) || !plan.surround.areas.is_empty()
+    let size = if wanted { w.quality.level().reflections } else { 0u64 }
+    if size != r.surround.size {
+        gfx_free_texture(r.gfx,r.surround.image)
+        r.surround = SurroundImage {}
+        if wanted {
+            r.surround.image = gfx_target(r.gfx,pixels:.Hdr,width:surround_width(size),height:size*SURROUND_ROWS)?
+            r.surround.size = size
+            r.surround.fresh = true
+        }
+    } else { r.surround.fresh = false }
+    r.surround.sky = sky
+    if !wanted { return }
+    for i in 0..SURROUND_ROWS {
+        let stale = plan.surround.rows[i] is .Some(_) && r.surround.rows[i] != plan.surround.rows[i]
+        r.surround.stale[i] = stale
+        if !stale { continue }
+        r.surround.rows[i] = plan.surround.rows[i]
+        if plan.surround.rows[i] is .Some(look) { r.surround.images[i] = upload_panorama(mut r,w.assets,look.around.panorama)? }
+    }
+}
+
+/// The panorama on the GPU, or 0 when there is none.
+priv fn upload_panorama(mut r: Renderer, assets: Assets, id: Option<TextureId>) -> u64 needs { Platform } fails { EngineError } {
+    let .Some(t) = id else { return 0 }
+    if !assets.has_texture(t) { return 0 }
+    let slot = texture_slot(assets,t)
+    if r.color_maps[slot] == 0 { r.color_maps[slot] = upload_map(r,assets,slot,.Color)? }
+    r.color_maps[slot]
+}
+
+priv fn panorama_image(r: Renderer, image: u64) -> SamplerBinding {
+    if image == 0 { unused_image(r) } else { SamplerBinding {texture:image,sampler:r.repeat} }
+}
+
+priv fn reflection_image(r: Renderer) -> SamplerBinding { if r.surround.image != 0 { clamped(r,r.surround.image) } else { unused_image(r) } }
+/// Free: the share of mirrored light is worked out in environment.glsl.
+priv fn reflection_scale_image(r: Renderer) -> SamplerBinding { unused_image(r) }
+
+/// Draw the rows that changed, six squares each.
+priv fn reflection_pass(r: Renderer) needs { Platform } {
+    let any = false
+    for stale in r.surround.stale { any = any || stale }
+    if !any { return }
+    let d = gfx_begin(r.gfx,color:r.surround.image,keep:!r.surround.fresh)
+    gfx_use(d,r.picture.surround)
+    let size = r.surround.size.to_f32()
+    for i in 0..SURROUND_ROWS {
+        if !r.surround.stale[i] { continue }
+        let .Some(row) = r.surround.rows[i] else { continue }
+        let a = row.around
+        let image: f32 = if r.surround.images[i] != 0 { 1.0 } else { 0.0 }
+        gfx_images(d,0,[panorama_image(r,r.surround.images[i])])
+        for k in 0..SURROUND_SQUARES {
+            let square = surround_square(k,size)
+            gfx_viewport(d,square.x,square.y+i.to_f32()*size,square.z,square.z)
+            gfx_fragment_rows(d,0,[
+                a.horizon.extend(k.to_f32()),a.zenith.extend(square.z),a.ground.extend(image),
+                v4(std.f32.cos(a.turn),std.f32.sin(a.turn),0.0,0.0),
+            ])
+            gfx_draw(d,3)
+        }
+    }
+    gfx_end(d)
+}
+
+/// The same as squareOf in surround.glsl.
+priv fn surround_square(k: u64, size: f32) -> Vec3 {
+    if k == 0 { return v3(0.0,0.0,size) }
+    if k == 1 { return v3(size,0.0,size*0.5) }
+    let small = size*0.25
+    v3(size+((k-2)%2).to_f32()*small,size*0.5+((k-2)/2).to_f32()*small,small)
+}
