@@ -1,0 +1,748 @@
+namespace vigil
+
+priv fn v(x: f32, y: f32, z: f32) -> vena.Vec3 { vena.v3(x,y,z) }
+priv fn flat(a: vena.Vec3) -> vena.Vec3 { v(a.x,0.0,a.z) }
+
+/// Everything that is only for the eyes and ears. Nothing here feeds back
+/// into the encounter.
+priv struct Look {
+    on: Option<Scenery> = .None,
+    revision: u64 = 0,
+    sparks: Vec<Spark> = [],
+    next: u64 = 0,
+    seed: u64 = 1,
+    /// Red edges after a hit, and black after a defeat.
+    hurt: f32 = 0.0,
+    wake: f32 = 0.0,
+    /// Fades after the guard stops a hit.
+    block: f32 = 0.0,
+    /// Seconds left to say why a hit did nothing.
+    warned: f32 = 0.0,
+    warded: vena.Vec3 = vena.Vec3 {},
+    /// From above the player's head to the camera: right, up and back. How far up it
+    /// wants to be, how much farther down it looks, and how much wider.
+    arm: vena.Vec3 = vena.Vec3 {},
+    close: bool = false,
+    lift: f32 = 0.0,
+    tilt: f32 = 0.0,
+    open: f32 = 0.0,
+    /// The two bodies after the last two ticks, to look at where they are drawn.
+    mine_at: [vena.Vec3; 2] = [vena.Vec3 {},vena.Vec3 {}],
+    his_at: [vena.Vec3; 2] = [vena.Vec3 {},vena.Vec3 {}],
+    needle: f32 = 0.0,
+    fire: f32 = 0.0,
+    ready: f32 = 1.0,
+    /// Where both weapons have been in the last ticks, the newest last.
+    my_trail: Vec<vena.Vec3> = [],
+    his_trail: Vec<vena.Vec3> = [],
+    moving: bool = false,
+    // For the HUD.
+    mine: f32 = 1.0,
+    his: f32 = 1.0,
+    met: f32 = 0.0,
+    key: str = "",
+    said: str = "",
+    saying: f32 = 0.0,
+}
+
+/// What the look has put in the world.
+priv struct Scenery {
+    player: Skin,
+    guard: Skin,
+    sounds: Sounds,
+    bolts: Vec<vena.Entity>,
+    /// Links of the trail behind each weapon.
+    trails: (Vec<vena.Entity>,Vec<vena.Entity>),
+    marker: vena.Entity,
+    /// A ring that opens where the guard stops a hit.
+    ward: vena.Entity,
+    flames: Vec<vena.Entity>,
+    /// The stones that walls and floors are drawn with.
+    masonry: Vec<vena.Entity> = [],
+    block: vena.MeshId,
+    stone: vena.MaterialId,
+    paving: vena.MaterialId,
+    lamps: Vec<(vena.Entity,u64)> = [],
+    /// Points at the gate that is up, and the part that is pulled.
+    lever: Option<vena.Entity> = .None,
+    handle: Option<vena.Entity> = .None,
+    lit: vena.MaterialId,
+    glass: vena.MaterialId,
+    /// Two lanterns, the fire, and one that goes with the staff and its bolts.
+    lights: Vec<vena.Entity>,
+}
+
+@derive(Copy)
+priv struct Spark { entity: vena.Entity, at: vena.Vec3 = vena.Vec3 {}, velocity: vena.Vec3 = vena.Vec3 {}, age: f32 = 1.0, life: f32 = 0.0, size: f32 = 0.0, weight: f32 = 9.0 }
+
+@derive(Copy, Eq)
+priv enum Glow { Warm, Pale, Dust }
+priv const EACH: u64 = 28
+
+priv fn noise(index: u64) -> f32 {
+    let n = index.wrapping_mul(2654435761)
+    let h = (n ^ (n >> 15)).wrapping_mul(2246822519)
+    ((h ^ (h >> 13)) & 65535).to_f32()/65535.0
+}
+
+priv fn chance(mut look: Look) -> f32 {
+    look.seed += 1
+    noise(look.seed)*2.0-1.0
+}
+
+priv fn burst(mut look: Look, kind: Glow, count: u64, at: vena.Vec3, way: vena.Vec3, spread: f32, size: f32, life: f32, weight: f32 = 9.0) {
+    let base: u64 = match kind { .Warm => 0, .Pale => EACH, .Dust => 2*EACH }
+    for _i in 0..count {
+        look.next = (look.next+1)%EACH
+        let i = base+look.next
+        if i >= look.sparks.len() { return }
+        let off = v(chance(mut look),chance(mut look),chance(mut look)).mul(spread)
+        let scale = 0.7+0.3*chance(mut look)
+        look.sparks[i] = Spark { entity: look.sparks[i].entity, at, velocity: way.add(off), age: 0.0, life: life*scale, size: size*scale, weight }
+    }
+}
+
+priv fn country(mut w: vena.World) {
+    let grass = paint(mut w,0x6d7850,0.97)
+    let ground = w.assets.add_mesh(vena.cuboid(v(900.0,2.0,900.0)))
+    let _ = w.spawn_mesh(ground,grass,vena.at(0.0,-3.44,0.0))
+    let pine = w.assets.add_mesh(vena.lathe([
+        vena.profile(0.1,0.0,1.0,0.0), vena.profile(0.1,0.2,1.0,0.0),
+        vena.profile(0.1,0.2,0.0,-1.0), vena.profile(1.0,0.16,0.0,-1.0),
+        vena.profile(1.0,0.16,1.0,0.5), vena.profile(0.42,0.56,1.0,0.5),
+        vena.profile(0.42,0.56,0.0,-1.0), vena.profile(0.74,0.5,0.0,-1.0),
+        vena.profile(0.74,0.5,1.0,0.55), vena.profile(0.0,1.0,1.0,0.55),
+    ],9))
+    let greens = [paint(mut w,0x5a6440,0.95),paint(mut w,0x67703f,0.95),paint(mut w,0x4c5a3e,0.95)]
+    for i in 0..260 {
+        let a = noise(i*7+1)*std.f32.TAU
+        let r = 34.0+90.0*std.f32.sqrt(noise(i*7+2))
+        let (x,z) = (r*std.f32.cos(a),r*std.f32.sin(a))
+        if x.abs() < 20.0 && z > -34.0 && z < 50.0 { continue }
+        let h = 6.0+noise(i*7+3)*6.5
+        let _ = w.spawn_mesh(pine,greens[i%3],vena.Transform { translation: v(x,-2.5,z), scale: v(h*0.23,h,h*0.23) })
+    }
+    let hill = w.assets.add_mesh(vena.lathe([
+        vena.profile(1.0,0.0,0.7,0.7), vena.profile(0.74,0.3,0.7,0.7), vena.profile(0.5,0.52,0.75,0.65),
+        vena.profile(0.24,0.82,0.75,0.65), vena.profile(0.08,0.98,0.4,0.9), vena.profile(0.0,1.0,0.0,1.0),
+    ],9))
+    let far = paint(mut w,0x8d8874,0.95)
+    for i in 0..26 {
+        let a = std.f32.TAU*(i.to_f32()+0.7*noise(i+900))/26.0
+        let r = 170.0+70.0*noise(i+940)
+        let h = 22.0+44.0*noise(i+980)*noise(i+981)+0.10*r
+        let size = v(36.0+30.0*noise(i+1020),h,36.0+30.0*noise(i+1060))
+        let _ = w.spawn_mesh(hill,far,vena.Transform { translation: v(r*std.f32.cos(a),-4.0,r*std.f32.sin(a)), scale: size })
+    }
+}
+
+// Late in the day. The sun comes over the west wall, so the gates throw shadows
+// into the courts and a lantern shows up when it is lit.
+priv fn daylight(mut w: vena.World) {
+    w.sun = vena.Sun { direction: v(-0.62,0.60,0.50), light: v(3.9,3.25,2.45), shadow_extent: 17.0 }
+    w.environment = vena.Environment {
+        horizon: vena.srgb(0xdcd6ca), zenith: vena.srgb(0x7f9aa6), ground: vena.srgb(0x625e52),
+        fog: 0.0062, ambient: 0.44, exposure: 0.95, bloom: 0.06,
+    }
+    w.camera.near = 0.08
+    w.camera.far = 420.0
+}
+
+priv fn build(mut w: vena.World, g: Vigil) -> (Scenery,Vec<Spark>) {
+    let warm = glow(mut w,0xffa24d,5.0)
+    let pale = glow(mut w,0xffe2b8,6.0)
+    let dust = paint(mut w,0xb8ab93,1.0)
+    let bead = w.assets.add_mesh(vena.sphere(1.0,12,8))
+    let sparks: Vec<Spark> = []
+    for mat in [warm,pale,dust] { for _i in 0..EACH { sparks.push(Spark { entity: w.spawn_mesh(bead,mat) }) } }
+    let bolts: Vec<vena.Entity> = []
+    for _i in 0..4 { bolts.push(w.spawn_mesh(bead,pale)) }
+    let marker = w.spawn_mesh(bead,pale)
+    let flames: Vec<vena.Entity> = []
+    for i in 0..7 { flames.push(w.spawn_mesh(bead,if i%2 == 0 { warm } else { pale })) }
+    let lights: Vec<vena.Entity> = []
+    for _i in 0..4 { lights.push(w.spawn_light(v(0.0,-50.0,0.0),vena.PointLight { light: vena.Vec3 {}, range: 0.0 })) }
+    let link = w.assets.add_mesh(vena.sphere(0.5,8,6))
+    let trails = ([w.spawn_mesh(link,pale) for _i in 0..TRAIL-1],[w.spawn_mesh(link,warm) for _i in 0..TRAIL-1])
+    let hoop = w.assets.add_mesh(vena.torus(1.0,0.07,36,8))
+    let ward = w.spawn_mesh(hoop,pale)
+    w.set_visible(ward,false)
+    for s in sparks { w.set_visible(s.entity,false) }
+    for e in bolts { w.set_visible(e,false) }
+    for e in flames { w.set_visible(e,false) }
+    for e in trails.0 { w.set_visible(e,false) }
+    for e in trails.1 { w.set_visible(e,false) }
+    w.set_visible(marker,false)
+    let s = Scenery {
+        player: Skin.new(w,g.warden), guard: Skin.new(w,g.sentry),
+        sounds: Sounds.new(mut w), bolts: move bolts, trails: move trails, marker, ward, flames: move flames,
+        block: w.assets.add_mesh(vena.cuboid(v(1.0,1.0,1.0))), stone: paint(mut w,0xaba596,0.9), paving: paint(mut w,0x98917f,0.92),
+        lit: glow(mut w,0xffb45e,7.0), glass: paint(mut w,0x8d8571,0.35), lights: move lights,
+    }
+    (s,sparks)
+}
+
+/// After every change to the level: find its moving parts again, and lay the
+/// stones of its walls and floors. The level itself only has plain boxes.
+priv fn find_parts(mut w: vena.World, mut s: Scenery, c: Course) {
+    s.lamps.clear()
+    s.lever = .None
+    s.handle = .None
+    for e in s.masonry { let _ = w.despawn(e) }
+    s.masonry.clear()
+    let laid: Vec<(vena.Transform,bool,f32)> = []
+    let hidden: Vec<vena.Entity> = []
+    if w.scene_doc() is .Some(doc) {
+        for i in 0..doc.objects.len() {
+            let o: view vena.SceneObject = doc.objects[i]
+            let .Some(e) = w.scene_entity(o.id) else { continue }
+            if o.role == "lamp" && c.checkpoints.find_index({ x => x.id == o.target }) is .Some(k) { s.lamps.push((e,k)) }
+            if o.role == "arm" { s.lever = .Some(e) }
+            if o.role == "handle" { s.handle = .Some(e) }
+            let .Some(b) = o.body else { continue }
+            if b.shape != "box" || o.rotation is .Some(_) { continue }
+            let wall = o.material == "stone" && b.half.y > 0.5
+            if !wall && !(o.material == "paving" && b.half.x > 2.0) { continue }
+            if wall { lay_wall(mut laid,o.position,b.half,i) } else { lay_floor(mut laid,o.position,b.half,i) }
+            hidden.push(e)
+        }
+    }
+    // What is left of the box between the stones is their mortar.
+    for e in hidden { let _ = w.renderables.edit(e) { r => r.tint = vena.splat(0.52) } }
+    for x in laid {
+        let e = w.spawn_mesh(s.block,if x.1 { s.stone } else { s.paving },x.0)
+        let _ = w.renderables.edit(e) { r =>
+            r.tint = v(x.2*1.01,x.2,x.2*0.98)
+            // The box behind them already does.
+            r.casts_shadow = false
+        }
+        s.masonry.push(e)
+    }
+}
+
+/// Courses of stones, each a little in front of the wall or behind the next.
+priv fn lay_wall(mut laid: Vec<(vena.Transform,bool,f32)>, at: vena.Vec3, half: vena.Vec3, seed: u64) {
+    let along_x = half.x > half.z
+    let long = 2.0*half.x.max(half.z)
+    let thick = 2.0*half.x.min(half.z)
+    let rows = std.num.max(std.f32.round(2.0*half.y/0.62).to_u64(),1)
+    let tall = 2.0*half.y/rows.to_f32()
+    let count = std.num.max(std.f32.round(long/1.25).to_u64(),1)
+    let wide = long/count.to_f32()
+    for r in 0..rows {
+        // Every other course starts with half a stone.
+        let shift = r%2 == 1 && count > 1
+        for k in 0..(if shift { count+1 } else { count }) {
+            let from = if shift { (k.to_f32()-0.5)*wide } else { k.to_f32()*wide }
+            let to = (from+wide).min(long)
+            from = from.max(0.0)
+            let n = noise(seed*977+r*61+k*7+3)
+            let size = v(to-from-0.022,tall-0.022,thick+0.035+0.055*n)
+            let off = (from+to)*0.5-half.x.max(half.z)
+            let here = at.add(v(if along_x { off } else { 0.0 },(r.to_f32()+0.5)*tall-half.y,if along_x { 0.0 } else { off }))
+            laid.push((vena.Transform { translation: here, scale: if along_x { size } else { v(size.z,size.y,size.x) } },true,0.82+0.22*noise(seed*313+r*17+k*5)))
+        }
+    }
+}
+
+priv fn lay_floor(mut laid: Vec<(vena.Transform,bool,f32)>, at: vena.Vec3, half: vena.Vec3, seed: u64) {
+    let columns = std.num.max(std.f32.round(half.x/0.95).to_u64(),1)
+    let rows = std.num.max(std.f32.round(half.z/0.7).to_u64(),1)
+    let (wide,deep) = (2.0*half.x/columns.to_f32(),2.0*half.z/rows.to_f32())
+    for r in 0..rows {
+        for k in 0..columns {
+            let slip: f32 = if r%2 == 1 { 0.25 } else { -0.25 }
+            // Some have been gone for a long time.
+            if noise(seed*131+r*89+k*13) > 0.93 { continue }
+            let left = (k.to_f32()+slip).max(0.0)*wide
+            let right = ((k.to_f32()+1.0+slip)*wide).min(2.0*half.x)
+            let here = at.add(v((left+right)*0.5-half.x,half.y,(r.to_f32()+0.5)*deep-half.z))
+            laid.push((vena.Transform { translation: here, scale: v(right-left-0.03,0.024,deep-0.03) },false,0.86+0.18*noise(seed*53+r*41+k*11)))
+        }
+    }
+}
+
+priv fn near_volume(w: vena.World, g: Vigil, at: vena.Vec3, volume: f32) -> f32 { volume/(1.0+at.sub(middle(w,g.now.player.body)).length()/7.0) }
+
+priv fn side_of(g: Vigil, w: vena.World, at: vena.Vec3) -> f32 {
+    let away = at.sub(middle(w,g.now.player.body))
+    0.7*away.dot(g.now.follow.heading(1.0,0.0))/away.length().max(2.0)
+}
+
+// Once per tick, so no hit is missed at a low frame rate. Each thing that
+// happens gets a pose from the encounter, and here a sound, a light and a shake.
+priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
+    let .Some(s) = std.mem.replace(mut g.look.on,.None) else { return }
+    g.now.follow.shake_strength = if g.menu.shake { 1.0 } else { 0.0 }
+    let guard = middle(w,g.now.guard.body)
+    let me = middle(w,g.now.player.body)
+    g.look.mine_at = [g.look.mine_at[1],me]
+    g.look.his_at = [g.look.his_at[1],guard]
+    let up = v(0.0,1.6,0.0)
+    for cue in g.cues.clone() {
+        match cue {
+            .Step { heavy, running } => {
+                let _ = if heavy { s.sounds.play(mut w,.Tread,near_volume(w,g,guard,if running { 0.5 } else { 0.3 }),side_of(g,w,guard)) }
+                    else { s.sounds.play(mut w,.Step,if running { 0.10 } else { 0.03 }) }
+            },
+            .Swing { heavy } => { let _ = if heavy { s.sounds.play(mut w,.Heavy,near_volume(w,g,guard,0.7),side_of(g,w,guard)) } else { s.sounds.play(mut w,.Swing,0.34) } },
+            .Windup => { let _ = s.sounds.play(mut w,.Windup,near_volume(w,g,guard,0.55),side_of(g,w,guard)) },
+            .Jump => { let _ = s.sounds.play(mut w,.Jump,0.22) },
+            .Land(drop) => {
+                let hit = (drop/9.0).clamp(0.0,1.0)
+                let _ = s.sounds.play(mut w,.Land,0.16+0.24*hit)
+                burst(mut g.look,.Dust,5,me.sub(v(0.0,HIP-0.05,0.0)),v(0.0,0.5,0.0),1.2,0.05,0.35)
+            },
+            .Cast(at) => {
+                let _ = s.sounds.play(mut w,.Cast,0.4)
+                burst(mut g.look,.Pale,6,at,vena.Vec3 {},1.6,0.03,0.22,2.0)
+                g.now.follow.shake(0.10)
+            },
+            .Hit(b) => {
+                let mine = b.victim == g.now.player.body
+                let back = b.direction.mul(-1.4).add(up)
+                if mine {
+                    let _ = s.sounds.play(mut w,.Hurt,0.7)
+                    s.player.flash = 0.4
+                    g.look.hurt = 1.0
+                    burst(mut g.look,.Dust,10,b.at,back,2.2,0.06,0.45)
+                    g.now.follow.shake(0.55)
+                } else {
+                    let _ = s.sounds.play(mut w,.Hit,if b.bolt { near_volume(w,g,b.at,0.8) } else { 0.6 },side_of(g,w,b.at))
+                    s.guard.flash = 0.5
+                    burst(mut g.look,.Warm,12,b.at,back,2.6,0.045,0.38)
+                    g.now.follow.shake(if b.bolt { 0.16 } else { 0.26 })
+                }
+            },
+            .Blocked { at, bolt } => {
+                // Iron, white sparks that fly wide, and no flash on the guard.
+                let _ = s.sounds.play(mut w,.Block,near_volume(w,g,at,0.7),side_of(g,w,at))
+                burst(mut g.look,.Pale,18,at,forward_of(g.now.guard.facing).mul(1.6).add(v(0.0,1.2,0.0)),4.6,0.042,0.36,6.0)
+                g.look.block = 1.0
+                g.look.warned = 4.0
+                g.look.warded = at
+                g.now.follow.shake(if bolt { 0.05 } else { 0.20 })
+            },
+            .Dodged(at) => {
+                // The weapon meets the floor where the player was.
+                let _ = s.sounds.play(mut w,.Land,0.4)
+                burst(mut g.look,.Dust,16,at.sub(v(0.0,HIP-0.08,0.0)),v(0.0,1.6,0.0),2.4,0.085,0.6)
+                g.now.follow.shake(0.18)
+            },
+            .Clang { at, normal, bolt } => {
+                let away = normal.mul(1.8).add(v(0.0,0.8,0.0))
+                let _ = s.sounds.play(mut w,if bolt { .Burst } else { .Clang },near_volume(w,g,at,if bolt { 0.6 } else { 0.42 }),side_of(g,w,at))
+                burst(mut g.look,if bolt { .Pale } else { .Warm },9,at,away,1.7,0.035,0.32)
+                burst(mut g.look,.Dust,5,at,away,1.0,0.055,0.5)
+                if !bolt { g.now.follow.shake(0.20) }
+            },
+            .NotReady(at) => {
+                // A puff of grey where a bolt would have left.
+                let _ = s.sounds.play(mut w,.Fizzle,0.36)
+                let ahead = forward_of(g.now.player.facing)
+                burst(mut g.look,.Dust,6,at.add(ahead.mul(0.95)).add(v(0.0,0.5,0.0)),ahead.mul(0.6),0.7,0.04,0.4,-1.0)
+            },
+            .NotYet => {
+                let _ = s.sounds.play(mut w,.Refuse,0.4)
+                burst(mut g.look,.Dust,8,g.course.brazier.add(v(0.0,0.7,0.0)),v(0.0,0.8,0.0),0.6,0.06,0.7,-1.0)
+            },
+            .Pull => {
+                let _ = s.sounds.play(mut w,.Pull,0.6)
+                g.now.follow.shake(0.14)
+            },
+            .Noticed => { let _ = s.sounds.play(mut w,.Notice,0.42,side_of(g,w,guard)) },
+            .Saved => {
+                let _ = s.sounds.play(mut w,.Saved,0.4)
+                for lamp in s.lamps { if g.now.reached.len() > 0 && g.course.checkpoints[lamp.1].id == g.now.reached[g.now.reached.len()-1] { burst(mut g.look,.Warm,14,middle(w,lamp.0),v(0.0,1.2,0.0),1.1,0.03,0.8,1.0) } }
+            },
+            .Defeated => { let _ = s.sounds.play(mut w,.Defeat,0.45) },
+            .Resumed => {
+                g.look.wake = 1.0
+                g.look.mine = 1.0
+                g.look.hurt = 0.0
+            },
+            .GuardDown => {
+                let _ = s.sounds.play(mut w,.Down,0.6)
+                burst(mut g.look,.Dust,18,guard.sub(v(0.0,HIP-0.1,0.0)),v(0.0,0.8,0.0),2.0,0.08,0.7)
+                g.now.follow.shake(0.35)
+            },
+            .Lit => {
+                let _ = s.sounds.play(mut w,.Lit,0.5)
+                burst(mut g.look,.Warm,24,g.course.brazier.add(v(0.0,0.8,0.0)),v(0.0,3.0,0.0),1.8,0.05,1.1,2.0)
+                g.now.follow.shake(0.12)
+            },
+        }
+    }
+    trace(mut g.look.my_trail,g.now.player,w,g.now.combat)
+    trace(mut g.look.his_trail,g.now.guard,w,g.now.combat)
+    // The gates rumble for as long as one of them moves.
+    let moving = g.now.raised is .Some(r) && !g.menu.open && (g.now.gates[r] < 1.0 || g.now.gates[(r+1)%GATES] > 0.0)
+    if moving != g.look.moving {
+        g.look.moving = moving
+        if moving { s.sounds.gate = s.sounds.play(mut w,.Gate,0.30) }
+        else if s.sounds.gate is .Some(voice) {
+            w.audio.stop(voice)
+            let _ = s.sounds.play(mut w,.Land,0.4)
+        }
+    }
+    g.look.on = .Some(move s)
+}
+
+priv fn show(mut w: vena.World, e: vena.Entity, at: vena.Vec3, scale: vena.Vec3) {
+    w.set_visible(e,true)
+    let _ = w.transforms.edit(e) { t => t = vena.Transform { translation: at, scale } }
+}
+
+priv fn shine(mut w: vena.World, e: vena.Entity, at: vena.Vec3, rgb: u32, strength: f32, range: f32) {
+    let _ = w.transforms.edit(e) { t => t.translation = at }
+    let light = vena.PointLight { light: vena.srgb(rgb).mul(strength), range: if strength > 0.0 { range } else { 0.0 } }
+    let _ = w.lights.edit(e) { l => l = light }
+}
+
+priv fn dress(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
+    let .Some(s) = std.mem.replace(mut g.look.on,.None) else { return }
+    if g.look.revision != g.revision {
+        g.look.revision = g.revision
+        find_parts(mut w,mut s,g.course)
+    }
+    let dt = if g.menu.open { 0.0 } else { frame.time.delta }
+    let now = frame.time.elapsed
+    let ahead = (frame.time.alpha-1.0)*0.0166667
+    g.look.hurt *= std.f32.exp(-5.0*dt)
+    g.look.wake = (g.look.wake-1.8*dt).max(0.0)
+
+    // The light of the staff says when it is ready to cast again.
+    let ready: f32 = if g.now.combat.cooldown(g.now.player.body,g.tuning.bolt.name) == 0 { 1.0 } else { 0.0 }
+    g.look.ready += (ready-g.look.ready)*(1.0-std.f32.exp(-(if ready > 0.5 { 16.0f32 } else { 30.0 })*dt))
+    relight(mut w,s.player.light,0xffd9a0,0.1+(if g.now.wish.aiming { 6.0 } else { 1.3 })*g.look.ready)
+    // The light in the guard says what it knows, and flares before a blow.
+    let winding = g.now.blow() == .Some(.Windup)
+    let state = g.now.foe.state
+    if !g.now.guard.up() || state is .Recover | .Stagger { relight(mut w,s.guard.light,0x2c6355,0.25) }
+    else if state is .Chase | .Windup | .Strike { relight(mut w,s.guard.light,0xff2406,if winding { 2.2+6.0*ease(0.05,0.6,g.now.guard.acting.time) } else { 2.2 }) }
+    else { relight(mut w,s.guard.light,if g.now.foe.alert > 0.02 { 0xffb347 } else { 0x58c9ae },0.8+1.6*g.now.foe.alert) }
+    g.look.block *= std.f32.exp(-9.0*dt)
+    g.look.warned = (g.look.warned-dt).max(0.0)
+    s.player.fade(mut w,dt)
+    s.guard.fade(mut w,dt)
+
+    if g.look.block > 0.12 {
+        let size = 0.12+0.62*(1.0-g.look.block)
+        let turn = vena.Quat.y_rotation(g.now.guard.facing).mul(vena.Quat.x_rotation(std.f32.HALF_PI))
+        let at = g.look.warded
+        let thin = size*(0.4+g.look.block)
+        w.set_visible(s.ward,true)
+        let _ = w.transforms.edit(s.ward) { t => t = vena.Transform { translation: at, rotation: turn, scale: v(size,thin,size) } }
+    } else { w.set_visible(s.ward,false) }
+
+    for pair in [(s.trails.0.clone(),g.look.my_trail.clone(),0.05f32),(s.trails.1.clone(),g.look.his_trail.clone(),0.10)] {
+        for i in 0..pair.0.len() {
+            if i+1 >= pair.1.len() || pair.1[i].sub(pair.1[i+1]).length() < 0.02 { w.set_visible(pair.0[i],false); continue }
+            let (a,b) = (pair.1[i],pair.1[i+1])
+            let along = b.sub(a)
+            let thin = pair.2*(i+1).to_f32()/TRAIL.to_f32()
+            w.set_visible(pair.0[i],true)
+            let turn = vena.Quat.y_rotation(yaw_to(along)).mul(vena.Quat.x_rotation(std.f32.atan2(along.y,flat(along).length())))
+            let _ = w.transforms.edit(pair.0[i]) { t => t = vena.Transform { translation: a.lerp(b,0.5), rotation: turn, scale: v(thin,thin,along.length()*1.25) } }
+        }
+    }
+
+    // Bolts are drawn between ticks, like the bodies.
+    for i in 0..s.bolts.len() {
+        if i >= g.now.combat.bolts.len() { w.set_visible(s.bolts[i],false); continue }
+        let b = g.now.combat.bolts[i]
+        let at = b.position.add(b.velocity.mul(ahead))
+        show(mut w,s.bolts[i],at,vena.splat(0.085))
+        if dt > 0.0 { burst(mut g.look,.Warm,1,at,vena.Vec3 {},0.35,0.035,0.26,0.5) }
+    }
+    // A point of light where the bolt will land, the same size at any distance.
+    let far = g.now.aim.sub(w.camera.eye).length()
+    if g.now.wish.aiming && g.now.phase == .Playing {
+        show(mut w,s.marker,g.now.aim,vena.splat(far*(0.0032+0.0022*g.look.ready)))
+    } else { w.set_visible(s.marker,false) }
+
+    for i in 0..s.lamps.len() {
+        let (e,k) = s.lamps[i]
+        let on = g.now.reached.contains(g.course.checkpoints[k].id)
+        let mat = if on { s.lit } else { s.glass }
+        let _ = w.renderables.edit(e) { r => r.material = mat }
+        if i < 2 { shine(mut w,s.lights[i],middle(w,e),0xffa552,if on { 9.0+0.8*std.f32.sin(now*9.0+i.to_f32()) } else { 0.0 },7.0) }
+    }
+    let lean: f32 = if g.now.raised is .Some(r) { if g.course.gates[r].at.x < g.course.lever.x { 0.62 } else { -0.62 } } else { 0.0 }
+    g.look.needle += (lean-g.look.needle)*(1.0-std.f32.exp(-9.0*dt))
+    let arm = vena.Quat.z_rotation(g.look.needle)
+    if s.lever is .Some(e) { let _ = w.transforms.edit(e) { t => t.rotation = arm } }
+    let pulls = g.now.player.act == .Use && g.usable(w) == .Some(.Lever)
+    let time = g.now.player.acting.time+ahead
+    let down = if pulls { ease(0.60,0.86,time)*(1.0-ease(1.0,1.4,time)) } else { 0.0 }
+    let bar = vena.Quat.x_rotation(-std.f32.lerp(HANDLE_UP,HANDLE_DOWN,down))
+    if s.handle is .Some(e) { let _ = w.transforms.edit(e) { t => t.rotation = bar } }
+
+    g.look.fire += ((if g.now.phase == .Won { 1.0f32 } else { 0.0 })-g.look.fire)*(1.0-std.f32.exp(-2.2*dt))
+    let bowl = g.course.brazier.add(v(0.0,0.62,0.0))
+    for i in 0..s.flames.len() {
+        if g.look.fire < 0.03 { w.set_visible(s.flames[i],false); continue }
+        let a = i.to_f32()*2.4
+        let beat = 0.75+0.25*std.f32.sin(now*(7.0+i.to_f32())+a*3.0)
+        let out: f32 = if i == 0 { 0.0 } else { 0.27 }
+        let tall = g.look.fire*beat*(if i == 0 { 0.62 } else { 0.40 })
+        show(mut w,s.flames[i],bowl.add(v(out*std.f32.cos(a),0.6*tall,out*std.f32.sin(a))),v(0.15*g.look.fire,tall,0.15*g.look.fire))
+    }
+    if g.look.fire > 0.2 && dt > 0.0 && chance(mut g.look) > 0.55 { burst(mut g.look,.Warm,1,bowl.add(v(0.0,0.5,0.0)),v(0.2,1.8,0.0),0.5,0.03,1.4,-0.6) }
+    shine(mut w,s.lights[2],bowl.add(v(0.0,0.9,0.0)),0xff9340,g.look.fire*(34.0+5.0*std.f32.sin(now*11.0)),16.0)
+    let hand = g.now.player.acting.tip(w)
+    let at = if g.now.combat.bolts.is_empty() { hand } else { g.now.combat.bolts[0].position }
+    shine(mut w,s.lights[3],at,0xffd9a0,if g.now.combat.bolts.is_empty() { if g.now.wish.aiming { 1.6*g.look.ready } else { 0.0 } } else { 7.0 },6.0)
+
+    for i in 0..g.look.sparks.len() {
+        if g.look.sparks[i].age >= g.look.sparks[i].life {
+            w.set_visible(g.look.sparks[i].entity,false)
+            continue
+        }
+        g.look.sparks[i].age += dt
+        g.look.sparks[i].velocity.y -= g.look.sparks[i].weight*dt
+        g.look.sparks[i].velocity = g.look.sparks[i].velocity.mul(std.f32.exp(-1.6*dt))
+        g.look.sparks[i].at = g.look.sparks[i].at.add(g.look.sparks[i].velocity.mul(dt))
+        let x = g.look.sparks[i]
+        show(mut w,x.entity,x.at,vena.splat((x.size*(1.0-x.age/x.life)).max(0.0005)))
+    }
+
+    let player = g.now.player.body
+    g.now.follow.update(mut w,player,frame.time.delta,frame.time.alpha)
+    frame_both(mut w,mut g,frame.time.delta,frame.time.alpha)
+    w.sun.shadow_center = middle(w,player).add(g.now.follow.heading(0.0,8.0))
+    g.look.on = .Some(move s)
+}
+
+/// How far a small ball gets from a point before it meets the level.
+priv fn room_for(w: vena.World, from: vena.Vec3, way: vena.Vec3) -> f32 {
+    let far = way.length()
+    if far < 0.001 { return 0.0 }
+    let probe = vena.Body { shape: .Sphere(0.17) }
+    let .Some(hit) = w.sweep(probe,vena.Transform { translation: from },way.mul((far+0.02)/far),mask: GROUND_LAYER | GATE_LAYER) else { return far }
+    (hit.distance-0.02).clamp(0.0,far)
+}
+
+priv fn clear(w: vena.World, from: vena.Vec3, to: vena.Vec3) -> bool { room_for(w,from,to.sub(from)) > to.sub(from).length()-0.03 }
+
+/// A place above the pivot and as far behind it as there is room.
+priv fn perch(w: vena.World, pivot: vena.Vec3, back: vena.Vec3, up: f32) -> vena.Vec3 {
+    let top = pivot.add(v(0.0,room_for(w,pivot,v(0.0,up,0.0)),0.0))
+    top.add(back.unit().mul(room_for(w,top,back)))
+}
+
+/// How close the line to a point passes to somebody who stands in front of it.
+priv fn covers(eye: vena.Vec3, to: vena.Vec3, body: vena.Vec3) -> f32 {
+    let along = to.sub(eye)
+    if body.sub(eye).length() > along.length() { return 100.0 }
+    let least: f32 = 100.0
+    for i in 0..=8 {
+        let p = body.add(v(0.0,-0.8+0.2*i.to_f32(),0.0)).sub(eye)
+        let k = (p.dot(along)/along.dot(along)).clamp(0.0,1.0)
+        least = least.min(p.sub(along.mul(k)).length())
+    }
+    least
+}
+
+priv fn hides(w: vena.World, from: vena.Vec3, to: vena.Vec3) -> bool {
+    let way = to.sub(from)
+    w.cast(vena.Ray { origin: from, direction: way },distance: way.length(),mask: GROUND_LAYER | GATE_LAYER) is .Some(_)
+}
+
+/// What hides the two from a place: a wall counts more than one in front of the other.
+priv fn in_the_way(w: vena.World, from: vena.Vec3, him: vena.Vec3, body: vena.Vec3) -> f32 {
+    let mask = him.add(v(0.0,0.65,0.0))
+    (if covers(from,mask,body) < 0.25 { 3.0f32 } else { 0.0 })+(if hides(w,from,mask) { 4.0 } else { 0.0 })+(if hides(w,from,body.add(v(0.0,0.35,0.0))) { 5.0 } else { 0.0 })
+}
+
+/// How far the camera can step aside and still have a clear line to the player.
+priv fn beside(w: vena.World, pivot: vena.Vec3, from: vena.Vec3, way: vena.Vec3) -> f32 {
+    let far = room_for(w,from,way)
+    for k in 0..5 {
+        let step = far*(1.0-0.25*k.to_f32())
+        if clear(w,pivot,from.add(way.unit().mul(step))) { return step }
+    }
+    0.0
+}
+
+/// How far down one has to look from a place to see a point, facing one way.
+priv fn below(eye: vena.Vec3, ahead: vena.Vec3, p: vena.Vec3) -> f32 { std.f32.atan2(eye.y-p.y,p.sub(eye).dot(ahead).max(0.05)) }
+
+/// Take the camera that follows the player and make room in the picture for both
+/// fighters. It stands to one side. With a wall at the player's back it cannot
+/// go back, so it goes up instead and looks down on them.
+priv fn frame_both(mut w: vena.World, mut g: Vigil, dt: f32, alpha: f32) {
+    let t: view Tuning = g.tuning
+    let eye = w.camera.eye
+    let gap = g.now.follow.gap()
+    let gaze = w.camera.target.sub(eye).unit()
+    let aiming = g.now.wish.aiming
+    let him = g.look.his_at[0].lerp(g.look.his_at[1],alpha)
+    let body = g.look.mine_at[0].lerp(g.look.mine_at[1],alpha)
+    // Above the player's head. The camera's own pivot trails behind and can touch a wall.
+    let above = v(body.x,eye.y+gaze.y*gap,body.z)
+    let pivot = above.add(eye.add(gaze.mul(gap)).sub(above).unit().mul(room_for(w,above,eye.add(gaze.mul(gap)).sub(above))))
+    let apart = him.sub(body).length()
+    let close = g.now.guard.up() && !aiming && g.now.foe.state != .Patrol && apart < (if g.look.close { 7.0 } else { 5.5 })
+    g.look.close = close
+
+    // Up in a fight, by as much as is missing behind. Alone, the way ahead matters more.
+    let short = 1.0-flat(eye.sub(pivot)).length()/t.room
+    let goal = if close { ease(0.0,0.8,short).max(0.2+0.5*ease(-2.2,-0.8,-apart)) } else { 0.0 }
+    g.look.lift += (goal-g.look.lift)*(1.0-std.f32.exp(-(if goal > g.look.lift { 9.0f32 } else { 2.5 })*dt))
+    let head = body.add(v(0.0,0.65,0.0))
+    let back = eye.sub(pivot)
+    let ahead = flat(gaze).unit()
+    let side = g.now.follow.heading(1.0,0.0)
+    // Of six heights, the one that shows both best. At a gateway that is a low one.
+    let stride = flat(g.now.player.walker.velocity).mul(0.3)
+    let soon = stride.unit().mul(room_for(w,pivot,stride))
+    let spot = eye
+    let least_bad: f32 = 1000.0
+    for k in 0..(if close || g.look.lift > 0.01 { 6u64 } else { 0 }) {
+        let there = if k < 5 { perch(w,pivot,back,t.loft*g.look.lift*(1.0-0.25*k.to_f32())) } else { perch(w,pivot,flat(back),0.0) }
+        let bad = 0.1*k.to_f32()+(if clear(w,pivot,there) { 0.0f32 } else { 100.0 })
+        if close {
+            let spread = below(there,ahead,body.add(v(0.0,0.3,0.0)))-below(there,ahead,him.add(v(0.0,0.6,0.0)))
+            bad += 10.0*(spread-0.8*(w.camera.fov_y+t.open)).max(0.0)
+            bad += in_the_way(w,there,him,body)
+            // Not one that a lintel takes away again a moment later.
+            if !clear(w,pivot.add(soon),there.add(soon)) { bad += 2.0 }
+        }
+        if bad < least_bad {
+            least_bad = bad
+            spot = there
+        }
+    }
+
+    // Aside, to the right if there is room. An aim always looks past the right shoulder.
+    // Not so far that the player leaves the picture on the other side.
+    let wide = (t.shoulder+(if close { t.brawl } else { 0.0 })).min(0.45*spot.sub(head).length())
+    let (right,left) = (beside(w,pivot,spot,side.mul(wide)),beside(w,pivot,spot,side.mul(-wide)))
+    let across = right
+    if !aiming {
+        least_bad = 1000.0
+        for step in [right,-left,0.4*right,-0.4*left] {
+            // Out on the side where it is, unless the other one is clearly better.
+            let bad = 1.6*(wide-step.abs())+(if step*g.look.arm.x < 0.0 { 0.5f32 } else { 0.0 })+(if step < 0.0 { 0.2 } else { 0.0 })
+            if close { bad += in_the_way(w,spot.add(side.mul(step)),him,body) }
+            if bad < least_bad {
+                least_bad = bad
+                across = step
+            }
+        }
+    }
+    let goal_arm = spot.sub(pivot).add(side.mul(across))
+
+    // It swings over to there, as seen by the player, and never through a wall.
+    let want = v(goal_arm.dot(side),goal_arm.y,-goal_arm.dot(ahead))
+    let fresh = g.look.arm.length() == 0.0 || g.look.mine_at[0].sub(g.look.mine_at[1]).length() > 2.0
+    g.look.arm = if fresh { want } else { g.look.arm.lerp(want,1.0-std.f32.exp(-8.0*dt)) }
+    let arm = side.mul(g.look.arm.x).add(v(0.0,g.look.arm.y,0.0)).sub(ahead.mul(g.look.arm.z))
+    let stand = pivot.add(arm)
+    if !clear(w,pivot,stand) {
+        // Give up as little of it as it takes. Where the camera came from is free.
+        let (lo,hi): (f32,f32) = (0.0,1.0)
+        for _i in 0..7 {
+            let mid = 0.5*(lo+hi)
+            if clear(w,pivot,stand.lerp(eye,mid)) { hi = mid } else { lo = mid }
+        }
+        // In a few quick frames, or at once if it would be inside a wall meanwhile.
+        let quick = stand.lerp(eye,hi*(1.0-std.f32.exp(-28.0*dt)))
+        let found: Vec<vena.Entity> = []
+        w.overlaps(vena.Body { shape: .Sphere(0.2) },vena.Transform { translation: quick },mut found,mask: GROUND_LAYER | GATE_LAYER)
+        stand = if found.is_empty() { quick } else { stand.lerp(eye,hi) }
+        let kept = stand.sub(pivot)
+        g.look.arm = v(kept.dot(side),kept.y,-kept.dot(ahead))
+    }
+
+    // Down, so that the player stays in the lower part and the guard above.
+    let mine = below(stand,ahead,head.sub(v(0.0,0.35,0.0)))
+    let seen = std.f32.asin((-gaze.y).clamp(-1.0,1.0))
+    let his = below(stand,ahead,him.add(v(0.0,0.6,0.0)))
+    let tilt = if close { ease(0.0,0.45,g.look.lift)*((0.5*(mine+his)).max(seen)-seen) } else { 0.0 }
+    g.look.tilt += (tilt-g.look.tilt)*(1.0-std.f32.exp(-9.0*dt))
+    // Between a wall and a far guard it takes a wider view as well.
+    let open = if close { ((mine-his)/0.84-w.camera.fov_y).clamp(0.0,t.open) } else { 0.0 }
+    g.look.open += (open-g.look.open)*(1.0-std.f32.exp(-(if open > g.look.open { 10.0f32 } else { 3.0 })*dt))
+    w.camera.fov_y += g.look.open
+    // Whatever else happens, the player's chest stays above the lower edge.
+    let least = seen+ease(0.0,0.2,g.look.lift)*(mine-0.40*w.camera.fov_y-seen).max(0.0)
+    let (down,level) = std.f32.sin_cos((seen+g.look.tilt).max(least).min(1.5))
+    w.camera.eye = stand
+    w.camera.target = stand.add(ahead.mul(level)).add(v(0.0,-down,0.0))
+    // What is left of the player at this distance is the inside of the hood.
+    w.set_visible(g.warden.root,stand.sub(head).length() > 0.62)
+}
+
+/// How many ticks a weapon's trail lasts.
+priv const TRAIL: u64 = 9
+
+/// Remember where a weapon went while it hits, and let go of it afterwards.
+priv fn trace(mut trail: Vec<vena.Vec3>, a: Actor, w: vena.World, c: vena.Combat) {
+    let hits = c.state(a.body) is .Some(s) && s.swing is .Some(x) && x.phase == .Active
+    if hits { trail.push(a.acting.tip(w)) }
+    if !trail.is_empty() && (!hits || trail.len() > TRAIL) { trail = trail.view_of()[1..].to_vec() }
+}
+
+/// The materials of a model that change while it plays.
+priv struct Skin {
+    /// Everything but the light, and how it glows by itself.
+    paints: Vec<vena.MaterialId>,
+    light: vena.MaterialId,
+    /// Lit up for a moment when it is hit.
+    flash: f32 = 0.0,
+    shown: f32 = 0.0,
+}
+
+priv fn Skin.new(w: vena.World, p: Puppet) -> Skin {
+    let light = p.paints[0]
+    for m in p.paints { if w.assets.material(m).emission.length() > 0.0 { light = m } }
+    Skin { paints: [m for m in p.paints if m != light], light }
+}
+
+priv fn Skin.fade(mut s: Skin, mut w: vena.World, dt: f32) {
+    s.flash *= std.f32.exp(-13.0*dt)
+    let glow = if s.flash > 0.01 { 0.5*s.flash } else { 0.0 }
+    if glow == s.shown { return }
+    s.shown = glow
+    for id in s.paints {
+        let m = w.assets.material(id)
+        m.emission = vena.splat(glow)
+        w.assets.set_material(id,m)
+    }
+}
+
+priv fn paint(mut w: vena.World, rgb: u32, rough: f32, metal: f32 = 0.0) -> vena.MaterialId {
+    w.assets.add_material(vena.Material { color: vena.srgb(rgb), roughness: rough, metallic: metal })
+}
+
+priv fn glow(mut w: vena.World, rgb: u32, strength: f32) -> vena.MaterialId {
+    w.assets.add_material(vena.Material { color: vena.srgb(rgb), emission: vena.srgb(rgb).mul(strength) })
+}
+
+/// Change the light of the guard or of the staff.
+priv fn relight(mut w: vena.World, id: vena.MaterialId, rgb: u32, strength: f32) {
+    let m = w.assets.material(id)
+    m.emission = vena.srgb(rgb).mul(strength)
+    w.assets.set_material(id,m)
+}
+
+priv fn ease(from: f32, to: f32, t: f32) -> f32 {
+    let u = ((t-from)/(to-from)).clamp(0.0,1.0)
+    u*u*(3.0-2.0*u)
+}
+
+priv fn game(level: str, demo: bool) -> vena.App<Vigil> needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let app = simulation(level,demo)?
+    let (scenery,sparks) = build(mut app.world,app.game)
+    app.game.look.on = .Some(move scenery)
+    app.game.look.sparks = move sparks
+    app.world.blend_motion = true
+    country(mut app.world)
+    daylight(mut app.world)
+    app.add_system(.AfterPhysics,feel)
+    app.add_system(.Update,dress)
+    app.add_system(.PostUpdate,interface)
+    app
+}

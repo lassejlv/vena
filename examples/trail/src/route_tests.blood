@@ -33,6 +33,8 @@ test "the recorded route reaches the same places in the same ticks at any frame 
         assert g.phase == .Finished && g.falls == 0
         assert g.reached == [c.id.clone() for c in g.course.checkpoints]
         assert first.trace.reached_at("finish") is .Some(_)
+        // The run as it was recorded. If this changes, so did the way Trail plays.
+        assert first.trace.digest() == 4382713619674346766
         assert first.trace.reached_at("a fall") is .None && first.trace.reached_at("inside a solid") is .None
         let .Some(doc) = first.world.scene_doc() else { assert false; return }
         let steps: u64 = 0

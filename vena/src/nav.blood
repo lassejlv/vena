@@ -1,0 +1,131 @@
+namespace vena
+
+/// What a navigation mesh is built for. Metres and radians. The defaults match
+/// WalkSettings and a body of radius 0.35.
+@derive(Copy)
+pub struct NavBuild {
+    /// Agents prepared for at once. NavMesh.prepare adds more sizes.
+    radius: f32 = 0.4,
+    /// Room needed above the floor.
+    height: f32 = 1.8,
+    /// The tallest step between two pieces of floor.
+    step_height: f32 = 0.32,
+    /// Steeper faces are not floor.
+    max_slope: f32 = 0.80,
+    /// How much further than the radius from the mesh a point may be and still count.
+    reach: f32 = 0.5,
+    /// Layers of the colliders to build from.
+    mask: u32 = std.u32.MAX,
+}
+
+/// Floor that agents can walk on, and the obstacles on it right now. Plain
+/// data: a copy is a checkpoint.
+pub struct NavMesh {
+    settings: NavBuild,
+    priv base: NavSheet,
+    priv sheets: Vec<NavSheet> = [],
+    priv blocks: Vec<NavSolid> = [],
+    /// Changes with the obstacles. Equal obstacles give an equal stamp.
+    priv stamp: u64 = 0,
+}
+
+@derive(Copy, Eq, Show)
+pub struct NavInfo {
+    /// Pieces of floor in the mesh.
+    pieces: u64,
+    /// Parts of the mesh with no way between them, for the first prepared
+    /// radius and the obstacles right now. One in most levels.
+    islands: u64,
+    obstacles: u64,
+}
+
+pub fn NavMesh.info(n: NavMesh) -> NavInfo {
+    NavInfo { pieces:n.base.polys.len(),islands:if n.sheets.is_empty() { 0 } else { n.sheets[0].islands },obstacles:n.blocks.len() }
+}
+
+priv fn nav_mesh(move base: NavSheet, cfg: NavBuild) -> NavMesh {
+    base.step = cfg.step_height.to_f64()+0.001
+    nav_finish(mut base)
+    let n = NavMesh { settings:cfg,base:move base }
+    n.prepare(cfg.radius)
+    n
+}
+
+/// Make the mesh ready for agents of another radius. Costs as much as loading.
+pub fn NavMesh.prepare(mut n: NavMesh, radius: f32) {
+    if !radius.is_finite() || radius < 0.0 || nav_sheet_for(n,radius) is .Some(_) { return }
+    n.sheets.push(nav_sized(n,radius))
+}
+
+priv fn nav_sized(n: NavMesh, radius: f32) -> NavSheet {
+    let s = nav_shrink(n.base,radius.to_f64())
+    if !n.blocks.is_empty() { nav_block(mut s,n.blocks,n.settings.height.to_f64()) }
+    s
+}
+
+priv fn nav_sheet_for(n: NavMesh, radius: f32) -> Option<u64> {
+    for i in 0..n.sheets.len() { if (n.sheets[i].radius-radius.to_f64()).abs() < 0.001 { return .Some(i) } }
+    .None
+}
+
+/// The shortest way along the floor, from the place nearest to `from`, over
+/// every turn, to the place nearest to `to`. The last point can be up to the
+/// radius and the reach in the settings away from `to`. None when there is no
+/// way or either end is off the mesh. Distances are measured on the plan, so a
+/// slope counts as level. A radius that was not prepared works, but takes as
+/// long as loading.
+pub fn NavMesh.path(n: NavMesh, from: Vec3, to: Vec3, radius: f32) -> Option<Vec<Vec3>> {
+    if !radius.is_finite() || radius < 0.0 { return .None }
+    if nav_sheet_for(n,radius) is .Some(i) { return nav_route(n,n.sheets[i],from,to) }
+    nav_route(n,nav_sized(n,radius),from,to)
+}
+
+priv fn nav_reach_of(n: NavMesh, s: NavSheet) -> f64 { s.radius+n.settings.reach.to_f64() }
+
+priv fn nav_route(n: NavMesh, s: NavSheet, from: Vec3, to: Vec3) -> Option<Vec<Vec3>> {
+    let .Some((start,goal)) = nav_ends(s,from,to,nav_reach_of(n,s)) else { return .None }
+    let q = nav_search(s,start,goal,n.stamp)
+    nav_advance(mut q,s,std.u64.MAX)
+    if q.progress == .Found { .Some(q.route.clone()) } else { .None }
+}
+
+/// The place where an agent of a prepared radius can stand nearest to a point.
+/// None when the point is off the mesh.
+pub fn NavMesh.nearest(n: NavMesh, point: Vec3, radius: f32) -> Option<Vec3> {
+    let .Some(i) = nav_sheet_for(n,radius) else { return .None }
+    let .Some(spot) = nav_locate(n.sheets[i],point,nav_reach_of(n,n.sheets[i])) else { return .None }
+    .Some(nav_vec(n.sheets[i].polys[spot.poly.to_u64()].floor,spot.at))
+}
+
+/// Say what stands on the floor right now. Pass every obstacle once per tick,
+/// such as gates, crates and lifts. Those that moved, appeared or are missing
+/// from the list are noticed, and nothing is done when nothing changed. Bodies
+/// that are gone, inactive or sensors do not count, and neither do parts lower
+/// than a step or higher than the agents. Returns true when the mesh changed.
+pub fn NavMesh.track(mut n: NavMesh, w: World, obstacles: [Entity]) -> bool {
+    let blocks: Vec<NavSolid> = []
+    let stamp: u64 = 0
+    for e in obstacles {
+        let .Some(body) = w.physics.bodies.get_view(e) else { continue }
+        let .Some(pose) = w.transforms.get(e) else { continue }
+        if !body.active || body.sensor || !finite3(pose.translation) { continue }
+        let g = body_geometry(body,pose)
+        for i in 0..part_count(w.physics,e) {
+            let .Some(solid) = nav_solid_of(world_shape(w.physics,e,g,i)) else { continue }
+            for v in solid.corners { for x in [v.x,v.y,v.z] { stamp = nav_mix(stamp,x.to_bits().to_u64()) } }
+            blocks.push(move solid)
+        }
+    }
+    if stamp == n.stamp { return false }
+    n.stamp = stamp
+    n.blocks = move blocks
+    let height = n.settings.height.to_f64()
+    for i in 0..n.sheets.len() { nav_block(mut n.sheets[i],n.blocks,height) }
+    true
+}
+
+@overflow(wrap)
+priv fn nav_mix(hash: u64, x: u64) -> u64 {
+    let h = (hash ^ (x+0x9e3779b97f4a7c15+(hash << 6)+(hash >> 2)))*0x100000001b3
+    if h == 0 { 1 } else { h }
+}

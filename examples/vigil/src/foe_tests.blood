@@ -1,0 +1,412 @@
+namespace vigil
+
+test "a guard on its rounds visits every post and pauses there" {
+    let w = vena.World.new()
+    let y = yard_open(mut w,1,vena.v3(0.0,0.8,-6.0))
+    let visited = [false,false,false]
+    for _i in 0..3000 {
+        yard_tick(mut w,mut y)
+        assert y.foe.state == .Patrol && y.intent.swing == .None && y.intent.tell == .None
+        for k in 0..3 { if foe_flat(yard_at(w,y.me).sub(YARD_POSTS[k])).length() < 0.8 { visited[k] = true } }
+    }
+    assert visited[0] && visited[1] && visited[2]
+}
+
+test "it does not notice through a wall or behind its back" {
+    let w = vena.World.new()
+    // Standing guard, facing the wall with the player on the other side.
+    let y = yard_open(mut w,1,vena.v3(0.0,0.8,-3.0),.Quiet,[vena.Vec3 { y: 0.8,z: 8.0 }])
+    for _i in 0..900 {
+        yard_tick(mut w,mut y)
+        assert y.foe.state == .Patrol && y.foe.alert == 0.0 && y.view_.target == .None
+    }
+    // Quietly behind it. It looks to both sides, but not over its shoulder.
+    let back = y.foe.forward().mul(-2.0).add(yard_at(w,y.me))
+    let hero = y.hero
+    assert w.transforms.edit(hero) { t => t.translation = back }
+    y.foe.base = y.foe.yaw
+    for _i in 0..30 {
+        yard_tick(mut w,mut y)
+        assert y.foe.state == .Patrol && y.foe.alert == 0.0
+    }
+    // The same place in front is noticed.
+    let front = y.foe.forward().mul(4.0).add(yard_at(w,y.me))
+    assert w.transforms.edit(hero) { t => t.translation = front }
+    yard_tick(mut w,mut y)
+    assert y.foe.state == .Notice
+}
+
+test "noticing takes half a second and shows on the way" {
+    let w = vena.World.new()
+    let y = yard_open(mut w,1,vena.v3(0.0,0.8,1.5))
+    let .Some(first) = yard_until(mut w,mut y,.Notice,60) else { assert false; return }
+    assert first <= 2
+    for _i in 0..20 {
+        let before = y.foe.alert
+        yard_tick(mut w,mut y)
+        assert y.foe.state == .Notice && y.foe.alert > before && y.intent.go == .None
+    }
+    let .Some(more) = yard_until(mut w,mut y,.Chase,60) else { assert false; return }
+    let took = (20+more).to_f32()*YARD_DT
+    assert took > 0.45 && took < 0.55
+}
+
+test "a glimpse is looked into and forgotten" {
+    let w = vena.World.new()
+    let y = yard_open(mut w,3,vena.v3(3.0,0.8,3.0))
+    let hero = y.hero
+    assert yard_until(mut w,mut y,.Notice,60) is .Some(_)
+    for _i in 0..12 { yard_tick(mut w,mut y) }
+    assert w.transforms.edit(hero) { t => t.translation = vena.v3(0.0,0.8,-6.0) }
+    for _i in 0..80 {
+        yard_tick(mut w,mut y)
+        assert y.foe.state != .Chase
+    }
+    assert y.foe.state == .Investigate && y.foe.why == .Glimpse
+    let nearest = std.f32.INFINITY
+    for _i in 0..900 {
+        yard_tick(mut w,mut y)
+        nearest = nearest.min(foe_flat(yard_at(w,y.me).sub(vena.v3(3.0,0.0,3.0))).length())
+        if y.foe.state == .Patrol { break }
+    }
+    assert nearest < 0.8 && y.foe.state == .Patrol && y.foe.why == .GaveUp
+}
+
+test "a noise behind a wall is looked into by walking around" {
+    let w = vena.World.new()
+    let y = yard_open(mut w,5,vena.v3(200.0,0.8,200.0),.Quiet)
+    let noise = vena.Noise { at: vena.v3(2.0,0.0,-3.0),reach: 40.0 }
+    yard_tick(mut w,mut y,[noise])
+    assert y.foe.state == .Notice && y.foe.why == .Heard && y.foe.alert == 0.0
+    let nearest = std.f32.INFINITY
+    for _i in 0..900 {
+        yard_tick(mut w,mut y)
+        nearest = nearest.min(foe_flat(yard_at(w,y.me).sub(noise.at)).length())
+        if nearest < 0.8 { break }
+    }
+    assert nearest < 0.8 && y.foe.state == .Investigate
+}
+
+test "it loses the player behind a wall, finds them again, and gives up when they are gone" {
+    let w = vena.World.new()
+    // Seen beside the end of the wall, then around it and away.
+    let y = yard_open(mut w,7,vena.v3(7.5,0.8,1.0),.Quiet)
+    let hero = y.hero
+    y.foe.yaw = foe_yaw(vena.v3(7.5,0.0,-7.0))
+    assert yard_until(mut w,mut y,.Chase,120) is .Some(_)
+    y.player.route = [vena.v3(7.5,0.8,-2.0),vena.v3(-3.0,0.8,-1.2),vena.v3(-10.0,0.8,-1.2),vena.v3(-10.0,0.8,10.0),vena.v3(-5.0,0.8,11.0)]
+    let lost = false
+    for _i in 0..600 {
+        yard_tick(mut w,mut y)
+        if y.foe.state == .Chase && !y.foe.memory.seen { lost = true }
+        if y.foe.state == .Search { break }
+    }
+    assert lost && y.foe.state == .Search
+    // Walk up in front of it: known again at once, because it is still alert.
+    let front = y.foe.forward().mul(4.0).add(yard_at(w,y.me))
+    assert w.transforms.edit(hero) { t => t.translation = front }
+    y.player.route = []
+    y.player.walker = vena.Walker.new()
+    let .Some(again) = yard_until(mut w,mut y,.Chase,60) else { assert false; return }
+    assert again <= 31
+    // Gone for good.
+    assert w.transforms.edit(hero) { t => t.translation = vena.v3(200.0,0.8,200.0) }
+    assert yard_until(mut w,mut y,.Search,900) is .Some(_)
+    assert yard_until(mut w,mut y,.Patrol,900) is .Some(_)
+    assert y.foe.why == .GaveUp
+    for _i in 0..400 { yard_tick(mut w,mut y) }
+    assert y.foe.state == .Patrol && y.foe.alert == 0.0
+}
+
+/// Fails when a swing comes without its whole warning, or when the guard moves
+/// or warns again before its opening has passed.
+@derive(Copy)
+priv struct FoeReferee { warned: u64 = 0, move_: Option<FoeMove> = .None, was: FoeState = .Patrol, open: u64 = 0, due: u64 = 0, swings: u64 = 0 }
+priv fn FoeReferee.watch(mut r: FoeReferee, f: Foe, i: FoeIntent) {
+    // The swing is ordered in the first tick of the warning and only then.
+    assert (i.swing is .Some(_)) == (i.tell is .Some(_) && f.state == .Windup && r.was != .Windup)
+    if i.swing is .Some(m) {
+        assert i.tell == .Some(m)
+        r.warned = 0
+        r.swings += 1
+    } else if i.tell is .Some(_) { assert i.tell == r.move_ }
+    if i.tell is .Some(_) { r.warned += 1 }
+    r.open += 1
+    if f.state == .Strike && r.was != .Strike {
+        assert r.was == .Windup && r.move_ == .Some(f.plan) && r.warned == f.attack(f.plan).tell
+        r.open = 0
+        r.due = f.attack(f.plan).strike+f.attack(f.plan).opening
+    }
+    if f.state is .Windup | .Strike | .Recover { assert i.go == .None }
+    // Being hit ends an opening early. Nothing else does.
+    if r.was is .Strike | .Recover && f.state != r.was && f.state != .Stagger { assert f.state == .Recover || r.open == r.due }
+    r.move_ = i.tell
+    r.was = f.state
+}
+
+test "every swing has its full warning, whatever happens around the guard" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let foe = Foe.new(YARD_POSTS,seed)
+    let referee = FoeReferee {}
+    let at = vena.v3(0.0,0.8,0.0)
+    let target = vena.v3(0.0,0.8,-3.0)
+    let visible = true
+    for _i in 0..6000 {
+        if random.pick(40) == 0 { visible = random.pick(4) != 0 }
+        if random.pick(60) == 0 { target = at.add(vena.v3(random.pick(80).to_f32()*0.1-4.0,random.pick(20).to_f32()*0.1,random.pick(80).to_f32()*0.1-4.0)) }
+        let v = FoeView { at }
+        if visible { v.target = .Some(target) }
+        if random.pick(50) == 0 { v.noise = .Some(target) }
+        if random.pick(90) == 0 { v.hurt = .Some(target) }
+        let i = foe.decide(v,YARD_DT)
+        referee.watch(foe,i)
+        // Yaw stays a real angle and the state a real place.
+        assert i.yaw.is_finite() && i.yaw.abs() <= std.f32.PI+0.001
+        if i.go is .Some(p) { at = at.add(foe_flat(p.sub(at)).unit().mul(i.speed*YARD_DT)) }
+        at = at.add(i.step.mul(YARD_DT))
+    }
+    assert referee.swings > 0
+}
+
+test "every state can be left, and a quiet world always ends on patrol" {
+    let states: Vec<FoeState> = [.Patrol,.Notice,.Investigate,.Chase,.Windup,.Strike,.Recover,.Search,.Stagger]
+    for s in states {
+        for memory in [vena.Memory {},vena.Memory { at: .Some(vena.v3(4.0,0.8,0.0)) }] {
+            // Nothing in sight, and boxed in, so walking gets it nowhere.
+            let stuck = Foe.new(YARD_POSTS,1)
+            stuck.memory = memory
+            foe_enter(mut stuck,s,.Rounds)
+            let left = s == .Patrol
+            for _i in 0..2400 {
+                let _ = stuck.decide(FoeView { at: vena.v3(0.0,0.8,0.0) },YARD_DT)
+                if stuck.state != s { left = true }
+            }
+            assert left && stuck.state == .Patrol
+        }
+        // With the player right there, every state ends in a warning.
+        let foe = Foe.new(YARD_POSTS,1)
+        foe_enter(mut foe,s,.Rounds)
+        let warned = false
+        for _i in 0..600 {
+            let i = foe.decide(FoeView { at: vena.v3(0.0,0.8,0.0),target: .Some(vena.v3(0.0,0.8,-1.5)) },YARD_DT)
+            if i.tell is .Some(_) { warned = true }
+        }
+        assert warned
+    }
+}
+
+test "a hit staggers it out of a warning, but swinging without pause does not keep it there" {
+    let foe = Foe.new([],1)
+    let near = FoeView { at: vena.v3(0.0,0.8,0.0),target: .Some(vena.v3(0.0,0.8,-1.5)) }
+    for _i in 0..600 { if foe.decide(near,YARD_DT).tell is .Some(_) { break } }
+    assert foe.state == .Windup
+    let hit = FoeView { hurt: near.target,..near }
+    let _ = foe.decide(hit,YARD_DT)
+    assert foe.state == .Stagger
+    assert foe.decide(near,YARD_DT).tell == .None
+    // A swing takes 38 ticks. The guard covers itself again before the next one.
+    let struck = false
+    for i in 1..600 {
+        let lands = i%38 == 0 && !foe.blocks(vena.v3(0.0,0.8,-1.5))
+        let _ = foe.decide(if lands { hit } else { near },YARD_DT)
+        if foe.state == .Strike { struck = true }
+    }
+    assert struck
+    // From behind, on patrol: it knows where that came from.
+    let calm = Foe.new([],1)
+    let bolt = vena.v3(0.0,0.8,9.0)
+    let _ = calm.decide(FoeView { at: near.at,hurt: .Some(bolt) },YARD_DT)
+    assert calm.state == .Stagger && calm.memory.at == .Some(bolt)
+    for _i in 0..60 { let _ = calm.decide(FoeView { at: near.at },YARD_DT) }
+    assert calm.state == .Chase && calm.forward().z > 0.9
+}
+
+test "it blocks from the front only while it fights" {
+    let foe = Foe.new([],1)
+    let at = vena.v3(0.0,0.8,0.0)
+    let front = vena.v3(0.0,0.8,-1.5)
+    let near = FoeView { at,target: .Some(front) }
+    let covered: u64 = 0
+    // Ticks since it last stood open. Its weapon needs a quarter of a second to come up.
+    let since: u64 = 100
+    for _i in 0..900 {
+        let _ = foe.decide(near,YARD_DT)
+        since = if foe.state == .Recover { 0 } else { since+1 }
+        assert foe.blocks(front) == (foe.state is .Chase | .Windup | .Strike && since > 15)
+        assert !foe.blocks(vena.v3(0.0,0.8,1.5))
+        if foe.blocks(front) { covered += 1 }
+    }
+    assert covered > 200 && covered < 700
+}
+
+test "a player it can see but not reach keeps its attention and nothing more" {
+    let foe = Foe.new(YARD_POSTS,1)
+    let at = vena.v3(0.0,0.8,0.0)
+    for _i in 0..600 {
+        let i = foe.decide(FoeView { at,target: .Some(vena.v3(0.0,0.8,-6.0)) },YARD_DT)
+        assert i.tell == .None && i.swing == .None
+    }
+    assert foe.state == .Chase && foe.why == .NoWay
+    // Right above its head is out of reach too.
+    for _i in 0..600 { assert foe.decide(FoeView { at,target: .Some(vena.v3(0.0,2.8,-1.5)) },YARD_DT).tell == .None }
+    for _i in 0..2400 { let _ = foe.decide(FoeView { at },YARD_DT) }
+    assert foe.state == .Patrol
+}
+
+test "standing guard for minutes does not turn it away from where it looks" {
+    let foe = Foe.new([],4,1.0)
+    for _i in 0..20000 {
+        let _ = foe.decide(FoeView { at: vena.Vec3 {} },YARD_DT)
+        assert foe_wrap(foe.yaw-1.0).abs() < 0.85
+    }
+}
+
+/// Fight for up to a minute. Ends when the guard has taken five hits.
+priv fn yard_fight(seed: u64, play: YardPlay, delay: u64 = 15) -> Yard {
+    let w = vena.World.new()
+    let y = yard_open(mut w,seed,vena.v3(0.0,0.8,3.0),play)
+    y.player.delay = delay
+    let referee = FoeReferee {}
+    for _i in 0..3600 {
+        yard_tick(mut w,mut y)
+        referee.watch(y.foe,y.intent)
+        if y.foe_hits >= 5 { break }
+    }
+    y
+}
+
+test "reading the warnings wins on every seed, and ignoring them does not" {
+    for seed in 0..24 {
+        // A quarter second to react is enough to never be hit.
+        let read = yard_fight(seed,.Reader)
+        assert read.foe_hits == 5 && read.hero_hits == 0
+        // A slow one gets away with it nearly always.
+        let slow = yard_fight(seed,.Reader,21)
+        assert slow.foe_hits == 5 && slow.hero_hits <= 1
+        // Running in and swinging takes as many hits as it lands.
+        let careless = yard_fight(seed,.Careless)
+        assert careless.hero_hits >= 4 && careless.blocked >= 4
+    }
+}
+
+test "a swing always reaches someone who stands still" {
+    let lunges: u64 = 0
+    for seed in 0..6 {
+        let w = vena.World.new()
+        let y = yard_open(mut w,seed,vena.v3(0.0,0.8,3.0))
+        let swings: u64 = 0
+        for _i in 0..1800 {
+            yard_tick(mut w,mut y)
+            if y.intent.swing is .Some(m) {
+                swings += 1
+                if m == .Lunge { lunges += 1 }
+            }
+            if y.foe.state == .Recover { assert y.hero_hits == swings }
+        }
+        assert swings > 5
+    }
+    assert lunges > 0
+}
+
+test "a copy taken mid-chase makes the same decisions" {
+    let w = vena.World.new()
+    let y = yard_open(mut w,11,vena.v3(7.5,0.8,1.0),.Careless)
+    y.foe.yaw = foe_yaw(vena.v3(7.5,0.0,-7.0))
+    assert yard_until(mut w,mut y,.Chase,240) is .Some(_)
+    for _i in 0..10 { yard_tick(mut w,mut y) }
+    assert y.foe.state == .Chase
+    let saved = y.clone()
+    let poses = (w.transforms.get(y.me) ?? vena.Transform {},w.transforms.get(y.hero) ?? vena.Transform {})
+    let first: Vec<str> = []
+    let states: u64 = 0
+    for _i in 0..900 {
+        let before = y.foe.state
+        yard_tick(mut w,mut y)
+        if y.foe.state != before { states += 1 }
+        first.push(y.foe.line(y.view_,y.intent))
+    }
+    assert states > 6
+    y = move saved
+    let me = y.me
+    let hero = y.hero
+    assert w.transforms.edit(me) { t => t = poses.0 }
+    assert w.transforms.edit(hero) { t => t = poses.1 }
+    for i in 0..900 {
+        yard_tick(mut w,mut y)
+        assert y.foe.line(y.view_,y.intent) == first[i]
+    }
+}
+
+priv fn yard_think_system(mut w: vena.World, mut y: Yard, _frame: vena.Frame) { yard_think(mut w,mut y) }
+priv fn yard_move_system(mut w: vena.World, mut y: Yard, _frame: vena.Frame) {
+    yard_move(mut w,mut y)
+    y.log.push(y.foe.line(y.view_,y.intent))
+}
+
+test "the same fight at 30, 60 and 144 frames per second" {
+    let logs: Vec<Vec<str>> = []
+    for fps in [30.0f64,60.0,144.0] {
+        let w = vena.World.new()
+        let app = vena.App.new(yard_open(mut w,9,vena.v3(0.0,0.8,3.0),.Reader))
+        app.world = move w
+        app.add_system(.FixedUpdate,yard_think_system)
+        app.add_system(.AfterPhysics,yard_move_system)
+        while app.game.log.len() < 1200 { app.step(1.0/fps) }
+        assert app.game.foe_hits > 0
+        app.game.log.truncate(1200)
+        logs.push(app.game.log.clone())
+    }
+    assert logs[0] == logs[1] && logs[1] == logs[2]
+}
+
+test "another seed makes other choices" {
+    let lines: Vec<str> = []
+    for seed in [1u64,1,2] {
+        let foe = Foe.new([],seed)
+        let text = ""
+        for _i in 0..1800 {
+            let i = foe.decide(FoeView { at: vena.v3(0.0,0.8,0.0),target: .Some(vena.v3(0.0,0.8,-3.0)) },YARD_DT)
+            if i.swing is .Some(m) { text.push("${foe.tick} $m ") }
+        }
+        lines.push(move text)
+    }
+    assert !lines[0].is_empty() && lines[0] == lines[1] && lines[0] != lines[2]
+}
+
+test "the state can be printed for every tick" {
+    let w = vena.World.new()
+    let y = yard_open(mut w,2,vena.v3(0.0,0.8,3.0),.Careless)
+    let log = ""
+    for _i in 0..600 {
+        yard_tick(mut w,mut y)
+        log.push(y.foe.line(y.view_,y.intent))
+        log.push("\n")
+    }
+    assert log.starts_with("1 ") && log.contains("notice") && log.contains("saw something") && log.contains("swing sweep")
+}
+
+// What the guard is up to in one tick, in words. Print it when a test or the tuning puzzles you.
+priv fn foe_place(v: Option<vena.Vec3>) -> str {
+    let .Some(p) = v else { return "-" }
+    "${std.text.fmt_f32_fixed(p.x,2)},${std.text.fmt_f32_fixed(p.y,2)},${std.text.fmt_f32_fixed(p.z,2)}"
+}
+priv fn foe_name(m: Option<FoeMove>) -> str {
+    match m { .None => "-", .Some(.Sweep) => "sweep", .Some(.Lunge) => "lunge" }
+}
+
+/// One line for one tick: state, reason, what it knew and what it wants.
+pub fn Foe.line(f: Foe, v: FoeView, i: FoeIntent) -> str {
+    let state = match f.state {
+        .Patrol => "patrol", .Notice => "notice", .Investigate => "investigate", .Chase => "chase", .Windup => "windup",
+        .Strike => "strike", .Recover => "recover", .Search => "search", .Stagger => "stagger",
+    }
+    let why = match f.why {
+        .Rounds => "on its rounds", .WayBlocked => "no way to that post, trying the next", .GaveUp => "gave up", .Saw => "saw something",
+        .Heard => "heard something", .Glimpse => "caught a glimpse", .Sure => "sure of the target", .WasHit => "was hit",
+        .ToLastSeen => "lost sight, going where it was", .NoWay => "sees it but cannot get there", .Waiting => "waiting between attacks",
+        .InRange => "in range", .Swung => "committed", .Opening => "open after the swing", .LostSight => "searching where it was lost",
+        .NewSpot => "searching nearby",
+    }
+    let known = foe_place(f.memory.at)
+    "${f.tick} $state ${std.text.fmt_f32_fixed(f.time,2)}s ($why) | alert ${std.text.fmt_f32_fixed(f.alert,2)} sees ${foe_place(v.target)} hears ${foe_place(v.noise)} hurt ${foe_place(v.hurt)} remembers $known ${std.text.fmt_f32_fixed(f.memory.age,2)}s | at ${foe_place(.Some(v.at))} yaw ${std.text.fmt_f32_fixed(i.yaw,2)} | go ${foe_place(i.go)} at ${std.text.fmt_f32_fixed(i.speed,1)} tell ${foe_name(i.tell)} swing ${foe_name(i.swing)}"
+}

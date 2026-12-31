@@ -282,3 +282,42 @@ priv fn pads_focus(mut p: PadPorts, mut input: Input, focused: bool) {
     input.focused = focused
     if focused { pads_adopt(mut p, mut input, p.active) } else { input.release_all() }
 }
+
+/// Host side. The window holds the pointer while the game asks for it and the
+/// window has focus. The click that brings the window back is not for the game,
+/// so after a loss of focus the hold waits until every mouse button is up.
+@derive(Copy)
+priv struct PointerHold {
+    asked: bool = false,
+    held: bool = false,
+    focused: bool = false,
+    returning: bool = false,
+    /// When focus last changed.
+    since: u64 = 0,
+    /// Movement before this time comes from the host moving the pointer.
+    still: u64 = 0,
+}
+
+// The click that gives focus can arrive in the frame after the focus itself.
+priv const POINTER_RETURN_NS: u64 = 100000000
+
+priv fn pointer_focus(mut p: PointerHold, focused: bool, now: u64) {
+    if p.asked { p.returning = true }
+    p.focused = focused
+    p.since = now
+}
+
+priv fn pointer_clicks(p: PointerHold) -> bool { !p.returning && (p.focused || !p.asked) }
+
+/// Between asking and holding, movement belongs to neither the desktop's pointer
+/// nor the game's view.
+priv fn pointer_moves(p: PointerHold, now: u64) -> bool { (p.held || !p.asked) && now >= p.still }
+
+/// Returns true when the host has to take the pointer or let it go.
+priv fn pointer_update(mut p: PointerHold, buttons: bool, now: u64) -> bool {
+    if p.returning && p.focused && !buttons && now >= p.since+POINTER_RETURN_NS { p.returning = false }
+    let hold = p.asked && p.focused && !p.returning
+    let changed = hold != p.held
+    p.held = hold
+    changed
+}

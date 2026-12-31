@@ -1,0 +1,241 @@
+namespace vena
+
+// Shortest routes over a sheet. A step of the search looks at a stretch of an
+// opening that can be seen in a straight line from the last turn, so routes
+// need no smoothing afterwards. The method is Polyanya (Cui, Harabor and
+// Grastien, IJCAI 2017).
+@derive(Copy)
+priv struct NavNode {
+    root: NavPoint, turn: u32, g: f64,
+    left: NavPoint, right: NavPoint, vl: u32, vr: u32,
+    poly: u32, from: u32, parent: u32,
+    /// The opening it looks at a stretch of.
+    link: u32,
+}
+
+@derive(Copy, Eq)
+priv enum NavProgress { Working, Found, Failed }
+
+/// A search that can be stopped after any step and carried on later.
+priv struct NavSearch {
+    start: NavSpot, goal: NavSpot, stamp: u64,
+    progress: NavProgress = .Working,
+    /// Steps taken so far. The same on every run and at any slice size.
+    steps: u64 = 0,
+    nodes: Vec<NavNode> = [], heap: Vec<(f64,u32)> = [], best: Vec<f64> = [],
+    seen: Map<u64,u32> = Map.new(),
+    route: Vec<Vec3> = [], length: f64 = 0.0,
+}
+
+// Points this close to a line are on it. Cutting moves points by a third of it.
+priv const NAV_LINE: f64 = 0.0003
+
+/// Least distance from a root through a stretch to the goal.
+priv fn nav_ahead(n: NavNode, goal: NavPoint) -> f64 {
+    let d = nav_minus(n.left,n.right)
+    let size = nav_dot(d,d)
+    let to = goal
+    if size > 1.0e-18 {
+        // The root is on the positive side. A goal there is as far as its mirror image.
+        let far = nav_cross(n.right,n.left,goal)
+        if far > 0.0 {
+            let k = 2.0*far/size
+            to = NavPoint { x:goal.x+k*d.z,z:goal.z-k*d.x }
+        }
+    }
+    if nav_cross(n.root,n.left,to) > 0.0 { return nav_gap(n.root,n.left)+nav_gap(n.left,to) }
+    if nav_cross(n.root,n.right,to) < 0.0 { return nav_gap(n.root,n.right)+nav_gap(n.right,to) }
+    nav_gap(n.root,to)
+}
+
+priv fn nav_before(a: (f64,u32), b: (f64,u32)) -> bool { a.0 < b.0 || (a.0 == b.0 && a.1 < b.1) }
+
+priv fn nav_push(mut q: NavSearch, n: NavNode) {
+    if nav_gap(n.left,n.right) < 0.00001 { return }
+    let t = n.turn.to_u64()
+    if q.best[t] < n.g-NAV_TOUCH { return }
+    q.best[t] = q.best[t].min(n.g)
+    // Around a turn there are many ways to look through the same opening.
+    let key = (n.turn.to_u64() << 32) | n.link.to_u64()
+    if q.seen.get_view(key) is .Some(i) {
+        let m = q.nodes[i.to_u64()]
+        if n.g > m.g-NAV_HAIR && nav_gap(nav_nearest_on(m.left,m.right,n.left),n.left) < NAV_HAIR
+            && nav_gap(nav_nearest_on(m.left,m.right,n.right),n.right) < NAV_HAIR { return }
+    }
+    let f = n.g+nav_ahead(n,q.goal.at)
+    let id = q.nodes.len().to_u32()
+    q.nodes.push(n)
+    let _ = q.seen.put(key,id)
+    let i = q.heap.len()
+    q.heap.push((f,id))
+    while i > 0 {
+        let up = (i-1)/2
+        if !nav_before(q.heap[i],q.heap[up]) { break }
+        q.heap.swap(i,up)
+        i = up
+    }
+}
+
+priv fn nav_pop(mut q: NavSearch) -> Option<u32> {
+    let n = q.heap.len()
+    if n == 0 { return .None }
+    let top = q.heap[0].1
+    q.heap.swap(0,n-1)
+    q.heap.truncate(n-1)
+    n -= 1
+    let i: u64 = 0
+    while true {
+        let k = 2*i+1
+        if k >= n { break }
+        if k+1 < n && nav_before(q.heap[k+1],q.heap[k]) { k += 1 }
+        if !nav_before(q.heap[k],q.heap[i]) { break }
+        q.heap.swap(i,k)
+        i = k
+    }
+    .Some(top)
+}
+
+/// Both ends on the sheet and connected. The start gives way first: an agent
+/// pressed into a corner belongs to the floor its target is on. A target that
+/// is off the sheet may then snap to floor of the same height a little further
+/// away, but one that stands on an island stays there.
+priv fn nav_ends(s: NavSheet, from: Vec3, to: Vec3, reach: f64) -> Option<(NavSpot,NavSpot)> {
+    let .Some(goal) = nav_locate(s,to,reach) else { return .None }
+    let .Some(start) = nav_locate(s,from,reach) else { return .None }
+    if start.island == goal.island { return .Some((start,goal)) }
+    if start.gap > 0.001 && nav_locate(s,from,reach,goal.island) is .Some(other) && (other.y-start.y).abs() <= s.step {
+        return .Some((other,goal))
+    }
+    if goal.gap > 0.001 && nav_locate(s,to,reach,start.island) is .Some(near) && (near.y-goal.y).abs() <= s.step {
+        return .Some((start,near))
+    }
+    .None
+}
+
+priv fn nav_search(s: NavSheet, start: NavSpot, goal: NavSpot, stamp: u64) -> NavSearch {
+    let q = NavSearch { start,goal,stamp }
+    if start.island != goal.island {
+        q.progress = .Failed
+        return q
+    }
+    let floor = s.polys[start.poly.to_u64()].floor
+    q.route.push(nav_vec(floor,start.at))
+    if start.poly == goal.poly {
+        q.progress = .Found
+        q.length = nav_gap(start.at,goal.at)
+        q.route.push(nav_vec(floor,goal.at))
+        return q
+    }
+    let origin = s.corner.len()
+    q.best = Vec.filled(origin+1,std.f64.MAX)
+    let k = s.polys[start.poly.to_u64()].link
+    while k != NAV_NONE {
+        let l = s.links[k.to_u64()]
+        let id = k
+        k = l.next
+        if s.polys[l.to.to_u64()].dead { continue }
+        nav_push(mut q,NavNode { root:start.at,turn:origin.to_u32(),g:0.0,left:l.b,right:l.a,vl:l.vb,vr:l.va,
+            poly:l.to,from:start.poly,parent:NAV_NONE,link:id })
+    }
+    q
+}
+
+priv fn nav_expand(mut q: NavSearch, s: NavSheet, id: u32) {
+    let n = q.nodes[id.to_u64()]
+    let to_left = nav_gap(n.root,n.left)
+    let to_right = nav_gap(n.root,n.right)
+    let at_edge = nav_gap(nav_nearest_on(n.left,n.right,n.root),n.root) <= NAV_TOUCH
+    let flat = !at_edge && nav_cross(n.root,n.right,n.left) <= NAV_LINE*to_left.min(to_right)
+    let left_near = to_left < to_right
+    let k = s.polys[n.poly.to_u64()].link
+    while k != NAV_NONE {
+        let l = s.links[k.to_u64()]
+        let open = k
+        k = l.next
+        if l.to == n.from || s.polys[l.to.to_u64()].dead { continue }
+        let lo: f64 = 0.0
+        let hi: f64 = 1.0
+        if flat {
+            // Seen edge on, only the nearer end leads anywhere.
+            if left_near { hi = 0.0 } else { lo = 1.0 }
+        } else if !at_edge {
+            // How far each end of the opening is to the left of the two lines of
+            // sight. An edge met from behind counts as out of sight, and so does
+            // one along the line: a wall that is all but straight has turns on it.
+            let ra = nav_cross(n.root,n.right,l.a)/to_right
+            let rb = nav_cross(n.root,n.right,l.b)/to_right
+            let la = nav_cross(n.root,n.left,l.a)/to_left
+            let lb = nav_cross(n.root,n.left,l.b)/to_left
+            lo = if rb <= NAV_LINE { 1.0 } else if ra >= -NAV_LINE { 0.0 } else { ra/(ra-rb) }
+            hi = (if la >= -NAV_LINE { 0.0f64 } else if lb <= NAV_LINE { 1.0 } else { la/(la-lb) }).max(lo)
+            // Out of sight but for one end, which is past a point on a straight
+            // wall. The route may turn there and not before.
+            let end = if hi <= 0.0 && la <= NAV_LINE { l.va } else if lo >= 1.0 && rb >= -NAV_LINE { l.vb } else { NAV_NONE }
+            if end != NAV_NONE && end != n.vl && end != n.vr && s.corner[end.to_u64()] {
+                let root = if end == l.va { l.a } else { l.b }
+                nav_push(mut q,NavNode { root,turn:end,g:n.g+nav_gap(n.root,root),left:l.b,right:l.a,vl:l.vb,vr:l.va,
+                    poly:l.to,from:n.poly,parent:id,link:open })
+            }
+        }
+        let x = nav_lerp(l.a,l.b,lo)
+        let y = nav_lerp(l.a,l.b,hi)
+        let vx = if lo <= 0.0 { l.va } else if lo >= 1.0 { l.vb } else { NAV_NONE }
+        let vy = if hi >= 1.0 { l.vb } else if hi <= 0.0 { l.va } else { NAV_NONE }
+        nav_push(mut q,NavNode { root:n.root,turn:n.turn,g:n.g,left:y,right:x,vl:vy,vr:vx,poly:l.to,from:n.poly,parent:id,link:open })
+        if lo > 0.0 && n.vr != NAV_NONE && s.corner[n.vr.to_u64()] {
+            nav_push(mut q,NavNode { root:n.right,turn:n.vr,g:n.g+nav_gap(n.root,n.right),left:x,right:l.a,vl:vx,vr:l.va,
+                poly:l.to,from:n.poly,parent:id,link:open })
+        }
+        if hi < 1.0 && n.vl != NAV_NONE && s.corner[n.vl.to_u64()] {
+            nav_push(mut q,NavNode { root:n.left,turn:n.vl,g:n.g+nav_gap(n.root,n.left),left:l.b,right:y,vl:l.vb,vr:vy,
+                poly:l.to,from:n.poly,parent:id,link:open })
+        }
+    }
+}
+
+priv fn nav_trace(mut q: NavSearch, s: NavSheet, last: NavNode) {
+    let goal = q.goal.at
+    let back: Vec<Vec3> = [nav_vec(s.polys[q.goal.poly.to_u64()].floor,goal)]
+    q.length = last.g+nav_ahead(last,goal)
+    let floor = s.polys[last.from.to_u64()].floor
+    if nav_cross(last.root,last.left,goal) > 0.0 { back.push(nav_vec(floor,last.left)) }
+    else if nav_cross(last.root,last.right,goal) < 0.0 { back.push(nav_vec(floor,last.right)) }
+    let n = last
+    while n.parent != NAV_NONE {
+        let up = q.nodes[n.parent.to_u64()]
+        if up.turn != n.turn { back.push(nav_vec(s.polys[n.from.to_u64()].floor,n.root)) }
+        n = up
+    }
+    while !back.is_empty() {
+        let v = back[back.len()-1]
+        back.truncate(back.len()-1)
+        if v.sub(q.route[q.route.len()-1]).length() > 0.0005 || (back.is_empty() && q.route.len() < 2) { q.route.push(v) }
+    }
+}
+
+/// Take up to a number of steps. The route does not depend on how they are
+/// divided.
+priv fn nav_advance(mut q: NavSearch, s: NavSheet, budget: u64) {
+    let left = budget
+    while q.progress == .Working && left > 0 {
+        let .Some(id) = nav_pop(mut q) else {
+            q.progress = .Failed
+            break
+        }
+        let n = q.nodes[id.to_u64()]
+        // Another way to the same turn was shorter.
+        if q.best[n.turn.to_u64()] < n.g-NAV_TOUCH { continue }
+        left -= 1
+        q.steps += 1
+        if n.poly == q.goal.poly {
+            nav_trace(mut q,s,n)
+            q.progress = .Found
+        } else { nav_expand(mut q,s,id) }
+    }
+    if q.progress != .Working {
+        q.nodes = []
+        q.heap = []
+        q.best = []
+        q.seen = Map.new()
+    }
+}

@@ -1,0 +1,404 @@
+namespace vena
+
+/// A shape that follows a body or a bone. Hurtboxes and weapons are both made of
+/// these. Sizes and the offset are in metres and ignore the scale of the model.
+/// The offset and the rotation are in the space of the node. A plane is refused.
+@derive(Copy)
+pub struct HitVolume {
+    node: Entity,
+    shape: Shape = .Capsule { radius: 0.3, half_length: 0.5 },
+    half: Vec3 = Vec3 { x: 0.5, y: 0.5, z: 0.5 },
+    offset: Vec3 = Vec3 {},
+    rotation: Quat = Quat {},
+}
+
+/// How a fighter starts out.
+@derive(Copy)
+pub struct Fighter {
+    health: f32 = 100.0,
+    /// Fighters on the same team cannot hurt each other. Team 0 stands alone.
+    team: u32 = 0,
+    /// Ticks without damage after each hit. Hits in the same tick all count.
+    grace: u64 = 0,
+}
+
+/// One melee move. All times are fixed ticks, 60 a second by default.
+pub struct Swing {
+    /// Moves with the same name share a cooldown.
+    name: str = "swing",
+    /// The parts that hit, usually one along the weapon.
+    volumes: Vec<HitVolume> = [],
+    windup: u64 = 14,
+    active: u64 = 8,
+    recovery: u64 = 16,
+    /// Counts from the start of the move, even if it is cancelled.
+    cooldown: u64 = 0,
+    damage: f32 = 25.0,
+    /// Speed in m/s for the game to add to the victim.
+    push: f32 = 4.0,
+    /// How long the victim cannot act.
+    stagger: u64 = 18,
+    /// Physics layers that shield a victim behind them. 0 strikes through walls.
+    walls: u32 = std.u32.MAX,
+}
+
+/// One aimed shot. It flies straight.
+pub struct Bolt {
+    name: str = "bolt",
+    /// Metres per second.
+    speed: f32 = 22.0,
+    radius: f32 = 0.08,
+    /// Ticks in the air before it fades.
+    life: u64 = 150,
+    cooldown: u64 = 45,
+    damage: f32 = 20.0,
+    push: f32 = 2.5,
+    stagger: u64 = 12,
+    walls: u32 = std.u32.MAX,
+}
+
+@derive(Copy, Eq, Show)
+pub enum SwingPhase { Windup, Active, Recovery }
+
+/// Where a swing is. age of total ticks have passed, so age/total lines up a clip.
+@derive(Copy, Eq, Show)
+pub struct SwingState { id: u64, phase: SwingPhase, age: u64, total: u64 }
+
+/// What a game, a HUD or an opponent may want to know about a fighter.
+@derive(Copy, Show)
+pub struct FighterState {
+    health: f32,
+    max_health: f32,
+    team: u32,
+    /// Ticks until it can act again.
+    stagger: u64,
+    /// No damage in the tick that just ran.
+    protected: bool,
+    defeated: bool,
+    swing: Option<SwingState>,
+}
+
+/// A blow that landed. The damage is already taken off.
+@derive(Copy, Show)
+pub struct CombatHit {
+    attacker: Entity,
+    victim: Entity,
+    /// The number that swing or shoot returned.
+    swing: u64,
+    damage: f32,
+    at: Vec3,
+    /// Which way the victim is driven, level for a swing and along the flight for a bolt.
+    direction: Vec3,
+    push: f32,
+    stagger: u64,
+    bolt: bool,
+    /// The victim has no health left.
+    defeated: bool,
+}
+
+@derive(Show)
+pub enum CombatEvent {
+    Swung { attacker: Entity, swing: u64 },
+    /// The first active tick.
+    Opened { attacker: Entity, swing: u64 },
+    Finished { attacker: Entity, swing: u64, cancelled: bool },
+    Fired { attacker: Entity, bolt: u64 },
+    /// A bolt hit something, or faded when entity is .None.
+    Stopped { bolt: u64, at: Vec3, normal: Vec3, entity: Option<Entity> },
+    Hit(CombatHit),
+    /// Would have been a hit without protection. Once for each swing and victim.
+    Evaded { attacker: Entity, victim: Entity, swing: u64 },
+    Protected { entity: Entity, on: bool },
+    Staggered { entity: Entity, on: bool },
+    /// The cooldown of this move ran out.
+    Ready { entity: Entity, name: str },
+    Defeated { entity: Entity, by: Entity },
+}
+
+/// A bolt in the air, for drawing. Its position is from the last tick.
+pub struct LiveBolt {
+    id: u64,
+    owner: Entity,
+    position: Vec3,
+    velocity: Vec3,
+    priv plan: Bolt,
+    priv team: u32,
+    priv age: u64 = 0,
+    priv evaded: Vec<Entity> = [],
+}
+
+@derive(Copy)
+priv struct CombatPart { volume: HitVolume, last: Option<Geometry> = .None, now: Option<Geometry> = .None }
+
+/// Covers the ticks after from, up to and including to.
+@derive(Copy)
+priv struct CombatShield { from: u64, to: u64 }
+
+priv struct CombatWait { name: str, until: u64 }
+
+priv struct CombatBody {
+    settings: Fighter,
+    health: f32,
+    parts: Vec<CombatPart>,
+    spot: Option<Vec3> = .None,
+    shields: Vec<CombatShield> = [],
+    waits: Vec<CombatWait> = [],
+    protected: bool = false,
+    stagger_until: u64 = 0,
+    staggered: bool = false,
+    defeated: bool = false,
+}
+
+priv struct CombatSwing {
+    id: u64,
+    attacker: Entity,
+    plan: Swing,
+    parts: Vec<CombatPart>,
+    age: u64 = 0,
+    struck: Vec<Entity> = [],
+    evaded: Vec<Entity> = [],
+}
+
+/// The rules of a fight. Keep it in the game and call tick once per fixed tick in
+/// .AfterPhysics, after the walkers and the animation. It is plain data: clone it
+/// with the world to save a fight and put both back to resume it.
+pub struct Combat {
+    /// What happened in the last tick, and through calls since the one before.
+    events: Vec<CombatEvent>,
+    /// Bolts in the air.
+    bolts: Vec<LiveBolt>,
+    priv fighters: Components<CombatBody>,
+    priv swings: Vec<CombatSwing>,
+    priv pending: Vec<CombatEvent>,
+    priv now: u64 = 0,
+    priv made: u64 = 0,
+}
+
+pub fn Combat.new() -> Combat {
+    Combat { events: [], bolts: [], fighters: Components.new(), swings: [], pending: [] }
+}
+
+priv fn combat_parts(volumes: [HitVolume]) -> Option<Vec<CombatPart>> {
+    let parts: Vec<CombatPart> = []
+    for v in volumes {
+        if v.shape is .Plane || !valid_shape(v.shape,v.half) || !finite3(v.offset) { return .None }
+        parts.push(CombatPart { volume: v })
+    }
+    .Some(parts)
+}
+
+/// Let an entity fight. The entity is the one with the body, and the hurtboxes may
+/// sit on it or on its bones. Adding it again starts it over with full health.
+pub fn Combat.add(mut c: Combat, w: World, entity: Entity, hurtboxes: [HitVolume], fighter: Fighter = Fighter {}) -> bool {
+    if !w.alive(entity) || !fighter.health.is_finite() || fighter.health <= 0.0 { return false }
+    let .Some(parts) = combat_parts(hurtboxes) else { return false }
+    let _ = c.remove(entity)
+    put(mut c.fighters,entity,CombatBody { settings: fighter, health: fighter.health, parts: move parts })
+    true
+}
+
+/// Take an entity out of the fight. Its bolts keep flying. A despawned entity
+/// leaves by itself.
+pub fn Combat.remove(mut c: Combat, entity: Entity) -> bool {
+    let _ = c.cancel(entity)
+    c.fighters.remove(entity)
+}
+
+priv fn combat_swing_of(c: Combat, entity: Entity) -> Option<u64> {
+    for i in 0..c.swings.len() { if c.swings[i].attacker == entity { return .Some(i) } }
+    .None
+}
+
+pub fn Combat.state(c: Combat, entity: Entity) -> Option<FighterState> {
+    let .Some(f) = c.fighters.get_view(entity) else { return .None }
+    let swing: Option<SwingState> = .None
+    if combat_swing_of(c,entity) is .Some(i) {
+        let s: view CombatSwing = c.swings[i]
+        let phase: SwingPhase = if s.age <= s.plan.windup { .Windup }
+            else if s.age <= s.plan.windup+s.plan.active { .Active } else { .Recovery }
+        swing = .Some(SwingState { id: s.id, phase, age: s.age, total: combat_length(s.plan) })
+    }
+    .Some(FighterState {
+        health: f.health, max_health: f.settings.health, team: f.settings.team,
+        stagger: if f.stagger_until > c.now { f.stagger_until-c.now } else { 0 },
+        protected: f.protected, defeated: f.defeated, swing,
+    })
+}
+
+/// Ticks until a move with this name can start again.
+pub fn Combat.cooldown(c: Combat, entity: Entity, name: str) -> u64 {
+    let .Some(f) = c.fighters.get_view(entity) else { return 0 }
+    for wait in f.waits { if wait.name == name && wait.until > c.now { return wait.until-c.now } }
+    0
+}
+
+/// Free to start a move: standing, not staggered and not in a swing. Cooldowns
+/// are separate.
+pub fn Combat.can_act(c: Combat, entity: Entity) -> bool {
+    let .Some(f) = c.fighters.get_view(entity) else { return false }
+    !f.defeated && f.stagger_until <= c.now && combat_swing_of(c,entity) is .None
+}
+
+priv fn combat_length(s: Swing) -> u64 { s.windup+s.active+s.recovery }
+
+priv fn combat_number(v: f32) -> bool { v.is_finite() && v >= 0.0 }
+
+/// Claim the cooldown and the next number for a move, or refuse it.
+priv fn combat_start(mut c: Combat, entity: Entity, name: str, cooldown: u64) -> Option<u64> {
+    if !c.can_act(entity) || c.cooldown(entity,name) > 0 { return .None }
+    let .Some(row) = c.fighters.row(entity) else { return .None }
+    if cooldown > 0 {
+        let until = c.now+cooldown
+        c.fighters.values[row].waits.push(CombatWait { name: name.clone(), until })
+    }
+    c.made += 1
+    .Some(c.made)
+}
+
+/// Start a move. The answer is its number, or .None when the fighter cannot act,
+/// the move is cooling down or a setting makes no sense. The wind-up begins with
+/// the next tick. Where the weapon is comes from its node, and when it hits comes
+/// from the settings alone, so the animation can restart or blend freely.
+pub fn Combat.swing(mut c: Combat, attacker: Entity, plan: Swing = Swing {}) -> Option<u64> {
+    if plan.active == 0 || !combat_number(plan.damage) || !combat_number(plan.push) { return .None }
+    let .Some(parts) = combat_parts(plan.volumes) else { return .None }
+    let .Some(id) = combat_start(mut c,attacker,plan.name,plan.cooldown) else { return .None }
+    c.swings.push(CombatSwing { id, attacker, plan: plan.clone(), parts: move parts })
+    c.pending.push(.Swung { attacker, swing: id })
+    .Some(id)
+}
+
+/// Break off the current swing. Before its active ticks nothing is hit, and during
+/// them nothing more is.
+pub fn Combat.cancel(mut c: Combat, attacker: Entity) -> bool {
+    let .Some(id) = combat_drop(mut c,attacker) else { return false }
+    c.pending.push(.Finished { attacker, swing: id, cancelled: true })
+    true
+}
+
+priv fn combat_drop(mut c: Combat, attacker: Entity) -> Option<u64> {
+    let .Some(i) = combat_swing_of(c,attacker) else { return .None }
+    let id = c.swings[i].id
+    c.swings.retain { s => s.id != id }
+    .Some(id)
+}
+
+/// Shoot from a point, usually the tip of the weapon. The first tick also checks
+/// the way from the owner's body to that point, so a tip that pokes through a wall
+/// cannot shoot past it.
+pub fn Combat.shoot(mut c: Combat, owner: Entity, origin: Vec3, direction: Vec3, plan: Bolt = Bolt {}) -> Option<u64> {
+    if !combat_number(plan.damage) || !combat_number(plan.push) || !combat_number(plan.speed) { return .None }
+    if !plan.radius.is_finite() || plan.radius <= 0.0 || !finite3(origin) || !finite3(direction) { return .None }
+    let aim = direction.unit()
+    if aim.dot(aim) < 0.5 { return .None }
+    let .Some(f) = c.fighters.get_view(owner) else { return .None }
+    let team = f.settings.team
+    let .Some(id) = combat_start(mut c,owner,plan.name,plan.cooldown) else { return .None }
+    c.bolts.push(LiveBolt { id, owner, position: origin, velocity: aim.mul(plan.speed), plan: plan.clone(), team })
+    c.pending.push(.Fired { attacker: owner, bolt: id })
+    .Some(id)
+}
+
+/// No damage for a number of ticks, starting with the next one or later. Use it
+/// for the middle of a dodge. Windows may overlap.
+pub fn Combat.protect(mut c: Combat, entity: Entity, ticks: u64, after: u64 = 0) -> bool {
+    let .Some(row) = c.fighters.row(entity) else { return false }
+    if c.fighters.values[row].defeated || ticks == 0 { return false }
+    let from = c.now+after
+    c.fighters.values[row].shields.push(CombatShield { from, to: from+ticks })
+    true
+}
+
+/// Advance the fight by one fixed tick and answer with the hits that landed. Push,
+/// sounds and reactions are up to the game. dt only moves the bolts.
+pub fn Combat.tick(mut c: Combat, w: World, dt: f32) -> Vec<CombatHit> {
+    std.mem.swap(mut c.events,mut c.pending)
+    c.pending.clear()
+    if !dt.is_finite() || dt <= 0.0 { return [] }
+    c.now += 1
+    c.fighters.prune(w.ids())
+    c.swings.retain { s => w.alive(s.attacker) }
+    combat_timers(mut c)
+    combat_place(mut c,w)
+    // Everyone strikes from the same moment. Only then is damage taken, so two
+    // fighters can hit each other in one tick whatever their order.
+    let blows: Vec<CombatHit> = []
+    for i in 0..c.swings.len() { combat_strike(mut c,w,i,mut blows) }
+    combat_fly(mut c,w,dt,mut blows)
+    combat_land(mut c,mut blows)
+    combat_finish(mut c)
+    blows
+}
+
+priv fn combat_timers(mut c: Combat) {
+    let now = c.now
+    for i in 0..c.fighters.len() {
+        let entity = c.fighters.owners[i]
+        c.fighters.values[i].shields.retain { s => s.to >= now }
+        let on = c.fighters.values[i].shields.any({ s => s.from < now })
+        if on != c.fighters.values[i].protected {
+            c.fighters.values[i].protected = on
+            c.events.push(.Protected { entity, on })
+        }
+        if c.fighters.values[i].staggered && c.fighters.values[i].stagger_until <= now {
+            c.fighters.values[i].staggered = false
+            c.events.push(.Staggered { entity, on: false })
+        }
+        for wait in c.fighters.values[i].waits {
+            if wait.until <= now { c.events.push(.Ready { entity, name: wait.name.clone() }) }
+        }
+        c.fighters.values[i].waits.retain { wait => wait.until > now }
+    }
+}
+
+/// Take the damage, and only then decide who staggers or falls.
+priv fn combat_land(mut c: Combat, mut blows: Vec<CombatHit>) {
+    for i in 0..blows.len() {
+        let blow = blows[i]
+        let .Some(row) = c.fighters.row(blow.victim) else { continue }
+        let left = (c.fighters.values[row].health-blow.damage).max(0.0)
+        c.fighters.values[row].health = left
+        blows[i].defeated = left <= 0.0
+        blow.defeated = left <= 0.0
+        c.events.push(.Hit(blow))
+        if c.fighters.values[row].defeated { continue }
+        let grace = c.fighters.values[row].settings.grace
+        if grace > 0 { c.fighters.values[row].shields.push(CombatShield { from: c.now, to: c.now+grace }) }
+        if left <= 0.0 {
+            c.fighters.values[row].defeated = true
+            c.fighters.values[row].shields.clear()
+            c.fighters.values[row].stagger_until = 0
+            c.fighters.values[row].staggered = false
+            combat_interrupt(mut c,blow.victim)
+            c.events.push(.Defeated { entity: blow.victim, by: blow.attacker })
+        } else if blow.stagger > 0 {
+            let until = c.now+blow.stagger
+            if until > c.fighters.values[row].stagger_until { c.fighters.values[row].stagger_until = until }
+            combat_interrupt(mut c,blow.victim)
+            if !c.fighters.values[row].staggered {
+                c.fighters.values[row].staggered = true
+                c.events.push(.Staggered { entity: blow.victim, on: true })
+            }
+        }
+    }
+}
+
+priv fn combat_interrupt(mut c: Combat, entity: Entity) {
+    if combat_drop(mut c,entity) is .Some(id) {
+        c.events.push(.Finished { attacker: entity, swing: id, cancelled: true })
+    }
+}
+
+priv fn combat_finish(mut c: Combat) {
+    for s in mut c.swings {
+        s.age += 1
+        for p in mut s.parts { p.last = p.now }
+        if s.age >= combat_length(s.plan) {
+            c.events.push(.Finished { attacker: s.attacker, swing: s.id, cancelled: false })
+        }
+    }
+    c.swings.retain { s => s.age < combat_length(s.plan) }
+    for i in 0..c.fighters.len() {
+        for p in mut c.fighters.values[i].parts { p.last = p.now }
+    }
+}

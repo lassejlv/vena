@@ -1,0 +1,174 @@
+namespace vigil
+
+/// Plays the whole encounter with the keys and the mouse a player has. It reads
+/// the game and returns input, so a recording of it is an ordinary recording.
+pub struct Pilot {
+    /// The next point of the way in.
+    next: u64 = 0,
+    /// Ticks to go on holding jump.
+    hold: u64 = 0,
+    /// Ticks until the next click, so that every click is a press of its own.
+    wait: u64 = 0,
+    way: vena.NavAgent = vena.NavAgent.new(stop: 0.05),
+    keys: vena.Input = vena.Input.new(),
+}
+
+/// Where to go and what to press.
+@derive(Copy)
+priv struct Plan { walk: vena.Vec3 = vena.Vec3 {}, look: vena.Vec3 = vena.Vec3 {}, aim: bool = false, click: bool = false, use: bool = false }
+
+pub fn Pilot.steer(mut p: Pilot, w: vena.World, g: Vigil) -> vena.Input {
+    let keys = p.keys
+    keys.clear_edges()
+    p.hold = if p.hold > 0 { p.hold-1 } else { 0 }
+    p.wait = if p.wait > 0 { p.wait-1 } else { 0 }
+    let plan = if g.now.phase == .Playing { p.plan(w,g) } else { Plan {} }
+    let way = plan.walk
+    // Eight directions, like the keys. The camera makes up the rest.
+    let side = way.dot(g.now.follow.heading(1.0,0.0))
+    let ahead = way.dot(g.now.follow.heading(0.0,1.0))
+    let look = if plan.look.length() > 0.0 { plan.look } else { way }
+    keys.dx = 0.0
+    keys.dy = 0.0
+    if look.length() > 0.0 {
+        let turn = wrap(yaw_to(look)-g.now.follow.yaw)
+        let tilt = (if plan.aim { -std.f32.atan2(look.y,flat(look).length()) } else { 0.28 })-g.now.follow.pitch
+        keys.dx = std.f32.round((-turn*0.22/LOOK).clamp(-34.0,34.0))
+        keys.dy = std.f32.round((tilt*0.22/LOOK).clamp(-20.0,20.0))
+        // The last bit of a turn is less than one unit.
+        if keys.dx == 0.0 && turn.abs() > LOOK { keys.dx = if turn > 0.0 { -1.0 } else { 1.0 } }
+        if keys.dy == 0.0 && tilt.abs() > LOOK { keys.dy = if tilt > 0.0 { 1.0 } else { -1.0 } }
+    }
+    let click = plan.click && p.wait == 0
+    if click { p.wait = 14 }
+    keys.set(.MouseLeft,click)
+    keys.set(.MouseRight,plan.aim)
+    keys.set(.E,plan.use && !keys.down(.E))
+    keys.set(.Space,p.hold > 0)
+    keys.set(.D,side > 0.3827)
+    keys.set(.A,side < -0.3827)
+    keys.set(.W,ahead > 0.3827)
+    keys.set(.S,ahead < -0.3827)
+    p.keys = keys
+    keys
+}
+
+pub fn Pilot.plan(mut p: Pilot, w: vena.World, g: Vigil) -> Plan {
+    let feet = v(0.0,-HIP,0.0)
+    let at = middle(w,g.now.player.body).add(feet)
+    let lever = v(g.course.stand.x,0.2,g.course.stand.z)
+    if at.z > 21.0 || at.y < -0.5 { return p.enter(g,at) }
+    if g.now.raised is .None { return p.visit(g,at,lever,true) }
+    let guard = middle(w,g.now.guard.body)
+    if !g.now.guard.up() {
+        let away = g.course.brazier.sub(at)
+        return p.visit(g,at,v(g.course.brazier.x,0.4,g.course.brazier.z+1.2),flat(away).length() < 1.7)
+    }
+    let first = g.now.raised == .Some(g.course.first)
+    let far = guard.add(feet).sub(at).length()
+    let left = g.now.health(g.now.guard.body)
+    // Up here or down there: once it is this close, it is a fight.
+    if far <= 4.5 && g.now.foe.state != .Patrol { return p.fight(w,g,at,guard) }
+    if first && left == 1.0 {
+        // Up to the second lantern, and the first bolt from behind the parapet.
+        if !g.now.reached.contains("checkpoint-2") { return p.visit(g,at,v(-11.3,1.5,-7.3),false) }
+        let perch = v(-9.6,1.5,-8.9)
+        if flat(perch.sub(at)).length() > 0.4 { return p.visit(g,at,perch,false) }
+        return p.shoot(w,g,at,guard)
+    }
+    // Back to the lever, with the guard on the way. Shut the gate in its face.
+    if first && left > 0.5 { return p.visit(g,at,lever,true) }
+    let calm = g.now.foe.state == .Patrol
+    if far > 4.5 {
+        if sight(w,g,guard) && far < 17.0 { return p.shoot(w,g,at,guard) }
+        // Go and find a guard that has given up. Wait for one that is on its way.
+        if calm { return Plan { walk: p.toward(g,at,guard.add(feet)) } }
+        let post = v(-1.0,0.0,9.5)
+        return Plan { walk: if flat(post.sub(at)).length() > 0.5 && at.z > 1.5 { p.toward(g,at,post) } else { vena.Vec3 {} }, look: flat(guard.sub(at)).unit() }
+    }
+    p.fight(w,g,at,guard)
+}
+
+/// The authored way in: stairs, a jump, the gatehouse.
+pub fn Pilot.enter(mut p: Pilot, g: Vigil, at: vena.Vec3) -> Plan {
+    while p.next < g.course.route.len() {
+        let step = g.course.route[p.next]
+        let away = flat(step.at.sub(at))
+        // Past it counts too, after a jump or a new start.
+        if away.length() > 0.4 && step.at.z < at.z+0.2 { break }
+        p.next += 1
+        if step.step == .Leap { p.hold = 20 }
+    }
+    if p.next >= g.course.route.len() { return Plan {} }
+    Plan { walk: flat(g.course.route[p.next].at.sub(at)).unit() }
+}
+
+pub fn Pilot.visit(mut p: Pilot, g: Vigil, at: vena.Vec3, goal: vena.Vec3, use: bool) -> Plan {
+    let gap = flat(goal.sub(at)).length()
+    if gap < 0.35 || (use && gap < 0.7) { return Plan { use: use && g.now.player.act == .Free } }
+    let way = p.toward(g,at,goal)
+    if way.length() == 0.0 && gap < 1.2 { way = flat(goal.sub(at)).unit() }
+    Plan { walk: way }
+}
+
+priv fn sight(w: vena.World, g: Vigil, guard: vena.Vec3) -> bool {
+    let from = middle(w,g.now.player.body).add(v(0.0,0.45,0.0))
+    let away = guard.add(v(0.0,0.2,0.0)).sub(from)
+    away.length() < 22.0 && w.cast(vena.Ray { origin: from, direction: away },distance: 24.0,ignore: .Some(g.now.player.body)) is .Some(hit) && hit.entity == g.now.guard.body
+}
+
+pub fn Pilot.shoot(mut p: Pilot, w: vena.World, g: Vigil, at: vena.Vec3, guard: vena.Vec3) -> Plan {
+    let from = at.add(v(0.0,HIP+g.now.follow.height,0.0)).add(g.now.follow.heading(1.0,0.0).mul(g.tuning.shoulder))
+    // A little ahead of a guard on the move.
+    let lead = g.now.guard.walker.velocity.mul(guard.sub(from).length()/g.tuning.bolt.speed+0.12)
+    let look = guard.add(v(0.0,0.25,0.0)).add(lead).sub(from)
+    let on = wrap(yaw_to(look)-g.now.follow.yaw).abs() < 0.03
+    Plan { look, aim: true, click: on && g.now.combat.cooldown(g.now.player.body,g.tuning.bolt.name) == 0 && sight(w,g,guard) && !g.now.foe.blocks(at) && guard.sub(from).length() < 18.0 }
+}
+
+pub fn Pilot.toward(mut p: Pilot, g: Vigil, at: vena.Vec3, goal: vena.Vec3) -> vena.Vec3 {
+    p.way.go(goal)
+    p.way.steer(g.mesh,at,[],1.0/60.0)
+}
+
+/// Step back from a sweep and aside from a lunge, then in while the guard is open.
+pub fn Pilot.fight(mut p: Pilot, w: vena.World, g: Vigil, at: vena.Vec3, guard: vena.Vec3) -> Plan {
+    let away = flat(guard.sub(at))
+    let far = away.length()
+    let look = away.unit()
+    let f: view Foe = g.now.foe
+    if f.state is .Windup | .Strike {
+        if f.plan == .Sweep { return Plan { walk: if far < 3.4 { clear_of(w,g,at,guard) } else { vena.Vec3 {} }, look } }
+        // Late, when it no longer turns.
+        if f.state == .Windup && f.age+f.settings.lunge.lock < f.settings.lunge.tell { return Plan { look } }
+        let side = v(-look.z,0.0,look.x)
+        if !room(w,g,side,2.0) { side = side.mul(-1.0) }
+        return Plan { walk: side, look }
+    }
+    let open = f.state is .Recover | .Stagger
+    if open && far < 1.75 { return Plan { look, click: f.state == .Recover } }
+    if open { return Plan { walk: look, look } }
+    Plan { walk: if far < 2.4 { clear_of(w,g,at,guard) } else { vena.Vec3 {} }, look }
+}
+
+/// The open direction that leads farthest from the guard.
+priv fn clear_of(w: vena.World, g: Vigil, at: vena.Vec3, guard: vena.Vec3) -> vena.Vec3 {
+    let best = vena.Vec3 {}
+    let most: f32 = 0.0
+    for i in 0..16 {
+        let way = forward_of(i.to_f32()*std.f32.TAU/16.0)
+        let there = at.add(way.mul(2.0))
+        if !room(w,g,way,2.0) { continue }
+        let far = flat(there.sub(guard)).length()
+        if far > most {
+            most = far
+            best = way
+        }
+    }
+    best
+}
+
+priv fn room(w: vena.World, g: Vigil, way: vena.Vec3, far: f32) -> bool {
+    let body = vena.Body { shape: .Capsule { radius: RADIUS-0.03, half_length: 0.3 } }
+    w.sweep(body,vena.Transform { translation: middle(w,g.now.player.body) },way.mul(far),ignore: .Some(g.now.player.body)) is .None
+}

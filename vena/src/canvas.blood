@@ -109,8 +109,7 @@ pub fn Canvas.capture(mut s: Canvas, on: bool) needs { Platform } {
     if on == s.captured { return }
     if std.os.target() is .MacOs {
         s.captured = on
-        let _ = Platform.associate_mouse(!on)
-        if on { Platform.hide_cursor(Platform.cursor_class()) } else { Platform.show_cursor(Platform.cursor_class()) }
+        mac_hold_pointer(on)
     }
 }
 

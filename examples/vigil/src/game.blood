@@ -1,0 +1,541 @@
+namespace vigil
+
+// One mouse unit turns the camera this far. Keys and sticks turn it at a speed.
+priv const LOOK: f32 = 0.004
+priv const TURN: f32 = 2.6
+priv const TILT: f32 = 1.8
+
+/// A copy of the encounter and of everything in the world that it moves.
+pub struct Memory { now: Encounter, mesh: vena.NavMesh, poses: Vec<(vena.Entity,vena.Transform)> }
+
+pub struct Vigil {
+    course: Course,
+    mesh: vena.NavMesh,
+    /// Both models as they were loaded.
+    warden: Puppet,
+    sentry: Puppet,
+    tuning: Tuning = Tuning {},
+    now: Encounter,
+    /// Where a defeat resumes from.
+    memory: Option<Memory> = .None,
+    defeats: u64 = 0,
+    cues: Vec<Cue> = [],
+    actions: vena.Actions = default_actions(),
+    menu: Menu = Menu {},
+    /// The mouse should belong to the game. World.capture_pointer takes this.
+    pointer: bool = false,
+    revision: u64 = 0,
+    demo: bool = false,
+    pilot: Pilot = Pilot {},
+    feed: vena.Input = vena.Input.new(),
+    look: Look = Look {},
+}
+
+// Everything the encounter moves, down to the bones that carry the weapons.
+priv fn movers(w: vena.World, g: Vigil) -> Vec<vena.Entity> {
+    let all: Vec<vena.Entity> = [g.now.player.body,g.now.guard.body]
+    for e in gates(w,g.course) { all.push(e) }
+    g.warden.parts(mut all)
+    g.sentry.parts(mut all)
+    all
+}
+
+pub fn Vigil.remember(mut g: Vigil, w: vena.World) {
+    let poses: Vec<(vena.Entity,vena.Transform)> = []
+    for e in movers(w,g) { if w.transforms.get(e) is .Some(t) { poses.push((e,t)) } }
+    g.memory = .Some(Memory { now: g.now.clone(), mesh: g.mesh.clone(), poses: move poses })
+}
+
+/// Put the copy back. The copy stays, so this can be done any number of times.
+pub fn Vigil.resume(mut g: Vigil, mut w: vena.World) {
+    let .Some(m) = g.memory.clone() else { return }
+    for p in m.poses { let _ = w.transforms.edit(p.0) { t => t = p.1 } }
+    g.now = m.now.clone()
+    g.mesh = m.mesh.clone()
+    stand_bodies(mut w,g.now)
+    g.pilot = Pilot { keys: g.pilot.keys }
+}
+
+// Nobody trips over a guard who is down.
+priv fn stand_bodies(mut w: vena.World, now: Encounter) {
+    let up = now.guard.up()
+    let _ = w.physics.bodies.edit(now.guard.body) { b => b.active = up }
+}
+
+priv fn begin(mut w: vena.World, mut g: Vigil) {
+    let player = g.now.player.body
+    let guard = g.now.guard.body
+    g.now = new_encounter(w,g.course,g.tuning,(player,g.warden.clone()),(guard,g.sentry.clone()))
+    let here = vena.Transform { translation: g.course.start, rotation: vena.Quat.y_rotation(g.course.start_yaw) }
+    let there = vena.Transform { translation: g.course.post, rotation: vena.Quat.y_rotation(g.course.post_yaw) }
+    let _ = w.transforms.edit(player) { t => t = here }
+    let _ = w.transforms.edit(guard) { t => t = there }
+    stand_bodies(mut w,g.now)
+    place_gates(mut w,g)
+    let _ = g.mesh.track(w,gates(w,g.course))
+    let quiet: Vec<Cue> = []
+    let _ = g.now.player.pose(mut w,.None,false,0.0,mut quiet)
+    let _ = g.now.guard.pose(mut w,.None,false,0.0,mut quiet)
+    g.defeats = 0
+    g.pilot = Pilot { keys: g.pilot.keys }
+    g.remember(w)
+}
+
+/// Take over a new version of the level. The encounter carries on in it.
+priv fn follow_level(mut w: vena.World, mut g: Vigil) {
+    if g.revision == w.scene_revision() { return }
+    let .Some(doc) = w.scene_doc() else { return }
+    let next = read_course(doc) catch { vena.EngineError { .. } => return }
+    g.revision = w.scene_revision()
+    let changed = next.id != g.course.id
+    g.course = move next
+    g.mesh = survey(w,g.course) catch { vena.EngineError { .. } => g.mesh.clone() }
+    if g.memory.clone() is .Some(m) {
+        m.mesh = g.mesh.clone()
+        g.memory = .Some(move m)
+    }
+    if changed {
+        begin(mut w,mut g)
+        return
+    }
+    let (walk,jump,guard) = (g.course.speed,g.course.jump_height,g.course.guard_speed)
+    g.now.player.walker.settings.speed = walk
+    g.now.player.walker.settings.jump_height = jump
+    g.now.foe.settings.run = guard
+}
+
+/// The floor of the level, with the gates where they are now.
+priv fn survey(w: vena.World, c: Course) -> vena.NavMesh fails { vena.EngineError } {
+    let mesh = vena.NavMesh.from_colliders(w,mask: GROUND_LAYER)?
+    let _ = mesh.track(w,gates(w,c))
+    mesh
+}
+
+priv fn gates(w: vena.World, c: Course) -> Vec<vena.Entity> {
+    let all: Vec<vena.Entity> = []
+    for gate in c.gates { if w.scene_entity(gate.id) is .Some(e) { all.push(e) } }
+    all
+}
+
+priv fn level_system(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) { follow_level(mut w,mut g) }
+
+// The autopilot looks at the world before a tick, as a driver outside does.
+priv fn autopilot(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
+    if !g.demo { return }
+    let pilot = g.pilot.clone()
+    g.feed = pilot.steer(w,g)
+    g.pilot = move pilot
+}
+
+priv fn screens(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
+    g.cues.clear()
+    let keys = if g.demo { g.feed } else { frame.input }
+    if g.menu.open { navigate(mut g.menu,mut g.actions,keys) }
+    else if g.actions.pressed(keys,"controls") { g.menu.open = true; g.menu.note = "" }
+    else if g.actions.pressed(frame.input,"back") { w.exit_requested = true }
+    w.physics.paused = g.menu.open
+    g.pointer = !g.menu.open && g.now.phase == .Playing
+    w.capture_pointer = g.pointer
+}
+
+// Before physics: read the input, turn the camera, and let the guard decide.
+priv fn decide(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
+    if g.menu.open { return }
+    let keys = if g.demo { g.feed } else { frame.input }
+    let dt = frame.time.delta
+    let free = g.now.phase != .Defeated && g.now.player.up()
+    let aiming = free && g.actions.down(keys,"aim") && g.now.player.walker.grounded
+    let fine: f32 = if aiming { 0.6 } else { 1.0 }
+    let drag = g.actions.stick_motion(keys,"look")
+    let turn = g.actions.axis_value(keys,"turn")*TURN*dt+drag.x*LOOK
+    let tilt = g.actions.axis_value(keys,"tilt")*TILT*dt+drag.y*LOOK
+    g.now.follow.look(-turn*fine,-tilt*fine)
+    let t: view Tuning = g.tuning
+    g.now.follow.distance = if aiming { t.close } else { t.far }
+    g.now.follow.fov = if aiming { t.narrow } else { t.wide }
+    g.now.follow.height += ((if aiming { t.higher } else { t.high })-g.now.follow.height)*(1.0-std.f32.exp(-10.0*dt))
+    let stick = g.actions.stick_value(keys,"move")
+    let far = std.f32.sqrt(stick.x*stick.x+stick.y*stick.y)
+    let pace = (if aiming || g.actions.down(keys,"walk") || far < 0.7 { t.walk/g.course.speed } else { 1.0 })/far.max(0.001)
+    let walk = vena.WalkIntent {
+        direction: g.now.follow.heading(stick.x,stick.y).mul(pace),
+        jump_pressed: !aiming && g.actions.pressed(keys,"jump"), jump_held: g.actions.down(keys,"jump"),
+    }
+    g.now.wish = if free { Wish { walk, aiming, use: g.actions.pressed(keys,"use") } } else { Wish {} }
+    g.now.pressed += dt
+    if free && g.actions.pressed(keys,"attack") { g.now.pressed = 0.0 }
+    if aiming { g.now.aim = aim_point(w,g) }
+
+    if g.now.guard.up() { rouse(w,mut g,dt) }
+    move_gates(mut w,mut g,dt)
+}
+
+/// The guard looks, listens and decides, and Combat hears about it.
+priv fn rouse(w: vena.World, mut g: Vigil, dt: f32) {
+    let me = g.now.guard.body
+    let foe = g.now.player.body
+    if g.now.player.speed() > RUNS && g.now.player.walker.grounded { let reach = g.tuning.steps; g.now.noises.push(vena.Noise { at: middle(w,foe), reach, source: .Some(foe) }) }
+    let view = g.now.foe.look(w,me,if g.now.player.up() { .Some(foe) } else { .None },g.now.noises)
+    view.hurt = g.now.hurt
+    g.now.hurt = .None
+    g.now.noises.clear()
+    let before = g.now.foe.state
+    g.now.intent = g.now.foe.decide(view,dt)
+    let state = g.now.foe.state
+    if state == .Chase && before == .Notice { g.cues.push(.Noticed) }
+    if state == .Stagger { let _ = g.now.combat.cancel(me) }
+    if g.now.intent.swing is .Some(m) {
+        let a = g.now.foe.attack(m)
+        let plan = if m == .Sweep { g.tuning.sweep.clone() } else { g.tuning.lunge.clone() }
+        plan.volumes = g.now.guard.acting.puppet.blade.clone()
+        plan.windup = a.tell
+        plan.active = a.strike
+        plan.recovery = a.opening
+        if g.now.combat.swing(me,plan) is .Some(_) {
+            g.now.guard.begin(.Swing)
+            if m == .Lunge { g.now.guard.acting.start("lunge") }
+            g.cues.push(.Windup)
+        }
+    }
+    if g.now.foe.blocks(middle(w,foe)) { let _ = g.now.combat.protect(me,1) }
+}
+
+/// What a bolt would hit: the middle of the picture, or the guard if the
+/// guard is almost there.
+priv fn aim_point(w: vena.World, g: Vigil) -> vena.Vec3 {
+    let f: view vena.Follow = g.now.follow
+    let from = middle(w,g.now.player.body).add(v(0.0,f.height,0.0)).add(f.heading(1.0,0.0).mul(g.tuning.shoulder))
+    let (rise,level) = std.f32.sin_cos(f.pitch)
+    let ahead = forward_of(f.yaw).mul(level).add(v(0.0,-rise,0.0))
+    if g.now.guard.up() {
+        let away = middle(w,g.now.guard.body).add(v(0.0,0.25,0.0)).sub(from)
+        let near = 0.03+0.35/away.length().max(1.0)
+        if away.unit().dot(ahead) > std.f32.cos(near)
+            && w.cast(vena.Ray { origin: from, direction: away },distance: 30.0,ignore: .Some(g.now.player.body)) is .Some(hit)
+            && hit.entity == g.now.guard.body { return hit.point }
+    }
+    if w.cast(vena.Ray { origin: from, direction: ahead },distance: 40.0,ignore: .Some(g.now.player.body)) is .Some(hit) { hit.point }
+    else { from.add(ahead.mul(40.0)) }
+}
+
+priv fn move_gates(mut w: vena.World, mut g: Vigil, dt: f32) {
+    let .Some(raised) = g.now.raised else { return }
+    let (lift,fall) = (g.tuning.lift,g.tuning.fall)
+    for i in 0..g.now.gates.len() {
+        let up = g.now.gates[i]
+        if i == raised { up = (up+dt/lift).min(1.0) } else {
+            up = (up-dt/fall).max(0.0)
+            // It waits for anyone underneath.
+            if beneath(w,g,i,up) { up = g.now.gates[i] }
+        }
+        g.now.gates[i] = up
+    }
+    place_gates(mut w,g)
+}
+
+priv fn gate_pose(gate: Gateway, up: f32) -> vena.Vec3 { gate.at.add(v(0.0,up*(2.0*gate.half.y-0.12),0.0)) }
+
+priv fn beneath(w: vena.World, g: Vigil, i: u64, up: f32) -> bool {
+    let gate: view Gateway = g.course.gates[i]
+    let bottom = gate_pose(gate,up).y-gate.half.y
+    for body in [g.now.player.body,g.now.guard.body] {
+        let away = middle(w,body).sub(gate.at)
+        if away.x.abs() < gate.half.x+RADIUS && away.z.abs() < gate.half.z+RADIUS+0.05
+            && middle(w,body).y+HIP+0.05 > bottom && w.physics.bodies.get_view(body) is .Some(b) && b.active { return true }
+    }
+    false
+}
+
+priv fn place_gates(mut w: vena.World, g: Vigil) {
+    for i in 0..g.course.gates.len() {
+        let .Some(e) = w.scene_entity(g.course.gates[i].id) else { continue }
+        let at = gate_pose(g.course.gates[i],g.now.gates[i])
+        let _ = w.transforms.edit(e) { t => t.translation = at }
+    }
+}
+
+/// The lever or the brazier, if it is close enough to touch.
+pub fn Vigil.usable(g: Vigil, w: vena.World) -> Option<Usable> {
+    if g.now.phase != .Playing || !g.now.player.walker.grounded { return .None }
+    let at = middle(w,g.now.player.body)
+    if flat(g.course.stand.sub(at)).length() < g.tuning.hand { return .Some(.Lever) }
+    if flat(g.course.brazier.sub(at)).length() < g.tuning.warm { return .Some(.Brazier) }
+    .None
+}
+
+// After physics: both characters move, then weapons meet, then what follows from it.
+priv fn play(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
+    if g.menu.open { return }
+    let keys = if g.demo { g.feed } else { frame.input }
+    if g.actions.pressed(keys,"restart") {
+        begin(mut w,mut g)
+        return
+    }
+    let dt = frame.time.delta
+    g.now.ticks += 1
+    g.now.since += dt
+    let _ = g.mesh.track(w,gates(w,g.course))
+    player_turn(mut w,mut g,dt)
+    guard_turn(mut w,mut g,dt)
+    exchange(w,mut g,dt)
+    stand_bodies(mut w,g.now)
+    let player = g.now.player.body
+    g.now.follow.tick(w,player,dt)
+    keep(w,mut g)
+    if g.now.phase == .Defeated && g.now.since > g.tuning.defeat {
+        g.defeats += 1
+        g.resume(mut w)
+        g.cues.push(.Resumed)
+    }
+}
+
+priv fn player_turn(mut w: vena.World, mut g: Vigil, dt: f32) {
+    let wish = g.now.wish
+    let me = g.now.player.body
+    let at = middle(w,me)
+    if g.now.player.act == .Free && g.now.phase == .Playing { start_act(w,mut g,wish) }
+    let intent = wish.walk
+    match g.now.player.act {
+        .Free => {},
+        // A step into the swing as it comes round, and nothing before or after.
+        .Swing => intent = vena.WalkIntent { direction: forward_of(g.now.player.facing).mul(if g.now.player.acting.time > 0.06 && g.now.player.acting.time < 0.24 { 0.6 } else { 0.0 }) },
+        .Cast => intent = vena.WalkIntent { direction: wish.walk.direction.mul(0.5) },
+        // To the spot where the hand meets the handle.
+        .Use => intent = vena.WalkIntent { direction: if g.usable(w) == .Some(.Lever) { flat(g.course.stand.sub(at)).mul(9.0/g.course.speed) } else { vena.Vec3 {} } },
+        .Down | .Hurt => intent = vena.WalkIntent {},
+    }
+    match g.now.player.act {
+        .Free | .Cast => if wish.aiming || g.now.player.act == .Cast {
+            let yaw = g.now.follow.yaw
+            g.now.player.turn(yaw,18.0,dt)
+        } else if intent.direction.length() > 0.05 { g.now.player.turn(yaw_to(intent.direction),13.0,dt) },
+        .Use => { let to = if g.usable(w) == .Some(.Lever) { g.course.stand_yaw } else { yaw_to(g.course.brazier.sub(at)) }; g.now.player.turn(to,10.0,dt) },
+        .Swing | .Hurt | .Down => {},
+    }
+    if intent.direction.length() > 0.0 && g.now.player.walker.grounded { g.now.learned.walk = true }
+    let was = g.cues.len()
+    g.now.player.travel(mut w,intent,wish.aiming,dt,mut g.cues)
+    for i in was..g.cues.len() {
+        if g.cues[i] is .Jump { g.now.learned.jump = true }
+        if g.cues[i] is .Land(_) { let reach = g.tuning.landing; g.now.noises.push(vena.Noise { at, reach, source: .Some(me) }) }
+    }
+    let aim: Option<vena.Vec3> = if wish.aiming || g.now.player.act == .Cast { .Some(g.now.aim) } else { .None }
+    for mark in g.now.player.pose(mut w,aim,false,dt,mut g.cues) {
+        if mark == "use" { operate(w,mut g) }
+        if mark != "release" { continue }
+        // From the end of the staff, where it is in this tick.
+        let from = g.now.player.acting.tip(w)
+        let away = g.now.aim.sub(from)
+        if away.length() < 0.6 || away.dot(forward_of(g.now.player.facing)) < 0.0 { away = forward_of(g.now.player.facing) }
+        if g.now.combat.shoot(me,from,away,g.tuning.bolt) is .Some(_) { g.cues.push(.Cast(from)) }
+    }
+    if (g.now.player.act == .Cast || g.now.player.act == .Use) && g.now.player.acting.over() { g.now.player.begin(.Free) }
+}
+
+priv fn start_act(w: vena.World, mut g: Vigil, wish: Wish) {
+    let at = middle(w,g.now.player.body)
+    if wish.use && g.usable(w) is .Some(u) {
+        if u == .Brazier && g.now.guard.up() { g.cues.push(.NotYet) } else { g.now.player.begin(.Use) }
+        return
+    }
+    if g.now.pressed > g.tuning.buffer || !g.now.player.walker.grounded { return }
+    let me = g.now.player.body
+    if !g.now.combat.can_act(me) { return }
+    if wish.aiming {
+        let wait = g.now.combat.cooldown(me,g.tuning.bolt.name).to_f32()/60.0
+        if wait > 0.0 {
+            // Almost ready: the press waits. Otherwise it is refused, and gone.
+            if wait <= g.tuning.buffer-g.now.pressed { return }
+            g.cues.push(.NotReady(at))
+            g.now.pressed = 1.0
+            return
+        }
+        g.now.learned.cast = true
+        g.now.player.begin(.Cast)
+    } else {
+        // Swing where the player walks or else looks, or at the guard when that is close to it.
+        let to = if wish.walk.direction.length() > 0.05 { yaw_to(wish.walk.direction) } else { g.now.follow.yaw }
+        let away = middle(w,g.now.guard.body).sub(at)
+        if g.now.guard.up() && away.length() < 3.0 && wrap(yaw_to(away)-to).abs() < 1.2 { to = yaw_to(away) }
+        g.now.player.facing = to
+        let plan = g.tuning.swing.clone()
+        plan.volumes = g.now.player.acting.puppet.blade.clone()
+        if g.now.combat.swing(me,plan) is .None { return }
+        g.now.player.begin(.Swing)
+    }
+    g.now.pressed = 1.0
+}
+
+/// The hand is on the lever, or at the brazier.
+priv fn operate(w: vena.World, mut g: Vigil) {
+    let .Some(u) = g.usable(w) else { return }
+    let at = middle(w,g.now.player.body)
+    if u == .Lever {
+        let next = if g.now.raised is .Some(i) { (i+1)%g.course.gates.len() } else { g.course.first }
+        g.now.raised = .Some(next)
+        g.now.learned.pull = true
+        g.cues.push(.Pull)
+        // A calm guard thinks nothing of a gate. One that looks for someone knows
+        // who stands at the lever.
+        let reach = g.tuning.lever
+        if g.now.foe.state != .Patrol { g.now.noises.push(vena.Noise { at, reach }) }
+    } else {
+        g.now.phase = .Won
+        g.now.since = 0.0
+        g.cues.push(.Lit)
+    }
+}
+
+priv fn guard_turn(mut w: vena.World, mut g: Vigil, dt: f32) {
+    let me = g.now.guard.body
+    let at = middle(w,me)
+    let intent = vena.WalkIntent {}
+    if g.now.guard.up() {
+        g.now.guard.facing = g.now.intent.yaw
+        let heading = vena.Vec3 {}
+        let blind = if g.now.intent.step.length() > 0.0 { g.now.foe.forward() } else { vena.Vec3 {} }
+        if g.now.intent.go is .Some(goal) {
+            // On its rounds it makes room. Hunting, it goes for whoever stands in a doorway.
+            let others: Vec<vena.Vec3> = if g.now.foe.state == .Patrol { [middle(w,g.now.player.body)] } else { [] }
+            g.now.way.go(goal)
+            heading = g.now.way.steer(g.mesh,at,others,dt)
+            // The player stands on something. It goes as close as it can.
+            if g.now.way.state is .NoWay | .OffMesh && g.now.foe.memory.seen {
+                heading = flat(goal.sub(at)).unit()
+                blind = heading
+            }
+        } else { g.now.way.halt() }
+        // It leaves its stance at full speed.
+        if g.now.foe.state == .Strike && g.now.foe.age == 0 { let leap = g.now.intent.step; g.now.guard.walker.velocity = leap }
+        intent = g.now.intent.walk(heading,g.now.guard.walker)
+        // A lunge brakes in front of the player, so the maul lands and not the guard.
+        let gap = flat(middle(w,g.now.player.body).sub(at))
+        if g.now.foe.state == .Strike && g.now.foe.plan == .Lunge && g.now.player.up() && gap.length() < 1.55 && gap.unit().dot(g.now.foe.forward()) > 0.8 { intent = vena.WalkIntent {} }
+        // Navigation did not look at this way, so it ends at an edge.
+        if blind.length() > 0.0 && w.cast(vena.Ray { origin: at.add(blind.mul(0.8)), direction: v(0.0,-1.0,0.0) },distance: HIP+0.5,ignore: .Some(me)) is .None { intent = vena.WalkIntent {} }
+    }
+    g.now.guard.travel(mut w,intent,false,dt,mut g.cues)
+    let ward = g.now.guard.up() && g.now.foe.state == .Chase
+    let _ = g.now.guard.pose(mut w,.None,ward,dt,mut g.cues)
+}
+
+/// Weapons and bolts move, and both characters answer to what they met.
+priv fn exchange(w: vena.World, mut g: Vigil, dt: f32) {
+    let me = g.now.player.body
+    let him = g.now.guard.body
+    let hits = g.now.combat.tick(w,dt)
+    for event in g.now.combat.events { if event is .Opened { attacker, .. } && attacker == him { g.now.missing = true } }
+    for hit in hits {
+        g.cues.push(.Hit(hit))
+        let push = flat(hit.direction).mul(hit.push)
+        if hit.victim == him {
+            let away = g.now.guard.walker.velocity.add(push)
+            g.now.guard.walker.velocity = away
+            if !hit.bolt { g.now.learned.swing = true }
+            g.now.hurt = .Some(middle(w,hit.attacker))
+        } else {
+            let away = g.now.player.walker.velocity.add(push)
+            g.now.player.walker.velocity = away
+            g.now.missing = false
+        }
+    }
+    for event in g.now.combat.events {
+        match event {
+            .Opened { attacker, .. } => {
+                g.cues.push(.Swing { heavy: attacker == him })
+                if attacker == me { meet_stone(w,g.now.player,him,mut g.cues) }
+            },
+            .Finished { attacker, cancelled, .. } => {
+                if !cancelled { if attacker == him { g.now.guard.begin(.Free) } else { g.now.player.begin(.Free) } }
+            },
+            .Stopped { at, normal, entity, .. } => if entity is .Some(e) && e != me && e != him {
+                g.cues.push(.Clang { at, normal, bolt: true })
+                let reach = g.tuning.impact
+                g.now.noises.push(vena.Noise { at, reach })
+            },
+            .Staggered { entity, on } => {
+                let act: Act = if on { .Hurt } else { .Free }
+                if entity == him { if g.now.guard.up() { g.now.guard.begin(act) } } else if g.now.player.up() { g.now.player.begin(act) }
+            },
+            .Defeated { entity, .. } => if entity == him {
+                g.now.guard.begin(.Down)
+                g.cues.push(.GuardDown)
+            } else {
+                g.now.player.begin(.Down)
+                g.now.phase = .Defeated
+                g.now.since = 0.0
+                g.cues.push(.Defeated)
+            },
+            .Evaded { victim, swing, .. } => if victim == him {
+                // Combat lets a bolt fly on. This one ends on the guard's weapon.
+                let bolt = g.now.combat.bolts.any({ b => b.id == swing })
+                g.now.combat.bolts.retain { b => b.id != swing }
+                let front = forward_of(g.now.guard.facing).mul(0.55)
+                g.cues.push(.Blocked { at: middle(w,him).add(front).add(v(0.0,0.35,0.0)), bolt })
+            },
+            .Swung { .. } | .Fired { .. } | .Hit(_) | .Protected { .. } | .Ready { .. } => {},
+        }
+    }
+    // The blow is over and the player is not where it fell.
+    if g.now.missing && g.now.blow() != .Some(.Active) {
+        g.now.missing = false
+        let at = middle(w,him)
+        if g.now.player.up() && middle(w,me).sub(at).length() < 4.0 && g.now.blow() == .Some(.Recovery) { g.cues.push(.Dodged(at.add(forward_of(g.now.guard.facing).mul(1.2)))) }
+    }
+}
+
+/// A swing at a wall rings.
+priv fn meet_stone(w: vena.World, a: Actor, foe: vena.Entity, mut cues: Vec<Cue>) {
+    let from = middle(w,a.body).add(v(0.0,0.2,0.0))
+    if w.cast(vena.Ray { origin: from, direction: forward_of(a.facing) },distance: 1.15,ignore: .Some(a.body)) is .Some(hit) && hit.entity != foe {
+        cues.push(.Clang { at: hit.point, normal: hit.normal, bolt: false })
+    }
+}
+
+/// Reach a checkpoint: heal, and copy the encounter. With the guard at the
+/// player's heels it waits, so nobody resumes into a blow.
+priv fn keep(w: vena.World, mut g: Vigil) {
+    if g.now.phase != .Playing || !g.now.player.up() { return }
+    let at = middle(w,g.now.player.body)
+    let away = middle(w,g.now.guard.body).sub(at).length()
+    if g.now.guard.up() && g.now.foe.state != .Patrol && away < 9.0 { return }
+    for i in 0..g.course.checkpoints.len() {
+        let c: view Checkpoint = g.course.checkpoints[i]
+        let d = at.sub(c.at).abs()
+        if d.x > c.half.x || d.y > c.half.y || d.z > c.half.z || g.now.reached.contains(c.id) { continue }
+        g.now.reached.push(c.id.clone())
+        let body = g.now.player.body
+        let hurt = g.now.player.acting.puppet.hurt.clone()
+        enlist(mut g.now.combat,w,body,hurt,g.course.player_health,1,g.tuning.grace)
+        g.remember(w)
+        g.cues.push(.Saved)
+        return
+    }
+}
+
+/// The game without a look. Tests and replays run this.
+priv fn simulation(level: str, demo: bool = false) -> vena.App<Vigil> needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let w = vena.World.new()
+    w.load_scene(level,vigil_rules)?
+    let .Some(doc) = w.scene_doc() else { fail vena.EngineError { message: "No level in $level" } }
+    let course = read_course(doc)?
+    let person = vena.Body { shape: .Capsule { radius: RADIUS, half_length: HIP-RADIUS }, motion: .Kinematic, layer: PEOPLE_LAYER }
+    let player = w.spawn(vena.Transform { translation: course.start })
+    let guard = w.spawn(vena.Transform { translation: course.post })
+    assert w.add_body(player,person)
+    assert w.add_body(guard,person)
+    let mesh = survey(w,course)?
+    let (warden,sentry) = (load_puppet(mut w,player,false)?,load_puppet(mut w,guard,true)?)
+    let now = new_encounter(w,course,Tuning {},(player,warden.clone()),(guard,sentry.clone()))
+    let g = Vigil { warden: move warden, sentry: move sentry, course: move course, mesh: move mesh, now: move now, demo, revision: w.scene_revision() }
+    begin(mut w,mut g)
+    let app = vena.App.new(move g)
+    app.world = move w
+    app.add_system(.FixedUpdate,level_system)
+    app.add_system(.FixedUpdate,autopilot)
+    app.add_system(.FixedUpdate,screens)
+    app.add_system(.FixedUpdate,decide)
+    app.add_system(.AfterPhysics,play)
+    app.add_system(.Update,level_system)
+    app
+}

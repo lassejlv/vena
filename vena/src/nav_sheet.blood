@@ -1,0 +1,563 @@
+namespace vena
+
+// A sheet is walkable floor as convex pieces and the openings between them.
+// The mesh keeps one as authored and one per agent radius, where a point can
+// go everywhere an agent of that radius fits.
+priv const NAV_NONE: u32 = 0xffffffff
+
+@derive(Copy)
+priv struct NavPoly {
+    start: u32, count: u32,
+    /// The face it was cut from, which is a piece of the authored sheet.
+    face: u32,
+    island: u32 = NAV_NONE,
+    link: u32 = NAV_NONE,
+    /// Replaced by smaller pieces around an obstacle.
+    dead: bool = false,
+    box: NavBox, floor: NavPlane,
+}
+
+/// An opening along one edge of a piece, in the direction of that edge.
+@derive(Copy)
+priv struct NavLink { to: u32, next: u32, edge: u32, a: NavPoint, b: NavPoint, va: u32, vb: u32 }
+
+priv struct NavGrid { lo: NavPoint = NavPoint {}, cell: f64 = 1.0, nx: u64 = 0, nz: u64 = 0, heads: Vec<u32> = [], items: Vec<u32> = [] }
+
+priv struct NavSheet {
+    radius: f64 = 0.0,
+    step: f64 = 0.0,
+    points: Vec<NavPoint> = [], polys: Vec<NavPoly> = [], links: Vec<NavLink> = [],
+    /// Whether a route may turn at a vertex. Only places beside an edge of the floor need it.
+    corner: Vec<bool> = [],
+    grid: NavGrid = NavGrid {},
+    islands: u64 = 0,
+    // Everything past these belongs to obstacles and goes when they change.
+    points_fixed: u64 = 0, polys_fixed: u64 = 0, links_fixed: u64 = 0, corners_fixed: u64 = 0,
+    cut: Vec<u32> = [], opened: Vec<(u32,u32)> = [], bent: Vec<u32> = [],
+}
+
+@inline(always)
+priv fn nav_outline(s: NavSheet, p: u64) -> [NavPoint] {
+    let start = s.polys[p].start.to_u64()
+    s.points.view_of()[start..start+s.polys[p].count.to_u64()]
+}
+
+priv fn nav_add(mut s: NavSheet, outline: [NavPoint], face: u32, floor: NavPlane) {
+    s.polys.push(NavPoly { start:s.points.len().to_u32(),count:outline.len().to_u32(),face,box:nav_box(outline),floor })
+    for p in outline { s.points.push(p) }
+}
+
+priv fn nav_cells(g: NavGrid, b: NavBox) -> (u64,u64,u64,u64) {
+    let nx = (g.nx-1).to_f64()
+    let nz = (g.nz-1).to_f64()
+    (((b.lo.x-g.lo.x)/g.cell).clamp(0.0,nx).to_u64(),((b.hi.x-g.lo.x)/g.cell).clamp(0.0,nx).to_u64(),
+        ((b.lo.z-g.lo.z)/g.cell).clamp(0.0,nz).to_u64(),((b.hi.z-g.lo.z)/g.cell).clamp(0.0,nz).to_u64())
+}
+
+/// Sort boxes into square cells. An item is listed in every cell it reaches.
+priv fn nav_grid(boxes: [NavBox]) -> NavGrid {
+    if boxes.len() == 0 { return NavGrid {} }
+    let all = boxes[0]
+    let spread: f64 = 0.0
+    for b in boxes {
+        all = NavBox { lo:NavPoint { x:all.lo.x.min(b.lo.x),z:all.lo.z.min(b.lo.z) },
+            hi:NavPoint { x:all.hi.x.max(b.hi.x),z:all.hi.z.max(b.hi.z) } }
+        spread += (b.hi.x-b.lo.x).max(b.hi.z-b.lo.z)
+    }
+    all = nav_grow(all,0.01)
+    let w = all.hi.x-all.lo.x
+    let h = all.hi.z-all.lo.z
+    let cell = (spread/boxes.len().to_f64()).max(0.5).max((w*h/65536.0).sqrt()).max(w.max(h)/4096.0)
+    let g = NavGrid { lo:all.lo,cell,nx:(w/cell).to_u64()+1,nz:(h/cell).to_u64()+1 }
+    let counts: Vec<u32> = Vec.filled(g.nx*g.nz+1,0)
+    for b in boxes {
+        let (x0,x1,z0,z1) = nav_cells(g,b)
+        for z in z0..=z1 { for x in x0..=x1 { counts[z*g.nx+x+1] += 1 } }
+    }
+    for i in 1..counts.len() { counts[i] += counts[i-1] }
+    let fill = counts.clone()
+    let items: Vec<u32> = Vec.filled(counts[counts.len()-1].to_u64(),0)
+    for i in 0..boxes.len() {
+        let (x0,x1,z0,z1) = nav_cells(g,boxes[i])
+        for z in z0..=z1 { for x in x0..=x1 {
+            let k = z*g.nx+x
+            items[fill[k].to_u64()] = i.to_u32()
+            fill[k] += 1
+        } }
+    }
+    g.heads = move counts
+    g.items = move items
+    g
+}
+
+/// Collect the items whose box may reach b, each once and in order.
+priv fn nav_near(g: NavGrid, b: NavBox, mut out: Vec<u32>) {
+    out.clear()
+    if g.nx == 0 { return }
+    if b.hi.x < g.lo.x || b.hi.z < g.lo.z || b.lo.x > g.lo.x+g.cell*g.nx.to_f64() || b.lo.z > g.lo.z+g.cell*g.nz.to_f64() { return }
+    let (x0,x1,z0,z1) = nav_cells(g,b)
+    for z in z0..=z1 { for x in x0..=x1 {
+        for k in g.heads[z*g.nx+x]..g.heads[z*g.nx+x+1] { out.push(g.items[k.to_u64()]) }
+    } }
+    if x1 > x0 || z1 > z0 {
+        out.sort_unstable()
+        out.dedup()
+    }
+}
+
+/// Open the shared part of the edges of two pieces where the floor is level
+/// enough to step across.
+priv fn nav_join(mut s: NavSheet, i: u64, j: u64) {
+    let p = s.polys[i]
+    let q = s.polys[j]
+    if !nav_boxes_touch(p.box,q.box,NAV_TOUCH) { return }
+    let m = p.count.to_u64()
+    let n = q.count.to_u64()
+    for e in 0..m {
+        let a = s.points[p.start.to_u64()+e]
+        let b = s.points[p.start.to_u64()+(e+1)%m]
+        let size = nav_gap(a,b)
+        if size < NAV_TOUCH { continue }
+        let ux = (b.x-a.x)/size
+        let uz = (b.z-a.z)/size
+        for f in 0..n {
+            let c = s.points[q.start.to_u64()+f]
+            let d = s.points[q.start.to_u64()+(f+1)%n]
+            let tc = (c.x-a.x)*ux+(c.z-a.z)*uz
+            let td = (d.x-a.x)*ux+(d.z-a.z)*uz
+            // Neighbours run in opposite directions along the line they share.
+            if tc-td < NAV_TOUCH { continue }
+            let from = td.max(0.0)
+            let to = tc.min(size)
+            if to-from < NAV_TOUCH { continue }
+            let oc = (c.x-a.x)*uz-(c.z-a.z)*ux
+            let od = (d.x-a.x)*uz-(d.z-a.z)*ux
+            let slope = (oc-od)/(tc-td)
+            if (od+slope*(from-td)).abs() > NAV_TOUCH || (od+slope*(to-td)).abs() > NAV_TOUCH { continue }
+            // The height of the step is linear along the edge.
+            let x = nav_lerp(a,b,from/size)
+            let y = nav_lerp(a,b,to/size)
+            let lift = nav_height(q.floor,x)-nav_height(p.floor,x)
+            let last = nav_height(q.floor,y)-nav_height(p.floor,y)
+            let lo: f64 = 0.0
+            let hi: f64 = 1.0
+            for sign in [-1.0f64,1.0] {
+                let g0 = s.step-sign*lift
+                let g1 = s.step-sign*last
+                if g0 < 0.0 && g1 < 0.0 { lo = 1.0; hi = 0.0; break }
+                if g0 < 0.0 { lo = lo.max(g0/(g0-g1)) } else if g1 < 0.0 { hi = hi.min(g0/(g0-g1)) }
+            }
+            if (hi-lo)*(to-from) < NAV_TOUCH { continue }
+            let pa = nav_lerp(x,y,lo)
+            let pb = nav_lerp(x,y,hi)
+            s.links.push(NavLink { to:j.to_u32(),next:p.link,edge:e.to_u32(),a:pa,b:pb,va:NAV_NONE,vb:NAV_NONE })
+            p.link = (s.links.len()-1).to_u32()
+            s.links.push(NavLink { to:i.to_u32(),next:q.link,edge:f.to_u32(),a:pb,b:pa,va:NAV_NONE,vb:NAV_NONE })
+            q.link = (s.links.len()-1).to_u32()
+        }
+    }
+    s.polys[i].link = p.link
+    s.polys[j].link = q.link
+}
+
+/// The stretches of a piece's outline that lead nowhere.
+priv fn nav_walls(s: NavSheet, p: u64, shortest: f64, mut out: Vec<(NavPoint,NavPoint)>) {
+    let poly = s.polys[p]
+    let n = poly.count.to_u64()
+    let open: Vec<(f64,f64)> = []
+    for e in 0..n {
+        let a = s.points[poly.start.to_u64()+e]
+        let b = s.points[poly.start.to_u64()+(e+1)%n]
+        let size = nav_gap(a,b)
+        open.clear()
+        let k = poly.link
+        while k != NAV_NONE {
+            let l = s.links[k.to_u64()]
+            k = l.next
+            if l.edge.to_u64() == e && !s.polys[l.to.to_u64()].dead { open.push((nav_gap(a,l.a),nav_gap(a,l.b))) }
+        }
+        open.sort_unstable_by { x,y => x.0.cmp(y.0) }
+        open.push((size,size))
+        let at: f64 = 0.0
+        for (from,to) in open {
+            if from-at > shortest { out.push((nav_lerp(a,b,at/size),nav_lerp(a,b,(from/size).min(1.0)))) }
+            at = at.max(to)
+        }
+    }
+}
+
+/// Number the pieces that can reach each other.
+priv fn nav_flood(mut s: NavSheet) {
+    for p in mut s.polys { p.island = NAV_NONE }
+    s.islands = 0
+    let stack: Vec<u32> = []
+    for i in 0..s.polys.len() {
+        if s.polys[i].dead || s.polys[i].island != NAV_NONE { continue }
+        let id = s.islands.to_u32()
+        s.islands += 1
+        s.polys[i].island = id
+        stack.push(i.to_u32())
+        while stack.len() > 0 {
+            let p = stack[stack.len()-1].to_u64()
+            stack.truncate(stack.len()-1)
+            let k = s.polys[p].link
+            while k != NAV_NONE {
+                let to = s.links[k.to_u64()].to
+                k = s.links[k.to_u64()].next
+                if !s.polys[to.to_u64()].dead && s.polys[to.to_u64()].island == NAV_NONE {
+                    s.polys[to.to_u64()].island = id
+                    stack.push(to)
+                }
+            }
+        }
+    }
+}
+
+/// Points at one place share a number, unless they are on different floors.
+priv struct NavWeld { cells: Map<(i64,i64),u32>, next: Vec<u32>, spots: Vec<(NavPoint,f64)> }
+
+priv fn nav_weld_find(w: NavWeld, p: NavPoint, y: f64) -> Option<u32> {
+    let x0 = ((p.x-NAV_TOUCH)*64.0).floor().to_i64()
+    let x1 = ((p.x+NAV_TOUCH)*64.0).floor().to_i64()
+    let z0 = ((p.z-NAV_TOUCH)*64.0).floor().to_i64()
+    let z1 = ((p.z+NAV_TOUCH)*64.0).floor().to_i64()
+    for x in x0..=x1 { for z in z0..=z1 {
+        let k = if w.cells.get_view((x,z)) is .Some(head) { head } else { NAV_NONE }
+        while k != NAV_NONE {
+            let (q,h) = w.spots[k.to_u64()]
+            if (h-y).abs() < 0.5 && nav_gap(p,q) <= NAV_TOUCH { return .Some(k) }
+            k = w.next[k.to_u64()]
+        }
+    } }
+    .None
+}
+
+priv fn nav_weld_add(mut w: NavWeld, p: NavPoint, y: f64) -> u32 {
+    if nav_weld_find(w,p,y) is .Some(k) { return k }
+    let key = ((p.x*64.0).floor().to_i64(),(p.z*64.0).floor().to_i64())
+    let id = w.spots.len().to_u32()
+    w.next.push(if w.cells.get_view(key) is .Some(head) { head } else { NAV_NONE })
+    w.spots.push((p,y))
+    let _ = w.cells.put(key,id)
+    id
+}
+
+/// Give the ends of an opening their numbers. Ends with one number are one point.
+priv fn nav_pin(mut l: NavLink, mut weld: NavWeld, floor: NavPlane, first: u32) {
+    let a = nav_weld_add(mut weld,l.a,nav_height(floor,l.a))
+    let b = nav_weld_add(mut weld,l.b,nav_height(floor,l.b))
+    l.a = weld.spots[a.to_u64()].0
+    l.b = weld.spots[b.to_u64()].0
+    l.va = a+first
+    l.vb = b+first
+}
+
+/// Let routes turn at the openings of a piece that end by a wall. Points that
+/// were joined can be a few hairs away from it.
+priv fn nav_mark(mut s: NavSheet, i: u64, walls: [(NavPoint,NavPoint)]) {
+    let k = s.polys[i].link
+    while k != NAV_NONE {
+        let l = s.links[k.to_u64()]
+        k = l.next
+        for (a,b) in walls {
+            if nav_gap(l.a,a).min(nav_gap(l.a,b)) < 3.0*NAV_TOUCH { s.corner[l.va.to_u64()] = true }
+            if nav_gap(l.b,a).min(nav_gap(l.b,b)) < 3.0*NAV_TOUCH { s.corner[l.vb.to_u64()] = true }
+        }
+    }
+}
+
+/// Connect the pieces and find where routes can turn. The pieces are then fixed.
+priv fn nav_finish(mut s: NavSheet) {
+    let boxes: Vec<NavBox> = Vec.with_capacity(s.polys.len())
+    for p in s.polys { boxes.push(nav_grow(p.box,NAV_TOUCH)) }
+    s.grid = nav_grid(boxes)
+    let n = s.grid.nx
+    for z in 0..s.grid.nz { for x in 0..n {
+        let first = s.grid.heads[z*n+x].to_u64()
+        let last = s.grid.heads[z*n+x+1].to_u64()
+        for u in first..last { for v in u+1..last {
+            let i = s.grid.items[u].to_u64()
+            let j = s.grid.items[v].to_u64()
+            if !nav_boxes_touch(boxes[i],boxes[j],0.0) { continue }
+            // Two boxes share many cells. Take the pair in the first of them.
+            let corner = NavPoint { x:boxes[i].lo.x.max(boxes[j].lo.x),z:boxes[i].lo.z.max(boxes[j].lo.z) }
+            let (cx,_,cz,_) = nav_cells(s.grid,NavBox { lo:corner,hi:corner })
+            if cx == x && cz == z { nav_join(mut s,i,j) }
+        } }
+    } }
+    let weld = NavWeld { cells:Map.new(),next:[],spots:[] }
+    for i in 0..s.polys.len() {
+        let floor = s.polys[i].floor
+        let k = s.polys[i].link
+        while k != NAV_NONE {
+            let l = s.links[k.to_u64()]
+            nav_pin(mut s.links[k.to_u64()],mut weld,floor,0)
+            k = l.next
+        }
+    }
+    s.corner = Vec.filled(weld.spots.len(),false)
+    let walls: Vec<(NavPoint,NavPoint)> = []
+    for i in 0..s.polys.len() {
+        walls.clear()
+        nav_walls(s,i,0.00001,mut walls)
+        if walls.is_empty() { continue }
+        nav_mark(mut s,i,walls)
+        let k = s.polys[i].link
+        while k != NAV_NONE {
+            nav_mark(mut s,s.links[k.to_u64()].to.to_u64(),walls)
+            k = s.links[k.to_u64()].next
+        }
+    }
+    nav_flood(mut s)
+    s.points_fixed = s.points.len()
+    s.polys_fixed = s.polys.len()
+    s.links_fixed = s.links.len()
+    s.corners_fixed = s.corner.len()
+}
+
+/// Shrink an authored sheet by a radius, so that what is left is where the
+/// middle of an agent can be. Each wall only reaches floor that it touches or
+/// that is connected to it within the radius, so bridges and floors under them
+/// keep apart.
+priv fn nav_shrink(base: NavSheet, radius: f64) -> NavSheet {
+    let cutters: Vec<Vec<NavSide>> = []
+    let hits: Vec<(u32,u32)> = []
+    let walls: Vec<(NavPoint,NavPoint)> = []
+    let seen: Vec<u32> = Vec.filled(base.polys.len(),NAV_NONE)
+    let queue: Vec<u32> = []
+    if radius > 0.0 {
+        for i in 0..base.polys.len() {
+            walls.clear()
+            // Shorter ones are cracks in the mesh and not walls.
+            nav_walls(base,i,0.01,mut walls)
+            for (a,b) in walls {
+                let id = cutters.len().to_u32()
+                cutters.push(nav_sides([a,b],radius))
+                queue.clear()
+                queue.push(i.to_u32())
+                seen[i] = id
+                let head: u64 = 0
+                while head < queue.len() {
+                    let p = queue[head]
+                    head += 1
+                    hits.push((p,id))
+                    let k = base.polys[p.to_u64()].link
+                    while k != NAV_NONE {
+                        let to = base.links[k.to_u64()].to
+                        k = base.links[k.to_u64()].next
+                        if seen[to.to_u64()] == id { continue }
+                        seen[to.to_u64()] = id
+                        if nav_reach(nav_outline(base,to.to_u64()),a,b) < 1.1*radius { queue.push(to) }
+                    }
+                }
+            }
+        }
+        hits.sort_unstable_by { x,y => x.0.cmp(y.0).then(x.1.cmp(y.1)) }
+    }
+    let s = NavSheet { radius,step:base.step }
+    let at: u64 = 0
+    let pieces: Vec<Vec<NavPoint>> = []
+    for i in 0..base.polys.len() {
+        pieces.clear()
+        let whole: Vec<NavPoint> = []
+        for p in nav_outline(base,i) { whole.push(p) }
+        pieces.push(move whole)
+        while at < hits.len() && hits[at].0.to_u64() == i {
+            let _ = nav_subtract(mut pieces,cutters[hits[at].1.to_u64()])
+            at += 1
+        }
+        for piece in pieces { nav_add(mut s,piece,i.to_u32(),base.polys[i].floor) }
+    }
+    nav_finish(mut s)
+    s
+}
+
+/// Put the sheet back to how it was without obstacles.
+priv fn nav_restore(mut s: NavSheet) {
+    for p in s.cut { s.polys[p.to_u64()].dead = false }
+    let i = s.opened.len()
+    while i > 0 {
+        i -= 1
+        let (p,link) = s.opened[i]
+        s.polys[p.to_u64()].link = link
+    }
+    for v in s.bent { s.corner[v.to_u64()] = false }
+    s.cut.clear()
+    s.opened.clear()
+    s.bent.clear()
+    s.points.truncate(s.points_fixed)
+    s.polys.truncate(s.polys_fixed)
+    s.links.truncate(s.links_fixed)
+    s.corner.truncate(s.corners_fixed)
+}
+
+/// Cut obstacles out of a sheet. Only the floor near them is touched, and the
+/// result depends on the obstacles alone, not on where they were before.
+priv fn nav_block(mut s: NavSheet, blocks: [NavSolid], height: f64) {
+    nav_restore(mut s)
+    let near: Vec<u32> = []
+    let hits: Vec<(u32,u32)> = []
+    for b in 0..blocks.len() {
+        nav_near(s.grid,nav_grow(blocks[b].box,1.1*s.radius),mut near)
+        for p in near { hits.push((p,b.to_u32())) }
+    }
+    hits.sort_unstable_by { x,y => x.0.cmp(y.0).then(x.1.cmp(y.1)) }
+    let pieces: Vec<Vec<NavPoint>> = []
+    let ranges: Vec<(u64,u64)> = []
+    let at: u64 = 0
+    while at < hits.len() {
+        let p = hits[at].0
+        let poly = s.polys[p.to_u64()]
+        pieces.clear()
+        let whole: Vec<NavPoint> = []
+        for v in nav_outline(s,p.to_u64()) { whole.push(v) }
+        pieces.push(move whole)
+        let changed = false
+        while at < hits.len() && hits[at].0 == p {
+            let block: view NavSolid = blocks[hits[at].1.to_u64()]
+            at += 1
+            if !nav_boxes_touch(poly.box,nav_grow(block.box,1.1*s.radius),0.0) { continue }
+            let shadow = nav_shadow(block,poly.floor,s.step,height)
+            if !shadow.is_empty() && nav_subtract(mut pieces,nav_sides(shadow,s.radius)) { changed = true }
+        }
+        if !changed { continue }
+        let first = s.polys.len()
+        for piece in pieces { nav_add(mut s,piece,poly.face,poly.floor) }
+        s.polys[p.to_u64()].dead = true
+        s.cut.push(p)
+        ranges.push((first,s.polys.len()))
+    }
+    if s.cut.is_empty() { return }
+    // New pieces can only touch each other and what their piece touched before.
+    let known: Vec<u32> = []
+    for c in 0..s.cut.len() {
+        let (first,last) = ranges[c]
+        for i in first..last { for j in i+1..last { nav_join(mut s,i,j) } }
+        known.clear()
+        let k = s.polys[s.cut[c].to_u64()].link
+        while k != NAV_NONE {
+            let l = s.links[k.to_u64()]
+            k = l.next
+            for v in [l.va,l.vb] {
+                if !s.corner[v.to_u64()] {
+                    s.corner[v.to_u64()] = true
+                    s.bent.push(v)
+                }
+            }
+            if known.contains(l.to) { continue }
+            known.push(l.to)
+            if !s.polys[l.to.to_u64()].dead {
+                s.opened.push((l.to,s.polys[l.to.to_u64()].link))
+                for i in first..last { nav_join(mut s,i,l.to.to_u64()) }
+                continue
+            }
+            for d in 0..c {
+                if s.cut[d] != l.to { continue }
+                let (from,to) = ranges[d]
+                for i in first..last { for j in from..to { nav_join(mut s,i,j) } }
+            }
+        }
+    }
+    let weld = NavWeld { cells:Map.new(),next:[],spots:[] }
+    for k in s.links_fixed..s.links.len() {
+        // Both sides of an opening come in a pair, and either floor will do.
+        let floor = s.polys[s.links[if k%2 == 0 { k+1 } else { k-1 }].to.to_u64()].floor
+        nav_pin(mut s.links[k],mut weld,floor,s.corners_fixed.to_u32())
+    }
+    for _i in 0..weld.spots.len() { s.corner.push(true) }
+    nav_flood(mut s)
+}
+
+@derive(Copy)
+priv struct NavSpot { poly: u32, at: NavPoint, gap: f64, y: f64, island: u32 }
+
+// A point may be this far above the floor it belongs to, which covers the
+// middle of a body and a jump, or this far below it.
+priv const NAV_ABOVE: f64 = 2.6
+priv const NAV_BELOW: f64 = 0.5
+
+priv fn nav_try(s: NavSheet, i: u64, p: NavPoint, y: f64, reach: f64, island: u32, mut best: NavSpot, mut score: f64) {
+    let poly = s.polys[i]
+    if poly.dead || (island != NAV_NONE && poly.island != island) { return }
+    if p.x < poly.box.lo.x-reach || p.x > poly.box.hi.x+reach || p.z < poly.box.lo.z-reach || p.z > poly.box.hi.z+reach { return }
+    let q = nav_nearest_in(nav_outline(s,i),p)
+    let gap = nav_gap(p,q)
+    let h = nav_height(poly.floor,q)
+    if gap > reach || y-h > NAV_ABOVE || h-y > NAV_BELOW { return }
+    let cost = gap+0.2*(y-h).abs()
+    if cost < score {
+        score = cost
+        best = NavSpot { poly:i.to_u32(),at:q,gap,y:h,island:poly.island }
+    }
+}
+
+/// The place on the sheet for a point near it.
+priv fn nav_locate(s: NavSheet, v: Vec3, reach: f64, island: u32 = NAV_NONE) -> Option<NavSpot> {
+    if !finite3(v) { return .None }
+    let p = nav_point(v)
+    let y = v.y.to_f64()
+    let score = std.f64.MAX
+    let best = NavSpot { poly:NAV_NONE,at:p,gap:0.0,y,island:NAV_NONE }
+    let g: view NavGrid = s.grid
+    if g.nx > 0 {
+        let (x0,x1,z0,z1) = nav_cells(g,nav_grow(NavBox { lo:p,hi:p },reach))
+        for z in z0..=z1 { for x in x0..=x1 {
+            for k in g.heads[z*g.nx+x]..g.heads[z*g.nx+x+1] {
+                nav_try(s,g.items[k.to_u64()].to_u64(),p,y,reach,island,mut best,mut score)
+            }
+        } }
+    }
+    for i in s.polys_fixed..s.polys.len() { nav_try(s,i,p,y,reach,island,mut best,mut score) }
+    if best.poly == NAV_NONE { .None } else { .Some(best) }
+}
+
+/// Go straight from a towards b across the sheet. Gives the piece it ends on and
+/// how far it got, where 1 is all the way.
+priv fn nav_sight(s: NavSheet, from: u32, a: NavPoint, b: NavPoint) -> (u32,f64) {
+    let slack: f64 = 0.003
+    let seen: Vec<u32> = [from]
+    let stack: Vec<(u32,f64)> = []
+    let end = (from,0.0f64)
+    // At a corner several pieces come together. Look from every one of them.
+    let here = NavBox { lo:a,hi:a }
+    let head: u64 = 0
+    while head < seen.len() {
+        let p = seen[head]
+        head += 1
+        if nav_clip(nav_outline(s,p.to_u64()),a,b,slack) is .Some((lo,hi)) && lo <= 0.0 { stack.push((p,hi)) }
+        let k = s.polys[p.to_u64()].link
+        while k != NAV_NONE {
+            let l = s.links[k.to_u64()]
+            k = l.next
+            let to = s.polys[l.to.to_u64()]
+            if !to.dead && nav_boxes_touch(to.box,here,slack) && !seen.contains(l.to)
+                && nav_gap(nav_nearest_in(nav_outline(s,l.to.to_u64()),a),a) < slack { seen.push(l.to) }
+        }
+    }
+    seen.clear()
+    for (p,_) in stack { seen.push(p) }
+    let size = nav_gap(a,b).max(0.000001)
+    while stack.len() > 0 {
+        let (p,reached) = stack[stack.len()-1]
+        stack.truncate(stack.len()-1)
+        if reached > end.1 { end = (p,reached) }
+        if reached >= 1.0-0.0001/size { return (p,1.0) }
+        let k = s.polys[p.to_u64()].link
+        while k != NAV_NONE {
+            let l = s.links[k.to_u64()]
+            k = l.next
+            if s.polys[l.to.to_u64()].dead || seen.contains(l.to) || nav_segments_gap(a,b,l.a,l.b) > slack { continue }
+            let .Some((lo,hi)) = nav_clip(nav_outline(s,l.to.to_u64()),a,b,slack) else { continue }
+            if lo > reached+0.0001/size || hi < reached-0.01/size { continue }
+            seen.push(l.to)
+            stack.push((l.to,hi.max(reached)))
+        }
+    }
+    end
+}
+
+/// The piece that holds b, or nothing when an edge of the floor is on the way.
+priv fn nav_line(s: NavSheet, from: u32, a: NavPoint, b: NavPoint) -> Option<u32> {
+    let (p,reached) = nav_sight(s,from,a,b)
+    if reached >= 1.0 { .Some(p) } else { .None }
+}

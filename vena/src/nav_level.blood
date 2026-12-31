@@ -1,0 +1,168 @@
+namespace vena
+
+priv struct NavTop { outline: Vec<NavPoint>, floor: NavPlane, box: NavBox, owner: u64 }
+
+/// Build a mesh from the static colliders of a level: the tops of boxes, ramps
+/// and stairs, and mesh colliders. Floor under or inside other colliders is left
+/// out. Bodies that move are not part of it, pass them to NavMesh.track. Fails
+/// when there is nothing flat enough to walk on.
+pub fn NavMesh.from_colliders(w: World, cfg: NavBuild = NavBuild {}) -> NavMesh fails { EngineError } {
+    nav_check(cfg)?
+    let solids: Vec<NavSolid> = []
+    let tops: Vec<NavTop> = []
+    nav_gather(w,cfg,mut solids,mut tops)
+    if tops.is_empty() { fail nav_error("no static collider has a face flat enough to walk on") }
+    let boxes: Vec<NavBox> = []
+    for s in solids { boxes.push(s.box) }
+    let above = nav_grid(boxes)
+    boxes.clear()
+    for t in tops { boxes.push(t.box) }
+    let beside = nav_grid(boxes)
+    let base = NavSheet {}
+    let near: Vec<u32> = []
+    let pieces: Vec<Vec<NavPoint>> = []
+    for i in 0..tops.len() {
+        let top: view NavTop = tops[i]
+        pieces.clear()
+        pieces.push(top.outline.clone())
+        nav_near(above,top.box,mut near)
+        for k in near { nav_carve(mut pieces,top,solids[k.to_u64()],cfg.height.to_f64()) }
+        // Where two floors lie on each other the first one stays.
+        nav_near(beside,top.box,mut near)
+        for k in near {
+            if k.to_u64() >= i { break }
+            if nav_level_with(top,tops[k.to_u64()]) { let _ = nav_subtract(mut pieces,nav_sides(tops[k.to_u64()].outline,0.0)) }
+        }
+        for piece in pieces {
+            let id = base.polys.len().to_u32()
+            nav_add(mut base,piece,id,top.floor)
+        }
+    }
+    if base.polys.is_empty() { fail nav_error("nowhere on the floor of this level is there room for an agent ${cfg.height} m tall") }
+    nav_mesh(move base,cfg)
+}
+
+/// Collect the static solids and every face of them that can be walked on.
+priv fn nav_gather(w: World, cfg: NavBuild, mut solids: Vec<NavSolid>, mut tops: Vec<NavTop>) {
+    let flat = std.f32.cos(cfg.max_slope)
+    let planes: Vec<(Vec3,Vec3)> = []
+    let owner: u64 = 0
+    for row in 0..w.physics.bodies.len() {
+        let e = w.physics.bodies.entity(row)
+        let body: view Body = w.physics.bodies.value(row)
+        if body.motion != .Static || !body.active || body.sensor || (body.layer & cfg.mask) == 0 { continue }
+        let .Some(pose) = w.transforms.get(e) else { continue }
+        let g = body_geometry(body,pose)
+        if w.physics.surfaces.get_view(e) is .Some(tree) {
+            for t in tree.faces {
+                let a = world_point(g,t.a)
+                let b = world_point(g,t.b)
+                let c = world_point(g,t.c)
+                let solid = nav_solid([a,b,c],[(0u64,1u64),(1u64,2u64),(2u64,0u64)])
+                solid.owner = owner
+                solids.push(move solid)
+                let n = b.sub(a).cross(c.sub(a)).unit()
+                // Mesh colliders hold from both sides.
+                nav_top(mut tops,[a,b,c],if n.y < 0.0 { n.negated() } else { n },flat,owner)
+                owner += 1
+            }
+            continue
+        }
+        for i in 0..part_count(w.physics,e) {
+            let part = world_shape(w.physics,e,g,i)
+            if part.shape is .Plane {
+                planes.push((part.center,part.rotation.rotate(axis3(1))))
+                continue
+            }
+            let .Some(solid) = nav_solid_of(part) else { continue }
+            if part.shape is .Box {
+                let axes = basis3(part.rotation)
+                for k in 0..3 { for sign in [-1.0f32,1.0] {
+                    let n = axes[k].mul(sign)
+                    let u = axes[(k+1)%3].mul(part.half.component((k+1)%3))
+                    let v = axes[(k+2)%3].mul(part.half.component((k+2)%3))
+                    let m = part.center.add(n.mul(part.half.component(k)))
+                    nav_top(mut tops,[m.sub(u).sub(v),m.add(u).sub(v),m.add(u).add(v),m.sub(u).add(v)],n,flat,owner)
+                } }
+            }
+            solid.owner = owner
+            solids.push(move solid)
+            owner += 1
+        }
+    }
+    for (at,n) in planes {
+        let .Some(floor) = nav_plane(at,n) else { continue }
+        // A half-space has no end. Take as much as the rest of the level covers.
+        let middle = nav_point(at)
+        let area = nav_grow(NavBox { lo:middle,hi:middle },20.0)
+        for i in 0..solids.len() {
+            let b = nav_grow(solids[i].box,2.0)
+            if i == 0 { area = b }
+            area = NavBox { lo:NavPoint { x:area.lo.x.min(b.lo.x),z:area.lo.z.min(b.lo.z) },
+                hi:NavPoint { x:area.hi.x.max(b.hi.x),z:area.hi.z.max(b.hi.z) } }
+        }
+        nav_top(mut tops,[nav_vec(floor,area.lo),nav_vec(floor,NavPoint { x:area.hi.x,z:area.lo.z }),nav_vec(floor,area.hi),
+            nav_vec(floor,NavPoint { x:area.lo.x,z:area.hi.z })],n,flat,owner)
+        owner += 1
+    }
+}
+
+/// Keep a face if it is flat enough. Its corners go round, in either direction.
+priv fn nav_top(mut tops: Vec<NavTop>, corners: [Vec3], n: Vec3, flat: f32, owner: u64) {
+    if n.y < flat-0.0001 { return }
+    let .Some(floor) = nav_plane(corners[0],n) else { return }
+    let plan: Vec<NavPoint> = []
+    for v in corners { plan.push(nav_point(v)) }
+    if nav_cross(plan[0],plan[1],plan[2]) < 0.0 { plan.reverse() }
+    let outline = nav_tidy(plan)
+    if outline.is_empty() { return }
+    let box = nav_box(outline)
+    tops.push(NavTop { outline:move outline,floor,box,owner })
+}
+
+/// Take away the floor that a solid stands on or hangs too low over.
+priv fn nav_carve(mut pieces: Vec<Vec<NavPoint>>, top: NavTop, solid: NavSolid, height: f64) {
+    if solid.owner == top.owner || !nav_boxes_touch(top.box,solid.box,0.0) { return }
+    let rise = -std.f64.MAX
+    for v in solid.corners { rise = rise.max(v.y.to_f64()-nav_height(top.floor,nav_point(v))) }
+    // Level with the floor to within a hair is floor too.
+    if rise <= 0.02 { return }
+    let shadow = nav_shadow(solid,top.floor,0.0,height)
+    if shadow.len() < 2 { return }
+    if nav_tidy(shadow).is_empty() {
+        // An upright face has no width of its own.
+        let a = shadow[0]
+        for p in shadow { if nav_gap(p,shadow[0]) > nav_gap(a,shadow[0]) { a = p } }
+        let b = a
+        for p in shadow { if nav_gap(p,a) > nav_gap(b,a) { b = p } }
+        if nav_gap(a,b) > 0.0001 { let _ = nav_subtract(mut pieces,nav_sides([a,b],0.005)) }
+        return
+    }
+    let _ = nav_subtract(mut pieces,nav_sides(shadow,0.0))
+}
+
+/// Do two faces share floor at one height?
+priv fn nav_level_with(top: NavTop, other: NavTop) -> bool {
+    if !nav_boxes_touch(top.box,other.box,0.0) { return false }
+    let rest = top.outline.clone()
+    let inner: Vec<NavPoint> = []
+    let outer: Vec<NavPoint> = []
+    for side in nav_sides(other.outline,0.0) {
+        nav_split(rest,side,mut outer,mut inner)
+        std.mem.swap(mut rest,mut inner)
+        if rest.is_empty() { return false }
+    }
+    if nav_tidy(rest).is_empty() { return false }
+    for p in rest { if (nav_height(top.floor,p)-nav_height(other.floor,p)).abs() > 0.02 { return false } }
+    true
+}
+
+priv fn nav_error(why: str) -> EngineError { EngineError { message:"Navigation: $why" } }
+
+priv fn nav_check(cfg: NavBuild) fails { EngineError } {
+    if !cfg.radius.is_finite() || cfg.radius < 0.0 { fail nav_error("the radius must be zero or more") }
+    if !cfg.height.is_finite() || cfg.height <= 0.0 { fail nav_error("the height must be more than zero") }
+    if !cfg.step_height.is_finite() || cfg.step_height < 0.0 { fail nav_error("the step height must be zero or more") }
+    if !cfg.max_slope.is_finite() || cfg.max_slope < 0.0 || cfg.max_slope > 1.5 { fail nav_error("the steepest slope must be between 0 and 1.5 radians") }
+    if !cfg.reach.is_finite() || cfg.reach < 0.0 { fail nav_error("the reach must be zero or more") }
+}

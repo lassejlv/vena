@@ -1,0 +1,77 @@
+namespace vena
+
+/// A file with one mesh of loose triangles on a node below another.
+priv fn nav_file(corners: [Vec3], node: str = "Floor", place: str = "") -> Vec<u8> {
+    let bin: Vec<u8> = []
+    for v in corners { for x in [v.x,v.y,v.z] { bin.push_u32_le(x.to_bits()) } }
+    let doc = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":${bin.len()}}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":${bin.len()}}],"
+    doc.push("\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"type\":\"VEC3\",\"count\":${corners.len()}}],")
+    doc.push("\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\"nodes\":[{\"name\":\"Level\",\"children\":[1,2]$place},{\"name\":\"$node\",\"mesh\":0},{\"name\":\"Empty\"}],\"scenes\":[{\"nodes\":[0]}]}")
+    while doc.len()%4 != 0 { doc.push(" ") }
+    let out: Vec<u8> = []
+    out.push_u32_le(0x46546c67)
+    out.push_u32_le(2)
+    out.push_u32_le((28+doc.len()+bin.len()).to_u32())
+    out.push_u32_le(doc.len().to_u32())
+    out.push_u32_le(0x4e4f534a)
+    out.push_str(doc)
+    out.push_u32_le(bin.len().to_u32())
+    out.push_u32_le(0x004e4942)
+    out.push_bytes(bin)
+    out
+}
+
+priv fn nav_quad(mut out: Vec<Vec3>, a: Vec3, b: Vec3, c: Vec3, d: Vec3) { for v in [a,b,c,a,c,d] { out.push(v) } }
+
+/// Squares of 1.5 m with a pillar left out of every third one: 2048 triangles
+/// and more before the holes.
+priv fn nav_field(n: u64) -> Vec<Vec3> {
+    let out: Vec<Vec3> = []
+    for i in 0..n { for j in 0..n {
+        if i%3 == 1 && j%3 == 1 { continue }
+        let x = i.to_f32()*1.5
+        let z = j.to_f32()*1.5
+        nav_quad(mut out,v3(x,0.0,z),v3(x,0.0,z+1.5),v3(x+1.5,0.0,z+1.5),v3(x+1.5,0.0,z))
+    } }
+    out
+}
+
+priv fn nav_refusal(corners: [Vec3], node: str = "") -> str {
+    let _ = NavMesh.from_glb(nav_file(corners),node) catch { EngineError { message } => return message }
+    ""
+}
+
+test "nav: a mesh from a GLB node, with a ramp, a step and the pose of its parents" {
+    let t: Vec<Vec3> = []
+    // 4 m of floor, a ramp up 2 m, a step of 0.3 and one of 0.4.
+    nav_quad(mut t,v3(0.0,0.0,0.0),v3(0.0,0.0,2.0),v3(4.0,0.0,2.0),v3(4.0,0.0,0.0))
+    nav_quad(mut t,v3(4.0,0.0,0.0),v3(4.0,0.0,2.0),v3(8.0,2.0,2.0),v3(8.0,2.0,0.0))
+    nav_quad(mut t,v3(8.0,2.3,0.0),v3(8.0,2.3,2.0),v3(12.0,2.3,2.0),v3(12.0,2.3,0.0))
+    nav_quad(mut t,v3(12.0,2.7,0.0),v3(12.0,2.7,2.0),v3(16.0,2.7,2.0),v3(16.0,2.7,0.0))
+    let file = nav_file(t,"Floor",",\"translation\":[10,1,0]")
+    for node in ["","Floor","Level"] {
+        let n = NavMesh.from_glb(file,node)?
+        assert n.info() == NavInfo { pieces:8,islands:2,obstacles:0 }
+        let path = n.path(v3(11.0,1.0,1.0),v3(21.0,3.3,1.0),0.4) ?? []
+        assert nav_long(path) > 9.99 && nav_long(path) < 10.01
+        assert path[path.len()-1].sub(v3(21.0,3.3,1.0)).length() < 0.001
+        assert n.path(v3(11.0,1.0,1.0),v3(24.0,3.7,1.0),0.4) is .None
+    }
+    assert NavMesh.from_glb(file,"",NavBuild {},at(-10.0,-1.0,0.0))?.path(v3(1.0,0.0,1.0),v3(11.0,2.3,1.0),0.4) is .Some(_)
+}
+
+test "nav: bad geometry and settings are refused with the place and the reason" {
+    let a = v3(0.0,0.0,0.0)
+    let b = v3(0.0,0.0,2.0)
+    let c = v3(2.0,0.0,0.0)
+    assert nav_refusal([a,b,c]) == ""
+    assert nav_refusal([a,c,b]) == "Navigation: triangle 0 of 'Floor' at (0.00, 0.00, 0.00) faces down. Flip its normal"
+    assert nav_refusal([a,b,c,a,b,v3(0.0,2.0,0.0)]).contains("triangle 1 of 'Floor' at (0.00, 0.00, 0.00) is 90 degrees steep")
+    assert nav_refusal([a,a,c]).contains("has no area")
+    assert nav_refusal([a,b,c,a,b,v3(1.0,0.0,1.0)]).contains("lie over each other")
+    assert nav_refusal([a,b,c],"Flor") == "Navigation: no node is named 'Flor'. Nodes with a mesh: 'Floor'"
+    assert nav_refusal([a,b,c],"Empty").contains("node 'Empty' has no triangles")
+    assert (try NavMesh.from_glb([1,2,3])) is .Err(e) && e.message.contains("GLB")
+    assert (try NavMesh.from_glb(nav_file([a,b,c]),"",NavBuild { height:0.0 })) is .Err(f) && f.message.contains("height")
+    assert (try NavMesh.from_colliders(World.new())) is .Err(g) && g.message.contains("flat enough")
+}

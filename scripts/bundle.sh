@@ -35,8 +35,9 @@ PLIST
     if [ "$id" = gallery ]; then
         mkdir -p "$root/Resources/assets"
         cp assets/beacon.glb "$root/Resources/assets/"
-    elif [ "$id" = relay ] || [ "$id" = trail ]; then
+    elif [ "$id" = relay ] || [ "$id" = trail ] || [ "$id" = vigil ]; then
         ditto "examples/$id/assets" "$root/Resources/assets"
+        if [ "$id" = vigil ]; then cp assets/warden.glb assets/sentry.glb "$root/Resources/assets/"; fi
     elif [ -d "games/$name/assets" ]; then
         ditto "games/$name/assets" "$root/Resources/assets"
     fi
@@ -48,9 +49,10 @@ PLIST
 case "${1:-all}" in
     relay) bundle Relay relay.main relay ;;
     trail) bundle Trail trail.main trail ;;
+    vigil) bundle Vigil vigil.main vigil ;;
     vena) bundle Vena gallery.main gallery ;;
     lab) bundle "Vena Lab" lab.main lab ;;
-    all) bundle "Vena Lab" lab.main lab; bundle Relay relay.main relay; bundle Trail trail.main trail; bundle Vena gallery.main gallery ;;
+    all) bundle "Vena Lab" lab.main lab; bundle Relay relay.main relay; bundle Trail trail.main trail; bundle Vigil vigil.main vigil; bundle Vena gallery.main gallery ;;
     game)
         name=${2:-}
         case "$name" in ''|[!a-z]*|*[!a-z0-9_]*) echo "Select a game in games/" >&2; exit 2 ;; esac
@@ -58,5 +60,5 @@ case "${1:-all}" in
         id=$(printf '%s' "$name" | tr '_' '-')
         bundle "$name" "game_$name.main" "game.$id"
         ;;
-    *) echo "Use scripts/bundle.sh [relay|trail|vena|lab|all|game NAME]" >&2; exit 2 ;;
+    *) echo "Use scripts/bundle.sh [relay|trail|vigil|vena|lab|all|game NAME]" >&2; exit 2 ;;
 esac

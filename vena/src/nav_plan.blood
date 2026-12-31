@@ -1,0 +1,333 @@
+namespace vena
+
+// Plan geometry for navigation. Points are (x, z) seen from above and heights
+// come from the plane of the floor. Polygons are convex and run so that their
+// inside is on the positive side of every edge.
+@derive(Copy)
+priv struct NavPoint { x: f64 = 0.0, z: f64 = 0.0 }
+
+/// The floor under a polygon, y = a*x + b*z + c.
+@derive(Copy)
+priv struct NavPlane { a: f64 = 0.0, b: f64 = 0.0, c: f64 = 0.0 }
+
+/// A half-plane. Points with nx*x + nz*z > d are outside.
+@derive(Copy)
+priv struct NavSide { nx: f64, nz: f64, d: f64 }
+
+@derive(Copy)
+priv struct NavBox { lo: NavPoint, hi: NavPoint }
+
+/// A convex solid with vertices in the world.
+priv struct NavSolid { corners: Vec<Vec3>, edges: Vec<(u64,u64)>, box: NavBox, owner: u64 = 0 }
+
+// Points this close count as the same place, in metres.
+priv const NAV_TOUCH: f64 = 0.002
+priv const NAV_HAIR: f64 = 0.0001
+
+@inline(always)
+priv fn nav_point(v: Vec3) -> NavPoint { NavPoint { x:v.x.to_f64(),z:v.z.to_f64() } }
+@inline(always)
+priv fn nav_minus(a: NavPoint, b: NavPoint) -> NavPoint { NavPoint { x:a.x-b.x,z:a.z-b.z } }
+@inline(always)
+priv fn nav_dot(a: NavPoint, b: NavPoint) -> f64 { a.x*b.x+a.z*b.z }
+@inline(always)
+priv fn nav_lerp(a: NavPoint, b: NavPoint, t: f64) -> NavPoint { NavPoint { x:a.x+(b.x-a.x)*t,z:a.z+(b.z-a.z)*t } }
+@inline(always)
+priv fn nav_gap(a: NavPoint, b: NavPoint) -> f64 { ((a.x-b.x)*(a.x-b.x)+(a.z-b.z)*(a.z-b.z)).sqrt() }
+/// Positive when c is on the inner side of a to b.
+@inline(always)
+priv fn nav_cross(a: NavPoint, b: NavPoint, c: NavPoint) -> f64 { (b.x-a.x)*(c.z-a.z)-(b.z-a.z)*(c.x-a.x) }
+@inline(always)
+priv fn nav_height(p: NavPlane, at: NavPoint) -> f64 { p.a*at.x+p.b*at.z+p.c }
+priv fn nav_vec(p: NavPlane, at: NavPoint) -> Vec3 { v3(at.x.to_f32(),nav_height(p,at).to_f32(),at.z.to_f32()) }
+
+/// The plane through a face, or nothing for one that is vertical.
+priv fn nav_plane(a: Vec3, n: Vec3) -> Option<NavPlane> {
+    let y = n.y.to_f64()
+    if y.abs() < 0.000001 { return .None }
+    let p = NavPlane { a:-n.x.to_f64()/y,b:-n.z.to_f64()/y }
+    p.c = a.y.to_f64()-p.a*a.x.to_f64()-p.b*a.z.to_f64()
+    .Some(p)
+}
+
+priv fn nav_box(points: [NavPoint]) -> NavBox {
+    let b = NavBox { lo:points[0],hi:points[0] }
+    for p in points {
+        b.lo.x = b.lo.x.min(p.x)
+        b.lo.z = b.lo.z.min(p.z)
+        b.hi.x = b.hi.x.max(p.x)
+        b.hi.z = b.hi.z.max(p.z)
+    }
+    b
+}
+
+@inline(always)
+priv fn nav_boxes_touch(a: NavBox, b: NavBox, gap: f64) -> bool {
+    a.lo.x <= b.hi.x+gap && b.lo.x <= a.hi.x+gap && a.lo.z <= b.hi.z+gap && b.lo.z <= a.hi.z+gap
+}
+
+priv fn nav_grow(b: NavBox, by: f64) -> NavBox {
+    NavBox { lo:NavPoint { x:b.lo.x-by,z:b.lo.z-by },hi:NavPoint { x:b.hi.x+by,z:b.hi.z+by } }
+}
+
+priv fn nav_nearest_on(a: NavPoint, b: NavPoint, p: NavPoint) -> NavPoint {
+    let d = nav_minus(b,a)
+    let t = nav_dot(nav_minus(p,a),d)/nav_dot(d,d).max(1.0e-18)
+    nav_lerp(a,b,t.clamp(0.0,1.0))
+}
+
+priv fn nav_segments_gap(a: NavPoint, b: NavPoint, c: NavPoint, d: NavPoint) -> f64 {
+    let u = nav_cross(a,b,c)
+    let v = nav_cross(a,b,d)
+    let s = nav_cross(c,d,a)
+    let t = nav_cross(c,d,b)
+    if ((u > 0.0 && v < 0.0) || (u < 0.0 && v > 0.0)) && ((s > 0.0 && t < 0.0) || (s < 0.0 && t > 0.0)) { return 0.0 }
+    nav_gap(nav_nearest_on(a,b,c),c).min(nav_gap(nav_nearest_on(a,b,d),d))
+        .min(nav_gap(nav_nearest_on(c,d,a),a)).min(nav_gap(nav_nearest_on(c,d,b),b))
+}
+
+priv fn nav_inside(poly: [NavPoint], p: NavPoint) -> bool {
+    for i in 0..poly.len() { if nav_cross(poly[i],poly[(i+1)%poly.len()],p) < 0.0 { return false } }
+    true
+}
+
+/// Distance from a segment to a polygon, zero when they overlap.
+priv fn nav_reach(poly: [NavPoint], a: NavPoint, b: NavPoint) -> f64 {
+    if nav_inside(poly,a) || nav_inside(poly,b) { return 0.0 }
+    let best = std.f64.MAX
+    for i in 0..poly.len() { best = best.min(nav_segments_gap(poly[i],poly[(i+1)%poly.len()],a,b)) }
+    best
+}
+
+priv fn nav_nearest_in(poly: [NavPoint], p: NavPoint) -> NavPoint {
+    if nav_inside(poly,p) { return p }
+    let best = poly[0]
+    for i in 0..poly.len() {
+        let q = nav_nearest_on(poly[i],poly[(i+1)%poly.len()],p)
+        if nav_gap(q,p) < nav_gap(best,p) { best = q }
+    }
+    best
+}
+
+/// The part of a to b inside a polygon grown by slack, as two fractions.
+priv fn nav_clip(poly: [NavPoint], a: NavPoint, b: NavPoint, slack: f64) -> Option<(f64,f64)> {
+    let from: f64 = 0.0
+    let to: f64 = 1.0
+    for i in 0..poly.len() {
+        let p = poly[i]
+        let q = poly[(i+1)%poly.len()]
+        let size = nav_gap(p,q)
+        if size < 0.0000001 { continue }
+        let x = nav_cross(p,q,a)/size+slack
+        let y = nav_cross(p,q,b)/size+slack
+        if x < 0.0 && y < 0.0 { return .None }
+        if x < 0.0 { from = from.max(x/(x-y)) } else if y < 0.0 { to = to.min(x/(x-y)) }
+    }
+    if from <= to { .Some((from,to)) } else { .None }
+}
+
+/// Drop repeated points and refuse slivers.
+priv fn nav_tidy(poly: [NavPoint]) -> Vec<NavPoint> {
+    let out: Vec<NavPoint> = Vec.with_capacity(poly.len())
+    for p in poly { if out.is_empty() || nav_gap(out[out.len()-1],p) > 0.00001 { out.push(p) } }
+    while out.len() > 1 && nav_gap(out[out.len()-1],out[0]) <= 0.00001 { out.truncate(out.len()-1) }
+    if out.len() < 3 { return [] }
+    let twice: f64 = 0.0
+    let longest: f64 = 0.0
+    for i in 0..out.len() {
+        let next = out[(i+1)%out.len()]
+        twice += nav_cross(out[0],out[i],next)
+        longest = longest.max(nav_gap(out[i],next))
+    }
+    if twice <= 0.001*longest { return [] }
+    out
+}
+
+/// Divide a polygon along a line. Either result is empty when nothing is there.
+priv fn nav_split(poly: [NavPoint], side: NavSide, mut outer: Vec<NavPoint>, mut inner: Vec<NavPoint>) {
+    outer.clear()
+    inner.clear()
+    let any_out = false
+    let any_in = false
+    let n = poly.len()
+    for i in 0..n {
+        let a = poly[i]
+        let b = poly[(i+1)%n]
+        let s = side.nx*a.x+side.nz*a.z-side.d
+        let t = side.nx*b.x+side.nz*b.z-side.d
+        if s > NAV_HAIR { any_out = true }
+        if s < -NAV_HAIR { any_in = true }
+        if s >= -NAV_HAIR { outer.push(a) }
+        if s <= NAV_HAIR { inner.push(a) }
+        if (s > NAV_HAIR && t < -NAV_HAIR) || (s < -NAV_HAIR && t > NAV_HAIR) {
+            let m = nav_lerp(a,b,s/(s-t))
+            outer.push(m)
+            inner.push(m)
+        }
+    }
+    if !any_out { outer.clear() }
+    if !any_in { inner.clear() }
+}
+
+/// Take a convex cutter away from every piece. The rest stays in convex pieces.
+priv fn nav_subtract(mut pieces: Vec<Vec<NavPoint>>, cutter: [NavSide]) -> bool {
+    let changed = false
+    let outer: Vec<NavPoint> = []
+    let inner: Vec<NavPoint> = []
+    let count = pieces.len()
+    let kept: u64 = 0
+    for i in 0..count {
+        let apart = false
+        for side in cutter {
+            let clear = true
+            for p in pieces[i] { if side.nx*p.x+side.nz*p.z-side.d < -NAV_HAIR { clear = false; break } }
+            if clear { apart = true; break }
+        }
+        if apart {
+            if kept != i { pieces.swap(kept,i) }
+            kept += 1
+            continue
+        }
+        let rest = pieces[i].clone()
+        let first = pieces.len()
+        for side in cutter {
+            nav_split(rest,side,mut outer,mut inner)
+            if !outer.is_empty() {
+                let piece = nav_tidy(outer)
+                if !piece.is_empty() { pieces.push(move piece) }
+            }
+            std.mem.swap(mut rest,mut inner)
+            if rest.is_empty() { break }
+        }
+        if rest.is_empty() || nav_tidy(rest).is_empty() {
+            // The cutter only came near. Keep the piece whole.
+            pieces.truncate(first)
+            if kept != i { pieces.swap(kept,i) }
+            kept += 1
+        } else { changed = true }
+    }
+    if kept < count {
+        let last = pieces.len()
+        for i in count..last { pieces.swap(kept+i-count,i) }
+        pieces.truncate(kept+last-count)
+    }
+    changed
+}
+
+/// Convex hull, in the same direction as the polygons.
+priv fn nav_hull(move points: Vec<NavPoint>) -> Vec<NavPoint> {
+    points.sort_by { a,b => a.x.cmp(b.x).then(a.z.cmp(b.z)) }
+    points.dedup_by { a,b => nav_gap(a,b) < 0.00001 }
+    if points.len() < 3 { return points }
+    let out: Vec<NavPoint> = []
+    for pass in 0..2 {
+        let base = out.len()
+        for k in 0..points.len() {
+            let p = if pass == 0 { points[k] } else { points[points.len()-1-k] }
+            while out.len() >= base+2 && nav_cross(out[out.len()-2],out[out.len()-1],p) <= 0.0000001 { out.truncate(out.len()-1) }
+            out.push(p)
+        }
+        out.truncate(out.len()-1)
+    }
+    out
+}
+
+/// The outline of a hull grown by radius. Corners are cut to an outline that
+/// stays between radius and 1.09 times radius from the hull.
+priv fn nav_sides(hull: [NavPoint], radius: f64) -> Vec<NavSide> {
+    let out: Vec<NavSide> = []
+    let n = hull.len()
+    if n == 0 { return out }
+    if n == 1 {
+        for k in 0..8 {
+            let (s,c) = std.f64.sin_cos(std.f64.PI*0.25*k.to_f64())
+            out.push(NavSide { nx:c,nz:s,d:c*hull[0].x+s*hull[0].z+radius })
+        }
+        return out
+    }
+    for i in 0..n {
+        let a = hull[i]
+        let b = hull[(i+1)%n]
+        let c = hull[(i+2)%n]
+        let u = nav_minus(b,a)
+        let v = nav_minus(c,b)
+        let size = nav_gap(a,b)
+        let nx = u.z/size
+        let nz = -u.x/size
+        out.push(NavSide { nx,nz,d:nx*b.x+nz*b.z+radius })
+        if radius < 0.01 { continue }
+        // A segment turns back on itself. Going round it adds up to a full turn.
+        let turn = if n == 2 { std.f64.PI } else { std.f64.atan2(u.x*v.z-u.z*v.x,nav_dot(u,v)) }
+        let steps = (turn/(std.f64.PI*0.25)-0.01).ceil().max(1.0)
+        for k in 1..steps.to_u64() {
+            let (s,co) = std.f64.sin_cos(turn*k.to_f64()/steps)
+            let bx = nx*co-nz*s
+            let bz = nx*s+nz*co
+            out.push(NavSide { nx:bx,nz:bz,d:bx*b.x+bz*b.z+radius })
+        }
+    }
+    out
+}
+
+/// What a solid covers of a floor, between two heights above it.
+priv fn nav_shadow(solid: NavSolid, floor: NavPlane, low: f64, high: f64) -> Vec<NavPoint> {
+    let out: Vec<NavPoint> = []
+    let rise: Vec<f64> = Vec.with_capacity(solid.corners.len())
+    for v in solid.corners {
+        let p = nav_point(v)
+        let h = v.y.to_f64()-nav_height(floor,p)
+        rise.push(h)
+        if h >= low && h <= high { out.push(p) }
+    }
+    for (i,j) in solid.edges {
+        for level in [low,high] {
+            let s = rise[i]-level
+            let t = rise[j]-level
+            if (s < 0.0 && t > 0.0) || (s > 0.0 && t < 0.0) {
+                out.push(nav_lerp(nav_point(solid.corners[i]),nav_point(solid.corners[j]),s/(s-t)))
+            }
+        }
+    }
+    nav_hull(move out)
+}
+
+/// A prism over an outline of two rings.
+priv fn nav_solid(move corners: Vec<Vec3>, move edges: Vec<(u64,u64)>) -> NavSolid {
+    let plan: Vec<NavPoint> = []
+    for v in corners { plan.push(nav_point(v)) }
+    let box = nav_box(plan)
+    NavSolid { corners:move corners,edges:move edges,box }
+}
+
+/// The solid of a body part. Round parts become eight-sided prisms around them.
+priv fn nav_solid_of(g: Geometry) -> Option<NavSolid> {
+    let n: u64 = 4
+    let size: f32 = 1.0
+    let half = g.half
+    match g.shape {
+        .Plane => return .None,
+        .Box => {},
+        .Sphere(r) => { n = 8; size = r; half = splat(r) },
+        .Capsule { radius,half_length } => { n = 8; size = radius; half = v3(radius,half_length+radius,radius) },
+    }
+    let corners: Vec<Vec3> = []
+    let edges: Vec<(u64,u64)> = []
+    let spin = if g.shape is .Sphere(_) { Quat {} } else { g.rotation }
+    for end in [-1.0f32,1.0] {
+        for k in 0..n {
+            let local = if n == 4 {
+                v3(if k == 0 || k == 3 { -half.x } else { half.x },end*half.y,if k < 2 { -half.z } else { half.z })
+            } else {
+                let (s,c) = std.f32.sin_cos(std.f32.PI*(0.125+0.25*k.to_f32()))
+                v3(1.0823922*size*c,end*half.y,1.0823922*size*s)
+            }
+            corners.push(g.center.add(spin.rotate(local)))
+        }
+    }
+    for k in 0..n {
+        edges.push((k,(k+1)%n))
+        edges.push((n+k,n+(k+1)%n))
+        edges.push((k,n+k))
+    }
+    .Some(nav_solid(move corners,move edges))
+}

@@ -30,6 +30,9 @@ priv const ROWS: [(str,str); 8] = [
     ("jump","Jump"), ("turn.negative","Look left"), ("turn.positive","Look right"), ("restart","Start again"),
 ]
 
+/// The row after them switches between free look and dragging.
+priv const LOOK_ROW: u64 = 8
+
 // The window uses these for the level panel, the wireframe and the frame rate.
 priv const TAKEN: [vena.Key; 6] = [.H,.J,.K,.L,.F,.Tab]
 
@@ -74,7 +77,7 @@ priv fn bind(mut menu: Menu, mut actions: vena.Actions, control: vena.Control) {
 
 /// One tick of the controls screen. It runs in ticks like the rest of the game,
 /// so a recording that opens it plays back the same.
-priv fn navigate(mut menu: Menu, mut actions: vena.Actions, input: vena.Input) {
+priv fn navigate(mut menu: Menu, mut actions: vena.Actions, mut free_look: bool, input: vena.Input) {
     let back = actions.pressed(input,"back")
     if menu.listening {
         if back || actions.pressed(input,"controls") {
@@ -87,13 +90,18 @@ priv fn navigate(mut menu: Menu, mut actions: vena.Actions, input: vena.Input) {
         menu.open = false
         return
     }
-    let count = ROWS.len()
+    let count = ROWS.len()+1
     if actions.pressed(input,"above") { menu.row = (menu.row+count-1)%count }
     if actions.pressed(input,"below") { menu.row = (menu.row+1)%count }
     if actions.pressed(input,"reset") {
         actions = default_actions()
+        free_look = true
         menu.changed = true
         menu.note = "Back to the defaults."
+    } else if actions.pressed(input,"choose") && menu.row == LOOK_ROW {
+        free_look = !free_look
+        menu.changed = true
+        menu.note = ""
     } else if actions.pressed(input,"choose") {
         menu.listening = true
         menu.note = ""
@@ -145,10 +153,18 @@ priv fn load_bindings(mut actions: vena.Actions, path: str) needs { std.sys.Fs }
     let _ = actions.load(text) catch { vena.EngineError { message } => fail vena.EngineError { message: "$path: $message" } }
 }
 
-priv fn save_bindings(actions: vena.Actions, path: str) needs { std.sys.Fs } fails { vena.EngineError } {
+// The bindings skip a line they do not know, so older versions still read the file.
+priv const DRAG_LINE: str = "mouse_look = drag"
+
+priv fn load_free_look(path: str) -> bool needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? ""
+    !([line.trim() for line in std.text.lines(text)].any { line => line == DRAG_LINE })
+}
+
+priv fn save_bindings(actions: vena.Actions, path: str, free_look: bool = true) needs { std.sys.Fs } fails { vena.EngineError } {
     try {
         let folder = std.path.parent(path) catch { std.NotFound {} => "." }
         std.sys.Fs.make_dir_all(folder)?
-        std.sys.Fs.write_atomic(path,actions.save())?
+        std.sys.Fs.write_atomic(path,"${actions.save()}${if free_look { "" } else { "$DRAG_LINE\n" }}")?
     } catch { std.sys.IoError { kind, .. } => fail vena.EngineError { message: "Cannot save the controls to $path: $kind" } }
 }

@@ -1,0 +1,328 @@
+namespace vena
+
+// Corrections to an animated pose: feet on the ground and a body that turns
+// toward a point. They run in the fixed tick, after animation, and write bones only.
+
+// A joint folds no further than this share of the limb's length.
+priv const LIMB_FOLD: f32 = 0.15
+// A joint straightens no further than this share, and gets there gradually.
+priv const LIMB_REACH: f32 = 0.998
+priv const LIMB_SOFT: f32 = 0.01
+
+/// Two bones and the joint at their end, such as thigh, shin and ankle.
+@derive(Copy)
+pub struct Limb { upper: Entity, lower: Entity, end: Entity }
+
+/// Node names of a rig. The defaults are Vena's own.
+pub struct LimbMap {
+    hips: str = "hips",
+    left_leg: [str; 3] = ["upper_leg.L","lower_leg.L","foot.L"],
+    right_leg: [str; 3] = ["upper_leg.R","lower_leg.R","foot.R"],
+    /// The bones that turn toward a point. An empty name leaves one out.
+    spine: str = "spine",
+    chest: str = "chest",
+    arm: str = "upper_arm.R",
+    /// The line from the arm's root to this node is what points.
+    tip: str = "hand.R",
+    /// Where the model faces in its own space. Horizontal.
+    forward: Vec3 = Vec3 { z: -1.0 },
+}
+
+@derive(Copy)
+priv struct LimbLeg {
+    limb: Limb,
+    /// Up and toward the toes, in the space of the foot.
+    up: Vec3,
+    toe: Vec3,
+    /// Height of the ankle above the sole, in metres.
+    ankle: f32,
+}
+
+/// The bones of one spawned model, measured in its rest pose.
+pub struct LimbRig {
+    root: Entity,
+    priv hips: Entity,
+    priv legs: [LimbLeg; 2],
+    priv spine: Option<Entity>,
+    priv chest: Option<Entity>,
+    priv arm: Option<Entity>,
+    priv tip: Option<Entity>,
+    priv forward: Vec3,
+    priv eye: f32,
+}
+
+/// What the character is doing in this tick.
+@derive(Copy)
+pub struct LimbGoal {
+    grounded: bool = true,
+    /// Speed relative to the ground, such as walker.velocity.length().
+    speed: f32 = 0.0,
+    /// The point in the world to aim at.
+    aim: Option<Vec3> = .None,
+}
+
+@derive(Copy)
+priv struct LimbTouch { entity: Entity, before: Transform, after: Transform }
+
+priv struct LimbState {
+    touched: Vec<LimbTouch> = [],
+    feet: LimbFeet = LimbFeet {},
+    aim: LimbAimState = LimbAimState {},
+}
+
+/// Foot placement and aiming for one character. Keep it in the game beside the
+/// animator. It is plain data, so a checkpoint is a copy of it.
+pub struct Limbs {
+    rig: LimbRig,
+    feet: FeetSettings = FeetSettings {},
+    aim: AimSettings = AimSettings {},
+    priv state: LimbState = LimbState {},
+}
+
+/// Limbs with the default settings. Change them in feet and aim.
+pub fn Limbs.new(move rig: LimbRig) -> Limbs { Limbs { rig:move rig } }
+
+/// Correct the pose for one fixed tick. Call it in .AfterPhysics, once the
+/// body has walked and the animation is applied, and before anything reads a bone.
+pub fn Limbs.tick(mut l: Limbs, mut w: World, goal: LimbGoal, dt: f32) {
+    if !w.alive(l.rig.root) || !w.alive(l.rig.hips) || !dt.is_finite() || dt <= 0.0 { return }
+    l.restore(mut w)
+    limb_note(w,mut l.state.touched,.Some(l.rig.hips))
+    for leg in l.rig.legs {
+        limb_note(w,mut l.state.touched,.Some(leg.limb.upper))
+        limb_note(w,mut l.state.touched,.Some(leg.limb.lower))
+        limb_note(w,mut l.state.touched,.Some(leg.limb.end))
+    }
+    limb_note(w,mut l.state.touched,l.rig.spine)
+    limb_note(w,mut l.state.touched,l.rig.chest)
+    limb_note(w,mut l.state.touched,l.rig.arm)
+    // The game moves the root, for stairs and turns, so draw it between ticks like the bones.
+    if w.blend_motion && !w.bones.contains(l.rig.root) && !w.physics.bodies.contains(l.rig.root) {
+        if w.transforms.get(l.rig.root) is .Some(t) { put(mut w.bones,l.rig.root,t) }
+    }
+    limb_feet_tick(mut w,l.rig,l.feet,mut l.state.feet,goal,dt)
+    limb_aim_tick(mut w,l.rig,l.aim,mut l.state.aim,goal.aim,dt)
+    for i in 0..l.state.touched.len() {
+        if w.transforms.get(l.state.touched[i].entity) is .Some(t) { l.state.touched[i].after = t }
+    }
+}
+
+/// Put the bones back as the animation left them. tick does this first, for
+/// every value nothing has written since. Call it yourself before a clip that
+/// fades from the pose in the world, and before putting an older copy of Limbs back.
+pub fn Limbs.restore(mut l: Limbs, mut w: World) {
+    for k in l.state.touched {
+        let _ = w.transforms.edit(k.entity) { t =>
+            if t.translation == k.after.translation { t.translation = k.before.translation }
+            if t.rotation == k.after.rotation { t.rotation = k.before.rotation }
+        }
+    }
+    l.state.touched.clear()
+}
+
+/// Forget planted feet and the aim, for a respawn or a cut. A jump of more than
+/// two metres in one tick does this by itself.
+pub fn Limbs.snap(mut l: Limbs) {
+    l.state.feet = LimbFeet {}
+    l.state.aim = LimbAimState {}
+}
+
+priv fn limb_note(w: World, mut touched: Vec<LimbTouch>, bone: Option<Entity>) {
+    let .Some(entity) = bone else { return }
+    if w.transforms.get(entity) is .Some(t) { touched.push(LimbTouch { entity,before:t,after:t }) }
+}
+
+/// Find the bones of a model by name. names runs beside nodes. Call it right
+/// after spawning, while the model stands in its rest pose with its soles at y = 0.
+pub fn World.limb_rig(w: World, root: Entity, nodes: [Entity], names: [str], map: LimbMap = LimbMap {}) -> LimbRig fails { EngineError } {
+    if nodes.len() != names.len() { fail invalid("a rig needs one name for each node") }
+    let forward = v3(map.forward.x,0.0,map.forward.z).unit()
+    if forward.dot(forward) < 0.5 { fail invalid("a rig needs a horizontal forward direction") }
+    let hips = limb_find(nodes,names,map.hips)?
+    let left = limb_leg(w,root,hips,nodes,names,map.left_leg,forward)?
+    let right = limb_leg(w,root,hips,nodes,names,map.right_leg,forward)?
+    let spine = limb_optional(nodes,names,map.spine)?
+    let chest = limb_optional(nodes,names,map.chest)?
+    let arm = limb_optional(nodes,names,map.arm)?
+    let tip = limb_optional(nodes,names,map.tip)?
+    if arm is .Some(a) && tip is .Some(t) && !limb_under(w,t,a) { fail invalid("'${map.tip}' is not below '${map.arm}'") }
+    for bone in [Option.Some(left.limb.end),.Some(right.limb.end),tip,chest] {
+        if bone is .Some(e) && !limb_even(w,e) { fail invalid("a rig needs bones with an even, positive scale") }
+    }
+    let base = limb_pose(w,root)
+    let eye = limb_pose(w,arm ?? chest ?? hips).translation.y-base.translation.y
+    LimbRig { root,hips,legs:[left,right],spine,chest,arm,tip,forward,eye }
+}
+
+/// The same for a model spawned from a file.
+pub fn Prefab.limb_rig(p: Prefab, w: World, model: ModelInstance, map: LimbMap = LimbMap {}) -> LimbRig fails { EngineError } {
+    let names: Vec<str> = Vec.with_capacity(p.nodes.len())
+    for n in p.nodes { names.push(n.name.clone()) }
+    w.limb_rig(model.root,model.nodes,names,map)?
+}
+
+priv fn limb_find(nodes: [Entity], names: [str], name: str) -> Entity fails { EngineError } {
+    for i in 0..names.len() { if names[i] == name { return nodes[i] } }
+    fail invalid("the rig has no node named '$name'")
+}
+
+priv fn limb_optional(nodes: [Entity], names: [str], name: str) -> Option<Entity> fails { EngineError } {
+    if name.is_empty() { return .None }
+    .Some(limb_find(nodes,names,name)?)
+}
+
+priv fn limb_leg(w: World, root: Entity, hips: Entity, nodes: [Entity], names: [str], bones: [str; 3], forward: Vec3) -> LimbLeg fails { EngineError } {
+    let limb = Limb { upper:limb_find(nodes,names,bones[0])?,lower:limb_find(nodes,names,bones[1])?,end:limb_find(nodes,names,bones[2])? }
+    if !limb_under(w,limb.upper,hips) || !limb_under(w,limb.lower,limb.upper) || !limb_under(w,limb.end,limb.lower) {
+        fail invalid("'${bones[0]}', '${bones[1]}' and '${bones[2]}' do not form a leg below the hips")
+    }
+    let base = limb_pose(w,root)
+    let foot = limb_pose(w,limb.end)
+    let knee = limb_pose(w,limb.lower).translation
+    if knee.sub(foot.translation).length() < 0.001 || knee.sub(limb_pose(w,limb.upper).translation).length() < 0.001 {
+        fail invalid("a leg bone has no length")
+    }
+    LimbLeg {
+        limb,ankle:foot.translation.y-base.translation.y,
+        up:foot.rotation.inverse_rotate(axis3(1)),toe:foot.rotation.inverse_rotate(base.rotation.rotate(forward)),
+    }
+}
+
+priv fn limb_under(w: World, child: Entity, ancestor: Entity) -> bool {
+    let up = w.parent(child)
+    while up is .Some(e) {
+        if e == ancestor { return true }
+        up = w.parent(e)
+    }
+    false
+}
+
+priv fn limb_even(w: World, bone: Entity) -> bool {
+    let up = Option.Some(bone)
+    while up is .Some(e) {
+        if w.transforms.get(e) is .Some(t) {
+            let s = t.scale
+            if s.x.min(s.y).min(s.z) <= 0.0 || s.sub(splat(s.x)).length() > 0.001*s.x { return false }
+        }
+        up = w.parent(e)
+    }
+    true
+}
+
+/// World pose of a node from this tick's transforms, not from the last drawn frame.
+priv fn limb_pose(w: World, node: Entity) -> Transform {
+    let pose = w.transforms.get(node) ?? Transform {}
+    let up = w.parent(node)
+    while up is .Some(e) {
+        let .Some(t) = w.transforms.get(e) else { break }
+        pose = Transform {
+            translation:t.translation.add(t.rotation.rotate(t.scale.hadamard(pose.translation))),
+            rotation:t.rotation.mul(pose.rotation),scale:t.scale.hadamard(pose.scale),
+        }
+        up = w.parent(e)
+    }
+    pose.rotation = pose.rotation.unit()
+    pose
+}
+
+/// Turn a node about its own origin until its rotation in the world is this.
+priv fn limb_face(mut w: World, node: Entity, rotation: Quat) {
+    let local = rotation
+    if w.parent(node) is .Some(e) { local = limb_pose(w,e).rotation.conjugate().mul(rotation) }
+    let _ = w.transforms.edit(node) { t => t.rotation = local.unit() }
+}
+
+/// Move a node by a vector in the world.
+priv fn limb_shift(mut w: World, node: Entity, by: Vec3) {
+    let local = by
+    if w.parent(node) is .Some(e) {
+        let base = limb_pose(w,e)
+        local = base.rotation.inverse_rotate(by).mul(1.0/base.scale.x)
+    }
+    let _ = w.transforms.edit(node) { t => t.translation = t.translation.add(local) }
+}
+
+/// The part of v that is square to a unit axis.
+priv fn limb_across(v: Vec3, axis: Vec3) -> Vec3 { v.sub(axis.mul(v.dot(axis))) }
+
+/// The shortest turn from one unit vector to another, no larger than limit.
+priv fn limb_arc(from: Vec3, to: Vec3, limit: f32 = std.f32.PI) -> Quat {
+    let c = from.cross(to)
+    let angle = std.f32.atan2(c.length(),from.dot(to))
+    Quat.axis(safe_unit(c,perpendicular(from)),angle.min(limit.max(0.0)))
+}
+
+/// 0 below lo, 1 above hi and smooth in between.
+priv fn limb_ramp(lo: f32, hi: f32, v: f32) -> f32 {
+    if hi <= lo { return if v < lo { 0.0 } else { 1.0 } }
+    let t = ((v-lo)/(hi-lo)).clamp(0.0,1.0)
+    t*t*(3.0-2.0*t)
+}
+
+/// How far along a value gets in dt with this time constant.
+priv fn limb_ease(time: f32, dt: f32) -> f32 { 1.0-std.f32.exp(-dt/time.max(0.0001)) }
+
+/// Where the middle joint and the end of a limb go so that the end meets the
+/// target. The joint bends toward bend. A target out of reach leaves the limb
+/// almost straight and pointing at it, one too close leaves it folded.
+pub fn two_bone(root: Vec3, joint: Vec3, end: Vec3, target: Vec3, bend: Vec3) -> (Vec3,Vec3) {
+    let upper = joint.sub(root).length()
+    let lower = end.sub(joint).length()
+    let length = upper+lower
+    if length < 0.000001 || !finite3(target) { return (joint,end) }
+    let now = end.sub(root).length()
+    let rest = safe_unit(end.sub(root),safe_unit(joint.sub(root),v3(0.0,-1.0,0.0)))
+    let gap = target.sub(root)
+    let d = gap.length()
+    let axis = if d > 0.0001*length { gap.mul(1.0/d) } else { rest }
+    // An animated limb that is already straighter or more folded stays that way.
+    let slack = LIMB_SOFT*length
+    let edge = LIMB_REACH*length-slack
+    let soft = if d > edge { edge+slack*(1.0-std.f32.exp((edge-d)/slack)) } else { d }
+    let near = (upper-lower).abs().max(LIMB_FOLD*length).min(now)
+    let reach = soft.max(d.min(now)).max(near).max(0.0001*length)
+    let side = limb_across(bend,axis)
+    if side.length() < 0.001*bend.length().max(0.000001) { side = limb_across(joint.sub(root),axis) }
+    side = safe_unit(side,perpendicular(axis))
+    let along = ((upper*upper-lower*lower+reach*reach)/(2.0*reach)).clamp(-upper,upper)
+    let out = (upper*upper-along*along).max(0.0).sqrt()
+    (root.add(axis.mul(along)).add(side.mul(out)),root.add(axis.mul(reach)))
+}
+
+/// A frame along a bone whose third axis is as close to normal as it can be.
+priv fn limb_frame(along: Vec3, normal: Vec3) -> Quat {
+    let z = safe_unit(limb_across(normal,along),perpendicular(along))
+    matrix_quat(along,z.cross(along),z)
+}
+
+/// Bend a limb so its end reaches a point in the world. bend is a direction in
+/// the world that the knee or elbow points in. The end keeps its own rotation in
+/// the world. A weight below 1 goes part of the way. Animation has to write the
+/// three bones in every tick, or the next call starts from this result.
+pub fn World.reach(mut w: World, limb: Limb, target: Vec3, bend: Vec3, weight: f32 = 1.0) {
+    if !w.alive(limb.upper) || !w.alive(limb.lower) || !w.alive(limb.end) || !finite3(target) || !finite3(bend) { return }
+    let upper = limb_pose(w,limb.upper)
+    let lower = limb_pose(w,limb.lower)
+    let tail = limb_pose(w,limb.end)
+    let (a,b,c) = (upper.translation,lower.translation,tail.translation)
+    let goal = c.lerp(target,weight.clamp(0.0,1.0))
+    let (joint,end) = two_bone(a,b,c,goal,bend)
+    let first = b.sub(a)
+    let second = c.sub(b)
+    if first.length() < 0.00001 || second.length() < 0.00001 { return }
+    // The plane the limb bends in now and afterward. A straight limb has none
+    // of its own, so the wanted direction fades in as it straightens.
+    let length = first.length()+second.length()
+    let axis = safe_unit(c.sub(a),first.unit())
+    let out = limb_across(first,axis)
+    let hint = safe_unit(limb_across(bend,axis),Vec3 {})
+    let normal = axis.cross(out.add(hint.mul((0.02*length-out.length()).max(0.0))))
+    let turned = safe_unit(end.sub(a),axis)
+    let side = limb_across(joint.sub(a),turned)
+    let next = turned.cross(if side.length() > 0.00001*length { side } else { hint })
+    let spin = limb_frame(joint.sub(a).unit(),next).mul(limb_frame(first.unit(),normal).conjugate())
+    let bow = limb_frame(end.sub(joint).unit(),next).mul(limb_frame(second.unit(),normal).conjugate())
+    limb_face(mut w,limb.upper,spin.mul(upper.rotation))
+    limb_face(mut w,limb.lower,bow.mul(lower.rotation))
+    limb_face(mut w,limb.end,tail.rotation)
+}

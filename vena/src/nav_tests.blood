@@ -1,0 +1,223 @@
+namespace vena
+
+priv fn nav_yard(half: f32 = 10.0) -> World {
+    let w = World.new()
+    let _ = nav_slab(mut w,v3(-half,-1.0,-half),v3(half,0.0,half))
+    w
+}
+
+priv fn nav_slab(mut w: World, lo: Vec3, hi: Vec3, turn: f32 = 0.0) -> Entity {
+    let e = w.spawn(Transform { translation:lo.lerp(hi,0.5),rotation:Quat.y_rotation(turn) })
+    assert w.add_body(e,half:hi.sub(lo).mul(0.5))
+    e
+}
+
+/// Something that stands on the floor but is no part of the level.
+priv fn nav_gate(mut w: World, lo: Vec3, hi: Vec3) -> Entity {
+    let e = nav_slab(mut w,lo,hi)
+    let _ = w.physics.bodies.edit(e) { b => b.motion = .Kinematic }
+    e
+}
+
+priv fn nav_long(path: [Vec3]) -> f32 {
+    let sum: f32 = 0.0
+    for i in 1..path.len() { sum += v3(path[i].x-path[i-1].x,0.0,path[i].z-path[i-1].z).length() }
+    sum
+}
+
+/// Least distance on the plan from a path to a block that stands on the floor.
+priv fn nav_room(w: World, path: [Vec3], block: Entity) -> f32 {
+    let .Some(body) = w.physics.bodies.get(block) else { return 0.0 }
+    let .Some(pose) = w.transforms.get(block) else { return 0.0 }
+    let best = std.f32.MAX
+    for i in 1..path.len() {
+        let n = (path[i].sub(path[i-1]).length()*50.0).to_u64()+1
+        for k in 0..=n {
+            let p = path[i-1].lerp(path[i],k.to_f32()/n.to_f32()).sub(pose.translation)
+            let q = pose.rotation.inverse_rotate(v3(p.x,0.0,p.z))
+            let d = q.abs().sub(body.half).max(Vec3 {})
+            best = best.min(v3(d.x,0.0,d.z).length())
+        }
+    }
+    best
+}
+
+test "nav: a straight way stays straight and a wall is passed at the radius" {
+    let w = nav_yard()
+    let wall = nav_slab(mut w,v3(-6.0,0.0,-0.5),v3(6.0,3.0,0.5))
+    let n = NavMesh.from_colliders(w)?
+    // The top of the wall is floor as well, with no way up.
+    assert n.info() == NavInfo { pieces:5,islands:2,obstacles:0 }
+    let open = n.path(v3(-8.0,0.0,5.0),v3(8.0,0.0,5.0),0.4) ?? []
+    assert open.len() == 2 && open[1] == v3(8.0,0.0,5.0)
+    let round = n.path(v3(0.0,0.0,5.0),v3(0.0,0.0,-5.0),0.4) ?? []
+    assert round.len() >= 4
+    let room = nav_room(w,round,wall)
+    assert room > 0.399 && room < 0.44
+    // Two tangents of 7.489 m to the corners, two arcs of 0.392 m and the end of the wall.
+    let long = nav_long(round)
+    assert long > 16.76 && long < 16.82
+}
+
+/// A second opinion that shares nothing with the mesh: which 5 cm cells of the
+/// yard are further than a radius from every block and from the edge.
+priv fn nav_cells_free(w: World, blocks: [Entity], half: f32, radius: f32) -> Vec<bool> {
+    let n = (half*40.0).to_u64()
+    let free: Vec<bool> = Vec.with_capacity(n*n)
+    let shapes: Vec<(Vec3,Quat,Vec3)> = []
+    for e in blocks {
+        if w.physics.bodies.get(e) is .Some(b) && w.transforms.get(e) is .Some(t) { shapes.push((t.translation,t.rotation,b.half)) }
+    }
+    for i in 0..n { for j in 0..n {
+        let p = v3((i.to_f32()+0.5)*0.05-half,0.0,(j.to_f32()+0.5)*0.05-half)
+        let ok = p.x.abs() < half-radius && p.z.abs() < half-radius
+        for (c,q,h) in shapes {
+            if !ok { break }
+            let local = q.inverse_rotate(v3(p.x-c.x,0.0,p.z-c.z)).abs().sub(h).max(Vec3 {})
+            if v3(local.x,0.0,local.z).length() < radius { ok = false }
+        }
+        free.push(ok)
+    } }
+    free
+}
+
+priv fn nav_cells_joined(free: [bool], half: f32, a: Vec3, b: Vec3) -> bool {
+    let n = (half*40.0).to_u64()
+    let from = ((a.x+half)*20.0).to_u64()*n+((a.z+half)*20.0).to_u64()
+    let to = ((b.x+half)*20.0).to_u64()*n+((b.z+half)*20.0).to_u64()
+    if !free[from] || !free[to] { return false }
+    let seen: Vec<bool> = Vec.filled(n*n,false)
+    let queue: Vec<u64> = [from]
+    seen[from] = true
+    let head: u64 = 0
+    while head < queue.len() {
+        let k = queue[head]
+        head += 1
+        if k == to { return true }
+        let near: Vec<u64> = []
+        if k%n > 0 { near.push(k-1) }
+        if k%n+1 < n { near.push(k+1) }
+        if k >= n { near.push(k-n) }
+        if k+n < n*n { near.push(k+n) }
+        for m in near { if free[m] && !seen[m] { seen[m] = true; queue.push(m) } }
+    }
+    false
+}
+
+/// The best way over every corner that can be seen from another, tried in full.
+priv fn nav_slow_route(s: NavSheet, start: NavSpot, goal: NavSpot) -> Vec<NavPoint> {
+    let spots: Vec<(NavPoint,u32)> = [(start.at,start.poly),(goal.at,goal.poly)]
+    for i in 0..s.polys.len() {
+        if s.polys[i].dead { continue }
+        let k = s.polys[i].link
+        while k != NAV_NONE {
+            let l = s.links[k.to_u64()]
+            k = l.next
+            if s.corner[l.va.to_u64()] && !s.polys[l.to.to_u64()].dead { spots.push((l.a,i.to_u32())) }
+            if s.corner[l.vb.to_u64()] && !s.polys[l.to.to_u64()].dead { spots.push((l.b,i.to_u32())) }
+        }
+    }
+    let unique: Vec<(NavPoint,u32)> = []
+    for (p,i) in spots { if !(unique.view_of().any({ u => nav_gap(u.0,p) < 0.0001 })) || unique.len() < 2 { unique.push((p,i)) } }
+    let far: Vec<f64> = Vec.filled(unique.len(),std.f64.MAX)
+    let done: Vec<bool> = Vec.filled(unique.len(),false)
+    let back: Vec<u64> = Vec.filled(unique.len(),0)
+    far[0] = 0.0
+    while true {
+        let best = unique.len()
+        for i in 0..unique.len() { if !done[i] && far[i] < std.f64.MAX && (best == unique.len() || far[i] < far[best]) { best = i } }
+        if best == unique.len() { return [] }
+        if best == 1 { break }
+        done[best] = true
+        for i in 0..unique.len() {
+            let d = far[best]+nav_gap(unique[best].0,unique[i].0)
+            if !done[i] && d < far[i] && nav_line(s,unique[best].1,unique[best].0,unique[i].0) is .Some(_) {
+                far[i] = d
+                back[i] = best
+            }
+        }
+    }
+    let route: Vec<NavPoint> = [goal.at]
+    let i = back[1]
+    while i != 0 {
+        route.push(unique[i].0)
+        i = back[i]
+    }
+    route.push(start.at)
+    route.reverse()
+    route
+}
+
+/// Random blocks, some of them level and some of them obstacles. Adds a line to
+/// wrong for a path too close to a block, a missed way, a made up one and a detour.
+priv fn nav_clutter(seed: u64, moving: bool, mut wrong: Vec<str>) -> (u64,u64) fails { EngineError } {
+    let half: f32 = 6.0
+    let radius: f32 = 0.4
+    let rng = std.rand.seeded(seed)
+    let w = nav_yard(half)
+    let blocks: Vec<Entity> = []
+    let gates: Vec<Entity> = []
+    for k in 0..12u64 {
+        let c = v3(rng.range_f32(-5.5,5.5),1.0,rng.range_f32(-5.5,5.5))
+        let h = v3(rng.range_f32(0.05,2.2),1.5,rng.range_f32(0.05,0.6))
+        let e = nav_slab(mut w,c.sub(h),c.add(h),rng.range_f32(-3.0,3.0))
+        if moving && k%2 == 0 {
+            let _ = w.physics.bodies.edit(e) { b => b.motion = .Kinematic }
+            gates.push(e)
+        }
+        blocks.push(e)
+    }
+    let n = NavMesh.from_colliders(w,radius:radius)?
+    if moving { assert n.track(w,gates) }
+    let sure = nav_cells_free(w,blocks,half,1.09*radius+0.04)
+    let maybe = nav_cells_free(w,blocks,half,radius-0.04)
+    let found: u64 = 0
+    let none: u64 = 0
+    for k in 0..12u64 {
+        let a = v3(rng.range_f32(-5.5,5.5),0.0,rng.range_f32(-5.5,5.5))
+        let b = v3(rng.range_f32(-5.5,5.5),0.0,rng.range_f32(-5.5,5.5))
+        if n.nearest(a,radius) is .Some(p) { a = p } else { continue }
+        if n.nearest(b,radius) is .Some(p) { b = p } else { continue }
+        let name = "level $seed, moving $moving, way $k:"
+        let s: view NavSheet = n.sheets[0]
+        let .Some(path) = n.path(a,b,radius) else {
+            none += 1
+            if nav_cells_joined(sure,half,a,b) { wrong.push("$name missed") }
+            continue
+        }
+        found += 1
+        // Slivers between the two estimates may go either way.
+        if !nav_cells_joined(maybe,half,a,b) { wrong.push("$name made up") }
+        if path[0].sub(a).length() > 0.002 || path[path.len()-1].sub(b).length() > 0.002 { wrong.push("$name wrong ends") }
+        for e in blocks {
+            let room = nav_room(w,path,e)
+            if room < radius-0.004 { wrong.push("$name only $room from a block") }
+        }
+        for p in path { if p.x.abs().max(p.z.abs()) > half-radius+0.002 { wrong.push("$name over the edge") } }
+        let .Some((start,goal)) = nav_ends(s,a,b,0.9) else { continue }
+        let best = nav_slow_route(s,start,goal)
+        let slow: f64 = 0.0
+        for i in 1..best.len() { slow += nav_gap(best[i-1],best[i]) }
+        let long = nav_long(path).to_f64()
+        if long > slow+0.004 { wrong.push("$name $long m instead of $slow") }
+        if !nav_open(s,start,path,1) { wrong.push("$name breaks off") }
+    }
+    (found,none)
+}
+
+test "nav: random clutter agrees with a flood fill and with trying every corner" {
+    let found: u64 = 0
+    let none: u64 = 0
+    let wrong: Vec<str> = []
+    for seed in 0..NAV_CLUTTER {
+        for moving in [false,true] {
+            let (f,n) = nav_clutter(seed,moving,mut wrong)?
+            found += f
+            none += n
+        }
+    }
+    assert std.text.join(wrong,"\n") == ""
+    assert found > 10*NAV_CLUTTER && none > NAV_CLUTTER/5
+}
+
+priv const NAV_CLUTTER: u64 = 12

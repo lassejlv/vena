@@ -1,0 +1,104 @@
+namespace vena
+
+/// Read a mesh from a GLB file. See NavMesh.from_glb.
+pub fn load_navmesh(path: str, node: str = "", cfg: NavBuild = NavBuild {}, place: Transform = Transform {}) -> NavMesh needs { std.sys.Fs } fails { EngineError } {
+    let data = std.sys.Fs.read_regular_bounded(path,268435456) catch { e => fail nav_error("cannot read '$path': $e") }
+    NavMesh.from_glb(data,node,cfg,place) catch { EngineError { message } => fail EngineError { message:"$path: $message" } }
+}
+
+@derive(Copy)
+priv struct NavEdge { a: [i64; 3], b: [i64; 3], face: u64 }
+
+/// Read a mesh from the bytes of a GLB. Pass a node's name to use the meshes on
+/// it and below it, or leave it empty to use the whole scene. The floor should
+/// reach up to the walls, since agents keep their radius from its edges. Every
+/// face must point up and be flat enough to walk on, and faces may not overlap.
+/// Materials and textures are not read.
+pub fn NavMesh.from_glb(bytes: [u8], node: str = "", cfg: NavBuild = NavBuild {}, place: Transform = Transform {}) -> NavMesh fails { EngineError } {
+    nav_check(cfg)?
+    let (doc,offset) = read_header(bytes)?
+    let data = bytes[offset..offset+doc.buffers[0].length]
+    let nodes = nodes_from(doc)?
+    let base = NavSheet {}
+    let edges: Vec<NavEdge> = []
+    let faces: Vec<(u64,u64,Vec3)> = []
+    let found = node.is_empty()
+    for i in 0..nodes.len() {
+        let inside = node.is_empty() && nodes[i].active
+        let m = Mat4 {}
+        let at: Option<u64> = .Some(i)
+        while at is .Some(k) {
+            if !node.is_empty() && nodes[k].name == node { inside = true }
+            m = nodes[k].transform.matrix().mul(m)
+            at = nodes[k].parent
+        }
+        if !inside { continue }
+        found = true
+        let .Some(group) = nodes[i].mesh else { continue }
+        m = place.matrix().mul(m)
+        let mirrored = m.x.xyz().cross(m.y.xyz()).dot(m.z.xyz()) < 0.0
+        let count: u64 = 0
+        for p in doc.meshes[group].primitives {
+            let mesh = file_mesh(doc,data,p)?
+            for f in 0..mesh.indices.len()/3 {
+                let a = m.point(mesh.vertices[mesh.indices[3*f].to_u64()].position)
+                let b = m.point(mesh.vertices[mesh.indices[3*f+1].to_u64()].position)
+                let c = m.point(mesh.vertices[mesh.indices[3*f+2].to_u64()].position)
+                if mirrored { std.mem.swap(mut b,mut c) }
+                let floor = nav_face(a,b,c,cfg.max_slope) catch { EngineError { message } =>
+                    fail nav_error("${nav_where(nodes[i].name,count,a)} $message") }
+                for (u,v) in [(a,b),(b,c),(c,a)] { edges.push(NavEdge { a:weld_key(u),b:weld_key(v),face:faces.len() }) }
+                faces.push((i,count,a))
+                count += 1
+                let plan = nav_tidy([nav_point(c),nav_point(b),nav_point(a)])
+                // Thinner than a millimetre. Its neighbours still meet.
+                if plan.is_empty() { continue }
+                let id = base.polys.len().to_u32()
+                nav_add(mut base,plan,id,floor)
+            }
+        }
+    }
+    if !found { fail nav_error("no node is named '$node'. ${nav_names(nodes)}") }
+    if base.polys.is_empty() {
+        fail nav_error(if node.is_empty() { "the scene in the file has no triangles" } else { "node '$node' has no triangles. ${nav_names(nodes)}" })
+    }
+    // Two faces that point up and meet at an edge run along it in opposite directions.
+    edges.sort_unstable_by { x,y => weld_order(x.a,y.a).then(weld_order(x.b,y.b)).then(x.face.cmp(y.face)) }
+    for i in 1..edges.len() {
+        if weld_order(edges[i].a,edges[i-1].a) == .Equal && weld_order(edges[i].b,edges[i-1].b) == .Equal {
+            let (n,k,v) = faces[edges[i-1].face]
+            let (o,l,u) = faces[edges[i].face]
+            fail nav_error("${nav_where(nodes[n].name,k,v)} and ${nav_where(nodes[o].name,l,u)} lie over each other")
+        }
+    }
+    nav_mesh(move base,cfg)
+}
+
+/// The floor of one face. The message completes "triangle 3 of 'Floor' ..".
+priv fn nav_face(a: Vec3, b: Vec3, c: Vec3, max_slope: f32) -> NavPlane fails { EngineError } {
+    if !finite3(a) || !finite3(b) || !finite3(c) { fail EngineError { message:"has a corner that is not a number" } }
+    let area = b.sub(a).cross(c.sub(a))
+    if area.length() < 0.0000001 { fail EngineError { message:"has no area. Merge its corners or delete it" } }
+    let n = area.unit()
+    if n.y < -0.0001 { fail EngineError { message:"faces down. Flip its normal" } }
+    if n.y < std.f32.cos(max_slope)-0.0001 {
+        let degrees = (std.f32.acos(n.y.max(0.0))*180.0/std.f32.PI).round().to_u64()
+        fail EngineError { message:"is $degrees degrees steep, too steep to walk on. Leave walls out of the mesh" }
+    }
+    let .Some(floor) = nav_plane(a,n) else { fail EngineError { message:"is upright" } }
+    floor
+}
+
+priv fn nav_where(name: str, face: u64, at: Vec3) -> str {
+    let x = std.text.fmt_f64_fixed(at.x.to_f64(),2)
+    let y = std.text.fmt_f64_fixed(at.y.to_f64(),2)
+    let z = std.text.fmt_f64_fixed(at.z.to_f64(),2)
+    "triangle $face of '$name' at ($x, $y, $z)"
+}
+
+priv fn nav_names(nodes: [ModelNode]) -> str {
+    let names: Vec<str> = []
+    for n in nodes { if n.mesh is .Some(_) && names.len() < 12 { names.push("'${n.name}'") } }
+    if names.is_empty() { return "The file has no meshes" }
+    "Nodes with a mesh: ${std.text.join(names,", ")}"
+}
