@@ -1,39 +1,199 @@
 namespace vena
 
-// Effects: decals, see-through surfaces, particles and trails.
+// Effects on the GPU: marks, see-through meshes, particles and trails. They run
+// inside the scene pass, after the opaque surfaces and against their depth. What
+// is drawn, and in which order, is decided in effects_order.blood. GLSL side:
+// decal.vert, glass.frag, particle.vert and particle.frag.
 //
-// These three run inside the scene pass, after the opaque surfaces, with their
-// depth in place. Keep pipelines, images and Streams in EffectState. Make the
-// pipelines in open_effects with samples:r.samples, depth:.Tested and blend .Alpha
-// or .Additive. Send this frame's rows in send_effects. Shaders
-// that should be lit can use surface.frag with a define of their own. Decals
-// that change a surface before it is lit belong in decals.glsl instead.
+// All of it blends with colors that are already multiplied by their opacity. So
+// smoke that covers and sparks that add share one pipeline and one draw.
 //
-// See-through meshes: add a DrawList to RenderPlan, fill it in extract from
-// Material.opacity below one, sort it from far to near, and draw it with
-// draw_list. Keep such meshes out of plan.color.
-//
-// Depth cannot be read inside this pass. Soft particles need depth_image, which
-// is empty until motion_pass exists.
+// Nothing here is made before a game uses it.
 
 @repr(C) @derive(Copy)
 priv struct EffectPart { spare: Vec4 }
-
 priv fn effect_part(_w: World) -> EffectPart { EffectPart { spare: Vec4 {} } }
 
 /// What the effects keep between frames.
-priv struct EffectState {}
+priv struct EffectState {
+    quads: Stream = Stream {}, marks: Stream = Stream {}, glass: Stream = Stream {},
+    quad_pipe: Pipe = Pipe {}, mark_pipe: Pipe = Pipe {},
+    /// By faces, then wireframe, then the program of the mesh.
+    glass_pipes: Vec<Pipe> = [],
+    /// Uneven grey for smoke, and the stain of a mark without a texture.
+    noise: u64 = 0, stain: u64 = 0,
+}
 
 /// Called at the start, and again whenever the samples per pixel change.
-priv fn open_effects(mut _r: Renderer) needs { Platform } fails { EngineError } {}
-/// Free everything open_effects made. It may run before that did.
-priv fn close_effects(mut _r: Renderer) needs { Platform } {}
-/// Copy this frame's rows with gfx_write and gfx_send, before the first pass.
-priv fn send_effects(mut _r: Renderer, _plan: RenderPlan) needs { Platform } fails { EngineError } {}
+priv fn open_effects(mut r: Renderer) needs { Platform } fails { EngineError } { r.effects.glass_pipes = Vec.filled(48,Pipe {}) }
 
+/// Free everything. The next frame makes what it needs again.
+priv fn close_effects(mut r: Renderer) needs { Platform } {
+    for s in [r.effects.quads,r.effects.marks,r.effects.glass] { gfx_free_stream(r.gfx,s) }
+    for pipe in [r.effects.quad_pipe,r.effects.mark_pipe] { gfx_free_pipe(r.gfx,pipe) }
+    for pipe in r.effects.glass_pipes { gfx_free_pipe(r.gfx,pipe) }
+    for id in [r.effects.noise,r.effects.stain] { gfx_free_texture(r.gfx,id) }
+    r.effects = EffectState {}
+}
+
+priv fn effect_usage(e: EffectState) -> GpuUsage {
+    let used = GpuUsage { buffers: 0, textures: 0 }
+    for s in [e.quads,e.marks,e.glass] { used.buffers += gfx_stream_count(s) }
+    for id in [e.noise,e.stain] { if id != 0 { used.textures += 1 } }
+    used
+}
+
+priv const NOISE_SIDE: u64 = 64
+
+priv fn noise_corner(cells: u64, x: u64, y: u64) -> f32 { effect_random(cells,(y%cells)*cells+x%cells).0 }
+
+/// Three layers of smooth noise that repeats at the edges.
+priv fn noise_pixels() -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(NOISE_SIDE*NOISE_SIDE*4)
+    for y in 0..NOISE_SIDE {
+        for x in 0..NOISE_SIDE {
+            let sum: f32 = 0.0
+            for (cells,weight) in [(4u64,0.55f32),(8,0.3),(16,0.15)] {
+                let fx = x.to_f32()*cells.to_f32()/NOISE_SIDE.to_f32()
+                let fy = y.to_f32()*cells.to_f32()/NOISE_SIDE.to_f32()
+                let (ix,iy) = (fx.to_u64(),fy.to_u64())
+                let u = std.f32.smoothstep(0.0,1.0,fx-ix.to_f32())
+                let v = std.f32.smoothstep(0.0,1.0,fy-iy.to_f32())
+                let top = std.f32.lerp(noise_corner(cells,ix,iy),noise_corner(cells,ix+1,iy),u)
+                let low = std.f32.lerp(noise_corner(cells,ix,iy+1),noise_corner(cells,ix+1,iy+1),u)
+                sum += weight*std.f32.lerp(top,low,v)
+            }
+            let g = std.f32.round(sum.clamp(0.0,1.0)*255.0).to_u8()
+            for b in [g,g,g,255] { out.push(b) }
+        }
+    }
+    out
+}
+
+priv fn stain_pixels(noise: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(noise.len())
+    for y in 0..NOISE_SIDE {
+        for x in 0..NOISE_SIDE {
+            let u = (x.to_f32()+0.5)*2.0/NOISE_SIDE.to_f32()-1.0
+            let v = (y.to_f32()+0.5)*2.0/NOISE_SIDE.to_f32()-1.0
+            let rough = noise[(y*NOISE_SIDE+x)*4].to_f32()/255.0-0.5
+            let a = std.f32.smoothstep(0.0,0.55,1.0-(u*u+v*v).sqrt()-0.35*rough-0.12)
+            for b in [255u8,255,255,std.f32.round(a*255.0).to_u8()] { out.push(b) }
+        }
+    }
+    out
+}
+
+/// Everything about effects that can fail, before the first pass begins.
+priv fn ready_effects(mut r: Renderer, assets: Assets, plan: EffectPlan) needs { Platform } fails { EngineError } {
+    if (!plan.rows.is_empty() || !plan.mark_runs.is_empty()) && r.effects.noise == 0 {
+        let noise = noise_pixels()
+        r.effects.noise = gfx_image(r.gfx,noise,NOISE_SIDE,NOISE_SIDE,.Data)?
+        r.effects.stain = gfx_image(r.gfx,stain_pixels(noise),NOISE_SIDE,NOISE_SIDE,.Color)?
+    }
+    if !plan.rows.is_empty() && r.effects.quad_pipe.id == 0 {
+        r.effects.quad_pipe = make_pipe(r,vertex:.ParticleVs,fragment:.ParticleFs,samples:r.samples,depth:.Tested,blend:.Alpha,premultiplied:true)?
+    }
+    if !plan.mark_runs.is_empty() && r.effects.mark_pipe.id == 0 {
+        r.effects.mark_pipe = make_pipe(r,vertex:.DecalVs,fragment:.DecalFs,samples:r.samples,depth:.Tested,blend:.Alpha,premultiplied:true)?
+    }
+    for runs in [plan.runs.view_of(),plan.mark_runs.view_of()] {
+        for run in runs {
+            if run.texture != 0 && r.color_maps[run.texture-1] == 0 { r.color_maps[run.texture-1] = upload_map(r,assets,run.texture-1,.Color)? }
+        }
+    }
+    for g in plan.glass {
+        let slot = glass_slot(r,g)
+        if r.effects.glass_pipes[slot].id == 0 { r.effects.glass_pipes[slot] = make_pipe(r,glass_spec(r,g))? }
+        ready_tangents(mut r,assets,g.mesh,g.maps)?
+    }
+}
+
+priv fn glass_slot(r: Renderer, g: GlassItem) -> u64 { (g.faces*2+(if r.graphics.wireframe { 1 } else { 0 }))*8+g.program }
+priv fn glass_spec(r: Renderer, g: GlassItem) -> PipeSpec {
+    let skinned = (g.program & SKINNED) != 0
+    let mapped = (g.program & MAPPED) != 0
+    PipeSpec {
+        vertex: match (skinned,mapped) {
+            (false,false) => .SurfaceVs, (true,false) => .SurfaceSkinnedVs,
+            (false,true) => .SurfaceMappedVs, (true,true) => .SurfaceSkinnedMappedVs,
+        },
+        fragment: if mapped { .GlassMappedFs } else { .GlassFs },
+        samples: r.samples, depth: .Tested, faces: match g.faces { 0 => .Front, 1 => .Mirrored, _ => .Both }, wire: r.graphics.wireframe,
+        blend: .Alpha, premultiplied: true,
+    }
+}
+
+/// Copy this frame's rows with gfx_write and gfx_send, before the first pass.
+priv fn send_effects(mut r: Renderer, plan: RenderPlan) needs { Platform } fails { EngineError } {
+    let e: view EffectPlan = plan.effects
+    if !e.rows.is_empty() { send_rows(r.gfx,mut r.effects.quads,e.rows)? }
+    if !e.marks.is_empty() { send_rows(r.gfx,mut r.effects.marks,e.marks)? }
+    if e.glass.is_empty() { return }
+    let bytes = e.glass.len()*std.mem.size_of<Instance>()
+    let rows: Vec<Instance> = [g.instance for g in e.glass]
+    let _ = Platform.copy_instances(gfx_write(r.gfx,mut r.effects.glass,bytes)?,rows,bytes)
+    gfx_send(r.gfx,r.effects.glass,bytes)
+}
+
+// Marks are meshes of their own, so no surface reads these two slots.
 priv fn decal_image(r: Renderer) -> SamplerBinding { unused_image(r) }
 priv fn decal_buffer(r: Renderer) -> u64 { gfx_stream(r.gfx,r.lamps) }
 
-priv fn decal_layer(_r: Renderer, _d: Drawing, _plan: RenderPlan) needs { Platform } {}
-priv fn transparent_layer(_r: Renderer, _d: Drawing, _plan: RenderPlan) needs { Platform } {}
-priv fn particle_layer(_r: Renderer, _d: Drawing, _plan: RenderPlan) needs { Platform } {}
+priv fn effect_image(r: Renderer, texture: u64, fallback: u64) -> SamplerBinding { clamped(r,if texture == 0 { fallback } else { r.color_maps[texture-1] }) }
+
+priv fn decal_layer(r: Renderer, d: Drawing, plan: RenderPlan) needs { Platform } {
+    if plan.effects.mark_runs.is_empty() { return }
+    gfx_use(d,r.effects.mark_pipe)
+    bind_frame(r,d)
+    gfx_vertex_buffers(d,[gfx_stream(r.gfx,r.effects.marks)])
+    gfx_fragment_rows(d,1,[v4(1.0,0.0,0.0,0.0)])
+    for run in plan.effects.mark_runs {
+        gfx_images(d,0,[effect_image(r,run.texture,r.effects.stain),clamped(r,r.flat),clamped(r,r.white),clamped(r,r.white)])
+        gfx_vertex_rows(d,1,[v4(run.first.to_f32(),0.0,0.0,0.0)])
+        gfx_draw(d,run.count)
+    }
+}
+
+/// See-through meshes, particles and trails, from far to near.
+priv fn transparent_layer(r: Renderer, d: Drawing, plan: RenderPlan) needs { Platform } {
+    let e: view EffectPlan = plan.effects
+    if e.runs.is_empty() { return }
+    bind_frame(r,d)
+    let quads = false
+    for run in e.runs {
+        if run.glass {
+            draw_glass(r,d,e.glass[run.first],run.first)
+            quads = false
+            continue
+        }
+        if !quads {
+            quads = true
+            gfx_use(d,r.effects.quad_pipe)
+            gfx_vertex_buffers(d,[gfx_stream(r.gfx,r.effects.quads)])
+            gfx_fragment_rows(d,1,particle_rows(e))
+        }
+        gfx_images(d,0,[effect_image(r,run.texture,r.white),SamplerBinding { texture: r.effects.noise, sampler: r.repeat },clamped(r,r.white),clamped(r,r.white)])
+        gfx_vertex_rows(d,1,[v4(run.first.to_f32(),0.0,0.0,0.0)])
+        gfx_draw(d,6,run.count)
+    }
+}
+
+/// How many figures there are, and the figures.
+priv fn particle_rows(e: EffectPlan) -> Vec<Vec4> {
+    let rows: Vec<Vec4> = [v4((e.figures.len()/2).to_f32(),0.0,0.0,0.0)]
+    for f in e.figures { rows.push(f) }
+    while rows.len() < 1+MAX_FIGURES*2 { rows.push(Vec4 {}) }
+    rows
+}
+
+priv fn draw_glass(r: Renderer, d: Drawing, g: GlassItem, row: u64) needs { Platform } {
+    let m = r.meshes[g.mesh]
+    gfx_use(d,r.effects.glass_pipes[glass_slot(r,g)])
+    gfx_vertex_buffers(d,[m.vertices,gfx_stream(r.gfx,r.effects.glass),if m.weights != 0 { m.weights } else { m.vertices },
+        gfx_stream(r.gfx,r.palette),if m.tangents != 0 { m.tangents } else { m.vertices }])
+    bind_maps(r,d,g.maps)
+    gfx_vertex_rows(d,1,[v4(row.to_f32(),0.0,0.0,0.0)])
+    gfx_fragment_rows(d,1,[v4(if g.adds { 0.0 } else { 1.0 },0.0,0.0,0.0)])
+    gfx_draw_mesh(d,m.indices,m.count,1)
+}

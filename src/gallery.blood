@@ -1,9 +1,9 @@
 namespace gallery
 
 @derive(Copy, Eq, Show)
-priv enum Scene { Cube, Wave, Model, Surfaces }
+priv enum Scene { Cube, Wave, Model, Surfaces, Vault, Court, Effects, Compare, Rooms, Moving }
 @derive(Copy, Eq)
-priv enum Mode { Window, Snapshot, Cpu, Gpu, Help }
+priv enum Mode { Window, Snapshot, Film, Check, Cpu, Gpu, Lights, Help }
 
 priv struct Config {
     scene: Scene = .Model,
@@ -12,6 +12,7 @@ priv struct Config {
     mode: Mode = .Window,
     path: str = "",
     count: u64 = 10000,
+    view: u64 = 0,
     width: u64 = 1280,
     height: u64 = 720,
     frames: u64 = 0,
@@ -22,22 +23,43 @@ priv struct Config {
     vsync: bool = true,
     no_shadows: bool = false,
     no_bloom: bool = false,
+    /// Frames per second on the way to `time`, for scenes with effects.
+    rate: u64 = 60,
+    no_figures: bool = false,
+    /// Degrees to walk around the scene before it starts.
+    turn: f32 = 0.0,
+    picture: vena.Picture = vena.Picture {},
+    reflections: bool = false,
+    painted: bool = false,
+    areas: bool = true,
+    pan: bool = false,
+    every: u64 = 1,
 }
 
 priv struct Usage { message: str }
 
 priv fn help() -> str {
     r#"Vena | native Metal examples
-  blood run -- [--scene beacon|cube|wave|surfaces] [--count N]
+  blood run -- [--scene beacon|cube|wave|surfaces|vault|court|effects|compare|rooms|moving] [--count N]
   --model FILE       View a binary glTF model and play a clip (--clip N)
   --snapshot FILE    Render a PNG without opening a window
   --time SECONDS     Initial scene time
+  --view 0|1|2       Where vault and court are seen from
+  --check-lights     Measure lamps and shadows, and fail if one is out of bounds
   --bench            Time rendered frames offscreen
   --bench-cpu        Time the CPU simulation and render plan only
   --frames N         Frame limit (benchmark default 180)
   --width W --height H --samples 1|4
   --quality low|medium|high
+  --film PREFIX      Save frames as PREFIX-0000.png and so on, --frames N --every K
+  --check-picture    Measure motion vectors, trails and the eye against known answers
+  --reflections --painted-sky --no-areas --pan
+  --adapt --smooth --contrast N --saturation N --warmth N
+  --show motion|depth  Draw movement or distance instead of the picture
   --no-retina --no-vsync --no-shadows --no-bloom
+  --rate N           Play effects up to --time at N frames per second
+  --no-figures       Let effects cover the figures
+  --turn DEGREES     Start from another side
 
 Drag to orbit, right drag to pan, scroll to zoom, R to reset.
 Space pauses motion, L toggles shadows, F toggles wireframe,
@@ -52,6 +74,12 @@ priv fn number(value: str, min: u64, max: u64) -> u64 fails { Usage } {
     n
 }
 
+priv fn decimal(value: str) -> f32 fails { Usage } {
+    let n = std.num.parse_f32(value) ?? std.f32.NAN
+    if !n.is_finite() { fail Usage { message: "Expected a number, got '$value'" } }
+    n
+}
+
 priv fn options(args: [str]) -> Config fails { Usage } {
     let c = Config {}
     let i: u64 = 0
@@ -62,22 +90,35 @@ priv fn options(args: [str]) -> Config fails { Usage } {
             "--help" | "-h" => c.mode = .Help,
             "--bench" => c.mode = .Gpu,
             "--bench-cpu" => c.mode = .Cpu,
+            "--check-lights" => c.mode = .Lights,
             "--no-retina" => c.retina = false,
             "--no-vsync" => c.vsync = false,
             "--no-shadows" => c.no_shadows = true,
             "--no-bloom" => c.no_bloom = true,
+            "--no-figures" => c.no_figures = true,
+            "--check-picture" => c.mode = .Check,
+            "--reflections" => c.reflections = true,
+            "--painted-sky" => c.painted = true,
+            "--no-areas" => c.areas = false,
+            "--pan" => c.pan = true,
+            "--adapt" => c.picture.adapt.on = true,
+            "--smooth" => c.picture.smooth = true,
             _ => {
                 if i >= args.len() { fail Usage { message: "Unknown or incomplete option '$flag'" } }
                 let arg: view str = args[i]
                 i += 1
                 match flag {
                     "--scene" => c.scene = match arg {
-                        "beacon" => .Model, "cube" => .Cube, "wave" => .Wave, "surfaces" => .Surfaces,
+                        "beacon" => .Model, "cube" => .Cube, "wave" => .Wave, "surfaces" => .Surfaces, "vault" => .Vault, "court" => .Court, "effects" => .Effects, "compare" => .Compare, "rooms" => .Rooms, "moving" => .Moving,
                         _ => fail Usage { message: "Unknown scene '$arg'" },
                     },
                     "--quality" => c.quality = match arg {
                         "low" => .Low, "medium" => .Medium, "high" => .High,
                         _ => fail Usage { message: "Unknown quality '$arg'" },
+                    },
+                    "--show" => c.picture.show = match arg {
+                        "motion" => .Motion, "depth" => .Depth,
+                        _ => fail Usage { message: "Unknown view '$arg'" },
                     },
                     "--clip" => c.clip = number(arg,0,100000)?,
                     "--model" => {
@@ -88,9 +129,23 @@ priv fn options(args: [str]) -> Config fails { Usage } {
                         c.path = arg.to_owned()
                         c.mode = .Snapshot
                     },
+                    "--view" => c.view = number(arg,0,2)?,
+                    "--film" => {
+                        c.path = arg.to_owned()
+                        c.mode = .Film
+                    },
+                    "--every" => c.every = number(arg,1,1000000)?,
+                    "--contrast" => c.picture.contrast = decimal(arg)?,
+                    "--saturation" => c.picture.saturation = decimal(arg)?,
+                    "--warmth" => c.picture.warmth = decimal(arg)?,
                     "--count" => c.count = number(arg, 1, 1000000)?,
                     "--width" => c.width = number(arg, 64, 8192)?,
                     "--height" => c.height = number(arg, 64, 8192)?,
+                    "--turn" => {
+                        c.turn = std.num.parse_f32(arg) ?? std.f32.MAX
+                        if c.turn.abs() > 360.0 { fail Usage { message: "Expected -360 to 360 degrees" } }
+                    },
+                    "--rate" => c.rate = number(arg, 1, 1000)?,
                     "--frames" => c.frames = number(arg, 1, 1000000)?,
                     "--samples" => {
                         c.samples = number(arg, 1, 4)?
@@ -110,11 +165,13 @@ priv fn options(args: [str]) -> Config fails { Usage } {
 
 priv fn fmt(n: f64) -> str { std.text.fmt_f64_fixed(n, 3) }
 priv fn stats(s: vena.Stats) -> str {
-    "${s.visible} visible, ${s.culled} culled, ${s.triangles} triangles, ${s.draws} color draws, ${s.shadow_draws} shadow draws"
+    let extra = if s.effect_draws == 0 { "" } else { ", ${s.quads} particles and trail pieces, ${s.glass} see-through, ${s.mark_corners/3} mark triangles, ${s.effect_draws} effect draws" }
+    "${s.visible} visible, ${s.culled} culled, ${s.triangles} triangles, ${s.draws} color draws, ${s.shadow_draws} shadow draws of ${s.shadow_instances} in ${s.shadow_views} squares, ${s.lamps} lamps, ${s.lamp_shadows} with shadows$extra"
 }
 
 priv fn run(cfg: Config, film: Option<vena.Review>) -> str needs { vena.Platform, std.sys.Fs } fails { vena.EngineError, std.sys.IoError } {
     if cfg.mode == .Help { return help() }
+    if cfg.mode == .Lights { return check_lights()? }
     let app = make_app(cfg)?
     if film is .Some(r) { return vena.review(mut app,r) { _g => [] }? }
     let samples = vena.Graphics { samples: cfg.samples }
@@ -124,7 +181,7 @@ priv fn run(cfg: Config, film: Option<vena.Review>) -> str needs { vena.Platform
     }
     match cfg.mode {
         .Window => {
-            let name = match cfg.scene { .Cube => "Materials", .Wave => "Wave", .Model => "Model viewer", .Surfaces => "Surfaces" }
+            let name = match cfg.scene { .Cube => "Materials", .Wave => "Wave", .Model => "Model viewer", .Surfaces => "Surfaces", .Vault => "Vault", .Court => "Court", .Effects => "Effects", .Compare => "Before and after", .Rooms => "Rooms", .Moving => "Moving" }
             vena.run(mut app, vena.Window {
                 title: "Vena  /  $name", width: cfg.width, height: cfg.height, graphics: samples,
                 vsync: cfg.vsync, retina: cfg.retina, frame_limit: cfg.frames,
@@ -136,6 +193,19 @@ priv fn run(cfg: Config, film: Option<vena.Review>) -> str needs { vena.Platform
             std.sys.Fs.write_atomic(cfg.path, data)?
             "Saved ${cfg.path} (${cfg.width} x ${cfg.height})"
         },
+        .Film => {
+            let shots: Vec<(u64,Vec<u8>)> = []
+            vena.film(mut app,vena.Film { width: cfg.width, height: cfg.height, graphics: samples },if cfg.frames == 0 { 60 } else { cfg.frames },cfg.every) { _a, i, shot =>
+                shots.push((i,shot.png()))
+            }?
+            for shot in shots {
+                let name = "${cfg.path}-"
+                std.text.push_u64_pad_start(mut name,shot.0,4,std.text.Char('0'))
+                std.sys.Fs.write_atomic("$name.png",shot.1)?
+            }
+            "Saved ${shots.len()} frames as ${cfg.path}-*.png"
+        },
+        .Check => check_picture()?,
         .Cpu => {
             let cpu = vena.benchmark_cpu(mut app, bench)
             "CPU | ${bench.frames} frames after ${bench.warmup} warmup\n${stats(cpu.stats)}\n${fmt(cpu.simulation_ms)} ms update, ${fmt(cpu.extraction_ms)} ms transforms + extraction\n${cpu.allocations} Blood heap allocations, ${cpu.copies} buffer copies"
@@ -145,7 +215,7 @@ priv fn run(cfg: Config, film: Option<vena.Review>) -> str needs { vena.Platform
             let gpu_time = if gpu.gpu_ms is .Some(ms) { "${fmt(ms)} ms GPU, " } else { "" }
             "${gpu.gpu} | ${cfg.width} x ${cfg.height} | ${gpu.samples}x MSAA | ${bench.frames} frames after ${bench.warmup} warmup\n${stats(gpu.stats)}\n${fmt(gpu.throughput)} fps offscreen, ${gpu_time}${fmt(gpu.p50_ms)}/${fmt(gpu.p95_ms)} ms submission p50/p95"
         },
-        .Help => help(),
+        .Lights | .Help => help(),
     }
 }
 

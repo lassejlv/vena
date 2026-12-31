@@ -26,15 +26,17 @@ priv enum Pixels {
     /// Bytes that are not colors: normals, roughness, metal.
     Data,
     Hdr,
+    /// One exact number in red. Read it with texelFetch.
+    Number,
     Depth,
     Display,
 }
 
 priv fn metal_pixels(p: Pixels) -> u64 {
-    match p { .None => 0, .Color => SRGB_RGBA, .Data => 70, .Hdr => HDR_RGBA, .Depth => DEPTH32, .Display => SRGB_BGRA }
+    match p { .None => 0, .Color => SRGB_RGBA, .Data => 70, .Hdr => HDR_RGBA, .Number => 55, .Depth => DEPTH32, .Display => SRGB_BGRA }
 }
 priv fn vk_pixels(g: Gfx, p: Pixels) -> u32 {
-    match p { .None => 0, .Color => VK_SRGB, .Data => VK_RGBA, .Hdr => VK_FLOAT, .Depth => VK_DEPTH, .Display => g.display }
+    match p { .None => 0, .Color => VK_SRGB, .Data => VK_RGBA, .Hdr => VK_FLOAT, .Number => 30, .Depth => VK_DEPTH, .Display => g.display }
 }
 
 @derive(Copy)
@@ -132,6 +134,8 @@ priv struct PipeSpec {
     output: Pixels = .Hdr,
     samples: u64 = 1,
     blend: Blend = .Opaque,
+    /// The shader has multiplied its color by the opacity already.
+    premultiplied: bool = false,
     depth: DepthUse = .None,
     faces: Faces = .Both,
     wire: bool = false,
@@ -153,7 +157,7 @@ priv fn gfx_free_pipe(g: Gfx, pipe: Pipe) needs { Platform } {
     if std.os.target() is .MacOs { Platform.release(Id { raw: pipe.id }) } else { Platform.free_pipeline(g.device,pipe.id) }
 }
 
-/// What a pass draws into. Its contents before the pass are lost.
+/// What a pass draws into. Its contents before the pass are lost, unless `keep`.
 @derive(Copy)
 priv struct PassInto {
     color: u64 = 0,
@@ -161,6 +165,8 @@ priv struct PassInto {
     resolve: u64 = 0,
     depth: u64 = 0,
     keep_depth: bool = false,
+    /// Draw on top of what the color image holds.
+    keep: bool = false,
 }
 
 /// A pass being recorded. End it with gfx_end before the next one begins.

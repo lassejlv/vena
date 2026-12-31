@@ -41,16 +41,20 @@ test "maps split batches and choose the mapped shaders, plain materials do not" 
 
 test "lamps go beyond four, up to what the quality allows" {
     let w = World.new()
-    for i in 0..80 { let _ = w.spawn_light(v3(i.to_f32(),0.0,0.0),light:splat(1.0)) }
+    for i in 0..300 { let _ = w.spawn_light(v3((i%10).to_f32()*0.1,0.0,0.0),light:splat(1.0)) }
     let _ = w.spawn_light(Vec3 {},light:splat(1.0),range:0.0)
     w.propagate()
     let plan = RenderPlan.new()
-    for (quality,count) in [(Quality.Low,16u64),(.Medium,32),(.High,64)] {
+    for (quality,count) in [(Quality.Low,64u64),(.Medium,128),(.High,256)] {
         w.quality = quality
         plan.extract(w,1.0)
-        assert plan.lamps.len() == count*2 && lamp_part(plan).count.x == count.to_f32()
+        assert plan.lamps.rows.len() == count*2 && lamp_part(plan).count.x == count.to_f32()
     }
-    assert same_row(plan.lamps[10],v4(5.0,0.0,0.0,8.0))
+    let few = World.new()
+    for i in 0..10 { let _ = few.spawn_light(v3(i.to_f32(),0.0,0.0),light:splat(1.0)) }
+    few.propagate()
+    plan.extract(few,1.0)
+    assert plan.lamps.rows.len() == 20 && same_row(plan.lamps.rows[10],v4(5.0,0.0,0.0,8.0))
 }
 
 test "each quality costs no more than the next" {
@@ -59,7 +63,7 @@ test "each quality costs no more than the next" {
     let c = Quality.High.level()
     for (low,high) in [(a,b),(b,c)] {
         assert low.samples <= high.samples && low.sun_shadow <= high.sun_shadow && low.lamps <= high.lamps
-        assert low.cascades <= high.cascades && low.lamp_shadows <= high.lamp_shadows && low.reflections <= high.reflections
+        assert low.cascades <= high.cascades && low.lamp_shadows <= high.lamp_shadows && low.lamp_shadow_size <= high.lamp_shadow_size && low.reflections <= high.reflections
         assert low.particles <= high.particles && low.decals <= high.decals
     }
     // High leaves the defaults of Graphics as they are.

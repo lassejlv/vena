@@ -46,6 +46,7 @@ Colors supplied to `Material` and the HUD are linear. `vena.srgb(0xRRGGBB)` conv
 - A normal map needs `Mesh.tangents`. The importer reads them from the file or works them out. For your own meshes the renderer works them out when they are first drawn with a normal map.
 - Call `mesh.generate_tangents()` yourself when mirrored and unmirrored triangles share vertices. It doubles those vertices, so the mesh can grow.
 - Mirrored UVs and mirrored objects (negative scale) both keep their relief the right way round.
+- `blend: .Alpha` with `opacity` makes a [see-through material](effects.md#see-through-meshes).
 - Materials without the three data and emission maps use the same shaders as before and cost the same.
 
 `blood run gallery.main --release -- --scene surfaces` shows all of it: one relief lit from four sides, mirrored copies, and roughness from 0 to 1 with and without metal.
@@ -81,13 +82,13 @@ If your game also ships as an app, use `vena.asset_path("assets/beacon.glb")` in
 
 - One embedded binary buffer. Indexed or non-indexed triangles, strided attributes, normals, vertex colors, UV0 and embedded PNG base color. The macOS file loader uses ImageIO for JPEGs. The in-memory `import_glb` path is pure Blood and expects PNGs.
 - Scene roots, local TRS and decomposable node matrices. Shared mesh references and multiple primitives per mesh.
-- Metallic and roughness factors, base-color factor, emission factor and strength (`KHR_materials_emissive_strength`), double-sided materials, OPAQUE and MASK modes.
+- Metallic and roughness factors, base-color factor, emission factor and strength (`KHR_materials_emissive_strength`), double-sided materials, OPAQUE, MASK and BLEND modes.
 - Normal, metallic-roughness and emission maps on UV0. Tangents from the file, or worked out when a material has a normal map.
 - For [custom renderers](#bring-your-own-renderer) only: clearcoat factors, a second UV set in `Mesh.uv1` and material names in `Prefab.material_names`. The built-in renderer ignores them.
 - GPU linear blend skinning, inverse bind matrices, and translation, rotation, and scale channels. STEP, LINEAR and CUBICSPLINE interpolation. Pass `false` as the fourth argument of `Clip.apply` to clamp instead of looping. The fifth argument blends a clip into the current pose.
 - Invalid references and truncated chunks return an error. Rejected geometry is rolled back from the destination assets.
 
-[The glTF 2.0 specification](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html) defines the format. This importer does not implement external resources, KTX images, sparse accessors, Draco or meshopt compression, required extensions, morph weights or alpha blending. A normal, metallic-roughness or emission map on another UV set is left out. Occlusion maps are ignored. Unsupported optional properties may be ignored. Use trusted development assets.
+[The glTF 2.0 specification](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html) defines the format. This importer does not implement external resources, KTX images, sparse accessors, Draco or meshopt compression, required extensions or morph weights. A normal, metallic-roughness or emission map on another UV set is left out. Occlusion maps are ignored. Unsupported optional properties may be ignored. Use trusted development assets.
 
 ## Quality
 
@@ -97,34 +98,133 @@ If your game also ships as an app, use `vena.asset_path("assets/beacon.glb")` in
 |---|---|---|---|---|
 | Samples per pixel | 1 | 4 | 4 | yes |
 | Widest sun shadow map | 1024 | 2048 | 8192 | yes. `Graphics.shadow_size` is 2048 unless you raise it |
-| Lamps in a frame | 16 | 32 | 64 | yes |
-| Sun shadow cascades | 1 | 3 | 4 | reserved |
-| Lamps with shadows | 0 | 2 | 4 | reserved |
-| Width of the reflected environment | 64 | 128 | 256 | reserved |
-| Temporal anti-aliasing | off | off | on | reserved |
-| Share of particles | 0.35 | 0.7 | 1 | reserved |
-| Decals in view | 32 | 64 | 128 | reserved |
+| Lamps in a frame | 64 | 128 | 256 | yes |
+| Sun shadow cascades | 2 | 3 | 4 | yes, once the sun has a `shadow_distance` |
+| Lamps with shadows | 1 | 3 | 6 | yes, for lamps that ask |
+| Pixels across one of a lamp's six maps | 256 | 384 | 512 | yes |
+| Width of reflected surroundings | 64 | 128 | 256 | when a game turns on [reflections](#light-from-all-sides) or has areas. 0.3, 1.2 and 4.7 MB |
+| Smoothing over several frames | off | off | on | when a game sets [`picture.smooth`](#the-final-picture) |
+| Share of particles | 0.35 | 0.7 | 1 | yes. See [effects](effects.md#what-it-costs) |
+| Marks in view | 32 | 64 | 128 | yes |
+| Particles fade at surfaces | off | on | on | yes. It takes the motion pass |
 
-Reserved numbers are proposals. Whoever builds the feature sets them.
+## Lamps and shadows
+
+A game that sets nothing here looks as it did before. Everything below can be turned on by itself.
+
+| To get | Set |
+|---|---|
+| Sun shadows that follow the camera, sharp up close and present far away | `world.sun.shadow_distance = 150.0` |
+| The sun's shadow in one area you choose, as before | `shadow_center` and `shadow_extent`, with `shadow_distance` at 0 |
+| A lamp with a shadow | `shadows: true` in its `PointLight`, or `"shadows": true` in a [level's](levels.md#the-file) `lamp` |
+| A lamp that keeps its shadow when others compete | `priority` above 1 |
+| A lamp on an entity you already have | `world.set_light(entity, vena.PointLight { .. })` |
+
+**Lamps.** The view is split into 16 × 9 × 24 cells, and a pixel reads only the lamps of its cell. The result is the same light as from all of them. When more lamps reach the view than the quality allows, the least important fade out. Small ranges keep cells short, so give a lamp only the range it needs.
+
+**Sun.** Each cascade is a square map around the camera, about 2.7 times wider than the one before at 150 m. The first covers 8 m. They blend over the last fifth of their reach, and the last one fades into full light. The maps are `Graphics.shadow_size` pixels across, within the limit of the quality. In an orthographic view they are centered on `camera.target`.
+
+**Lamp shadows.** Importance is priority × range ÷ distance to the camera. It falls to zero for a lamp that leaves the view or goes dark. A lamp about to lose its shadow fades it first, so two lamps trade places without a jump. A few lamps of the same importance at the limit therefore all have weak shadows. Give one a higher priority.
+
+- A lamp's own mesh does not block its light. Set `casts_shadow` to false on other parts of a lantern.
+- Nothing closer to a lamp than 5 cm casts a shadow.
+- A shadow is at best as fine as one texel. At 4 m from a lamp that is 16 mm on High.
+
+What it costs, besides one depth draw for each caster in each map:
+
+| | Low | Medium | High |
+|---|---|---|---|
+| Sun maps with cascades | 2 × 1024², 8 MB | 3 × 2048², 48 MB | 4 × 2048², 64 MB |
+| Lamp maps, from the first lamp that asks | 6 × 256², 1.5 MB | 18 × 384², 10 MB | 36 × 512², 36 MB |
+| Shadow reads for a pixel, at most | 18 for the sun and 9 for each shadowed lamp in reach | same | same |
+
+The sun takes 9 reads, and 18 only where two cascades blend. Surfaces that face away from a light read none. Casters are drawn only into maps where their shadow could show in the picture, and a side of a lamp that the camera cannot see is skipped.
+
+In the test vault, 53 lamps reach the view and a pixel goes through 6.4 of them on average, 13 at most. High draws 31 lamp maps with 118 draw calls there, and the 150 m court draws 4 sun maps with 31.
+
+`vena --scene vault` and `--scene court` show both, with `--view 0`, `1` or `2`. **`vena --check-lights` measures them** on whatever GPU it runs on and fails if a number is out of bounds: cells against the loop over all lamps, edges while the camera moves, gaps, speckles, seams, thin bars and the shadow budget. `Graphics { lamp_cells: false }` turns the cells off to compare.
+
+## Light from all sides
+
+By default every surface gets the same broad studio lights, wherever it stands. A game can ask for its real surroundings:
+
+```blood
+w.environment.reflections = true                       // reflect the sky's three colors and be lit by them
+w.environment.panorama = .Some(w.assets.add_texture(move sky))  // or an image, which also becomes the background
+```
+
+A panorama is a PNG twice as wide as high. Its middle is north (negative Z), and `environment.turn` turns it around Y. Roughness decides how sharp a reflection is. PNGs hold nothing brighter than white, so keep the sun in `w.sun`: it has its own highlight.
+
+**Rooms** must not reflect the sky, so give them an `Area`. It works with or without `reflections`:
+
+```blood
+let vault = vena.Surroundings { horizon: vena.srgb(0x5a4632), zenith: vena.srgb(0x1c1815), ground: vena.srgb(0x4a3a28), light: 0.6 }
+w.areas = [
+    vena.Area { center: v3(0.0,1.6,-5.0), half: v3(4.0,1.6,5.0), around: vault },
+    // Through the door: narrow, with a long fade along Z.
+    vena.Area { center: v3(0.0,1.2,-0.5), half: v3(0.9,1.2,0.75), fade: v3(0.1,0.1,2.0), around: vault },
+]
+```
+
+- Inside the box all light from all sides is the area's, and outside it fades over `fade` metres on each axis. Keep the fade shorter than the wall is thick, except through a door. The later area counts where two overlap.
+- The blend is worked out for each pixel, so the floor in the doorway changes gradually and the far end of the room stays dark when seen from outside. Fog takes the area's horizon.
+- Five areas can be in view at once. The ones furthest from the camera drop out. Areas with the same colors share their image, and changing only `light` is free.
+- [Level files](levels.md) can have `areas` too.
+
+## The final picture
+
+`world.picture` holds the rest. The defaults change nothing.
+
+| Field | What it does |
+|---|---|
+| `adapt: vena.Adaptation { on: true }` | The picture gets used to the light, like an eye. `least` and `most` limit how much darker or brighter it becomes (0.5 and 4), `to_light` and `to_dark` are seconds (1.5 and 3). `environment.exposure` still multiplies the result |
+| `smooth` | Blends each frame with the ones before it. Steadies thin and shiny things. High quality only |
+| `contrast`, `saturation` | 1 changes nothing |
+| `warmth` | From -1, cold, to 1, warm |
+| `show` | `.Motion` or `.Depth` instead of the picture, to look for mistakes |
+
+- The eye makes up for three quarters of a difference in light, so a cellar stays darker than a yard. Small differences hardly move it, and a lamp or a flash counts for little.
+- It runs on the app's clock. A first frame, `vena.snapshot`, and the frame after `w.cut()` start with an eye that is used to the light. Call `w.cut()` after a respawn or a camera cut. Loading or restoring a level does it for you.
+- Smoothing knows how things moved, so it follows them. A surface that something just uncovered starts afresh, which leaves no trail but shows a few unsmoothed frames there. See-through things, particles and moving shadows have no motion vectors. They are held to the colors around them, so they blur a little and don't smear.
+- The HUD is drawn afterwards and stays sharp.
+- `vena.film` draws many frames of a running app with one renderer. Use it to capture anything that carries over from frame to frame.
+
+```sh
+blood run gallery.main --release -- --scene rooms --reflections --adapt     # from a vault into the sun
+blood run gallery.main --release -- --scene moving --smooth --pan           # thin wires, a fast staff, a running figure
+blood run gallery.main --release -- --check-picture                         # vectors, trails and the eye against known answers
+```
+
+### What it costs
+
+| Feature | Extra work | Extra memory at 1920 x 1080 |
+|---|---|---|
+| Nothing turned on | one texture read per pixel in the last pass and in the first bloom pass | none |
+| Reflections, areas | 3 texture reads per lit pixel, 6 where two surroundings blend. 6 small draws when surroundings change, with 96 readings per pixel in 5 of them | see the table above, and each panorama |
+| `adapt` | 2 small passes: 2,304 pixels with 16 reads, and one pixel with 4,609 | 0.02 MB |
+| `smooth` | all opaque meshes drawn once more with one sample, and one full-screen pass with 25 reads | 58 MB |
+| Depth for shaders (`plan.wants_depth`) | the same extra draw, without the pass | 25 MB |
+| Contrast, saturation, warmth | arithmetic only | none |
 
 ## The frame
 
-[renderer.blood](../vena/src/renderer.blood) runs `FRAME_PASSES` in order. Each pass is one function, written once for both backends. Passes marked *reserved* do nothing yet, and their file says what belongs there.
+[renderer.blood](../vena/src/renderer.blood) runs `FRAME_PASSES` in order. Each pass is one function, written once for both backends.
 
 | Pass | File in `vena/src/frame` | What it does |
 |---|---|---|
-| `Reflections` | `picture.blood` | reserved: image-based light |
-| `SunShadow` | `shadows.blood` | one map, room for four cascades |
-| `LampShadows` | `shadows.blood` | reserved |
-| `Motion` | `picture.blood` | reserved: motion vectors and readable depth |
-| `Scene` | `surfaces.blood` | the layers `Sky`, `Opaque`, `Decals`, `Transparent` and `Particles` in one multisampled pass. The last three are in `effects.blood`, reserved |
-| `Exposure`, `Temporal` | `picture.blood` | reserved |
+| `Reflections` | `surround.blood` | draws the surroundings that changed, sharp and blurred, into one image |
+| `SunShadow` | `shadows.blood` | the one map that a game places, or up to four cascades in one image |
+| `LampShadows` | `shadows.blood` | six squares for each lamp with a shadow, in one image |
+| `Motion` | `motion.blood` | motion vectors and a depth image that shaders can read, when something asks. Set `plan.wants_depth` during `extract` and read it with [distance.glsl](../vena/shaders/distance.glsl) |
+| `Scene` | `surfaces.blood` | the layers `Sky`, `Opaque`, `Decals` and `Transparent` in one multisampled pass. The last two are in `effects.blood`. `Transparent` holds see-through meshes, particles and trails in [one sorted list](effects.md) |
+| `Exposure` | `picture.blood` | measures the scene's brightness and moves the eye, when `picture.adapt` is on |
+| `Temporal` | `picture.blood` | blends with earlier frames, when `picture.smooth` is on |
 | `Bloom` | `picture.blood` | bright pixels, blurred at quarter size |
 | `Finish` | `picture.blood` | exposure and tone mapping, then the HUD from `overlay.blood` |
 
 - **Frame data** is one block of `vec4` and `mat4`, in a part for each feature: [frame.glsl](../vena/shaders/frame.glsl) and [uniforms.blood](../vena/src/uniforms.blood). A test compares every offset. Keep it below 4096 bytes, and put lists into a `Stream`.
 - **Everything that can fail** (pipelines, uploads) happens before the first pass begins, so an error never leaves a pass half recorded.
-- **Slots** are fixed in [bindings.glsl](../vena/shaders/bindings.glsl). Reserved ones hold a white image or the lamp buffer.
+- **Slots** are fixed in [bindings.glsl](../vena/shaders/bindings.glsl). Free ones hold a white image or the lamp buffer.
 
 ## Shaders
 
@@ -235,7 +335,7 @@ if studio.start() {
 
 ## Other limits
 
-- One camera, one directional shadow map and as many lamps as the [quality](#quality) allows. Every pixel reads the whole list of lamps, so many large ones are slow. Tune `shadow_center` and `shadow_extent` for the region that needs detail.
-- Reflections use a procedural environment. The renderer does not trace reflected geometry.
+- One camera, one sun and as many lamps as the [quality](#quality) allows. Lamps shine in every direction. There are no spotlights.
+- Reflections show the sky or an area's surroundings. The renderer does not trace reflected geometry, so objects don't appear in each other.
 - Meshes and textures you add yourself are append-only for the lifetime of the asset store. Assets that belong to a [level](levels.md) are released when it closes or is replaced. The renderer detects a new asset store on the next frame.
 - The packaged targets are macOS arm64, Windows x64 and Linux x86-64. Shader changes require a rebuild. The Vulkan path requires the SDL3 Vulkan feature set.

@@ -1,37 +1,243 @@
 namespace vena
 
-// Lights: the list of lamps. GLSL side: lights.glsl.
+// Lights: the list of lamps, and which of them reach which part of the view.
+// GLSL side: lights.glsl.
 //
-// Clusters: sort plan.lamps into cells of the view here, on the CPU, send the
-// cells and rows in send_lamps, and return them from the two functions below.
-// Then lift the numbers in quality.blood.
+// The view is split into cells: columns and rows across the picture, and slices
+// in depth that grow with the distance. A cell lists every lamp whose range
+// touches it. That may be a few too many but never one too few, so a pixel that
+// reads only its own cell gets the same light as from the whole list.
+
+priv const CELL_COLUMNS: u64 = 16
+priv const CELL_ROWS: u64 = 9
+priv const CELL_SLICES: u64 = 24
+priv const CELL_COUNT: u64 = 3456
 
 @repr(C) @derive(Copy)
-priv struct LampPart { count: Vec4, grid: Vec4 }
+priv struct LampPart { count: Vec4, grid: Vec4, across: Vec4, upward: Vec4 }
 
-priv fn lamp_part(plan: RenderPlan) -> LampPart {
-    LampPart { count: v4((plan.lamps.len()/2).to_f32(),0.0,0.0,0.0), grid: Vec4 {} }
+/// A lamp that reaches the view.
+@derive(Copy)
+priv struct LampPick { owner: Entity, place: Vec3, range: f32, light: Vec3, shadows: bool, score: f32, order: u64, ticket: f32 = 0.0 }
+
+/// The camera as the cells see it. Half widths are at distance one, or
+/// everywhere when the view is orthographic.
+@derive(Copy)
+priv struct CellView {
+    eye: Vec3 = Vec3 {}, right: Vec3 = Vec3 {}, up: Vec3 = Vec3 {}, ahead: Vec3 = Vec3 {},
+    wide: f32 = 1.0, tall: f32 = 1.0, flat: bool = false,
+    /// Where the first slice ends its even part, and what turns a depth into a slice.
+    near: f32 = 1.0, far: f32 = 2.0, scale: f32 = 1.0, offset: f32 = 0.0,
 }
 
-/// Two rows for each lamp: position and range, then color. The oldest lamps win
-/// when there are more than the quality allows.
-priv fn gather_lamps(mut rows: Vec<Vec4>, w: World) {
-    rows.clear()
-    let limit = w.quality.level().lamps
+priv struct LampPlan {
+    /// Off makes every pixel read the whole list, to compare.
+    split: bool = true,
+    picks: Vec<LampPick> = [],
+    /// Two rows for each lamp: position and range, then color and shadow ticket.
+    rows: Vec<Vec4> = [],
+    seen: CellView = CellView {},
+    /// First entry and number of entries in `entries`, for each cell.
+    cells: Vec<u32> = [],
+    entries: Vec<u32> = [],
+    // Cell and lamp of every entry, before they are sorted by cell.
+    pairs: Vec<u32> = [],
+}
+
+priv fn lamp_part(plan: RenderPlan) -> LampPart {
+    let v = plan.lamps.seen
+    LampPart {
+        count: v4((plan.lamps.rows.len()/2).to_f32(),0.0,0.0,0.0),
+        grid: v4(CELL_COLUMNS.to_f32(),CELL_ROWS.to_f32(),CELL_SLICES.to_f32(),if plan.lamps.cells.is_empty() { 0.0 } else { 1.0 }),
+        across: v.right.mul(1.0/v.wide).extend(v.scale), upward: v.up.mul(1.0/v.tall).extend(v.offset),
+    }
+}
+
+/// How much a lamp matters: its priority, its size in the picture and, when it is
+/// dim, its light. The score falls to zero as the lamp leaves the view, so it
+/// never jumps while anything moves.
+priv fn lamp_score(camera: Frustum, center: Vec3, place: Vec3, point: PointLight) -> f32 {
+    let bright = point.light.x.max(point.light.y).max(point.light.z).clamp(0.0,1.0)
+    let depth: f32 = 1.0
+    for p in [camera.left,camera.right,camera.top,camera.bottom,camera.near,camera.far] {
+        depth = depth.min((p.xyz().dot(place)+p.w+point.range)/(point.range*0.5))
+    }
+    point.priority.max(0.0)*bright*depth.max(0.0)*point.range/(1.0+place.sub(center).length())
+}
+
+/// How firmly a score holds its place against the best one that got none. Both
+/// are at zero when they trade places, so nothing pops.
+priv fn firm(score: f32, next: f32) -> f32 {
+    if next <= 0.0 { 1.0 } else { std.f32.smoothstep(1.0,1.25,score/next) }
+}
+
+/// Choose the lamps of this frame. Only when more reach the view than the
+/// quality allows does the score decide, and the last ones fade.
+priv fn gather_lamps(mut plan: RenderPlan, w: World, camera: Frustum) {
+    let level = w.quality.level()
+    let center = view_center(w.camera)
+    plan.lamps.picks.clear()
     for i in 0..w.lights.len() {
-        if rows.len() == limit*2 { break }
-        if !w.visible(w.lights.owners[i]) { continue }
-        let .Some(model) = w.global(w.lights.owners[i]) else { continue }
+        let owner = w.lights.owners[i]
+        if !w.visible(owner) { continue }
+        let .Some(model) = w.global(owner) else { continue }
         let point = w.lights.values[i]
-        if point.range <= 0.0 { continue }
-        rows.push(model.w.xyz().extend(point.range))
-        rows.push(point.light.extend(0.0))
+        let place = model.w.xyz()
+        if !(point.range > 0.0) || !camera.intersects(Bounds { center: place, radius: point.range }) { continue }
+        plan.lamps.picks.push(LampPick {
+            owner, place, range: point.range, light: point.light, shadows: point.shadows,
+            score: lamp_score(camera,center,place,point), order: i,
+        })
+    }
+    if plan.lamps.picks.len() > level.lamps {
+        plan.lamps.picks.sort_by { a, b => if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { a.order.cmp(b.order) } }
+        let next = plan.lamps.picks[level.lamps].score
+        plan.lamps.picks.truncate(level.lamps)
+        for i in 0..level.lamps { plan.lamps.picks[i].light = plan.lamps.picks[i].light.mul(firm(plan.lamps.picks[i].score,next)) }
+        plan.lamps.picks.sort_by { a, b => a.order.cmp(b.order) }
+    }
+    choose_shadows(mut plan,level.lamp_shadows)
+    plan.lamps.rows.clear()
+    for p in plan.lamps.picks {
+        plan.lamps.rows.push(p.place.extend(p.range))
+        plan.lamps.rows.push(p.light.extend(p.ticket))
+    }
+}
+
+/// Give the lamps that ask for a shadow one of the rows in the shared image, in
+/// order of their score.
+priv fn choose_shadows(mut plan: RenderPlan, budget: u64) {
+    plan.shadows.lamps.clear()
+    plan.shadows.lamp_rows = budget
+    let next: f32 = 0.0
+    // The best score that gets nothing. Budgets are small, so look for it directly.
+    for a in plan.lamps.picks {
+        if !a.shadows || a.score <= next { continue }
+        let better: u64 = 0
+        for b in plan.lamps.picks { if b.shadows && (b.score > a.score || (b.score == a.score && b.order < a.order)) { better += 1 } }
+        if better >= budget { next = a.score }
+    }
+    for i in 0..plan.lamps.picks.len() {
+        let p = plan.lamps.picks[i]
+        if !p.shadows || p.score <= next { continue }
+        let strength = firm(p.score,next)
+        if strength < 0.002 { continue }
+        plan.lamps.picks[i].ticket = plan.shadows.lamps.len().to_f32()+strength
+        plan.shadows.lamps.push(ShadowLamp { owner: p.owner, place: p.place, range: p.range, faces: [true; 6] })
+    }
+}
+
+/// Split the view, and list the lamps of every cell.
+priv fn fill_cells(mut l: LampPlan, camera: Camera, aspect: f32) {
+    l.cells.clear()
+    l.entries.clear()
+    l.pairs.clear()
+    if l.picks.is_empty() || !l.split { return }
+    l.seen = cell_view(l.picks,camera,aspect)
+    for i in 0..CELL_COUNT*2 { l.cells.push(0) }
+    for i in 0..l.picks.len() { reach_cells(mut l,i) }
+    // Count, add up, and place. Lamps stay in order within a cell, so that the
+    // light is added up in the same order as in a loop over all of them.
+    let n = l.pairs.len()/2
+    for i in 0..n { l.cells[l.pairs[i*2].to_u64()*2+1] += 1 }
+    let total: u32 = 0
+    for c in 0..CELL_COUNT {
+        l.cells[c*2] = total
+        total += l.cells[c*2+1]
+        l.cells[c*2+1] = 0
+    }
+    for i in 0..n { l.entries.push(0) }
+    for i in 0..n {
+        let c = l.pairs[i*2].to_u64()*2
+        l.entries[(l.cells[c]+l.cells[c+1]).to_u64()] = l.pairs[i*2+1]
+        l.cells[c+1] += 1
+    }
+}
+
+priv fn cell_view(picks: [LampPick], c: Camera, aspect: f32) -> CellView {
+    let ahead = c.target.sub(c.eye).unit()
+    let right = ahead.cross(c.up).unit()
+    let flat = c.ortho_height > 0.0
+    let tall = if flat { c.ortho_height*0.5 } else { std.f32.tan(c.fov()*0.5) }
+    let v = CellView { eye: c.eye, right, up: right.cross(ahead), ahead, wide: tall*aspect, tall, flat }
+    // Slices end where the last lamp does. Beyond it all cells are empty.
+    let far = c.near*2.0
+    for p in picks { far = far.max(p.place.sub(c.eye).dot(ahead)+p.range) }
+    v.far = far.min(c.far.max(c.near*2.0))
+    v.near = (v.far*0.02).max(c.near).min(v.far*0.5)
+    v.scale = CELL_SLICES.to_f32()/std.f32.log2(v.far/v.near)
+    v.offset = -std.f32.log2(v.near)*v.scale
+    v
+}
+
+priv fn cell_index(value: f32, count: u64) -> u64 { value.clamp(0.0,(count-1).to_f32()).to_u64() }
+
+/// Smallest and largest value of y/z while z runs from a to b.
+priv fn ratio_low(y: f32, a: f32, b: f32) -> f32 { if y < 0.0 { y/a } else { y/b } }
+priv fn ratio_high(y: f32, a: f32, b: f32) -> f32 { if y > 0.0 { y/a } else { y/b } }
+
+/// Add a pair for every cell that the range of a lamp touches.
+priv fn reach_cells(mut l: LampPlan, index: u64) {
+    let v = l.seen
+    let from = l.picks[index].place.sub(v.eye)
+    let z = from.dot(v.ahead)
+    let x = from.dot(v.right)
+    let y = from.dot(v.up)
+    // A little more than the range, because the shader rounds in its own way.
+    let r = l.picks[index].range*1.002+from.length()*0.0001+0.001
+    if z+r <= 0.0 { return }
+    let slim: f32 = 0.03
+    let columns = CELL_COLUMNS.to_f32()
+    let rows = CELL_ROWS.to_f32()
+    let first = if z-r <= v.near { 0u64 } else { cell_index(std.f32.log2((z-r)*0.999)*v.scale+v.offset,CELL_SLICES) }
+    let last = cell_index(std.f32.log2((z+r)*1.001)*v.scale+v.offset,CELL_SLICES)
+    for k in first..last+1 {
+        // The slab between two slices, and the widest circle of the range in it.
+        let a = if k == 0 { 0.0001f32 } else { std.f32.exp2((k.to_f32()-v.offset)/v.scale)*0.999 }
+        let b = if k+1 == CELL_SLICES { std.f32.MAX } else { std.f32.exp2((k.to_f32()+1.0-v.offset)/v.scale)*1.001 }
+        a = a.max(z-r)
+        b = b.min(z+r)
+        if a > b { continue }
+        let off = z.clamp(a,b)-z
+        let wide2 = r*r-off*off
+        if wide2 <= 0.0 { continue }
+        let radius = wide2.sqrt()
+        if v.flat {
+            a = 1.0
+            b = 1.0
+        }
+        let low = (ratio_low(y-radius,a,b)/v.tall*0.5+0.5)*rows-slim
+        let high = (ratio_high(y+radius,a,b)/v.tall*0.5+0.5)*rows+slim
+        if high < 0.0 || low >= rows { continue }
+        for j in cell_index(low,CELL_ROWS)..cell_index(high,CELL_ROWS)+1 {
+            // How far this row stays from the middle of the lamp, over the slab.
+            let under = ((j.to_f32()-slim)/rows*2.0-1.0)*v.tall
+            let over = ((j.to_f32()+1.0+slim)/rows*2.0-1.0)*v.tall
+            let gap = ((under*a).min(under*b)-y).max(y-(over*a).max(over*b)).max(0.0)
+            let left2 = wide2-gap*gap
+            if left2 <= 0.0 { continue }
+            let half = left2.sqrt()
+            let west = (ratio_low(x-half,a,b)/v.wide*0.5+0.5)*columns-slim
+            let east = (ratio_high(x+half,a,b)/v.wide*0.5+0.5)*columns+slim
+            if east < 0.0 || west >= columns { continue }
+            for i in cell_index(west,CELL_COLUMNS)..cell_index(east,CELL_COLUMNS)+1 {
+                l.pairs.push((i+CELL_COLUMNS*(j+CELL_ROWS*k)).to_u32())
+                l.pairs.push(index.to_u32())
+            }
+        }
     }
 }
 
 priv fn send_lamps(mut r: Renderer, plan: RenderPlan) needs { Platform } fails { EngineError } {
-    send_rows(r.gfx,mut r.lamps,plan.lamps)?
+    send_rows(r.gfx,mut r.lamps,plan.lamps.rows)?
+    send_numbers(r.gfx,mut r.cells,plan.lamps.cells)?
+    send_numbers(r.gfx,mut r.cell_rows,plan.lamps.entries)?
 }
-// Slots that no shader reads yet still need a buffer.
-priv fn cluster_buffer(r: Renderer) -> u64 { gfx_stream(r.gfx,r.lamps) }
-priv fn lamp_row_buffer(r: Renderer) -> u64 { gfx_stream(r.gfx,r.lamps) }
+priv fn send_numbers(g: Gfx, mut s: Stream, numbers: [u32]) needs { Platform } fails { EngineError } {
+    let bytes = numbers.len()*4
+    let dst = gfx_write(g,mut s,bytes)?
+    if bytes > 0 { let _ = Platform.copy_indices(dst,numbers,bytes) }
+    gfx_send(g,s,bytes)
+}
+priv fn cluster_buffer(r: Renderer) -> u64 { gfx_stream(r.gfx,r.cells) }
+priv fn lamp_row_buffer(r: Renderer) -> u64 { gfx_stream(r.gfx,r.cell_rows) }

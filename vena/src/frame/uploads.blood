@@ -85,9 +85,10 @@ priv fn copy_batches(list: DrawList, dst: u64, capacity: u64, start: u64) -> u64
 
 /// Copy this frame's instances, joints, lamps and HUD.
 priv fn send_frame(mut r: Renderer, plan: RenderPlan) needs { Platform } fails { EngineError } {
-    let size = (plan.shadow.count+plan.color.count)*std.mem.size_of<Instance>()
+    let size = (plan.shadow.count+plan.color.count+plan.shadows.instances)*std.mem.size_of<Instance>()
     let instances = gfx_write(r.gfx,mut r.instances,size)?
     let end = copy_batches(plan.color,instances,size,copy_batches(plan.shadow,instances,size,0))
+    for i in 0..plan.shadows.used { end = copy_batches(plan.shadows.views[i].list,instances,size,end) }
     assert end == size
     gfx_send(r.gfx,r.instances,size)
     let joints = plan.palette.len()*std.mem.size_of<Mat4>()

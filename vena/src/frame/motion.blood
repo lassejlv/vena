@@ -1,0 +1,90 @@
+namespace vena
+
+// Image: where everything was drawn in the last frame, for motion vectors, and
+// the pass that draws them together with a depth image that shaders can read.
+// GLSL side: motion.vert, motion.frag and distance.glsl.
+//
+// Whoever needs that depth sets plan.wants_depth before RenderPlan.extract ends,
+// and reads it from depth_image. Nothing is drawn or stored when nobody asks.
+
+@derive(Copy)
+priv struct Seen { generation: u32 = 0, frame: u64 = 0, first: u64 = 0, count: u64 = 0 }
+
+/// Matrices of this frame and the last. Row 0 stands for no earlier place.
+priv struct Moves {
+    on: bool = false,
+    now: Vec<Mat4> = [], before: Vec<Mat4> = [],
+    /// By entity slot: which rows of `now` or `before` hold it.
+    seen: Vec<Seen> = [],
+    frame: u64 = 1,
+    /// The camera of the last frame, without jitter.
+    clip: Option<Mat4> = .None,
+}
+
+priv fn begin_moves(mut m: Moves, on: bool, fresh: bool) {
+    // Two steps forget everything, one keeps the last frame.
+    m.frame += if m.on && on && !fresh { 1 } else { 2 }
+    m.on = on
+    std.mem.swap(mut m.now,mut m.before)
+    if !on { m.before.clear() }
+    m.now.clear()
+    if on { m.now.push(Mat4 {}) }
+}
+
+/// Keep where `e` is, and return its first row in the last frame or 0. A skinned
+/// mesh has one row for each joint, anything else its own transform.
+priv fn track_moves(mut m: Moves, e: Entity, rows: [Mat4]) -> u64 {
+    if !m.on { return 0 }
+    let i = e.index()
+    while m.seen.len() <= i { m.seen.push(Seen {}) }
+    let last = m.seen[i]
+    m.seen[i] = Seen {generation:e.generation,frame:m.frame,first:m.now.len(),count:rows.len()}
+    for row in rows { m.now.push(row) }
+    if last.generation == e.generation && last.frame+1 == m.frame && last.count == rows.len() { last.first } else { 0 }
+}
+
+@derive(Copy)
+priv struct MotionImages { width: u64 = 0, height: u64 = 0, motion: u64 = 0, depth: u64 = 0 }
+
+priv fn free_motion_images(g: Gfx, i: MotionImages) needs { Platform } {
+    for id in [i.motion,i.depth] { gfx_free_texture(g,id) }
+}
+
+/// Room for this frame's movement and depth, or none when nobody reads them.
+priv fn ready_motion(mut r: Renderer, plan: RenderPlan) needs { Platform } fails { EngineError } {
+    let wanted = plan.moves.on || plan.wants_depth
+    let i = r.motion
+    let width = if wanted { r.images.width } else { 0u64 }
+    let height = if wanted { r.images.height } else { 0u64 }
+    if i.width != width || i.height != height {
+        free_motion_images(r.gfx,i)
+        r.motion = MotionImages {}
+        if wanted {
+            r.motion.motion = gfx_target(r.gfx,pixels:.Hdr,width:width,height:height)?
+            r.motion.depth = gfx_target(r.gfx,pixels:.Depth,width:width,height:height)?
+            r.motion.width = width
+            r.motion.height = height
+        }
+    }
+    if !wanted { return }
+    let rows = std.num.max(plan.moves.before.len(),1)*std.mem.size_of<Mat4>()
+    let dst = gfx_write(r.gfx,mut r.earlier,rows)?
+    if !plan.moves.before.is_empty() { let _ = Platform.copy_matrices(dst,plan.moves.before,rows) }
+    gfx_send(r.gfx,r.earlier,rows)
+}
+
+/// Depth of the opaque surfaces, or white, which is as far away as it gets.
+/// distance.glsl turns it into metres.
+priv fn depth_image(r: Renderer) -> SamplerBinding { if r.motion.depth != 0 { clamped(r,r.motion.depth) } else { unused_image(r) } }
+
+priv fn motion_image(r: Renderer) -> SamplerBinding { if r.motion.motion != 0 { clamped(r,r.motion.motion) } else { unused_image(r) } }
+
+/// Movement and readable depth of the opaque surfaces. The sky keeps depth 1, and
+/// nothing is written to the movement image there.
+priv fn motion_pass(r: Renderer, plan: RenderPlan, u: Uniforms) needs { Platform } {
+    if r.motion.depth == 0 { return }
+    let d = gfx_begin(r.gfx,color:r.motion.motion,depth:r.motion.depth,keep_depth:true)
+    gfx_frame(d,u)
+    draw_list(r,d,plan.color,.Motion,plan.shadow.count)
+    gfx_end(d)
+}

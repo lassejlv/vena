@@ -4,22 +4,22 @@ namespace vena
 // in vena/src/frame, with a note on what will move in. The backends differ only
 // in frame/gfx.blood and in how a frame begins and ends.
 
-/// The order of a frame. Reserved passes do nothing yet.
+/// The order of a frame.
 @derive(Copy, Eq, Show)
 priv enum FramePass {
-    /// frame/picture.blood, reserved: image-based light.
+    /// frame/surround.blood: what surfaces reflect, when it changed.
     Reflections,
     /// frame/shadows.blood
     SunShadow,
-    /// frame/shadows.blood, reserved: maps of single lamps.
+    /// frame/shadows.blood: six squares for each lamp with a shadow.
     LampShadows,
-    /// frame/picture.blood, reserved: motion vectors and readable depth.
+    /// frame/motion.blood: motion vectors and readable depth, when something asks.
     Motion,
     /// frame/surfaces.blood: SCENE_LAYERS in one multisampled pass.
     Scene,
-    /// frame/picture.blood, reserved.
+    /// frame/picture.blood: how bright the scene is, when the eye adapts.
     Exposure,
-    /// frame/picture.blood, reserved: temporal anti-aliasing.
+    /// frame/picture.blood: temporal anti-aliasing, when a game asks for it.
     Temporal,
     /// frame/picture.blood
     Bloom,
@@ -28,25 +28,30 @@ priv enum FramePass {
 }
 priv const FRAME_PASSES: [FramePass; 9] = [.Reflections, .SunShadow, .LampShadows, .Motion, .Scene, .Exposure, .Temporal, .Bloom, .Finish]
 
-/// What the scene pass draws, in order. The last three are frame/effects.blood, reserved.
+/// What the scene pass draws, in order. The last two are frame/effects.blood.
+/// Particles and trails are sorted among the see-through meshes.
 @derive(Copy, Eq, Show)
-priv enum SceneLayer { Sky, Opaque, Decals, Transparent, Particles }
-priv const SCENE_LAYERS: [SceneLayer; 5] = [.Sky, .Opaque, .Decals, .Transparent, .Particles]
+priv enum SceneLayer { Sky, Opaque, Decals, Transparent }
+priv const SCENE_LAYERS: [SceneLayer; 4] = [.Sky, .Opaque, .Decals, .Transparent]
 
 priv struct Renderer {
     gfx: Gfx,
     graphics: Graphics,
-    /// What the quality and the driver leave of graphics.samples and shadow_size.
+    /// What the quality and the driver leave of graphics.samples.
     samples: u64 = 0,
-    sun_size: u64 = 0,
     /// In the order of ALL_SHADERS.
     shaders: Vec<u64> = [],
     repeat: u64 = 0, clamp: u64 = 0, compare: u64 = 0,
     white: u64 = 0, flat: u64 = 0,
-    sun_map: u64 = 0,
+    sun_map: ShadowMap = ShadowMap {}, lamp_map: ShadowMap = ShadowMap {},
     images: Images = Images {},
     list_pipes: Vec<Pipe> = [],
     picture: PicturePipes = PicturePipes {},
+    surround: SurroundImage = SurroundImage {},
+    memory: ImageMemory = ImageMemory {},
+    motion: MotionImages = MotionImages {},
+    /// Matrices of the last frame, see frame/motion.blood.
+    earlier: Stream = Stream {},
     effects: EffectState = EffectState {},
     hud_pipe: Pipe = Pipe {},
     // Assets, in the order of the store that `identity` names.
@@ -54,7 +59,7 @@ priv struct Renderer {
     meshes: Vec<MeshBuffers> = [],
     color_maps: Vec<u64> = [], data_maps: Vec<u64> = [],
     // Written every frame.
-    instances: Stream = Stream {}, palette: Stream = Stream {}, lamps: Stream = Stream {}, hud: Stream = Stream {},
+    instances: Stream = Stream {}, palette: Stream = Stream {}, lamps: Stream = Stream {}, cells: Stream = Stream {}, cell_rows: Stream = Stream {}, hud: Stream = Stream {},
     quads: Vec<HudQuad> = [], glyphs: GlyphCache = new_glyphs(), atlas: u64 = 0,
     // Metal only: the frames in flight and how long the GPU took.
     flights: Vec<Option<Id>> = [],
@@ -115,13 +120,6 @@ priv fn start_renderer(gfx: Gfx, graphics: Graphics) -> Renderer needs { Platfor
 /// Follow World.quality. Nothing happens while it stays the same.
 priv fn apply_quality(mut r: Renderer, quality: Quality) needs { Platform } fails { EngineError } {
     let level = quality.level()
-    let size = std.num.min(r.graphics.shadow_size,level.sun_shadow)
-    if size != r.sun_size {
-        let map = gfx_target(r.gfx,pixels:.Depth,width:size,height:size)?
-        gfx_free_texture(r.gfx,r.sun_map)
-        r.sun_map = map
-        r.sun_size = size
-    }
     let samples = supported_samples(r.gfx,std.num.min(r.graphics.samples,level.samples))
     if samples == r.samples { return }
     for i in 0..LIST_PIPES {
@@ -146,9 +144,12 @@ priv fn stop_renderer(mut r: Renderer) needs { Platform } {
     for m in r.meshes { free_mesh(r.gfx,m) }
     for id in r.color_maps { gfx_free_texture(r.gfx,id) }
     for id in r.data_maps { gfx_free_texture(r.gfx,id) }
-    for s in [r.instances,r.palette,r.lamps,r.hud] { gfx_free_stream(r.gfx,s) }
-    for id in [r.white,r.flat,r.sun_map,r.atlas] { gfx_free_texture(r.gfx,id) }
+    for s in [r.instances,r.palette,r.lamps,r.cells,r.cell_rows,r.hud,r.earlier] { gfx_free_stream(r.gfx,s) }
+    for id in [r.white,r.flat,r.sun_map.id,r.lamp_map.id,r.atlas] { gfx_free_texture(r.gfx,id) }
     free_images(r.gfx,r.images)
+    free_motion_images(r.gfx,r.motion)
+    free_memory(r.gfx,r.memory)
+    gfx_free_texture(r.gfx,r.surround.image)
     for pipe in r.list_pipes { gfx_free_pipe(r.gfx,pipe) }
     close_picture(mut r)
     close_effects(mut r)
@@ -162,13 +163,24 @@ priv fn draw_frame(mut r: Renderer, mut w: World, mut plan: RenderPlan, output: 
     needs { Platform } fails { EngineError } {
     let aspect = width.to_f32() / height.to_f32()
     w.propagate()
-    plan.extract(w,aspect)
-    let u = uniforms(w,plan,width.to_f32(),height.to_f32())
     apply_quality(mut r,w.quality)?
+    plan.view.width = width
+    plan.view.height = height
+    plan.view.samples = r.samples
+    size_shadows(r,mut plan,w.quality)
+    plan.lamps.split = r.graphics.lamp_cells
+    plan.extract(w,aspect)
+    w.fresh_view = false
     resize_images(mut r,width,height)?
     upload_assets(mut r,w.assets)?
-    ready_list(mut r,w.assets,plan.shadow,.Depth)?
+    ready_shadows(mut r,w.assets,plan)?
     ready_list(mut r,w.assets,plan.color,.Surface)?
+    ready_motion(mut r,plan)?
+    if r.motion.depth != 0 { ready_list(mut r,w.assets,plan.color,.Motion)? }
+    ready_effects(mut r,w.assets,plan.effects)?
+    ready_surround(mut r,w,plan)?
+    ready_memory(mut r,w,mut plan)?
+    let u = uniforms(w,plan,width.to_f32(),height.to_f32())
     draw_scene_notices(mut w,aspect)
     prepare_overlay(mut r,w.hud,height)?
     send_frame(mut r,plan)?
@@ -176,12 +188,12 @@ priv fn draw_frame(mut r: Renderer, mut w: World, mut plan: RenderPlan, output: 
     let picture = r.images.color
     for pass in FRAME_PASSES {
         match pass {
-            .Reflections => reflection_pass(r,u),
+            .Reflections => reflection_pass(r),
             .SunShadow => sun_shadow_pass(r,plan),
             .LampShadows => lamp_shadow_pass(r,plan),
             .Motion => motion_pass(r,plan,u),
             .Scene => scene_pass(r,plan,u),
-            .Exposure => exposure_pass(r,u),
+            .Exposure => exposure_pass(r),
             .Temporal => picture = temporal_pass(r,u),
             .Bloom => bloom_pass(r,picture,u),
             .Finish => finish_pass(r,picture,u,output,canvas),
@@ -250,9 +262,7 @@ priv fn metal_snapshot(mut w: World, width: u64, height: u64, graphics: Graphics
     defer close_renderer(mut r)
     let dst = Platform.auto(new_texture(device, width: width, height: height, format: SRGB_BGRA, shared: true, usage: 4)?)
     let plan = RenderPlan.new()
-    render_frame(mut r, mut w, mut plan, dst, .None)?
+    for _i in 0..settling_frames(w) { render_frame(mut r, mut w, mut plan, dst, .None)? }
     flush_renderer(mut r)?
-    let pixels = Vec.zeroed_u8(width*height*4)
-    Platform.read_pixels(dst, mut pixels, width*4, Region { width, height }, 0)
-    png_bgra(width, height, pixels)
+    metal_shot(dst,width,height).png()
 }

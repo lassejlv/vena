@@ -1,0 +1,91 @@
+namespace vena
+
+// What a game decides about light from all sides and the final picture. The
+// passes are in frame/picture.blood and frame/surround.blood.
+
+/// What lies around a place: its light reaches every surface there, and shiny
+/// ones reflect it. Colors are linear, as in Environment.
+@derive(Copy, Eq, Show)
+pub struct Surroundings {
+    horizon: Vec3 = Vec3 { x: 0.1, y: 0.1, z: 0.1 },
+    zenith: Vec3 = Vec3 { x: 0.1, y: 0.1, z: 0.1 },
+    ground: Vec3 = Vec3 { x: 0.1, y: 0.1, z: 0.1 },
+    /// An image twice as wide as high instead of the three colors. Its middle is
+    /// north, which is negative Z, and its top is straight up. Fog still takes
+    /// the color of `horizon`.
+    panorama: Option<TextureId> = .None,
+    /// Radians to turn the panorama around Y.
+    turn: f32 = 0.0,
+    light: f32 = 1.0,
+}
+
+/// A box with surroundings of its own, such as a room that must not reflect the
+/// sky. Make it as large as the room. Outside the box its share of the light
+/// falls to nothing over `fade` metres, so give the axis that leads through a
+/// door a long fade and the others less than the thickness of the wall.
+/// Where areas overlap, the later one counts.
+@derive(Copy, Eq, Show)
+pub struct Area {
+    center: Vec3,
+    half: Vec3,
+    /// Radians to turn the box around Y.
+    turn: f32 = 0.0,
+    fade: Vec3 = Vec3 { x: 0.3, y: 0.3, z: 0.3 },
+    around: Surroundings = Surroundings {},
+}
+
+/// How much of a place's light comes from the area: 1 inside, 0 beyond the fade.
+/// The shaders work out the same.
+pub fn Area.share(a: Area, place: Vec3) -> f32 {
+    let d = Quat.y_rotation(-a.turn).rotate(place.sub(a.center))
+    let out = v3(
+        (d.x.abs()-a.half.x).max(0.0)/a.fade.x.max(0.001),
+        (d.y.abs()-a.half.y).max(0.0)/a.fade.y.max(0.001),
+        (d.z.abs()-a.half.z).max(0.0)/a.fade.z.max(0.001),
+    )
+    1.0-std.f32.smoothstep(0.0,1.0,out.length())
+}
+
+/// Lets the picture get used to the light, like an eye. It never makes it more
+/// than `most` times brighter or darker than `least`. Environment.exposure still
+/// multiplies the result.
+@derive(Copy, Eq, Show)
+pub struct Adaptation {
+    on: bool = false,
+    least: f32 = 0.5,
+    most: f32 = 4.0,
+    /// Seconds until the eye is nearly used to more light, and to less.
+    to_light: f32 = 1.5,
+    to_dark: f32 = 3.0,
+}
+
+/// Shows something else than the finished picture, to check it by eye.
+@derive(Copy, Eq, Show)
+pub enum PictureView {
+    Final,
+    /// How far each point moved since the last frame: right is red, down is green,
+    /// 32 pixels to either side of grey. Blue is what it moved by itself, up to 64.
+    Motion,
+    /// Distance along the view, bright when near. The value is exp(-metres/20).
+    Depth,
+}
+
+/// How the finished picture is made from the lit scene. The defaults change nothing.
+@derive(Copy, Eq, Show)
+pub struct Picture {
+    adapt: Adaptation = Adaptation {},
+    /// Blend each frame with the ones before, which steadies thin and shiny
+    /// things. Only where the quality allows it.
+    smooth: bool = false,
+    /// 1 leaves each of these as it is. Contrast turns around middle grey.
+    contrast: f32 = 1.0,
+    saturation: f32 = 1.0,
+    /// From -1, cold, to 1, warm.
+    warmth: f32 = 0.0,
+    show: PictureView = .Final,
+}
+
+/// Say that the next picture has nothing to do with the last one, as after a cut
+/// or a respawn. Eyes are used to the light at once and no old frame shines through.
+/// Opening or restoring a level does this by itself.
+pub fn World.cut(mut w: World) { w.fresh_view = true }

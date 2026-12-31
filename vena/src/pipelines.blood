@@ -14,6 +14,8 @@ pub struct Graphics {
     shadow_size: u64 = 2048,
     wireframe: bool = false,
     backface_culling: bool = true,
+    /// Off makes every pixel go through all the lamps. The picture stays the same.
+    lamp_cells: bool = true,
 }
 
 priv fn open_device() -> Id needs { Platform } fails { EngineError } {
@@ -66,7 +68,7 @@ priv fn metal_pipe(device: Id, spec: PipeSpec, vertex: Id, fragment: Id) -> Id n
         if spec.blend != .Opaque {
             let dst: u64 = if spec.blend == .Alpha { 5 } else { 1 }
             Platform.blending(color, true)
-            Platform.source_rgb(color, 4)
+            Platform.source_rgb(color, if spec.premultiplied { 1 } else { 4 })
             Platform.destination_rgb(color, dst)
             Platform.source_alpha(color, 1)
             Platform.destination_alpha(color, dst)
@@ -93,7 +95,7 @@ priv fn metal_begin(g: Gfx, into: PassInto) -> Id needs { Platform } {
     let desc = Platform.pass_desc(Platform.pass_class())
     if into.color != 0 {
         let color = Platform.item(Platform.colors(desc), 0)
-        Platform.load_action(color, 0)
+        Platform.load_action(color, if into.keep { 1 } else { 0 })
         Platform.attach(color, Id { raw: into.color })
         if into.resolve != 0 { Platform.resolve(color, Id { raw: into.resolve }) }
         Platform.store_action(color, if into.resolve != 0 { 2 } else { 1 })

@@ -32,28 +32,11 @@ priv fn vk_snapshot(mut w: World, width: u64, height: u64, graphics: Graphics)
     defer Platform.destroy_gpu(device)
     let r = open_vk(device,VK_RGBA,graphics)?
     defer close_vk(mut r)
-    let dst = vk_texture(device,width:width.to_u32(),height:height.to_u32(),format:VK_RGBA,usage:2)?
-    defer Platform.free_texture(device,dst)
-    let size = width*height*4
-    let buffer = vk_need(Platform.transfer_buffer(device,BufferInfo {usage:1,size:size.to_u32()}),"Allocate readback")?
-    defer Platform.free_transfer(device,buffer)
-    let cmd = vk_need(Platform.begin_gpu(device),"Begin capture")?
+    let s = open_shots(device,width,height)?
+    defer close_shots(s)
     let plan = RenderPlan.new()
-    vk_frame(mut r,mut w,mut plan,cmd,dst,width.to_u32(),height.to_u32()) catch {
-        e => {
-            let _ = Platform.cancel(cmd)
-            fail e
-        },
-    }
-    let pass = Platform.begin_copy(cmd)
-    let src = TextureRegion {texture:dst,width:width.to_u32(),height:height.to_u32()}
-    Platform.download_texture(pass,src,ImageTransfer {buffer,pitch:width.to_u32(),rows:height.to_u32()})
-    Platform.end_copy(pass)
-    if !Platform.submit(cmd) || !Platform.wait_idle(device) { fail sdl_failure("Complete readback") }
-    let address = vk_need(Platform.map_transfer(device,buffer,false),"Map readback")?
-    let pixels = Vec.zeroed_u8(size)
-    let _ = Platform.copy_pixels(mut pixels,address,size)
-    Platform.unmap_transfer(device,buffer)
-    for i in 0..(width*height) { pixels.swap(i*4,i*4+2) }
-    png_bgra(width,height,pixels)
+    let frames = settling_frames(w)
+    for _i in 1..frames { vk_draw(s,mut r,mut w,mut plan,false)? }
+    vk_draw(s,mut r,mut w,mut plan,true)?
+    vk_shot(s)?.png()
 }

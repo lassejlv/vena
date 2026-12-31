@@ -149,10 +149,10 @@ priv fn subject_body(found: Vec<ReviewSubject>, name: str) -> Entity fails { Eng
 
 /// What the review borrows from the game's own view.
 @derive(Copy)
-priv struct Shot { camera: Camera, sun: Sun, quality: Quality }
+priv struct ReviewShot { camera: Camera, sun: Sun, quality: Quality }
 
-priv fn aim_shot(mut w: World, path: CameraPath, seconds: f32, fault: ReviewFault) -> Shot {
-    let shot = Shot { camera: w.camera, sun: w.sun, quality: w.quality }
+priv fn aim_shot(mut w: World, path: CameraPath, seconds: f32, fault: ReviewFault) -> ReviewShot {
+    let shot = ReviewShot { camera: w.camera, sun: w.sun, quality: w.quality }
     if path.view(seconds) is .Some(v) {
         w.camera.eye = v.eye
         w.camera.target = v.target
@@ -170,7 +170,7 @@ priv fn aim_shot(mut w: World, path: CameraPath, seconds: f32, fault: ReviewFaul
     }
     shot
 }
-priv fn restore_shot(mut w: World, shot: Shot) {
+priv fn restore_shot(mut w: World, shot: ReviewShot) {
     w.camera = shot.camera
     w.sun = shot.sun
     w.quality = shot.quality
@@ -204,8 +204,16 @@ priv fn draw_mask(mut stage: ReviewStage, mut w: World, body: Entity) -> Vec<u8>
     w.sun.light = Vec3 {}
     w.sun.shadows = false
     w.environment = Environment { horizon: Vec3 {}, zenith: Vec3 {}, ground: Vec3 {}, ambient: 0.0, fog: 0.0, bloom: 0.0 }
+    // Marks, particles and trails belong to nobody. The room and the eye would light the mask.
+    let (effects,areas,picture) = (w.effects.shown,w.areas.clone(),w.picture)
+    w.effects.shown = false
+    w.areas.clear()
+    w.picture = Picture {}
     w.hud.clear()
     let drawn = try stage_draw(mut stage,mut w)
+    w.effects.shown = effects
+    w.areas = move areas
+    w.picture = picture
     w.sun = sun
     w.environment = environment
     w.renderables.values = move looks
@@ -255,7 +263,7 @@ priv fn review_timing<G: std.Storable>(mut app: App<G>, r: Review, path: CameraP
     let ahead = (first*60.0).to_u64()
     let skip = if ahead > cfg.warmup { ahead-cfg.warmup } else { 0u64 }
     for _i in 0..skip { app.step(1.0/60.0,input) }
-    let own = Shot { camera: app.world.camera, sun: app.world.sun, quality: app.world.quality }
+    let own = ReviewShot { camera: app.world.camera, sun: app.world.sun, quality: app.world.quality }
     let t = measure(mut app,cfg,true) { w, i, done =>
         if done { restore_shot(mut w,own) }
         else {

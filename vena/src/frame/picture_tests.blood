@@ -1,0 +1,193 @@
+namespace vena
+
+priv fn near_row(a: Vec4, b: Vec4) -> bool { a.add(b.mul(-1.0)).xyz().length() < 0.0001 && (a.w-b.w).abs() < 0.0001 }
+
+test "a game that asks for nothing gets no extra pass, image or jitter" {
+    let w = World.new()
+    let _ = w.spawn_mesh(w.assets.add_mesh(sphere(0.5)),w.assets.add_material(Material {}))
+    w.propagate()
+    let plan = RenderPlan.new()
+    plan.view.width = 1280
+    plan.view.height = 720
+    for _i in 0..3 {
+        plan.extract(w,1.5)
+        assert near_row(plan.clip.x,w.camera.clip(1.5).x) && near_row(plan.clip.w,w.camera.clip(1.5).w)
+        assert !plan.wants_depth && !plan.moves.on && !plan.view.smooth && plan.surround.sky is .None
+        assert plan.color.batches[0].instances[0].maps.y == 0.0
+    }
+    let p = picture_part(w,plan)
+    assert p.shift.z == 0.0 && p.grade.w == 0.0 && p.around.x == 0.0 && p.around.y == 0.0 && p.tone.z == 0.0 && p.tone.w == 0.0
+    assert settling_frames(w) == 1
+}
+
+test "movement remembers the last frame of each thing, and only that" {
+    let w = World.new()
+    w.picture.smooth = true
+    w.camera.eye = v3(0.0,0.0,9.0)
+    let ball = w.assets.add_mesh(sphere(0.5))
+    let paint = w.assets.add_material(Material {})
+    let a = w.spawn_mesh(ball,paint,at(-1.0,0.0,0.0))
+    let b = w.spawn_mesh(ball,paint,at(1.0,0.0,0.0))
+    let plan = RenderPlan.new()
+    plan.view.width = 100
+    plan.view.height = 100
+    w.propagate()
+    plan.extract(w,1.0)
+    // Nothing is known about a first frame.
+    assert plan.view.smoothed == 0 && plan.color.batches[0].instances[0].maps.y == 0.0
+    let _ = w.transforms.edit(a) { t => t.translation.x = -1.5 }
+    w.propagate()
+    plan.extract(w,1.0)
+    let row = plan.color.batches[0].instances[0].maps.y.to_u64()
+    assert row > 0 && plan.moves.before[row].w.x == -1.0 && plan.color.batches[0].instances[0].model.w.x == -1.5
+    assert plan.view.smoothed == 1
+    // A new thing in the slot of an old one has no past.
+    let _ = w.despawn(b)
+    let c = w.spawn_mesh(ball,paint,at(2.0,0.0,0.0))
+    assert c.index() == b.index()
+    w.propagate()
+    plan.extract(w,1.0)
+    let fresh = plan.color.batches[0].instances[1]
+    assert fresh.model.w.x == 2.0 && fresh.maps.y == 0.0
+    // A cut forgets everything, and a low quality never starts.
+    w.cut()
+    plan.extract(w,1.0)
+    assert plan.view.smoothed == 0 && plan.color.batches[0].instances[0].maps.y == 0.0
+    w.fresh_view = false
+    w.quality = .Medium
+    plan.extract(w,1.0)
+    assert !plan.view.smooth && plan.view.jitter.x == 0.0
+}
+
+test "each joint of a skinned mesh keeps its place from the last frame" {
+    let w = World.new()
+    w.picture.show = .Motion
+    let m = cuboid(splat(1.0))
+    for _i in 0..m.vertices.len() { m.influences.push(Influence { a: 0, b: 1, c: 0, d: 0, weights: v4(0.5,0.5,0.0,0.0) }) }
+    let body = w.spawn_mesh(w.assets.add_mesh(move m),w.assets.add_material(Material {}))
+    let (hip,knee) = (w.spawn(),w.spawn(at(0.0,0.5,0.0)))
+    assert w.bind_skin(body,Skin { joints: [hip,knee], inverse_bind: [Mat4 {},Mat4 {}] })
+    let plan = RenderPlan.new()
+    w.propagate()
+    plan.extract(w,1.0)
+    let _ = w.transforms.edit(knee) { t => t.translation.y = 0.8 }
+    w.propagate()
+    plan.extract(w,1.0)
+    let i = plan.color.batches[0].instances[0]
+    let (now,before) = (i.params.x.to_u64(),i.maps.y.to_u64())
+    assert before > 0 && plan.palette[now+1].w.y == 0.8 && plan.moves.before[before+1].w.y == 0.5
+}
+
+test "the jitter stays inside a pixel, evens out, and does not move the vectors" {
+    let w = World.new()
+    w.picture.smooth = true
+    let plan = RenderPlan.new()
+    plan.view.width = 200
+    plan.view.height = 100
+    let sum = Vec3 {}
+    for _i in 0..8 {
+        plan.extract(w,2.0)
+        let j = plan.view.jitter
+        assert j.x.abs() <= 1.0/200.0 && j.y.abs() <= 1.0/100.0
+        sum = sum.add(v3(j.x*200.0,j.y*100.0,0.0))
+        let p = v4(0.3,0.2,0.1,1.0)
+        let shifted = plan.clip.transform(p)
+        let still = w.camera.clip(2.0).transform(p)
+        assert near_row(v4(shifted.x-j.x*shifted.w,shifted.y-j.y*shifted.w,shifted.z,shifted.w),still)
+    }
+    assert sum.length() < 1.0
+}
+
+test "an area counts fully inside, fades outside and turns with its box" {
+    let a = Area { center: v3(1.0,0.0,0.0), half: v3(2.0,1.0,1.0), fade: v3(1.0,0.5,0.5) }
+    assert a.share(v3(1.0,0.0,0.0)) == 1.0 && a.share(v3(2.9,0.9,0.9)) == 1.0
+    assert (a.share(v3(3.5,0.0,0.0))-0.5).abs() < 0.001 && a.share(v3(4.1,0.0,0.0)) == 0.0 && a.share(v3(1.0,1.6,0.0)) == 0.0
+    a.turn = std.f32.PI*0.5
+    assert a.share(v3(1.0,0.0,1.9)) == 1.0 && a.share(v3(2.9,0.0,0.0)) == 0.0
+}
+
+test "surroundings keep their row, share it, and give it up when they leave" {
+    let w = World.new()
+    w.camera.eye = v3(0.0,0.0,5.0)
+    let dark = Surroundings { light: 0.2 }
+    let red = Surroundings { horizon: v3(1.0,0.0,0.0) }
+    w.areas = [Area { center: Vec3 {}, half: splat(1.0), around: dark },Area { center: Vec3 {}, half: splat(2.0), around: Surroundings { light: 0.9 } }]
+    let plan = RenderPlan.new()
+    plan.extract(w,1.0)
+    // The strength of the light is not in the image.
+    assert plan.surround.areas.len() == 2 && plan.surround.areas[0].row == plan.surround.areas[1].row && plan.surround.sky is .None
+    w.environment.reflections = true
+    w.areas[1].around = red
+    plan.extract(w,1.0)
+    let first = plan.surround.areas[0].row
+    let second = plan.surround.areas[1].row
+    assert first != second && plan.surround.sky is .Some(sky) && sky != first && sky != second
+    let _ = w.areas.remove(0)?
+    plan.extract(w,1.0)
+    assert plan.surround.areas[0].row == second
+    // Behind the camera nothing of an area is in sight.
+    w.areas = [Area { center: v3(0.0,0.0,50.0), half: splat(1.0) }]
+    plan.extract(w,1.0)
+    assert plan.surround.areas.is_empty()
+    // The furthest drops out when there are too many, and the order stays.
+    w.areas.clear()
+    for i in 0..7 { w.areas.push(Area { center: v3(0.0,0.0,-3.0*i.to_f32()), half: splat(1.0), around: Surroundings { horizon: splat(i.to_f32()) } }) }
+    plan.extract(w,1.0)
+    assert plan.surround.areas.len() == AREAS
+    for i in 0..AREAS { assert plan.surround.areas[i].area.center.z == -3.0*i.to_f32() }
+    let rows = [d.row for d in plan.surround.areas]
+    for i in 0..AREAS { for k in 0..i { assert rows[i] != rows[k] } }
+}
+
+test "the eye runs on the app's clock" {
+    let app = App.new(0u64)
+    app.world.picture.adapt.on = true
+    let plan = RenderPlan.new()
+    app.step(0.1)
+    plan.extract(app.world,1.0)
+    assert plan.view.fresh
+    app.step(0.02)
+    plan.extract(app.world,1.0)
+    assert !plan.view.fresh && (plan.view.passed-0.02).abs() < 0.0001
+    // The same moment twice, as when a snapshot settles.
+    plan.extract(app.world,1.0)
+    assert plan.view.passed == 0.0
+}
+
+test "a level brings areas, and its file says what is wrong with them" {
+    let text = "{\"version\":2,\"id\":\"a\",\"name\":\"A\",\"areas\":[{\"id\":\"vault\",\"center\":{\"x\":1.0,\"y\":2.0,\"z\":3.0},\"half\":{\"x\":4.0,\"y\":2.0,\"z\":5.0},\"horizon\":\"#ff0000\",\"light\":0.5}]}"
+    let doc = Scene.decode(text)?
+    assert doc.areas.len() == 1 && doc.areas[0].fade.x == 0.3
+    assert Scene.decode(doc.encode()?)? == doc
+    let area = scene_area(doc.areas[0])?
+    assert area.half.z == 5.0 && area.around.horizon.x == 1.0 && area.around.light == 0.5
+    assert (try Scene.decode(std.text.replace(text,"#ff0000","red"))) is .Err(e) && e.message.contains("vault · horizon")
+    assert (try Scene.decode(std.text.replace(text,"\"y\":2.0,\"z\":5.0","\"y\":0.0,\"z\":5.0"))) is .Err(e) && e.message.contains("vault · half")
+    assert (try Scene.decode(std.text.replace(text,"\"light\":0.5","\"lite\":0.5"))) is .Err(e) && e.message.contains("vault")
+    doc.areas = []
+    assert !doc.encode()?.contains("areas")
+}
+
+test "a level's panorama follows edits and leaves with the level" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("levels")?
+        std.sys.Fs.write_atomic("levels/hall.png",png_bgra(4,2,[90;32]))?
+        std.sys.Fs.write_atomic("levels/odd.png",png_bgra(3,2,[90;24]))?
+        let doc = Scene {id:"hall",name:"Hall",areas:[SceneArea {id:"hall",panorama:"hall.png"}]}
+        doc.save("levels/hall.level.json")?
+        let w = World.new()
+        w.load_scene("levels/hall.level.json",any_scene)?
+        assert w.scene.areas.len() == 1 && w.scene.areas[0].around.panorama is .Some(image) && w.assets.has_texture(image)
+        assert w.fresh_view
+        // Moving the box uploads nothing again.
+        let generation = w.assets.scene_generation()
+        w.edit_scene(any_scene) { d => d.areas[0].light = 0.25 }?
+        assert w.scene.areas[0].around.light == 0.25 && w.scene.areas[0].around.panorama is .Some(_) && w.assets.scene_generation() == generation
+        doc.areas[0].panorama = "odd.png"
+        doc.save("levels/odd.level.json")?
+        assert (try w.load_scene("levels/odd.level.json",any_scene)) is .Err(e) && e.message.contains("twice as wide")
+        assert w.scene.areas.len() == 1
+        w.close_scene()
+        assert w.scene.areas.is_empty()
+    }
+}
