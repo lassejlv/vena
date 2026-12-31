@@ -219,7 +219,7 @@ priv fn listener(w: vena.World, g: Vigil) -> vena.Transform {
 // happens gets a pose from the encounter, and here a sound, a light and a shake.
 priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
     let .Some(s) = std.mem.replace(mut g.look.on,.None) else { return }
-    g.now.follow.shake_strength = if g.menu.shake { 1.0 } else { 0.0 }
+    g.now.follow.shake_strength = g.settings.shake.to_f32()/100.0
     let guard = middle(w,g.now.guard.body)
     let me = middle(w,g.now.player.body)
     g.look.mine_at = [g.look.mine_at[1],me]
@@ -371,7 +371,7 @@ priv fn speak(mut w: vena.World, mut s: Scenery, mut g: Vigil, line: Line) {
     let at = middle(w,g.now.guard.body)
     let cuts = s.tongue.left > 0.0
     if s.tongue.say(mut w,line,at) is .Some(seconds) {
-        if cuts { g.look.subtitles.clear() }
+        if cuts { g.look.subtitles.hush() }
         g.look.subtitles.say("Guard",words(line),seconds)
     }
 }

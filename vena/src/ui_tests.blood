@@ -132,7 +132,8 @@ priv fn speech_shown(s: Subtitles) -> str {
     let hud = Hud.new()
     let screen = Screen {}
     screen.begin(mut hud)
-    s.draw(mut hud,screen,Camera {})
+    let shown = s.clone()
+    shown.draw(mut hud,screen,Camera {})
     let texts: Vec<str> = []
     for op in hud.ops { if op is .Text { text, .. } { texts.push(text.clone()) } }
     std.text.join(texts," ")
@@ -271,4 +272,40 @@ test "text keeps its contrast over white, black and every strong colour" {
         assert ui_contrast(speech,scene) >= 7.0
         assert ui_contrast(panel,scene) >= 7.0
     }
+}
+
+test "wrapped subtitles stay until something about them changes, and speech can be cut alone" {
+    let screen = Screen {}
+    let camera = Camera { eye: v3(0.0,2.0,0.0), target: v3(0.0,2.0,-5.0) }
+    let s = Subtitles.new()
+    s.say("Guard","The gate is shut until the bell has rung twice, and nobody opens it before that.",4.0)
+    s.hear("Stone grinds",.Some(v3(0.0,0.0,9.0)),9.0)
+    s.tick(0.1,camera)
+    let fresh = speech_shown(s)
+    let hud = Hud.new()
+    screen.begin(mut hud)
+    s.draw(mut hud,screen,camera)
+    assert speech_shown(s) == fresh && s.line().starts_with("The gate") && s.sounds() == ["Stone grinds behind you"]
+    // Rows that are kept are not measured again.
+    let .Some(kept) = s.laid.clone() else { assert false; return }
+    kept.names = ["Kept"]
+    s.laid = .Some(move kept)
+    assert speech_shown(s).contains("Kept")
+    for change in 0..3 {
+        let t = s.clone()
+        let other = screen
+        if change == 0 { other.text = 1.5 } else if change == 1 { other.aspect = 1.0 } else { t.queue[0].speaker = "Kaya" }
+        let next = Hud.new()
+        other.begin(mut next)
+        t.draw(mut next,other,camera)
+        let names = [if op is .Text { text, .. } { text.clone() } else { "" } for op in next.ops]
+        assert !names.contains("Kept") || (change == 1 && speech_width(other,30.0) == speech_width(screen,30.0))
+    }
+    // Turned round, the caption says so at once.
+    s.tick(0.01,Camera { eye: camera.eye, target: v3(0.0,2.0,5.0) })
+    assert speech_shown(s).contains("Stone grinds ahead")
+    s.say("Guard","Wait!",1.0)
+    s.hush()
+    s.say("Guard","Get back!",1.0)
+    assert s.line() == "Get back!" && speech_shown(s).contains("Get back!") && s.sounds().len() == 1
 }

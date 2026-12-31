@@ -21,7 +21,8 @@ pub struct Vigil {
     defeats: u64 = 0,
     cues: Vec<Cue> = [],
     actions: vena.Actions = default_actions(),
-    menu: Menu = Menu {},
+    settings: vena.Settings = vena.Settings {},
+    menu: vena.Menu = choices_menu(),
     /// The mouse should belong to the game. World.capture_pointer takes this.
     pointer: bool = false,
     revision: u64 = 0,
@@ -131,8 +132,8 @@ priv fn autopilot(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
 priv fn screens(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     g.cues.clear()
     let keys = if g.demo { g.feed } else { frame.input }
-    if g.menu.open { navigate(mut g.menu,mut g.actions,keys) }
-    else if g.actions.pressed(keys,"controls") { g.menu.open = true; g.menu.note = "" }
+    if g.menu.open { navigate(mut g,w.hud,keys,frame.input.aspect) }
+    else if g.actions.pressed(keys,"controls") { open_choices(mut g) }
     else if g.actions.pressed(frame.input,"back") { w.exit_requested = true }
     w.physics.paused = g.menu.open
     g.pointer = !g.menu.open && g.now.phase == .Playing

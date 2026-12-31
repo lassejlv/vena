@@ -151,6 +151,36 @@ test "loops close without a click" {
     }
 }
 
+test "with the sound off, the picture still says what the guard says and where it comes from" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let app = game("$LEVELS/$LEVEL",false)?
+        app.world.audio.muted = true
+        app.play(vena.Replay.load(ROUTE)?)?
+        let input = vena.Input.new()
+        let said: Vec<str> = []
+        while app.game.now.phase != .Won && app.game.now.ticks < 9000 {
+            app.step(TICK,input)
+            let line = app.game.look.subtitles.line()
+            if !line.is_empty() && !said.contains(line) { said.push(line) }
+        }
+        assert app.game.now.phase == .Won
+        for line in [Line.Halt,Line.Aside,Line.Heavy,Line.Found,Line.Fallen] { assert said.contains(words(line)) }
+        // Behind the player's back, its steps and its wind-up are captions with a side.
+        begin(mut app.world,mut app.game)
+        let (player,guard) = (app.game.now.player.body,app.game.now.guard.body)
+        put_at(mut app,player,v(0.0,0.0,8.0),0.0)
+        put_at(mut app,guard,v(3.0,0.0,18.5),0.28)
+        app.game.now.foe.alert = 1.0
+        app.game.now.foe.state = .Chase
+        let noted: Vec<str> = []
+        for _i in 0..900 {
+            hold(mut app,[],1)
+            for text in app.game.look.subtitles.sounds() { if !noted.contains(text) { noted.push(text.clone()) } }
+        }
+        assert noted.contains("Heavy steps behind you") && noted.any({ text => text.starts_with("A maul goes up") })
+    }
+}
+
 test "the camera path goes through both areas while the recorded run lasts" {
     provide { std.sys.SystemFs, vena.Platform } {
         let path = vena.CameraPath.load(PATH)?

@@ -2,10 +2,17 @@ namespace vena
 
 priv struct SpokenLine { speaker: str, line: str, seconds: f32 }
 
+/// What rows were wrapped for. They stay until one of these changes.
+@derive(Eq)
+priv struct Wrapping { text: str, speaker: str, size: f32, width: f32, fonts: u64 }
+
+priv struct SpeechRows { of: Wrapping, parts: Vec<Vec<str>>, names: Vec<str>, wide: Vec<f32> }
+priv struct CaptionRows { of: Wrapping, rows: Vec<str>, wide: f32 }
+
 @derive(Copy, Eq)
 priv enum HeardSide { Ahead, Right, Behind, Left }
 
-priv struct HeardSound { what: str, from: Option<Vec3>, side: Option<HeardSide> = .None, left: f32 }
+priv struct HeardSound { what: str, from: Option<Vec3>, side: Option<HeardSide> = .None, left: f32, laid: Option<CaptionRows> = .None }
 
 /// The words after a sound, in the player's language.
 pub struct SoundPlaces {
@@ -25,6 +32,7 @@ pub struct Subtitles {
     priv queue: Vec<SpokenLine> = [],
     /// Seconds the first line has been up. Below zero in the pause before it.
     priv shown: f32 = 0.0,
+    priv laid: Option<SpeechRows> = .None,
     priv heard: Vec<HeardSound> = [],
 }
 
@@ -80,11 +88,32 @@ pub fn Subtitles.hear(mut s: Subtitles, what: str, from: Option<Vec3>, seconds: 
     s.heard.push(HeardSound { what: name, from, left })
 }
 
+/// Drop the speech and keep the captions, so that a line which cannot wait shows
+/// at once.
+pub fn Subtitles.hush(mut s: Subtitles) {
+    s.queue.clear()
+    s.shown = 0.0
+}
+
 /// Drop everything, for a restart or a cut.
 pub fn Subtitles.clear(mut s: Subtitles) {
-    s.queue.clear()
+    s.hush()
     s.heard.clear()
-    s.shown = 0.0
+}
+
+/// The line that is up now, for a game's log and its tests.
+pub fn Subtitles.line(s: Subtitles) -> str {
+    if s.speech && s.shown >= 0.0 && !s.queue.is_empty() { s.queue[0].line.clone() } else { "" }
+}
+
+/// The captions that are up now, each with its place in words.
+pub fn Subtitles.sounds(s: Subtitles) -> Vec<str> {
+    if s.captions { [heard_text(h.what,h.side,s.places) for h in s.heard] } else { [] }
+}
+
+priv fn heard_text(what: str, side: Option<HeardSide>, places: SoundPlaces) -> str {
+    let .Some(at) = side else { return what.clone() }
+    "$what ${match at { .Ahead => places.ahead.clone(), .Right => places.right.clone(), .Behind => places.behind.clone(), .Left => places.left.clone() }}"
 }
 
 /// Move on by dt seconds. The camera decides what is behind the player.
@@ -163,20 +192,21 @@ priv fn speech_width(screen: Screen, size: f32) -> f32 { (SPEECH_WIDTH*size).min
 
 /// Speech in the middle near the bottom, sounds above it. Both keep clear of
 /// Hud.prompt. Pass its result as above in case the prompt took more than a line.
-pub fn Subtitles.draw(s: Subtitles, mut hud: Hud, screen: Screen, camera: Camera, above: f32 = std.f32.INFINITY) {
+pub fn Subtitles.draw(mut s: Subtitles, mut hud: Hud, screen: Screen, camera: Camera, above: f32 = std.f32.INFINITY) {
     let safe = screen.safe()
     let size = screen.size(SPEECH_SIZE)
     let floor = (safe.y+safe.w-prompt_height(screen)).min(above)-size*0.4
     let middle = safe.x+safe.z*0.5
     if s.speech && s.shown >= 0.0 && !s.queue.is_empty() {
-        let said: view SpokenLine = s.queue[0]
+        let said = s.queue[0].clone()
         let style = Label { size, align: .Center }
         let name = Label { size: size*0.74, opacity: 0.86, align: .Center }
-        let width = speech_width(screen,size)
-        let parts = speech_parts(hud,said.line,style,width)
-        let rows = parts[speech_part(parts,s.shown/said.seconds)].clone()
-        let names = ui_wrap(hud,said.speaker,name,width)
-        let across = ui_widest(hud,rows,style).max(ui_widest(hud,names,name))+size*1.2
+        let of = Wrapping { text: said.line, speaker: said.speaker, size, width: speech_width(screen,size), fonts: hud.own_mark }
+        if !(s.laid is .Some(l) && l.of == of) { s.laid = .Some(lay_speech(hud,move of,style,name)) }
+        let .Some(laid) = s.laid.clone() else { return }
+        let part = speech_part(laid.parts,s.shown/said.seconds)
+        let (rows,names) = (laid.parts[part].clone(),laid.names.clone())
+        let across = laid.wide[part]+size*1.2
         let above_rows = names.len().to_f32()*name.size*UI_LINE
         let height = above_rows+rows.len().to_f32()*size*UI_LINE+size*0.5
         let y = floor-height
@@ -190,35 +220,50 @@ pub fn Subtitles.draw(s: Subtitles, mut hud: Hud, screen: Screen, camera: Camera
     // With very large text the oldest gives way.
     let room = bottom-safe.y
     let shown: Vec<Vec<str>> = []
+    let wide: Vec<f32> = []
     let first = s.heard.len()
     while first > 0 {
-        let rows = caption_rows(hud,screen,camera,s.heard[first-1],s.places)
+        let of = caption_text(hud,screen,camera,s.heard[first-1],s.places)
+        if !(s.heard[first-1].laid is .Some(l) && l.of == of) {
+            let style = Label { size: of.size }
+            let rows = ui_wrap(hud,of.text,style,of.width)
+            s.heard[first-1].laid = .Some(CaptionRows { wide: ui_widest(hud,rows,style), of: move of, rows })
+        }
+        let .Some(CaptionRows { rows, wide: across, .. }) = s.heard[first-1].laid.clone() else { break }
         room -= caption_height(screen,rows.len())+screen.size(CAPTION_SIZE)*0.3
         if room < -screen.size(CAPTION_SIZE)*0.3 { break }
         shown.push(rows)
+        wide.push(across)
         first -= 1
     }
-    for i in first..s.heard.len() { bottom = draw_caption(mut hud,screen,camera,s.heard[i].from,shown[s.heard.len()-1-i],middle,bottom) }
+    for i in first..s.heard.len() {
+        let k = s.heard.len()-1-i
+        bottom = draw_caption(mut hud,screen,camera,s.heard[i].from,shown[k],wide[k],middle,bottom)
+    }
+}
+
+priv fn lay_speech(hud: Hud, move of: Wrapping, style: Label, name: Label) -> SpeechRows {
+    let parts = speech_parts(hud,of.text,style,of.width)
+    let names = ui_wrap(hud,of.speaker,name,of.width)
+    let least = ui_widest(hud,names,name)
+    let wide = [ui_widest(hud,p,style).max(least) for p in parts]
+    SpeechRows { of: move of, parts, names, wide }
 }
 
 priv fn caption_height(screen: Screen, rows: u64) -> f32 { screen.size(CAPTION_SIZE)*(rows.to_f32()*UI_LINE+0.5) }
 
-priv fn caption_rows(hud: Hud, screen: Screen, camera: Camera, h: HeardSound, places: SoundPlaces) -> Vec<str> {
+priv fn caption_text(hud: Hud, screen: Screen, camera: Camera, h: HeardSound, places: SoundPlaces) -> Wrapping {
     let side = if h.side is .None && h.from is .Some(from) { heard_side(camera,from,.None) } else { h.side }
-    let place = match side {
-        .Some(.Ahead) => places.ahead.clone(), .Some(.Right) => places.right.clone(),
-        .Some(.Behind) => places.behind.clone(), .Some(.Left) => places.left.clone(), .None => "",
-    }
     let size = screen.size(CAPTION_SIZE)
-    ui_wrap(hud,"${h.what} $place",Label { size },screen.safe().z*0.8-size*1.5)
+    Wrapping { text: heard_text(h.what,side,places), speaker: "", size, width: screen.safe().z*0.8-size*1.5, fonts: hud.own_mark }
 }
 
-priv fn draw_caption(mut hud: Hud, screen: Screen, camera: Camera, from: Option<Vec3>, rows: [str], middle: f32, bottom: f32) -> f32 {
+priv fn draw_caption(mut hud: Hud, screen: Screen, camera: Camera, from: Option<Vec3>, rows: [str], wide: f32, middle: f32, bottom: f32) -> f32 {
     let size = screen.size(CAPTION_SIZE)
     let style = Label { size }
     let bearing: Option<Stick> = if from is .Some(at) { heard_bearing(camera,at) } else { .None }
     let arrow = if bearing is .Some(_) { size*1.5 } else { 0.0 }
-    let width = arrow+ui_widest(hud,rows,style)
+    let width = arrow+wide
     let height = caption_height(screen,rows.len())
     let (x,y) = (middle-width*0.5,bottom-height)
     hud.rect(x-size*0.6,y,width+size*1.2,height,color: srgb(UI_INK),opacity: UI_BACKING,radius: size*0.45)

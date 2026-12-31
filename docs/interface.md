@@ -42,7 +42,8 @@ game.subtitles.draw(mut world.hud, screen, world.camera, above)
 - The same sound again renews its caption. The latest three show.
 - The arrow and the words follow the camera. Up is ahead. Pass `.None` for a sound without a place.
 - Speech and captions keep clear of a prompt. Pass the result of `Hud.prompt` in case it took two rows.
-- `speech` and `captions` hide either one. `places` holds "behind you" and the others in the player's language. `clear()` drops everything.
+- `speech` and `captions` hide either one. `places` holds "behind you" and the others in the player's language. `hush()` drops the speech and keeps the captions, for a line that has to cut in. `clear()` drops everything.
+- `line()` and `sounds()` are what is up now, for a log or a test. Wrapped rows are kept until the text, its size or the width changes.
 
 ## Menus
 

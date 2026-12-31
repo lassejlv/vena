@@ -19,137 +19,73 @@ priv fn default_actions() -> vena.Actions {
         down: [.Motion(.MouseMoveDown)],up: [.Motion(.MouseMoveUp)],group: "play")
     a.button("controls",[.Key(.C),.Pad(.Start)])
     a.button("back",[.Key(.Escape)])
-    a.button("above",[.Key(.Up),.Key(.W),.Pad(.DpadUp),.Pad(.LeftStickUp)],group: "menu")
-    a.button("below",[.Key(.Down),.Key(.S),.Pad(.DpadDown),.Pad(.LeftStickDown)],group: "menu")
-    a.button("choose",[.Key(.Return),.Key(.Space),.Pad(.South)],group: "menu")
-    a.button("reset",[.Key(.Backspace),.Pad(.West)],group: "menu")
-    a.button("leave",[.Pad(.East)],group: "menu")
     a
 }
 
-/// What the controls screen offers to change. The last row is not a control.
-priv const ROWS: [(str,str); 12] = [
+/// The controls that the settings screen offers to change.
+priv const ROWS: [(str,str); 11] = [
     ("move.up","Forward"), ("move.down","Back"), ("move.left","Left"), ("move.right","Right"),
     ("walk","Walk quietly"), ("jump","Jump"), ("attack","Swing, or cast while aiming"), ("aim","Aim"), ("use","Use"),
-    ("turn.negative","Look left"), ("turn.positive","Look right"), (SHAKE,"Camera shake"),
+    ("turn.negative","Look left"), ("turn.positive","Look right"),
 ]
-priv const SHAKE: str = "shake"
 
-// The window uses these for the level panel, the wireframe and the frame rate.
-priv const TAKEN: [vena.Key; 6] = [.H,.J,.K,.L,.F,.Tab]
-
-priv struct Menu {
-    open: bool = false,
-    /// Waiting for the key or button that the selected row will get.
-    listening: bool = false,
-    row: u64 = 0,
-    note: str = "",
-    shake: bool = true,
-    /// The player changed something that is not in the files yet.
-    changed: bool = false,
+/// The one screen for everything a player can choose: the shared settings, and
+/// the controls below them. It runs in ticks like the rest of the game, so a
+/// recording that opens it plays back the same.
+priv fn choices_rows(settings: vena.Settings) -> Vec<vena.MenuRow> {
+    // Vigil has no music, and its menus make no sound.
+    let rows = [r.clone() for r in settings.rows() if r.id != "volume.music" && r.id != "volume.interface"]
+    for i in 0..ROWS.len() {
+        rows.push(vena.MenuRow { id: ROWS[i].0.clone(), label: ROWS[i].1.clone(), kind: .Binding, section: if i == 0 { "Controls" } else { "" } })
+    }
+    rows
 }
 
-priv fn row_name(slot: str) -> str {
-    for r in ROWS { if r.0 == slot { return r.1.clone() } }
-    ""
+priv fn choices_menu() -> vena.Menu {
+    let menu = vena.Menu.new("Settings",choices_rows(vena.Settings {}))
+    menu.toggle = "controls"
+    // The window uses these for the level panel, the wireframe and the frame rate.
+    menu.reserved = [.H,.J,.K,.L,.F,.Tab]
+    menu
 }
 
-priv fn side(c: vena.Control, pad: bool) -> bool { (c is .Pad(_)) == pad }
-
-priv fn bind(mut menu: Menu, mut actions: vena.Actions, control: vena.Control) {
-    let slot = ROWS[menu.row].0
-    let label = control_label(control)
-    let others = actions.clashes(slot,control)
-    let taken = control is .Key(k) && TAKEN.any { t => t == k }
-    for other in others { if row_name(other).is_empty() { taken = true } }
-    if taken {
-        menu.note = "$label is already in use. Choose another."
-        return
-    }
-    let _ = actions.rebind(slot,control,.Swap)
-    menu.listening = false
-    menu.changed = true
-    menu.note = if others.is_empty() { "" } else { "Swapped with ${row_name(others[0])}." }
+priv fn open_choices(mut g: Vigil) {
+    g.menu.rows = choices_rows(g.settings)
+    g.menu.show()
 }
 
-/// One tick of the controls screen. It runs in ticks like the rest of the game,
-/// so a recording that opens it plays back the same.
-priv fn navigate(mut menu: Menu, mut actions: vena.Actions, input: vena.Input) {
-    let back = actions.pressed(input,"back")
-    if menu.listening {
-        if back || actions.pressed(input,"controls") {
-            menu.listening = false
-            menu.note = ""
-        } else if input.capture() is .Some(control) { bind(mut menu,mut actions,control) }
-        return
-    }
-    if back || actions.pressed(input,"controls") || actions.pressed(input,"leave") {
-        menu.open = false
-        return
-    }
-    let count = ROWS.len()
-    if actions.pressed(input,"above") { menu.row = (menu.row+count-1)%count }
-    if actions.pressed(input,"below") { menu.row = (menu.row+1)%count }
-    if actions.pressed(input,"reset") {
-        actions = default_actions()
-        menu.shake = true
-        menu.changed = true
-        menu.note = "Back to the defaults."
-    } else if actions.pressed(input,"choose") {
-        menu.note = ""
-        if ROWS[menu.row].0 == SHAKE {
-            menu.shake = !menu.shake
-            menu.changed = true
-        } else { menu.listening = true }
-    }
-}
-
-priv fn control_label(c: vena.Control) -> str {
-    let name = match c {
-        .Pad(b) => match b {
-            .South => "A / Cross", .East => "B / Circle", .West => "X / Square", .North => "Y / Triangle",
-            .Back => "View", .Start => "Menu", .LeftShoulder => "LB", .RightShoulder => "RB",
-            .LeftTrigger => "LT", .RightTrigger => "RT", .LeftStickClick => "L3", .RightStickClick => "R3",
-            .DpadUp => "D-pad up", .DpadDown => "D-pad down", .DpadLeft => "D-pad left", .DpadRight => "D-pad right",
-            .LeftStickUp => "L stick up", .LeftStickDown => "L stick down",
-            .LeftStickLeft => "L stick left", .LeftStickRight => "L stick right",
-            .RightStickUp => "R stick up", .RightStickDown => "R stick down",
-            .RightStickLeft => "R stick left", .RightStickRight => "R stick right",
+priv fn navigate(mut g: Vigil, hud: vena.Hud, input: vena.Input, aspect: f32) {
+    match g.menu.tick(input,mut g.actions,hud,g.settings.screen(aspect)) {
+        .Reset => {
+            g.actions = default_actions()
+            g.settings = vena.Settings {}
+            g.menu.rows = choices_rows(g.settings)
         },
-        .Key(k) => match k {
-            .Left => "Left arrow", .Right => "Right arrow", .Up => "Up arrow", .Down => "Down arrow",
-            .MouseLeft => "Left click", .MouseRight => "Right click", .MouseMiddle => "Middle click",
-            .Return => "Enter", _ => "",
-        },
-        .Motion(_) => "",
+        .Changed(id) => { let _ = g.settings.take(g.menu,id) },
+        .None | .Chosen(_) | .Closed => {},
     }
-    if name.is_empty() { c.name() } else { name }
-}
-
-/// The first control a slot has on one side, keyboard and mouse or controller.
-priv fn slot_label(actions: vena.Actions, slot: str, pad: bool) -> str {
-    for c in actions.controls(slot) { if side(c,pad) { return control_label(c) } }
-    "-"
-}
-
-priv fn move_label(actions: vena.Actions, pad: bool) -> str {
-    if pad && actions.controls("move.up").contains(.Pad(.LeftStickUp)) { return "Left stick" }
-    let names = [slot_label(actions,slot,pad) for slot in ["move.up","move.left","move.down","move.right"]]
-    std.text.join(names," ")
 }
 
 /// The player's own choices: controls.txt, and settings.txt beside it. A file
-/// with a mistake is reported and left alone, and the defaults apply.
-priv fn load_choices(mut actions: vena.Actions, mut menu: Menu, controls: str, settings: str) needs { std.sys.Fs } fails { vena.EngineError } {
-    if read_choice(settings)? is .Some(text) {
-        match text.trim() {
-            "shake on" => menu.shake = true,
-            "shake off" => menu.shake = false,
-            _ => fail vena.EngineError { message: "$settings: expected shake on or shake off" },
-        }
+/// with a mistake is reported and left alone, and the defaults apply. The other
+/// file still counts.
+priv fn load_choices(mut actions: vena.Actions, mut settings: vena.Settings, controls: str, path: str) needs { std.sys.Fs } fails { vena.EngineError } {
+    let problems: Vec<str> = []
+    load_settings(mut settings,path) catch { vena.EngineError { message } => problems.push("$path: $message") }
+    let keys = read_choice(controls) catch { vena.EngineError { message } => { problems.push(message.clone()); .None } }
+    if keys is .Some(text) {
+        if (try actions.load(text)) is .Err(e) { problems.push("$controls: ${e.message}") }
     }
-    if read_choice(controls)? is .Some(text) {
-        let _ = actions.load(text) catch { vena.EngineError { message } => fail vena.EngineError { message: "$controls: $message" } }
+    if !problems.is_empty() { fail vena.EngineError { message: std.text.join(problems,"\n") } }
+}
+
+priv fn load_settings(mut settings: vena.Settings, path: str) needs { std.sys.Fs } fails { vena.EngineError } {
+    let .Some(text) = read_choice(path)? else { return }
+    match text.trim() {
+        // All that versions before the shared settings wrote.
+        "shake on" => settings.shake = 100,
+        "shake off" => settings.shake = 0,
+        _ => { let _ = settings.load(text)? },
     }
 }
 
@@ -162,11 +98,11 @@ priv fn read_choice(path: str) -> Option<str> needs { std.sys.Fs } fails { vena.
     .Some(text)
 }
 
-priv fn save_choices(actions: vena.Actions, menu: Menu, controls: str, settings: str) needs { std.sys.Fs } fails { vena.EngineError } {
+priv fn save_choices(actions: vena.Actions, settings: vena.Settings, controls: str, path: str) needs { std.sys.Fs } fails { vena.EngineError } {
     try {
         let folder = std.path.parent(controls) catch { std.NotFound {} => "." }
         std.sys.Fs.make_dir_all(folder)?
         std.sys.Fs.write_atomic(controls,actions.save())?
-        std.sys.Fs.write_atomic(settings,if menu.shake { "shake on\n" } else { "shake off\n" })?
-    } catch { std.sys.IoError { kind, .. } => fail vena.EngineError { message: "Cannot save the controls to $controls: $kind" } }
+        std.sys.Fs.write_atomic(path,settings.save())?
+    } catch { std.sys.IoError { kind, .. } => fail vena.EngineError { message: "Cannot save the settings to $path: $kind" } }
 }

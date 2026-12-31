@@ -453,6 +453,12 @@ test "R starts again with a clean run" {
     }
 }
 
+/// Move the focus to a row of the settings screen.
+priv fn focus(mut app: vena.App<Vigil>, id: str) {
+    for _i in 0..app.game.menu.rows.len() { if app.game.menu.rows[app.game.menu.row].id != id { tap(mut app,.Down) } }
+    assert app.game.menu.rows[app.game.menu.row].id == id
+}
+
 test "the controls screen binds, refuses, turns the shake off and resets, and the fight waits for it" {
     provide { std.sys.SystemFs, vena.Platform } {
         let app = open()?
@@ -460,20 +466,20 @@ test "the controls screen binds, refuses, turns the shake off and resets, and th
         tap(mut app,.C)
         assert app.game.menu.open && !app.game.pointer
         let still = state_of(app)
-        for _i in 0..5 { tap(mut app,.Down) }
-        assert ROWS[app.game.menu.row].0 == "jump"
+        focus(mut app,"jump")
         tap(mut app,.Return)
         tap(mut app,.H)
         assert app.game.menu.listening && !app.game.menu.note.is_empty()
         tap(mut app,.X)
         assert !app.game.menu.listening && app.game.actions.controls("jump").contains(.Key(.X))
-        tap(mut app,.Up)
-        for _i in 0..5 { tap(mut app,.Up) }
-        assert ROWS[app.game.menu.row].0 == SHAKE
-        tap(mut app,.Return)
-        assert !app.game.menu.shake && !app.game.menu.listening
+        focus(mut app,"shake")
+        for _i in 0..20 { tap(mut app,.Left) }
+        assert app.game.settings.shake == 0
+        focus(mut app,"quality")
+        tap(mut app,.Left)
+        assert app.game.settings.quality == .Medium && app.game.menu.changed
         tap(mut app,.Backspace)
-        assert app.game.menu.shake && app.game.actions.save() == default_actions().save()
+        assert app.game.settings == vena.Settings {} && app.game.menu.value("shake") == 100 && app.game.actions.save() == default_actions().save()
         hold(mut app,[],60)
         assert state_of(app) == still
         tap(mut app,.Escape)
@@ -483,14 +489,17 @@ test "the controls screen binds, refuses, turns the shake off and resets, and th
     }
 }
 
-test "the shake setting does not touch the encounter" {
+test "no setting touches the encounter, and each reaches what it is for" {
     provide { std.sys.SystemFs, vena.Platform } {
         let runs: Vec<str> = []
-        for shake in [true,false] {
+        let quiet = vena.Settings { volume: 60, effects: 50, voice: 0, subtitles: false, captions: false, text: 200, quality: .Low, shake: 0 }
+        for settings in [vena.Settings {},quiet] {
             let app = game("$LEVELS/$LEVEL",true)?
-            app.game.menu.shake = shake
+            app.game.settings = settings
             for _i in 0..2100 { app.step(TICK) }
-            assert app.game.now.follow.shake_strength == (if shake { 1.0 } else { 0.0 })
+            assert app.game.now.follow.shake_strength == settings.shake.to_f32()/100.0 && app.world.quality == settings.quality
+            assert app.world.audio.volume == settings.volume.to_f32()/100.0 && app.world.audio.buses.voice == settings.level(.Voice) && app.world.audio.buses.effects == settings.level(.Effects)
+            assert app.game.look.subtitles.speech == settings.subtitles && app.game.look.subtitles.captions == settings.captions
             runs.push(state_of(app))
         }
         assert runs[0] == runs[1]
@@ -503,15 +512,27 @@ test "choices survive a restart, and a file with a mistake changes nothing" {
         defer std.r#test.TempDir.close(move dir)?
         let (path,settings) = (dir.join("Vena/vigil/controls.txt")?,dir.join("Vena/vigil/settings.txt")?)
         let mine = default_actions()
-        let menu = Menu { shake: false }
+        let chosen = vena.Settings { shake: 35, text: 150, quality: .Low, captions: false }
         let _ = mine.rebind("jump",.Key(.X))
-        save_choices(mine,menu,path,settings)?
+        save_choices(mine,chosen,path,settings)?
         let next = default_actions()
-        let read = Menu {}
+        let read = vena.Settings {}
         load_choices(mut next,mut read,path,settings)?
-        assert next.save() == mine.save() && !read.shake
+        assert next.save() == mine.save() && read == chosen
+        // Versions before the shared settings wrote one line, and more slots.
+        for (text,shake) in [("shake off\n",0u64),("shake on\n",100)] {
+            std.sys.Fs.write_atomic(settings,text)?
+            std.sys.Fs.write_atomic(path,"${mine.save()}above = key:Up\nchoose = key:Return\n")?
+            let old = default_actions()
+            read = vena.Settings {}
+            load_choices(mut old,mut read,path,settings)?
+            assert read == vena.Settings { shake } && old.save() == mine.save()
+        }
+        // The controls still count beside settings that cannot be read.
         std.sys.Fs.write_atomic(settings,"shake maybe\n")?
-        assert (try load_choices(mut next,mut read,path,settings)) is .Err(e) && e.message.contains("shake on")
+        let (kept,plain) = (default_actions(),vena.Settings {})
+        assert (try load_choices(mut kept,mut plain,path,settings)) is .Err(e) && e.message.contains("settings.txt") && e.message.contains("vena-settings 1")
+        assert plain == vena.Settings {} && kept.save() == mine.save()
     }
 }
 

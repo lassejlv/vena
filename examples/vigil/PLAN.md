@@ -45,7 +45,7 @@ The level names them. Its `color` is a tint over the color map: what a material 
 
 ## Sound
 
-Sources are objects with the role `sound-flame`, `sound-drip`, `sound-hum` or `sound-draught`, and settings for volume and reach. The undercroft has a low room tone, drips over its puddles and flames. The court has wind. Every request has the fields of the shared mixer: a place, `near`, `reach`, `blocked`, a bus and a priority. `hearing.blood` turns them into a volume and a side until that mixer is merged.
+Sources are objects with the role `sound-flame`, `sound-drip`, `sound-hum` or `sound-draught`, and settings for volume and reach. The undercroft has a low room tone, drips over its puddles and flames. The court has wind. Every request goes to the shared mixer with a place, `near`, `reach`, a bus and a priority. `hearing.blood` says how much of the level stands in between.
 
 ### What the guard says
 
@@ -92,7 +92,7 @@ Every sound that says something also shows:
 
 Jumps, landings and the player's own steps repeat what the picture shows. Drips, flames, hum, draught, wind and room tone say nothing.
 
-Subtitles and captions go through the calls of `vena.Subtitles`. `captions.blood` stands in for them until the shared ones are merged. The guard says nothing new until the last line has been read, and a warning clears what is there.
+Subtitles and captions are `vena.Subtitles`. The guard says nothing new until the last line has been read. A warning cuts that line short and leaves the captions.
 
 One gap: before it hunts, a guard outside the picture shows nowhere. It is on patrol then and does no harm.
 

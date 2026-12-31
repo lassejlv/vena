@@ -13,6 +13,8 @@ if [ "$(uname -s)" = Darwin ]; then export MTL_DEBUG_LAYER=1; fi
 ./build/vena --time 1.94 --snapshot build/review/beacon-wave.png
 ./build/vena --scene wave --count 10000 --time 2 --snapshot build/review/instances.png
 ./build/vena --scene cube --no-shadows --no-bloom --samples 1 --snapshot build/review/materials.png
+./build/vena --scene surfaces --snapshot build/review/surfaces.png
+./build/vena --scene surfaces --quality low --snapshot build/review/surfaces-low.png
 ./build/relay --snapshot build/review/ready.png
 ./build/relay --demo --time 9.5 --snapshot build/review/race.png
 ./build/relay --demo --time 45 --snapshot build/review/finish.png > build/review/result.txt
@@ -26,15 +28,16 @@ grep -F 'Phase.Won / 14 gates' build/review/canyon.txt
 ./build/trail --replay examples/trail/assets/replays/quarry.replay --time 120 --snapshot build/review/trail-finish.png > build/review/trail.txt
 grep -F 'Phase.Finished / 8 checkpoints / 0 falls' build/review/trail.txt
 ./build/vigil --snapshot build/review/vigil-start.png
-./build/vigil --demo --time 14 --snapshot build/review/vigil-bolt.png
-./build/vigil --demo --time 33.6 --snapshot build/review/vigil-fight.png
+./build/vigil --demo --time 6.6 --snapshot build/review/vigil-lamp.png
+./build/vigil --demo --time 22.7 --snapshot build/review/vigil-bolt.png
+./build/vigil --demo --time 42.6 --snapshot build/review/vigil-fight.png
 ./build/vigil --replay examples/vigil/assets/replays/ruin.replay --time 90 --snapshot build/review/vigil-fire.png > build/review/vigil.txt
 grep -F 'Phase.Won / 2 checkpoints / 0 defeats' build/review/vigil.txt
 if cmp -s build/review/beacon-rest.png build/review/beacon-wave.png; then
     echo "Expected the animation to change the rendered pose" >&2
     exit 1
 fi
-for scene in impact cradle motor traverse beacon-rest beacon-wave instances materials ready race finish canyon trail-start trail-gaps trail-ferry trail-finish vigil-start vigil-bolt vigil-fight vigil-fire; do
+for scene in impact cradle motor traverse beacon-rest beacon-wave instances materials surfaces surfaces-low ready race finish canyon trail-start trail-gaps trail-ferry trail-finish vigil-start vigil-lamp vigil-bolt vigil-fight vigil-fire; do
     frame="build/review/$scene.png"
     test -s "$frame"
     dimensions=$(od -An -tx1 -j16 -N8 "$frame" | tr -d '[:space:]')

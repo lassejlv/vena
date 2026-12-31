@@ -17,12 +17,11 @@ pub struct Review {
 /// body counts as part of it.
 pub struct ReviewSubject { name: str, body: Entity }
 
-/// What each quality setting costs.
-priv fn review_quality(name: str) -> Graphics fails { EngineError } {
+priv fn review_quality(name: str) -> Quality fails { EngineError } {
     match name {
-        "low" => Graphics { samples: 1, shadow_size: 1024 },
-        "medium" => Graphics { shadow_size: 1024 },
-        "high" => Graphics {},
+        "low" => .Low,
+        "medium" => .Medium,
+        "high" => .High,
         _ => fail EngineError { message: "Choose low, medium or high instead of $name" },
     }
 }
@@ -86,9 +85,9 @@ pub fn review<G: std.Storable>(mut app: App<G>, r: Review, subjects: G -> Vec<Re
     if r.size is .Some(size) { path.width = size.0; path.height = size.1 }
     std.sys.Fs.make_dir_all(r.out) catch { e => fail EngineError { message: "Cannot create ${r.out}: $e" } }
     if r.timing { return review_timing(mut app,r,path)? }
-    let graphics = review_quality(r.quality)?
+    let quality = review_quality(r.quality)?
     if r.fault == .Texture { shift_textures(mut app.world)? }
-    let stage = open_stage(path.width,path.height,graphics,true)?
+    let stage = open_stage(path.width,path.height,Graphics {},true)?
     defer close_stage(mut stage)
     // Masks have a renderer of their own, so that they leave no trace in effects
     // that build up from frame to frame.
@@ -104,6 +103,7 @@ pub fn review<G: std.Storable>(mut app: App<G>, r: Review, subjects: G -> Vec<Re
         while true {
             if tick+path.settle >= due {
                 let shot = aim_shot(mut app.world,path,(tick.to_f64()*app.fixed_dt).to_f32(),r.fault)
+                app.world.quality = quality
                 if tick == due {
                     log.push("${f.name}: tick $due, ${view_text(app.world.camera,f.at)}\n")
                     let found = subjects(app.game)
@@ -149,10 +149,10 @@ priv fn subject_body(found: Vec<ReviewSubject>, name: str) -> Entity fails { Eng
 
 /// What the review borrows from the game's own view.
 @derive(Copy)
-priv struct Shot { camera: Camera, sun: Sun }
+priv struct Shot { camera: Camera, sun: Sun, quality: Quality }
 
 priv fn aim_shot(mut w: World, path: CameraPath, seconds: f32, fault: ReviewFault) -> Shot {
-    let shot = Shot { camera: w.camera, sun: w.sun }
+    let shot = Shot { camera: w.camera, sun: w.sun, quality: w.quality }
     if path.view(seconds) is .Some(v) {
         w.camera.eye = v.eye
         w.camera.target = v.target
@@ -173,6 +173,7 @@ priv fn aim_shot(mut w: World, path: CameraPath, seconds: f32, fault: ReviewFaul
 priv fn restore_shot(mut w: World, shot: Shot) {
     w.camera = shot.camera
     w.sun = shot.sun
+    w.quality = shot.quality
 }
 
 /// The pixels where a character shows, white on black. Everything else is drawn
@@ -242,21 +243,24 @@ priv fn review_timing<G: std.Storable>(mut app: App<G>, r: Review, path: CameraP
     let (first,last) = path.span()
     let frames = ((last-first)*60.0).to_u64()
     if frames < 100 { fail EngineError { message: "${r.path}: p99 needs a path of at least 100 frames, but this one has $frames" } }
-    let cfg = Benchmark { width: path.width, height: path.height, warmup: 30, frames, graphics: review_quality(r.quality)? }
+    let quality = review_quality(r.quality)?
+    let level = quality.level()
+    let cfg = Benchmark {
+        width: path.width, height: path.height, warmup: 30, frames,
+        graphics: Graphics { samples: level.samples, shadow_size: std.num.min(Graphics {}.shadow_size,level.sun_shadow) },
+    }
     let input = Input {}
     input.aspect = cfg.width.to_f32()/cfg.height.to_f32()
     app.step(0.0,input)
     let ahead = (first*60.0).to_u64()
     let skip = if ahead > cfg.warmup { ahead-cfg.warmup } else { 0u64 }
     for _i in 0..skip { app.step(1.0/60.0,input) }
-    let own = app.world.camera
-    let sun = app.world.sun
+    let own = Shot { camera: app.world.camera, sun: app.world.sun, quality: app.world.quality }
     let t = measure(mut app,cfg,true) { w, i, done =>
-        if done { restore_shot(mut w,Shot { camera: own, sun }) }
+        if done { restore_shot(mut w,own) }
         else {
-            let shot = aim_shot(mut w,path,(skip+i+1).to_f32()/60.0,.None)
-            own = shot.camera
-            sun = shot.sun
+            own = aim_shot(mut w,path,(skip+i+1).to_f32()/60.0,.None)
+            w.quality = quality
         }
     }?
     let text = t.report(r.path,cfg,r.quality)

@@ -197,9 +197,12 @@ pub fn Menu.draw(m: Menu, mut hud: Hud, actions: Actions, screen: Screen, device
     let quiet = Label { size: small, opacity: UI_QUIET }
     hud.rect(p.x,p.y,p.z,p.w,color: srgb(UI_INK),opacity: 0.94,radius: 20.0)
     menu_lines(mut hud,left,p.y+MENU_EDGE*0.8,place.title,Label { size: size*1.2 })
-    if place.columns > 0.0 {
-        hud.text(place.value,place.columns,m.words.keyboard,quiet)
-        hud.text(place.second,place.columns,m.words.controller,quiet)
+    // The column names stand over the bindings, also where other rows come first.
+    if place.rows.find_index({ r => m.rows[r.row].kind is .Binding }) is .Some(i) {
+        let first: view MenuRowPlace = place.rows[i]
+        let y = if i == 0 || first.section == 0.0 { place.columns } else { menu_heading(first,size,small) }
+        hud.text(place.value,y,m.words.keyboard,quiet)
+        hud.text(place.second,y,m.words.controller,quiet)
     }
     for r in place.rows { menu_row(mut hud,m,place,r,size,small) }
     if place.to-place.from < 0.999 && !place.rows.is_empty() {
@@ -216,11 +219,14 @@ pub fn Menu.draw(m: Menu, mut hud: Hud, actions: Actions, screen: Screen, device
     }
 }
 
+/// The baseline of the heading over a row.
+priv fn menu_heading(r: MenuRowPlace, size: f32, small: f32) -> f32 { ui_baseline(r.rect.y-small*UI_LINE-size*0.1,small) }
+
 priv fn menu_row(mut hud: Hud, m: Menu, place: MenuLayout, r: MenuRowPlace, size: f32, small: f32) {
     let row: view MenuRow = m.rows[r.row]
     let left = place.panel.x+MENU_EDGE
     let top = r.rect.y+size*0.2
-    if r.section > 0.0 { hud.text(left,ui_baseline(r.rect.y-small*UI_LINE-size*0.1,small),row.section,Label { size: small, opacity: UI_QUIET }) }
+    if r.section > 0.0 { hud.text(left,menu_heading(r,size,small),row.section,Label { size: small, opacity: UI_QUIET }) }
     let here = r.row == m.row
     // The focused row turns over, which no scene and no small window can hide.
     if here { hud.rect(r.rect.x,r.rect.y,r.rect.z,r.rect.w,color: srgb(UI_PAPER),radius: 10.0) }
