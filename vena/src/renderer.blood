@@ -1,282 +1,239 @@
 namespace vena
 
-@derive(Copy)
-priv struct Buffers { vertices: Id, indices: Id, count: u64, skin: Option<Id> }
+// The frame, once for both backends. Each pass and layer has a file of its own
+// in vena/src/frame, with a note on what will move in. The backends differ only
+// in frame/gfx.blood and in how a frame begins and ends.
 
-@derive(Copy)
-priv struct Flight {
-    instances: Option<Id> = .None,
-    capacity: u64 = 0,
-    command: Option<Id> = .None,
+/// The order of a frame. Reserved passes do nothing yet.
+@derive(Copy, Eq, Show)
+priv enum FramePass {
+    /// frame/picture.blood, reserved: image-based light.
+    Reflections,
+    /// frame/shadows.blood
+    SunShadow,
+    /// frame/shadows.blood, reserved: maps of single lamps.
+    LampShadows,
+    /// frame/picture.blood, reserved: motion vectors and readable depth.
+    Motion,
+    /// frame/surfaces.blood: SCENE_LAYERS in one multisampled pass.
+    Scene,
+    /// frame/picture.blood, reserved.
+    Exposure,
+    /// frame/picture.blood, reserved: temporal anti-aliasing.
+    Temporal,
+    /// frame/picture.blood
+    Bloom,
+    /// frame/picture.blood: tone mapping, then the HUD of frame/overlay.blood.
+    Finish,
+}
+priv const FRAME_PASSES: [FramePass; 9] = [.Reflections, .SunShadow, .LampShadows, .Motion, .Scene, .Exposure, .Temporal, .Bloom, .Finish]
+
+/// What the scene pass draws, in order. The last three are frame/effects.blood, reserved.
+@derive(Copy, Eq, Show)
+priv enum SceneLayer { Sky, Opaque, Decals, Transparent, Particles }
+priv const SCENE_LAYERS: [SceneLayer; 5] = [.Sky, .Opaque, .Decals, .Transparent, .Particles]
+
+priv struct Renderer {
+    gfx: Gfx,
+    graphics: Graphics,
+    /// What the quality and the driver leave of graphics.samples and shadow_size.
+    samples: u64 = 0,
+    sun_size: u64 = 0,
+    /// In the order of ALL_SHADERS.
+    shaders: Vec<u64> = [],
+    repeat: u64 = 0, clamp: u64 = 0, compare: u64 = 0,
+    white: u64 = 0, flat: u64 = 0,
+    sun_map: u64 = 0,
+    images: Images = Images {},
+    list_pipes: Vec<Pipe> = [],
+    picture: PicturePipes = PicturePipes {},
+    hud_pipe: Pipe = Pipe {},
+    // Assets, in the order of the store that `identity` names.
+    identity: u64 = 0, generation: u64 = 0, base_meshes: u64 = 0, base_images: u64 = 0,
+    meshes: Vec<MeshBuffers> = [],
+    color_maps: Vec<u64> = [], data_maps: Vec<u64> = [],
+    // Written every frame.
+    instances: Stream = Stream {}, palette: Stream = Stream {}, lamps: Stream = Stream {}, hud: Stream = Stream {},
+    quads: Vec<HudQuad> = [], advances: Vec<f32> = [], atlas: u64 = 0,
+    // Metal only: the frames in flight and how long the GPU took.
+    flights: Vec<Option<Id>> = [],
+    gpu_ms: f64 = 0.0,
+    gpu_frames: u64 = 0,
 }
 
-/// Three frames can be in flight. Only wait when reusing the same shared
-/// allocation. A retained command keeps its referenced resources alive.
-priv fn Flight.finish(mut f: Flight) -> f64 needs { Platform } fails { EngineError } {
-    let .Some(cmd) = f.command else { return 0.0 }
-    f.command = .None
+/// Images as large as the output, and two a quarter as wide for bloom.
+@derive(Copy)
+priv struct Images {
+    width: u64 = 0, height: u64 = 0,
+    color: u64 = 0, samples: u64 = 0, depth: u64 = 0, glow: u64 = 0, scratch: u64 = 0,
+}
+
+priv fn free_images(g: Gfx, i: Images) needs { Platform } {
+    for id in [i.color,i.samples,i.depth,i.glow,i.scratch] { gfx_free_texture(g,id) }
+}
+
+priv fn resize_images(mut r: Renderer, width: u64, height: u64) needs { Platform } fails { EngineError } {
+    if width == r.images.width && height == r.images.height { return }
+    let i = Images { width, height }
+    errdefer free_images(r.gfx,i)
+    i.color = gfx_target(r.gfx,pixels:.Hdr,width:width,height:height)?
+    if r.samples > 1 { i.samples = gfx_target(r.gfx,pixels:.Hdr,width:width,height:height,samples:r.samples,sampled:false)? }
+    i.depth = gfx_target(r.gfx,pixels:.Depth,width:width,height:height,samples:r.samples,sampled:false)?
+    i.glow = gfx_target(r.gfx,pixels:.Hdr,width:(width+3)/4,height:(height+3)/4)?
+    i.scratch = gfx_target(r.gfx,pixels:.Hdr,width:(width+3)/4,height:(height+3)/4)?
+    free_images(r.gfx,r.images)
+    r.images = i
+}
+
+priv fn make_pipe(r: Renderer, spec: PipeSpec) -> Pipe needs { Platform } fails { EngineError } {
+    gfx_pipe(r.gfx,spec,built_shader(r,spec.vertex),built_shader(r,spec.fragment))?
+}
+priv fn built_shader(r: Renderer, s: Shader) -> u64 {
+    for i in 0..SHADER_COUNT { if ALL_SHADERS[i] == s { return r.shaders[i] } }
+    0
+}
+
+/// Compile every shader now, so that a mistake in any of them shows at once.
+priv fn start_renderer(gfx: Gfx, graphics: Graphics) -> Renderer needs { Platform } fails { EngineError } {
+    if graphics.samples != 1 && graphics.samples != 4 {
+        fail EngineError { message: "Choose 1 or 4 samples per pixel" }
+    }
+    let r = Renderer { gfx, graphics }
+    errdefer stop_renderer(mut r)
+    for s in ALL_SHADERS { r.shaders.push(gfx_shader(gfx,s)?) }
+    r.repeat = gfx_sampler(gfx,.Repeat)?
+    r.clamp = gfx_sampler(gfx,.Clamp)?
+    r.compare = gfx_sampler(gfx,.Compare)?
+    r.white = gfx_image(gfx,[255,255,255,255],1,1,.Color)?
+    r.flat = gfx_image(gfx,[128,128,255,255],1,1,.Data)?
+    r.list_pipes = Vec.filled(LIST_PIPES,Pipe {})
+    open_overlay(mut r)?
+    r
+}
+
+/// Follow World.quality. Nothing happens while it stays the same.
+priv fn apply_quality(mut r: Renderer, quality: Quality) needs { Platform } fails { EngineError } {
+    let level = quality.level()
+    let size = std.num.min(r.graphics.shadow_size,level.sun_shadow)
+    if size != r.sun_size {
+        let map = gfx_target(r.gfx,pixels:.Depth,width:size,height:size)?
+        gfx_free_texture(r.gfx,r.sun_map)
+        r.sun_map = map
+        r.sun_size = size
+    }
+    let samples = supported_samples(r.gfx,std.num.min(r.graphics.samples,level.samples))
+    if samples == r.samples { return }
+    for i in 0..LIST_PIPES {
+        gfx_free_pipe(r.gfx,r.list_pipes[i])
+        r.list_pipes[i] = Pipe {}
+    }
+    close_picture(mut r)
+    free_images(r.gfx,r.images)
+    r.images = Images {}
+    r.samples = samples
+    open_picture(mut r)?
+}
+
+priv fn supported_samples(g: Gfx, wanted: u64) -> u64 needs { Platform } {
+    if std.os.target() is .MacOs || wanted == 1 { return wanted }
+    if Platform.gpu_supports_samples(g.device,VK_FLOAT,2) && Platform.gpu_supports_samples(g.device,VK_DEPTH,2) { wanted } else { 1 }
+}
+
+priv fn stop_renderer(mut r: Renderer) needs { Platform } {
+    for m in r.meshes { free_mesh(r.gfx,m) }
+    for id in r.color_maps { gfx_free_texture(r.gfx,id) }
+    for id in r.data_maps { gfx_free_texture(r.gfx,id) }
+    for s in [r.instances,r.palette,r.lamps,r.hud] { gfx_free_stream(r.gfx,s) }
+    for id in [r.white,r.flat,r.sun_map,r.atlas] { gfx_free_texture(r.gfx,id) }
+    free_images(r.gfx,r.images)
+    for pipe in r.list_pipes { gfx_free_pipe(r.gfx,pipe) }
+    close_picture(mut r)
+    gfx_free_pipe(r.gfx,r.hud_pipe)
+    for id in [r.repeat,r.clamp,r.compare] { gfx_free_sampler(r.gfx,id) }
+    for id in r.shaders { gfx_free_shader(r.gfx,id) }
+}
+
+/// Record a whole frame into r.gfx.command. Everything that can fail comes first.
+priv fn draw_frame(mut r: Renderer, mut w: World, mut plan: RenderPlan, output: u64, width: u64, height: u64)
+    needs { Platform } fails { EngineError } {
+    let aspect = width.to_f32() / height.to_f32()
+    w.propagate()
+    plan.extract(w,aspect)
+    let u = uniforms(w,plan,width.to_f32(),height.to_f32())
+    apply_quality(mut r,w.quality)?
+    resize_images(mut r,width,height)?
+    upload_assets(mut r,w.assets)?
+    ready_list(mut r,w.assets,plan.shadow,.Depth)?
+    ready_list(mut r,w.assets,plan.color,.Surface)?
+    draw_scene_notices(mut w,aspect)
+    prepare_overlay(mut r,w.hud)?
+    send_frame(mut r,plan)?
+    let canvas = v4(aspect*w.hud.height,w.hud.height,0.0,0.0)
+    let picture = r.images.color
+    for pass in FRAME_PASSES {
+        match pass {
+            .Reflections => reflection_pass(r,u),
+            .SunShadow => sun_shadow_pass(r,plan),
+            .LampShadows => lamp_shadow_pass(r,plan),
+            .Motion => motion_pass(r,plan,u),
+            .Scene => scene_pass(r,plan,u),
+            .Exposure => exposure_pass(r,u),
+            .Temporal => picture = temporal_pass(r,u),
+            .Bloom => bloom_pass(r,picture,u),
+            .Finish => finish_pass(r,picture,u,output,canvas),
+        }
+    }
+}
+
+// Metal: three frames can be in flight. Each has its own part of every Stream,
+// and waits for its last command buffer before it writes there again.
+
+priv fn open_renderer(device: Id, graphics: Graphics) -> Renderer needs { Platform } fails { EngineError } {
+    let .Some(queue) = Platform.queue(device) else { fail EngineError { message: "Could not create Metal command queue" } }
+    let gfx = Gfx { device: device.raw, queue: queue.raw }
+    errdefer Platform.release(queue)
+    gfx.depth_states = [metal_depth_state(device,7,false)?, metal_depth_state(device,1,false)?, metal_depth_state(device,1,true)?]
+    let r = start_renderer(gfx,graphics)?
+    r.flights = [.None,.None,.None]
+    r
+}
+
+priv fn close_renderer(mut r: Renderer) needs { Platform } {
+    // A failed frame has been reported already. Wait for the others all the same.
+    for i in 0..r.flights.len() { let _ = reclaim(mut r,i) ?? () }
+    stop_renderer(mut r)
+    for id in r.gfx.depth_states { Platform.release(Id { raw: id }) }
+    Platform.release(Id { raw: r.gfx.queue })
+}
+
+/// Wait for a frame in flight. Its command buffer keeps what it used alive.
+priv fn reclaim(mut r: Renderer, index: u64) needs { Platform } fails { EngineError } {
+    let .Some(cmd) = r.flights[index] else { return }
+    r.flights[index] = .None
     defer Platform.release(cmd)
     Platform.wait(cmd)
     if Platform.status(cmd) != 4 {
         let detail = if Platform.error(cmd) is .Some(e) { text(Platform.describe(e)) } else { "unknown failure" }
         fail EngineError { message: "GPU command failed: $detail" }
     }
-    (Platform.gpu_end(cmd) - Platform.gpu_start(cmd)) * 1000.0
-}
-
-priv fn Flight.reserve(mut f: Flight, device: Id, size: u64) -> Id needs { Platform } fails { EngineError } {
-    if f.instances is .Some(b) && f.capacity >= size { return b }
-    let capacity: u64 = 4096
-    while capacity < size { capacity *= 2 }
-    let .Some(buffer) = Platform.buffer(device, capacity, 0) else {
-        fail EngineError { message: "Insufficient Metal memory for $capacity instance bytes" }
-    }
-    release_optional(f.instances)
-    f.instances = .Some(buffer)
-    f.capacity = capacity
-    buffer
-}
-
-priv struct Renderer {
-    device: Id, pipelines: Pipelines,
-    graphics: Graphics,
-    shadow_map: Id,
-    atlases: Vec<Atlas>,
-    quads: Vec<HudQuad>,
-    asset_identity: u64 = 0,
-    generation: u64 = 0, base_meshes: u64 = 0, base_images: u64 = 0,
-    meshes: Vec<Buffers>,
-    textures: Vec<Id>,
-    targets: Vec<Targets>,
-    flights: Vec<Flight>,
-    current: u64 = 0,
-    gpu_ms: f64 = 0.0,
-    gpu_frames: u64 = 0,
-}
-
-priv fn open_renderer(device: Id, graphics: Graphics) -> Renderer needs { Platform } fails { EngineError } {
-    let pipes = compile_pipelines(device, graphics.samples)?
-    let shadow = Platform.auto(new_texture(device, width: graphics.shadow_size, height: graphics.shadow_size, format: DEPTH32)?)
-    let white = new_texture(device, width: 1, height: 1, format: SRGB_RGBA, shared: true, usage: 1)?
-    Platform.write_pixels(white, Region { width: 1, height: 1 }, 0, [255, 255, 255, 255], 4)
-    Renderer {
-        device, pipelines: move pipes, graphics, shadow_map: shadow,
-        atlases: [], quads: [], meshes: [], textures: [white], targets: [],
-        flights: [Flight {}, Flight {}, Flight {}],
-    }
-}
-
-priv fn close_renderer(mut r: Renderer) needs { Platform } {
-    for slot in mut r.flights {
-        let _ = slot.finish() ?? 0.0
-        release_optional(slot.instances)
-    }
-    for atlas in r.atlases { Platform.release(atlas.texture) }
-    for mesh in r.meshes {
-        release_optional(mesh.skin)
-        Platform.release(mesh.vertices)
-        Platform.release(mesh.indices)
-    }
-    for t in r.targets { close_targets(t) }
-    for texture in r.textures { Platform.release(texture) }
-}
-
-priv fn Renderer.upload(mut r: Renderer, assets: Assets) needs { Platform } fails { EngineError } {
-    let replace_all = r.asset_identity != assets.identity
-    let shifted = r.generation != 0 && (r.base_meshes != assets.meshes.len() || r.base_images != assets.textures.len())
-    if replace_all || shifted || r.generation != assets.bank.generation {
-        let keep_meshes = if replace_all { 0u64 } else { r.base_meshes }
-        let keep_images = if replace_all { 0u64 } else { r.base_images }
-        for i in keep_meshes..r.meshes.len() {
-            let mesh = r.meshes[i]
-            release_optional(mesh.skin)
-            Platform.release(mesh.vertices)
-            Platform.release(mesh.indices)
-        }
-        for i in (keep_images+1)..r.textures.len() { Platform.release(r.textures[i]) }
-        r.meshes.truncate(keep_meshes)
-        r.textures.truncate(keep_images+1)
-        r.asset_identity = assets.identity
-        r.generation = assets.bank.generation
-    }
-    r.base_meshes = assets.meshes.len()
-    r.base_images = assets.textures.len()
-    for i in r.meshes.len()..assets.mesh_count() {
-        let m: view Mesh = mesh_at(assets,i)
-        let bytes = m.vertices.len() * std.mem.size_of<Vertex>()
-        let .Some(vertices) = Platform.vertices(r.device, m.vertices, bytes, 0) else {
-            fail EngineError { message: "Could not upload vertices for mesh $i" }
-        }
-        let count = m.indices.len()
-        let .Some(indices) = Platform.indices(r.device, m.indices, count * 4, 0) else {
-            Platform.release(vertices)
-            fail EngineError { message: "Could not upload indices for mesh $i" }
-        }
-        let skin: Option<Id> = .None
-        if !m.influences.is_empty() {
-            skin = Platform.influences(r.device,m.influences,m.influences.len()*std.mem.size_of<Influence>(),0)
-            if skin is .None {
-                Platform.release(vertices)
-                Platform.release(indices)
-                fail EngineError { message: "Could not upload joint weights for mesh $i" }
-            }
-        }
-        r.meshes.push(Buffers { vertices, indices, count, skin })
-    }
-    for i in (r.textures.len()-1)..assets.texture_count() {
-        let t: view Texture = texture_at(assets,i)
-        let spec = TextureSpec { width: t.width, height: t.height, format: SRGB_RGBA, shared: true, usage: 1, mipmapped: true }
-        let id = new_texture(r.device, spec)?
-        Platform.write_pixels(id, Region { width: t.width, height: t.height }, 0, t.rgba, t.width*4)
-        generate_mips(r.pipelines.queue, id)
-        r.textures.push(id)
-    }
-}
-
-priv fn Renderer.resize(mut r: Renderer, width: u64, height: u64) needs { Platform } fails { EngineError } {
-    if !r.targets.is_empty() && r.targets[0].width == width && r.targets[0].height == height { return }
-    let targets = new_targets(r.device, width, height, r.graphics.samples)?
-    for t in r.targets { close_targets(t) }
-    r.targets.clear()
-    r.targets.push(move targets)
-}
-
-priv fn Renderer.reclaim(mut r: Renderer, index: u64) needs { Platform } fails { EngineError } {
-    if r.flights[index].command is .Some(_) {
-        r.gpu_ms += r.flights[index].finish()?
-        r.gpu_frames += 1
-    }
+    r.gpu_ms += (Platform.gpu_end(cmd) - Platform.gpu_start(cmd)) * 1000.0
+    r.gpu_frames += 1
 }
 priv fn flush_renderer(mut r: Renderer) needs { Platform } fails { EngineError } {
-    for i in 0..r.flights.len() { r.reclaim(i)? }
-}
-
-priv fn color_pass(output: Id, msaa: Option<Id>) -> Id needs { Platform } {
-    let desc = Platform.pass_desc(Platform.pass_class())
-    let a = Platform.item(Platform.colors(desc), 0)
-    Platform.load_action(a, 0)
-    if msaa is .Some(multisample) {
-        Platform.attach(a, multisample)
-        Platform.resolve(a, output)
-        Platform.store_action(a, 2)
-    } else {
-        Platform.attach(a, output)
-        Platform.store_action(a, 1)
-    }
-    desc
-}
-priv fn depth_target(pass: Id, depth: Id, store: bool) needs { Platform } {
-    let a = Platform.depth_attachment(pass)
-    Platform.attach(a, depth)
-    Platform.load_action(a, 2)
-    Platform.store_action(a, if store { 1 } else { 0 })
-    Platform.clear_depth(a, 1.0)
-}
-
-priv fn encode_list(r: Renderer, enc: Id, list: DrawList, u: Uniforms, instances: Id, start: u64, shadow: bool)
-    needs { Platform } {
-    let active = std.u64.MAX
-    Platform.set_depth(enc, r.pipelines.depth)
-    Platform.vertex_buffer(enc, instances, 0, 4)
-    if r.graphics.wireframe && !shadow { Platform.fill_mode(enc, 1) }
-    Platform.vertex_uniforms(enc, u, std.mem.size_of<Uniforms>(), 2)
-    if shadow { Platform.depth_bias(enc, 0.00015, 1.4, 0.002) }
-    else { Platform.fragment_texture(enc, r.shadow_map, 0) }
-    let offset = start
-    let dst = Platform.contents(instances)
-    let limit = Platform.length(instances)
-    for batch in list.batches {
-        let count = batch.instances.len()
-        if count == 0 { continue }
-        if active != batch.program {
-            active = batch.program
-            Platform.set_pipeline(enc, if shadow { r.pipelines.shadow[active] } else { r.pipelines.surface[active] })
-        }
-        let mesh = r.meshes[batch.mesh]
-        let bytes = count * std.mem.size_of<Instance>()
-        assert offset <= limit && bytes <= limit - offset
-        let _ = Platform.copy_instances(dst + offset, batch.instances, bytes)
-        Platform.vertex_buffer(enc, mesh.vertices, 0, 0)
-        Platform.vertex_buffer(enc, instances, offset, 1)
-        Platform.winding(enc, if batch.faces == 1 { 0 } else { 1 })
-        Platform.culling(enc, if r.graphics.backface_culling && batch.faces != 2 { 2 } else { 0 })
-        let weights = if mesh.skin is .Some(b) { b } else { mesh.vertices }
-        if active != 0 { Platform.vertex_buffer(enc, weights, 0, 3) }
-        if !shadow || active == 2 { Platform.fragment_texture(enc, r.textures[batch.texture], 1) }
-        Platform.indexed(enc, 3, mesh.count, 1, mesh.indices, 0, count)
-        offset += bytes
-    }
-}
-
-priv fn fullscreen(cmd: Id, pipeline_id: Id, src: Id, dst: Id) needs { Platform } {
-    let enc = Platform.encoder(cmd, color_pass(dst, .None))
-    Platform.set_pipeline(enc, pipeline_id)
-    Platform.fragment_texture(enc, src, 0)
-    Platform.draw(enc, 3, 0, 3)
-    Platform.end_encoding(enc)
-}
-
-priv fn encode_frame(r: Renderer, cmd: Id, plan: RenderPlan, u: Uniforms, instances: Id, dst: Id, canvas: Vec4)
-    needs { Platform } {
-    let targets: view Targets = r.targets[0]
-    let palette_size = plan.palette.len() * std.mem.size_of<Mat4>()
-    assert palette_size <= Platform.length(instances)
-    let _ = Platform.copy_matrices(Platform.contents(instances),plan.palette,palette_size)
-    if plan.shadow.count > 0 {
-        let depth_pass = Platform.pass_desc(Platform.pass_class())
-        depth_target(depth_pass, r.shadow_map, true)
-        let sh = Platform.encoder(cmd, depth_pass)
-        encode_list(r, sh, plan.shadow, u, instances, palette_size, true)
-        Platform.end_encoding(sh)
-    }
-    let pass = color_pass(targets.color, targets.msaa)
-    depth_target(pass, targets.depth, false)
-    let enc = Platform.encoder(cmd, pass)
-    Platform.set_pipeline(enc, r.pipelines.sky)
-    Platform.fragment_uniforms(enc, u, std.mem.size_of<Uniforms>(), 0)
-    Platform.draw(enc, 3, 0, 3)
-    let start = palette_size + plan.shadow.count * std.mem.size_of<Instance>()
-    encode_list(r, enc, plan.color, u, instances, start, false)
-    Platform.end_encoding(enc)
-
-    if u.zenith.w > 0.0 {
-        fullscreen(cmd, r.pipelines.bright, targets.color, targets.glow)
-        fullscreen(cmd, r.pipelines.blur_x, targets.glow, targets.scratch)
-        fullscreen(cmd, r.pipelines.blur_y, targets.scratch, targets.glow)
-    }
-    let post = Platform.encoder(cmd, color_pass(dst, .None))
-    Platform.set_pipeline(post, r.pipelines.finish)
-    Platform.fragment_uniforms(post, u, std.mem.size_of<Uniforms>(), 0)
-    Platform.fragment_texture(post, targets.color, 0)
-    Platform.fragment_texture(post, targets.glow, 1)
-    Platform.draw(post, 3, 0, 3)
-    encode_hud(r, post, instances, start + plan.color.count*std.mem.size_of<Instance>(), canvas)
-    Platform.end_encoding(post)
+    for i in 0..r.flights.len() { reclaim(mut r,i)? }
 }
 
 priv fn render_frame(mut r: Renderer, mut w: World, mut plan: RenderPlan, dst: Id, drawable: Option<Id>)
     needs { Platform } fails { EngineError } {
-    let width = Platform.width(dst)
-    let height = Platform.height(dst)
-    let aspect = width.to_f32() / height.to_f32()
-    w.propagate()
-    plan.extract(w, aspect)
-    let u = uniforms(w, plan, aspect)
-    let slot = r.current
-    r.reclaim(slot)?
-    r.resize(width, height)?
-    r.upload(w.assets)?
-    draw_scene_notices(mut w, aspect)
-    prepare_hud(mut r, w.hud)?
-    let canvas = v4(aspect*w.hud.height,w.hud.height,0.0,0.0)
-    let bytes = (plan.shadow.count + plan.color.count) * std.mem.size_of<Instance>()
-    let buffer = r.flights[slot].reserve(r.device, bytes + plan.palette.len()*std.mem.size_of<Mat4>() + r.quads.len()*std.mem.size_of<HudQuad>())?
-    let cmd = Platform.command(r.pipelines.queue)
-    encode_frame(r, cmd, plan, u, buffer, dst, canvas)
+    let slot = r.gfx.slot
+    reclaim(mut r,slot)?
+    let cmd = Platform.command(Id { raw: r.gfx.queue })
+    r.gfx.command = cmd.raw
+    draw_frame(mut r,mut w,mut plan,dst.raw,Platform.width(dst),Platform.height(dst))?
     if drawable is .Some(d) { Platform.present(cmd, d) }
-    r.flights[slot].command = .Some(Platform.retain(cmd))
+    r.flights[slot] = .Some(Platform.retain(cmd))
     Platform.commit(cmd)
-    r.current = (slot + 1) % r.flights.len()
+    r.gfx.slot = (slot + 1) % r.flights.len()
 }
 
 /// Render one exact scene state without opening a window. Returns an sRGB PNG.

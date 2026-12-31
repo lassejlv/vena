@@ -142,13 +142,6 @@ priv fn lay_out(mut quads: Vec<HudQuad>, advances: [f32], x: f32, y: f32, text: 
     }
 }
 
-priv fn prepare_hud(mut r: Renderer, hud: Hud) needs { Platform } fails { EngineError } {
-    r.quads.clear()
-    if hud_empty(hud) { return }
-    if r.atlases.is_empty() { r.atlases.push(make_atlas(r.device, r.pipelines.queue)?) }
-    layout_overlay(mut r.quads,r.atlases[0].advances,hud)
-}
-
 priv fn layout_overlay(mut quads: Vec<HudQuad>, advances: [f32], hud: Hud) {
     layout_ops(mut quads,advances,hud.ops)
     layout_ops(mut quads,advances,hud.notices)
@@ -176,17 +169,4 @@ priv fn layout_ops(mut quads: Vec<HudQuad>, advances: [f32], ops: [HudOp]) {
             .Text { x, y, text, style } => lay_out(mut quads, advances, x, y, text, style),
         }
     }
-}
-
-priv fn encode_hud(r: Renderer, enc: Id, instances: Id, offset: u64, canvas: Vec4) needs { Platform } {
-    if r.quads.is_empty() { return }
-    let bytes = r.quads.len() * std.mem.size_of<HudQuad>()
-    let capacity = Platform.length(instances)
-    assert offset <= capacity && bytes <= capacity - offset
-    let _ = Platform.copy_quads(Platform.contents(instances) + offset, r.quads, bytes)
-    Platform.set_pipeline(enc, r.pipelines.hud)
-    Platform.vertex_buffer(enc, instances, offset, 0)
-    Platform.canvas_size(enc, canvas, 16, 1)
-    Platform.fragment_texture(enc, r.atlases[0].texture, 0)
-    Platform.overlay_draw(enc, 3, 0, 6, r.quads.len())
 }

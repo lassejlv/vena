@@ -1,15 +1,58 @@
-// Column order and field packing match vena.Uniforms (400 bytes).
-struct PointLight { vec4 positionRange; vec4 power; };
-layout(std140, set=FRAME_SET, binding=0) uniform Frame {
-    mat4 clip, lightClip;
-    vec4 eye, sun, sunlight, horizon, zenith, ground, right, up, forward;
-    PointLight lights[4];
+// What every pass can read about the frame. Each part has its own struct and
+// its own function in vena/src/frame/data.blood. Use only mat4 and vec4, so the
+// host struct and both backends agree on the layout. Metal takes at most 4096
+// bytes this way. Anything longer belongs in a storage buffer.
+
+struct View {
+    mat4 clip;      // world to clip space
+    vec4 eye;       // xyz position
+    vec4 right;     // xyz half the view's width at distance one
+    vec4 up;        // xyz half the view's height at distance one
+    vec4 forward;   // xyz direction, w orthographic height or 0
+    vec4 screen;    // width, height, near, far
+};
+
+struct Air {
+    vec4 horizon;   // rgb, w fog density
+    vec4 zenith;    // rgb
+    vec4 ground;    // rgb, w ambient strength
+};
+
+struct Sun {
+    vec4 direction; // xyz toward the sun, w disk radius
+    vec4 light;     // rgb
+};
+
+// Lights: cascades. Only the first is in use, and it covers Sun.shadow_extent.
+#define CASCADES 4
+struct Shadows {
+    mat4 clip[CASCADES]; // world to shadow clip space
+    vec4 splits;         // reserved: view depth where each cascade ends
+    vec4 sun;            // x 1 when the sun casts shadows, y cascades in use
+};
+
+// Lights: the light list. Cluster sizes go into `grid`.
+struct Lights {
+    vec4 count;     // x rows in the light buffer
+    vec4 grid;      // reserved
+};
+
+// Image: exposure, bloom, and later jitter and the previous frame.
+struct Picture {
+    vec4 tone;      // x exposure, y bloom strength
+};
+
+// Effects: whatever particles, trails and decals need from the frame.
+struct Effects {
+    vec4 clock;     // x seconds since the world started
+};
+
+layout(std140,FRAME_SLOT) uniform Frame {
+    View view;
+    Air air;
+    Sun sun;
+    Shadows shadows;
+    Lights lights;
+    Picture picture;
+    Effects effects;
 } u;
-vec3 sky(vec3 d) {
-    vec3 top = mix(u.horizon.rgb,u.zenith.rgb,sqrt(clamp(d.y,0.0,1.0)));
-    return mix(top,u.ground.rgb,smoothstep(0.0,0.6,-d.y));
-}
-vec3 encodeSRGB(vec3 c) {
-    c = max(c,vec3(0));
-    return mix(12.92*c,1.055*pow(c,vec3(1.0/2.4))-0.055,greaterThan(c,vec3(0.0031308)));
-}

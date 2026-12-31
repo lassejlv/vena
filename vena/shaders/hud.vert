@@ -1,7 +1,8 @@
 #version 450
+#include "bindings.glsl"
 struct Quad { vec4 rect, uv, color, shape; };
-layout(std430,set=0,binding=0) readonly buffer Glyphs { Quad glyphs[]; };
-layout(std140,set=1,binding=0) uniform Canvas { vec4 size; } canvas;
+layout(std430,VERTEX_BUFFER(0)) readonly buffer Glyphs { Quad glyphs[]; };
+layout(std140,VERTEX_UNIFORM(0)) uniform Canvas { vec4 size; } canvas;
 layout(location=0) out vec2 uv;
 layout(location=1) out vec2 pixel;
 layout(location=2) flat out vec2 halfSize;

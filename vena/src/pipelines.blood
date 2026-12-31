@@ -16,19 +16,6 @@ pub struct Graphics {
     backface_culling: bool = true,
 }
 
-priv struct Pipelines {
-    queue: Id,
-    shadow: [Id; 3],
-    sky: Id,
-    surface: [Id; 3],
-    bright: Id,
-    blur_x: Id,
-    blur_y: Id,
-    finish: Id,
-    hud: Id,
-    depth: Id,
-}
-
 priv fn open_device() -> Id needs { Platform } fails { EngineError } {
     let .Some(device) = Platform.device() else {
         fail EngineError { message: "No Metal device. Use a Metal-capable Mac with GPU access." }
@@ -36,74 +23,91 @@ priv fn open_device() -> Id needs { Platform } fails { EngineError } {
     Platform.auto(device)
 }
 
-priv fn pipeline(device: Id, lib: Id, vertex: str, fragment: str, format: u64, depth: bool, samples: u64) -> Id
-    needs { Platform } fails { EngineError } {
-    let desc = Platform.auto(Platform.create(Platform.pipeline_class()))
-    let .Some(vs) = Platform.function(lib, ns(vertex)) else {
-        fail EngineError { message: "Missing vertex shader $vertex" }
-    }
-    Platform.vertex_function(desc, Platform.auto(vs))
-    if !fragment.is_empty() {
-        let .Some(fs) = Platform.function(lib, ns(fragment)) else {
-            fail EngineError { message: "Missing fragment shader $fragment" }
-        }
-        Platform.fragment_function(desc, Platform.auto(fs))
-        let color = Platform.item(Platform.colors(desc), 0)
-        if format != 0 { Platform.pixel_format(color, format) }
-        if fragment == "hud_fs" {
-            Platform.blending(color, true)
-            Platform.source_rgb(color, 4)
-            Platform.destination_rgb(color, 5)
-            Platform.source_alpha(color, 1)
-            Platform.destination_alpha(color, 5)
-        }
-    }
-    if depth { Platform.depth_format(desc, DEPTH32) }
-    Platform.samples(desc, samples)
-    let err: u64 = 0
-    let .Some(state) = Platform.pipeline(device, desc, mut err) else {
-        fail EngineError { message: "Pipeline $vertex / $fragment failed: ${error_text(err)}" }
-    }
-    Platform.auto(state)
+/// bindings.glsl: where Metal's uniform slots start.
+priv const METAL_UNIFORMS: u64 = 16
+
+/// Metal reports `program_source:12:5: error: ...`. Say which shader that is,
+/// and quote the line, because nobody can guess it from the number alone.
+priv fn shader_problem(name: str, source: str, report: str) -> EngineError {
+    let mark = "program_source:"
+    let first = std.text.split_once(report,": error: ") catch { std.NotFound {} => return EngineError { message: "Metal shader $name: $report" } }
+    let place = std.text.split_once(first.before,mark) catch { std.NotFound {} => return EngineError { message: "Metal shader $name: $report" } }
+    let parts = place.after.split(":")
+    let number = std.num.parse_u64(parts[0]) ?? 0
+    let lines = source.split("\n")
+    let quoted = if number > 0 && number <= lines.len() { lines[number-1].trim().clone() } else { "" }
+    let what = first.after.split("\n")[0].clone()
+    EngineError { message: "Metal shader $name, line $number of msl_$name in vena/src/shaders.blood: $what\n    $quoted" }
 }
 
-// Pipeline objects live in the enclosing session pool, across all frame pools.
-priv fn compile_pipelines(device: Id, samples: u64) -> Pipelines needs { Platform } fails { EngineError } {
-    if samples != 1 && samples != 4 {
-        fail EngineError { message: "Choose 1 or 4 samples per pixel" }
-    }
-    let .Some(queue) = Platform.queue(device) else { fail EngineError { message: "Could not create Metal command queue" } }
-    let q = Platform.auto(queue)
+/// Each shader is a library of its own, so that a mistake names its shader.
+priv fn metal_shader(device: Id, shader: Shader) -> Id needs { Platform } fails { EngineError } {
+    let name = shader_name(shader)
+    let source = shader_metal(shader)
     let err: u64 = 0
-    let .Some(library) = Platform.library(device, ns(shader_source()), .None, mut err) else {
-        fail EngineError { message: "Shader compilation failed: ${error_text(err)}" }
+    let .Some(library) = Platform.library(device, ns(source), .None, mut err) else {
+        fail shader_problem(name,source,error_text(err))
     }
-    let lib = Platform.auto(library)
+    defer Platform.release(library)
+    let .Some(function) = Platform.function(library, ns(name)) else {
+        fail EngineError { message: "Metal shader $name has no function of that name" }
+    }
+    function
+}
+
+priv fn metal_pipe(device: Id, spec: PipeSpec, vertex: Id, fragment: Id) -> Id needs { Platform } fails { EngineError } {
+    let desc = Platform.auto(Platform.create(Platform.pipeline_class()))
+    Platform.vertex_function(desc, vertex)
+    // An empty fragment shader would only cost the GPU time.
+    if spec.fragment != .DepthFs { Platform.fragment_function(desc, fragment) }
+    if spec.output != .None {
+        let color = Platform.item(Platform.colors(desc), 0)
+        Platform.pixel_format(color, metal_pixels(spec.output))
+        if spec.blend != .Opaque {
+            let dst: u64 = if spec.blend == .Alpha { 5 } else { 1 }
+            Platform.blending(color, true)
+            Platform.source_rgb(color, 4)
+            Platform.destination_rgb(color, dst)
+            Platform.source_alpha(color, 1)
+            Platform.destination_alpha(color, dst)
+        }
+    }
+    if spec.depth != .None { Platform.depth_format(desc, DEPTH32) }
+    Platform.samples(desc, spec.samples)
+    let err: u64 = 0
+    let .Some(state) = Platform.pipeline(device, desc, mut err) else {
+        fail EngineError { message: "Pipeline ${shader_name(spec.vertex)} / ${shader_name(spec.fragment)} failed: ${error_text(err)}" }
+    }
+    state
+}
+
+priv fn metal_depth_state(device: Id, compare: u64, write: bool) -> u64 needs { Platform } fails { EngineError } {
     let desc = Platform.auto(Platform.create(Platform.depth_class()))
-    Platform.write_depth(desc, true)
-    Platform.compare(desc, 1)
+    Platform.write_depth(desc, write)
+    Platform.compare(desc, compare)
     let .Some(state) = Platform.depth_state(device, desc) else { fail EngineError { message: "Depth state failed" } }
-    let depth = Platform.auto(state)
-    Pipelines {
-        queue: q, depth,
-        // Keep discard_fragment and joint fetches out of opaque rigid draws.
-        shadow: [
-            pipeline(device, lib, "depth_vs", "", 0, true, 1)?,
-            pipeline(device, lib, "skin_depth_vs", "", 0, true, 1)?,
-            pipeline(device, lib, "shadow_vs", "shadow_fs", 0, true, 1)?,
-        ],
-        sky: pipeline(device, lib, "screen_vs", "sky_fs", HDR_RGBA, true, samples)?,
-        surface: [
-            pipeline(device, lib, "rigid_vs", "opaque_fs", HDR_RGBA, true, samples)?,
-            pipeline(device, lib, "mesh_vs", "opaque_fs", HDR_RGBA, true, samples)?,
-            pipeline(device, lib, "mesh_vs", "masked_fs", HDR_RGBA, true, samples)?,
-        ],
-        bright: pipeline(device, lib, "screen_vs", "bright_fs", HDR_RGBA, false, 1)?,
-        blur_x: pipeline(device, lib, "screen_vs", "blur_x", HDR_RGBA, false, 1)?,
-        blur_y: pipeline(device, lib, "screen_vs", "blur_y", HDR_RGBA, false, 1)?,
-        hud: pipeline(device, lib, "hud_vs", "hud_fs", SRGB_BGRA, false, 1)?,
-        finish: pipeline(device, lib, "screen_vs", "finish_fs", SRGB_BGRA, false, 1)?,
+    state.raw
+}
+
+priv fn metal_begin(g: Gfx, into: PassInto) -> Id needs { Platform } {
+    let desc = Platform.pass_desc(Platform.pass_class())
+    if into.color != 0 {
+        let color = Platform.item(Platform.colors(desc), 0)
+        Platform.load_action(color, 0)
+        Platform.attach(color, Id { raw: into.color })
+        if into.resolve != 0 { Platform.resolve(color, Id { raw: into.resolve }) }
+        Platform.store_action(color, if into.resolve != 0 { 2 } else { 1 })
     }
+    if into.depth != 0 { depth_target(desc, Id { raw: into.depth }, into.keep_depth) }
+    Platform.encoder(Id { raw: g.command }, desc)
+}
+
+priv fn depth_target(pass: Id, depth: Id, store: bool) needs { Platform } {
+    let a = Platform.depth_attachment(pass)
+    Platform.attach(a, depth)
+    Platform.load_action(a, 2)
+    Platform.store_action(a, if store { 1 } else { 0 })
+    Platform.clear_depth(a, 1.0)
 }
 
 @derive(Copy)
@@ -143,37 +147,6 @@ priv fn new_texture(device: Id, s: TextureSpec) -> Id needs { Platform } fails {
     tex
 }
 
-@derive(Copy)
-priv struct Targets {
-    width: u64, height: u64,
-    color: Id, msaa: Option<Id>, depth: Id,
-    glow: Id, scratch: Id,
-}
-
 priv fn release_optional(id: Option<Id>) needs { Platform } {
     if id is .Some(obj) { Platform.release(obj) }
-}
-
-priv fn close_targets(t: Targets) needs { Platform } {
-    Platform.release(t.color)
-    release_optional(t.msaa)
-    Platform.release(t.depth)
-    Platform.release(t.glow)
-    Platform.release(t.scratch)
-}
-
-priv fn new_targets(device: Id, width: u64, height: u64, samples: u64) -> Targets needs { Platform } fails { EngineError } {
-    let color = new_texture(device, width: width, height: height, format: HDR_RGBA)?
-    errdefer Platform.release(color)
-    let depth = new_texture(device, width: width, height: height, samples: samples, format: DEPTH32, usage: 4)?
-    errdefer Platform.release(depth)
-    let msaa: Option<Id> = if samples > 1 {
-        .Some(new_texture(device, width: width, height: height, samples: samples, format: HDR_RGBA, usage: 4)?)
-    } else { .None }
-    errdefer release_optional(msaa)
-    let small = TextureSpec { width: (width+3)/4, height: (height+3)/4, format: HDR_RGBA }
-    let glow = new_texture(device, small)?
-    errdefer Platform.release(glow)
-    let scratch = new_texture(device, small)?
-    Targets { width, height, color, msaa, depth, glow, scratch }
 }

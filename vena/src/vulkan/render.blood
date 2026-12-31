@@ -1,101 +1,26 @@
 namespace vena
 
-priv fn vk_mesh_pass(r: VkRenderer, cmd: u64, pass: u64, list: DrawList, u: Uniforms,
-                      base: u64, shadow: bool) needs { Platform } {
-    let count = base
-    let current = std.u64.MAX
-    for b in list.batches {
-        let n = b.instances.len()
-        if n == 0 { continue }
-        if current != b.faces {
-            current = b.faces
-            let pipe = if shadow { r.pipes.shadow[current] }
-                else if r.graphics.wireframe { r.pipes.wire[current] } else { r.pipes.geometry[current] }
-            Platform.bind_pipeline(pass,pipe)
-            Platform.push_vertex(cmd,0,u,std.mem.size_of<Uniforms>().to_u32())
-            if !shadow { Platform.push_fragment(cmd,0,u,std.mem.size_of<Uniforms>().to_u32()) }
-        }
-        let m = r.meshes[b.mesh]
-        let weights = if m.weights != 0 { m.weights } else { m.vertices }
-        let buffers = [m.vertices,r.instances.gpu,weights,r.palette.gpu]
-        Platform.bind_storage(pass,0,buffers,4)
-        Platform.bind_indices(pass,BufferAddress {buffer:m.indices},1)
-        let texture = if b.texture == 0 { r.white } else { r.textures[b.texture-1] }
-        let maps = [SamplerBinding {texture,sampler:r.pipes.repeat},SamplerBinding {texture:r.shadow,sampler:r.pipes.comparison}]
-        Platform.bind_samplers(pass,0,maps,if shadow { 1 } else { 2 })
-        Platform.push_draw(cmd,1,Vec4 {x:count.to_f32()},16)
-        Platform.draw_indices(pass,m.count,n.to_u32(),0,0,0)
-        count += n
+priv fn open_vk(device: u64, format: u32, graphics: Graphics) -> Renderer needs { Platform } fails { EngineError } {
+    let cmd = vk_need(Platform.begin_gpu(device),"Begin texture upload")?
+    let r = start_renderer(Gfx {device,command:cmd,display:format},graphics) catch {
+        e => {
+            let _ = Platform.cancel(cmd)
+            fail e
+        },
     }
+    if !Platform.submit(cmd) { fail sdl_failure("Submit first textures") }
+    r
 }
 
-priv fn vk_quad(cmd: u64, pipes: VkPipes, state: u64, src: u64, dst: u64) needs { Platform } {
-    let color = [ColorTarget {texture:dst}]
-    let pass = Platform.begin_pass(cmd,.Some(color),1,.None)
-    Platform.bind_pipeline(pass,state)
-    Platform.bind_samplers(pass,0,[SamplerBinding {texture:src,sampler:pipes.clamp}],1)
-    Platform.draw_primitives(pass,3,1,0,0)
-    Platform.end_pass(pass)
+priv fn close_vk(mut r: Renderer) needs { Platform } {
+    let _ = Platform.wait_idle(r.gfx.device)
+    stop_renderer(mut r)
 }
 
-priv fn vk_encode(r: VkRenderer, cmd: u64, plan: RenderPlan, u: Uniforms, output: u64, canvas: Vec4) needs { Platform } {
-    let images = r.images
-    if plan.stats.shadow_instances > 0 {
-        let target = [DepthTarget {texture:r.shadow}]
-        let sh = Platform.begin_pass(cmd,.None,0,.Some(target))
-        vk_mesh_pass(r,cmd,sh,plan.shadow,u,0,true)
-        Platform.end_pass(sh)
-    }
-    let scene = if images.msaa != 0 { ColorTarget {texture:images.msaa,store:2,resolve:images.color} }
-        else { ColorTarget {texture:images.color} }
-    let color = [scene]
-    let depth = [DepthTarget {texture:images.depth,store:1}]
-    let surface = Platform.begin_pass(cmd,.Some(color),1,.Some(depth))
-    Platform.bind_pipeline(surface,r.pipes.sky)
-    Platform.push_fragment(cmd,0,u,std.mem.size_of<Uniforms>().to_u32())
-    Platform.draw_primitives(surface,3,1,0,0)
-    vk_mesh_pass(r,cmd,surface,plan.color,u,plan.shadow.count,false)
-    Platform.end_pass(surface)
-    if u.zenith.w > 0.0 {
-        vk_quad(cmd,r.pipes,r.pipes.bright,images.color,images.glow)
-        vk_quad(cmd,r.pipes,r.pipes.blur_x,images.glow,images.scratch)
-        vk_quad(cmd,r.pipes,r.pipes.blur_y,images.scratch,images.glow)
-    }
-    let present = [ColorTarget {texture:output}]
-    let post = Platform.begin_pass(cmd,.Some(present),1,.None)
-    Platform.bind_pipeline(post,r.pipes.finish)
-    Platform.push_fragment(cmd,0,u,std.mem.size_of<Uniforms>().to_u32())
-    let glow = if u.zenith.w > 0.0 { images.glow } else { images.color }
-    let sources = [SamplerBinding {texture:images.color,sampler:r.pipes.clamp},SamplerBinding {texture:glow,sampler:r.pipes.clamp}]
-    Platform.bind_samplers(post,0,sources,2)
-    Platform.draw_primitives(post,3,1,0,0)
-    if !r.quads.is_empty() {
-        Platform.bind_pipeline(post,r.pipes.hud)
-        Platform.bind_storage(post,0,[r.hud.gpu],1)
-        Platform.push_draw(cmd,0,canvas,16)
-        Platform.bind_samplers(post,0,[SamplerBinding {texture:r.atlas,sampler:r.pipes.clamp}],1)
-        Platform.draw_primitives(post,6,r.quads.len().to_u32(),0,0)
-    }
-    Platform.end_pass(post)
-}
-
-priv fn vk_frame(mut r: VkRenderer, mut w: World, mut plan: RenderPlan, cmd: u64, dst: u64, width: u32, height: u32)
+priv fn vk_frame(mut r: Renderer, mut w: World, mut plan: RenderPlan, cmd: u64, dst: u64, width: u32, height: u32)
     needs { Platform } fails { EngineError } {
-    let aspect = width.to_f32()/height.to_f32()
-    w.propagate()
-    plan.extract(w,aspect)
-    let u = uniforms(w,plan,aspect)
-    resize_images(r.device,mut r.images,width,height,r.samples)?
-    vk_new_assets(mut r,cmd,w.assets)?
-    r.quads.clear()
-    draw_scene_notices(mut w,aspect)
-    if !hud_empty(w.hud) {
-        if r.atlas == 0 { vk_font(mut r,cmd)? }
-        layout_overlay(mut r.quads,r.advances,w.hud)
-    }
-    vk_frame_data(mut r,cmd,plan)?
-    let canvas = v4(aspect*w.hud.height,w.hud.height,0.0,0.0)
-    vk_encode(r,cmd,plan,u,dst,canvas)
+    r.gfx.command = cmd
+    draw_frame(mut r,mut w,mut plan,dst,width.to_u64(),height.to_u64())?
 }
 
 priv fn vk_snapshot(mut w: World, width: u64, height: u64, graphics: Graphics)
@@ -170,7 +95,7 @@ priv fn vk_benchmark<G: std.Storable>(mut app: App<G>, cfg: Benchmark) -> Timing
     let elapsed = std.perf.now_ns()-start
     ns.sort_by { a,b => a.cmp(b) }
     Timing {
-        gpu:read_c_string(Platform.driver_name(device)),gpu_ms:.None, samples:if r.samples == 2 {4} else {1},
+        gpu:read_c_string(Platform.driver_name(device)),gpu_ms:.None, samples:r.samples,
         throughput:cfg.frames.to_f64()*1000000000.0/elapsed.to_f64().max(1.0),
         p50_ms:ns[(cfg.frames-1)/2].to_f64()/1000000.0,
         p95_ms:ns[(cfg.frames*95-1)/100].to_f64()/1000000.0,

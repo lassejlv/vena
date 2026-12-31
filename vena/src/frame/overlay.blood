@@ -1,0 +1,31 @@
+namespace vena
+
+// Text: the HUD on top of the finished picture. The layout is in hud.blood, the
+// shaders are hud.vert and hud.frag, and each platform makes its own glyphs.
+
+priv fn open_overlay(mut r: Renderer) needs { Platform } fails { EngineError } {
+    r.hud_pipe = make_pipe(r,vertex:.HudVs,fragment:.HudFs,output:.Display,blend:.Alpha)?
+}
+
+/// Lay out this frame's HUD. The glyph image is made the first time it is needed.
+priv fn prepare_overlay(mut r: Renderer, hud: Hud) needs { Platform } fails { EngineError } {
+    r.quads.clear()
+    if hud_empty(hud) { return }
+    if r.atlas == 0 {
+        if std.os.target() is .MacOs {
+            let Atlas { texture, advances } = make_atlas(Id { raw: r.gfx.device }, Id { raw: r.gfx.queue })?
+            r.atlas = texture.raw
+            r.advances = move advances
+        } else { vk_font(mut r,r.gfx.command)? }
+    }
+    layout_overlay(mut r.quads,r.advances,hud)
+}
+
+priv fn draw_hud(r: Renderer, d: Drawing, canvas: Vec4) needs { Platform } {
+    if r.quads.is_empty() { return }
+    gfx_use(d,r.hud_pipe)
+    gfx_vertex_buffers(d,[gfx_stream(r.gfx,r.hud)])
+    gfx_vertex_rows(d,0,[canvas])
+    gfx_images(d,0,[clamped(r,r.atlas)])
+    gfx_draw(d,6,r.quads.len())
+}

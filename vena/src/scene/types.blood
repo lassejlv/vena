@@ -38,6 +38,18 @@ pub struct SceneMaterial {
     roughness: f32 = 0.5,
     emission: f32 = 0.0,
     @std.Json(omit_empty:true) texture: str = "",
+    @std.Json(omit_empty:true) normal_texture: str = "",
+    normal_scale: f32 = 1.0,
+    /// Roughness in green and metal in blue, multiplied by the numbers above.
+    @std.Json(omit_empty:true) surface_texture: str = "",
+    /// Multiplied by color and emission, so set emission above zero.
+    @std.Json(omit_empty:true) emission_texture: str = "",
+}
+
+/// The images of a material, with the field each one comes from.
+priv fn material_images(m: SceneMaterial) -> [(str,str);4] {
+    [("texture",m.texture.clone()),("normal_texture",m.normal_texture.clone()),
+        ("surface_texture",m.surface_texture.clone()),("emission_texture",m.emission_texture.clone())]
 }
 
 @derive(std.Json, Eq) @std.Json(deny_unknown_fields)
