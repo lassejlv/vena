@@ -55,7 +55,7 @@ priv struct Renderer {
     color_maps: Vec<u64> = [], data_maps: Vec<u64> = [],
     // Written every frame.
     instances: Stream = Stream {}, palette: Stream = Stream {}, lamps: Stream = Stream {}, hud: Stream = Stream {},
-    quads: Vec<HudQuad> = [], advances: Vec<f32> = [], atlas: u64 = 0,
+    quads: Vec<HudQuad> = [], glyphs: GlyphCache = new_glyphs(), atlas: u64 = 0,
     // Metal only: the frames in flight and how long the GPU took.
     flights: Vec<Option<Id>> = [],
     gpu_ms: f64 = 0.0,
@@ -170,7 +170,7 @@ priv fn draw_frame(mut r: Renderer, mut w: World, mut plan: RenderPlan, output: 
     ready_list(mut r,w.assets,plan.shadow,.Depth)?
     ready_list(mut r,w.assets,plan.color,.Surface)?
     draw_scene_notices(mut w,aspect)
-    prepare_overlay(mut r,w.hud)?
+    prepare_overlay(mut r,w.hud,height)?
     send_frame(mut r,plan)?
     let canvas = v4(aspect*w.hud.height,w.hud.height,0.0,0.0)
     let picture = r.images.color

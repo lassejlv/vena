@@ -1,0 +1,271 @@
+namespace vena
+
+@derive(Copy)
+priv struct Pen { x: f32, y: f32, on: bool = true }
+
+/// A place and scale for part of a glyph: x' = a·x + c·y + dx, y' = b·x + d·y + dy.
+@derive(Copy)
+priv struct Warp { a: f32 = 1.0, b: f32 = 0.0, c: f32 = 0.0, d: f32 = 1.0, dx: f32 = 0.0, dy: f32 = 0.0 }
+
+priv fn Warp.put(w: Warp, p: Pen) -> Pen { Pen { x:w.a*p.x+w.c*p.y+w.dx,y:w.b*p.x+w.d*p.y+w.dy,on:p.on } }
+
+/// Coverage of one glyph, one byte for each pixel.
+priv struct Stamp { width: u64 = 0, height: u64 = 0, left: i64 = 0, top: i64 = 0, ink: Vec<u8> = [] }
+
+priv const MOST_LINES: u64 = 60000
+
+priv fn curve(mut lines: Vec<Vec4>, a: Pen, b: Pen, c: Pen) {
+    let bend = v3(a.x-2.0*b.x+c.x,a.y-2.0*b.y+c.y,0.0).length()
+    // Stay within a twentieth of a pixel.
+    let steps = (std.f32.sqrt(bend.min(2000.0)*5.0)).to_u64()+1
+    let from = a
+    for i in 1..=steps {
+        let t = i.to_f32()/steps.to_f32()
+        let s = 1.0-t
+        let to = if i == steps { c } else { Pen { x:s*s*a.x+2.0*s*t*b.x+t*t*c.x,y:s*s*a.y+2.0*s*t*b.y+t*t*c.y } }
+        lines.push(v4(from.x,from.y,to.x,to.y))
+        from = to
+    }
+}
+
+priv fn between(a: Pen, b: Pen) -> Pen { Pen { x:(a.x+b.x)*0.5,y:(a.y+b.y)*0.5 } }
+
+priv fn contour(mut lines: Vec<Vec4>, points: [Pen]) {
+    let n = points.len()
+    if n < 2 { return }
+    let first = if points[0].on { points[0] } else if points[n-1].on { points[n-1] } else { between(points[0],points[n-1]) }
+    let here = first
+    let pull: Option<Pen> = .None
+    for i in 0..=n {
+        let p = if i < n { points[i] } else { first }
+        if i == 0 && p.on { continue }
+        if p.on || i == n {
+            if pull is .Some(q) { curve(mut lines,here,q,p) } else { lines.push(v4(here.x,here.y,p.x,p.y)) }
+            here = p
+            pull = .None
+        } else {
+            if pull is .Some(q) {
+                let mid = between(q,p)
+                curve(mut lines,here,q,mid)
+                here = mid
+            }
+            pull = .Some(p)
+        }
+    }
+}
+
+/// Lines around a glyph, in the space of the warp.
+priv fn outline_glyph(f: Face, glyph: u64, w: Warp, mut lines: Vec<Vec4>, depth: u64) {
+    if glyph >= f.glyphs || depth > 5 || lines.len() > MOST_LINES { return }
+    let d = f.data
+    let start = face_outline(f,glyph)
+    let end = face_outline(f,glyph+1)
+    if end <= start || end > f.glyf.len { return }
+    let at = f.glyf.at+start
+    let count = be16s(d,at)
+    at += 10
+    if count < 0 {
+        loop_parts(f,at,w,mut lines,depth)
+        return
+    }
+    let ends: Vec<u64> = []
+    let total: u64 = 0
+    for i in 0..count.to_u64() {
+        let last = be16(d,at+i*2)+1
+        if last < total { return }
+        total = last
+        ends.push(last)
+    }
+    at += count.to_u64()*2
+    at += 2+be16(d,at)
+    let limit = f.glyf.at+end
+    let flags: Vec<u8> = Vec.with_capacity(total)
+    while flags.len() < total {
+        if at >= limit { return }
+        let flag = d[at]
+        at += 1
+        flags.push(flag)
+        if (flag & 8) != 0 {
+            for _ in 0..byte_at(d,at) { if flags.len() < total { flags.push(flag) } }
+            at += 1
+        }
+    }
+    let points: Vec<Pen> = Vec.with_capacity(total)
+    let value: i64 = 0
+    for flag in flags {
+        if (flag & 2) != 0 {
+            let by = byte_at(d,at).to_i64()
+            value += if (flag & 16) != 0 { by } else { -by }
+            at += 1
+        } else if (flag & 16) == 0 {
+            value += be16s(d,at)
+            at += 2
+        }
+        points.push(Pen { x:value.to_f32(),y:0.0,on:(flag & 1) != 0 })
+    }
+    value = 0
+    for i in 0..flags.len() {
+        let flag = flags[i]
+        if (flag & 4) != 0 {
+            let by = byte_at(d,at).to_i64()
+            value += if (flag & 32) != 0 { by } else { -by }
+            at += 1
+        } else if (flag & 32) == 0 {
+            value += be16s(d,at)
+            at += 2
+        }
+        points[i] = w.put(Pen { x:points[i].x,y:value.to_f32(),on:points[i].on })
+    }
+    let from: u64 = 0
+    for last in ends {
+        contour(mut lines,points.view_of()[from..last])
+        from = last
+    }
+}
+
+priv fn byte_at(d: [u8], at: u64) -> u64 { if at < d.len() { d[at].to_u64() } else { 0 } }
+
+priv fn small_offset(d: [u8], at: u64) -> f32 {
+    let v = byte_at(d,at).to_f32()
+    if v >= 128.0 { v-256.0 } else { v }
+}
+priv fn part_scale(d: [u8], at: u64) -> f32 { be16s(d,at).to_f32()/16384.0 }
+
+/// A glyph put together from others, such as a letter with its accent.
+priv fn loop_parts(f: Face, start: u64, w: Warp, mut lines: Vec<Vec4>, depth: u64) {
+    let d = f.data
+    let at = start
+    for _ in 0..64 {
+        let flags = be16(d,at)
+        let part = be16(d,at+2)
+        at += 4
+        let m = Warp {}
+        let signed = (flags & 2) != 0
+        if (flags & 1) != 0 {
+            if signed {
+                m.dx = be16s(d,at).to_f32()
+                m.dy = be16s(d,at+2).to_f32()
+            }
+            at += 4
+        } else {
+            if signed {
+                m.dx = small_offset(d,at)
+                m.dy = small_offset(d,at+1)
+            }
+            at += 2
+        }
+        if (flags & 8) != 0 {
+            m.a = part_scale(d,at)
+            m.d = m.a
+            at += 2
+        } else if (flags & 64) != 0 {
+            m.a = part_scale(d,at)
+            m.d = part_scale(d,at+2)
+            at += 4
+        } else if (flags & 128) != 0 {
+            m.a = part_scale(d,at)
+            m.b = part_scale(d,at+2)
+            m.c = part_scale(d,at+4)
+            m.d = part_scale(d,at+6)
+            at += 8
+        }
+        let origin = w.put(Pen { x:m.dx,y:m.dy })
+        let joined = Warp {
+            a:w.a*m.a+w.c*m.b,b:w.b*m.a+w.d*m.b,c:w.a*m.c+w.c*m.d,d:w.b*m.c+w.d*m.d,dx:origin.x,dy:origin.y,
+        }
+        outline_glyph(f,part,joined,mut lines,depth+1)
+        if (flags & 32) == 0 { return }
+    }
+}
+
+/// An open box, for a character that no font here can draw.
+priv fn outline_box(w: Warp, units: f32, mut lines: Vec<Vec4>) {
+    for (inset,turn) in [(0.0f32,false),(0.06,true)] {
+        let (x0,y0,x1,y1) = ((0.07+inset)*units,inset*units,(BOX_WIDTH-0.07-inset)*units,(0.72-inset)*units)
+        let corners = [Pen { x:x0,y:y0 },Pen { x:x0,y:y1 },Pen { x:x1,y:y1 },Pen { x:x1,y:y0 }]
+        for i in 0..4 {
+            let a = w.put(corners[i])
+            let b = w.put(corners[(i+1)%4])
+            lines.push(if turn { v4(b.x,b.y,a.x,a.y) } else { v4(a.x,a.y,b.x,b.y) })
+        }
+    }
+}
+
+/// Draw a glyph at a size in pixels, moved right by part of a pixel.
+priv fn stamp_glyph(f: Face, glyph: u64, size: f32, shift: f32) -> Stamp {
+    let scale = size/f.units
+    let w = Warp { a:scale,d:-scale,dx:shift }
+    let lines: Vec<Vec4> = []
+    if glyph == 0 { outline_box(w,f.units,mut lines) } else { outline_glyph(f,glyph,w,mut lines,0) }
+    if lines.is_empty() { return Stamp {} }
+    let (x0,y0,x1,y1) = (lines[0].x,lines[0].y,lines[0].x,lines[0].y)
+    for l in lines {
+        x0 = x0.min(l.x).min(l.z)
+        y0 = y0.min(l.y).min(l.w)
+        x1 = x1.max(l.x).max(l.z)
+        y1 = y1.max(l.y).max(l.w)
+    }
+    // Real glyphs stay within a few ems. Anything else is a broken outline.
+    let far = size*8.0+8.0
+    if !(x0 > -far && y0 > -far && x1 < far && y1 < far) { return Stamp {} }
+    let left = x0.floor()
+    let top = y0.floor()
+    let width = (x1.ceil()-left).max(1.0).to_u64()
+    let height = (y1.ceil()-top).max(1.0).to_u64()
+    if width > 1000 || height > 1000 { return Stamp {} }
+    let row = width+2
+    let sums: Vec<f32> = Vec.filled(row*height,0.0)
+    for l in lines { sweep(mut sums,row,height,l.x-left,l.y-top,l.z-left,l.w-top) }
+    let ink = Vec.zeroed_u8(width*height)
+    for y in 0..height {
+        let sum: f32 = 0.0
+        for x in 0..width {
+            sum += sums[y*row+x]
+            ink[y*width+x] = (sum.abs().min(1.0)*255.0+0.5).to_u8()
+        }
+    }
+    Stamp { width,height,left:left.to_i64(),top:top.to_i64(),ink:move ink }
+}
+
+/// Add the exact area to the right of one line to each pixel it crosses.
+priv fn sweep(mut sums: Vec<f32>, row: u64, height: u64, ax: f32, ay: f32, bx: f32, by: f32) {
+    if ay == by { return }
+    let down = ay < by
+    let (px,py,qx,qy) = if down { (ax,ay,bx,by) } else { (bx,by,ax,ay) }
+    let slope = (qx-px)/(qy-py)
+    let x = px
+    let first = py.max(0.0).to_u64()
+    let last = qy.ceil().clamp(0.0,height.to_f32()).to_u64()
+    let widest = (row-2).to_f32()
+    for y in first..last {
+        let tall = qy.min((y+1).to_f32())-py.max(y.to_f32())
+        let next = x+slope*tall
+        let area = if down { tall } else { -tall }
+        let l = x.min(next).clamp(0.0,widest)
+        let r = x.max(next).clamp(0.0,widest)
+        x = next
+        let at = l.to_u64()
+        let end = r.ceil().to_u64()
+        let base = y*row
+        if end <= at+1 {
+            let part = area*(0.5*(l+r)-at.to_f32())
+            sums[base+at] += area-part
+            sums[base+at+1] += part
+            continue
+        }
+        let rate = 1.0/(r-l)
+        let head = 1.0-(l-at.to_f32())
+        let start = 0.5*rate*head*head
+        let tail = r-end.to_f32()+1.0
+        let stop = 0.5*rate*tail*tail
+        sums[base+at] += area*start
+        if end == at+2 { sums[base+at+1] += area*(1.0-start-stop) }
+        else {
+            let second = rate*(head+0.5)
+            sums[base+at+1] += area*(second-start)
+            for i in (at+2)..(end-1) { sums[base+i] += area*rate }
+            sums[base+end-1] += area*(1.0-second-(end-at-3).to_f32()*rate-stop)
+        }
+        sums[base+end] += area*stop
+    }
+}

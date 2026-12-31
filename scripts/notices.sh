@@ -13,3 +13,5 @@ done
 cp "$from/LICENSE" "$dest/BLOOD-LICENSE.txt"
 cp "$from/THIRD-PARTY-NOTICES.md" "$dest/BLOOD-THIRD-PARTY-NOTICES.md"
 cp "$from/UNICODE-LICENSE.txt" "$dest/UNICODE-LICENSE.txt"
+# The HUD fonts are part of the program.
+cp vena/fonts/LICENSE.md "$dest/FONT-LICENSES.md"

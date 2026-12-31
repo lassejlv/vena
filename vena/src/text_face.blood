@@ -1,0 +1,160 @@
+namespace vena
+
+// Reads TrueType outlines and OpenType layout straight from the bytes of a font
+// file. Reads past the end answer zero, so a broken file can draw nonsense but
+// never stop the game.
+
+@derive(Copy)
+priv struct Table { at: u64 = 0, len: u64 = 0 }
+
+@derive(Copy)
+priv struct Face {
+    data: view [u8],
+    /// Zero when there is no font here.
+    glyphs: u64 = 0,
+    units: f32 = 1000.0,
+    long_offsets: bool = false,
+    metrics: u64 = 0,
+    letters: u64 = 0,
+    wide: bool = false,
+    loca: Table = Table {}, glyf: Table = Table {}, hmtx: Table = Table {},
+    gdef: u64 = 0, gsub: u64 = 0, gpos: u64 = 0,
+}
+
+priv fn be16(d: [u8], at: u64) -> u64 {
+    if at+1 >= d.len() { return 0 }
+    (d[at].to_u64() << 8) | d[at+1].to_u64()
+}
+priv fn be16s(d: [u8], at: u64) -> i64 {
+    let v = be16(d,at).to_i64()
+    if v >= 32768 { v-65536 } else { v }
+}
+priv fn be32(d: [u8], at: u64) -> u64 { (be16(d,at) << 16) | be16(d,at+2) }
+
+priv fn font_table(d: [u8], tag: u64) -> Table {
+    for i in 0..be16(d,4) {
+        let entry = 12+i*16
+        if be32(d,entry) != tag { continue }
+        let t = Table { at:be32(d,entry+8),len:be32(d,entry+12) }
+        return if t.at <= d.len() && t.len <= d.len()-t.at { t } else { Table {} }
+    }
+    Table {}
+}
+
+priv const TAG_CMAP: u64 = 0x636d6170
+priv const TAG_GLYF: u64 = 0x676c7966
+priv const TAG_HEAD: u64 = 0x68656164
+priv const TAG_HHEA: u64 = 0x68686561
+priv const TAG_HMTX: u64 = 0x686d7478
+priv const TAG_LOCA: u64 = 0x6c6f6361
+priv const TAG_MAXP: u64 = 0x6d617870
+
+/// Where the Unicode character map starts, and whether it is the long form.
+priv fn character_map(d: [u8]) -> (u64,bool) {
+    let cmap = font_table(d,TAG_CMAP)
+    let short: u64 = 0
+    if cmap.len == 0 { return (0,false) }
+    for i in 0..be16(d,cmap.at+2) {
+        let entry = cmap.at+4+i*8
+        let platform = be16(d,entry)
+        let encoding = be16(d,entry+2)
+        if platform != 0 && !(platform == 3 && (encoding == 1 || encoding == 10)) { continue }
+        let at = cmap.at+be32(d,entry+4)
+        let format = be16(d,at)
+        if format == 12 { return (at,true) }
+        if format == 4 { short = at }
+    }
+    (short,false)
+}
+
+priv fn read_face(d: view [u8]) -> Face {
+    let head = font_table(d,TAG_HEAD)
+    let (letters,wide) = character_map(d)
+    Face {
+        data:d,letters,wide,glyphs:be16(d,font_table(d,TAG_MAXP).at+4),units:be16(d,head.at+18).to_f32().max(16.0),
+        long_offsets:be16(d,head.at+50) == 1,metrics:be16(d,font_table(d,TAG_HHEA).at+34),
+        loca:font_table(d,TAG_LOCA),glyf:font_table(d,TAG_GLYF),hmtx:font_table(d,TAG_HMTX),
+        gdef:font_table(d,0x47444546).at,gsub:font_table(d,0x47535542).at,gpos:font_table(d,0x47504f53).at,
+    }
+}
+
+/// Refuse a file that this reader cannot use, and say why.
+priv fn check_face(d: [u8]) fails { EngineError } {
+    let kind = be32(d,0)
+    if kind == 0x4f54544f { fail EngineError { message:"This font has PostScript outlines. Vena reads fonts with TrueType outlines, usually named .ttf" } }
+    if kind == 0x74746366 { fail EngineError { message:"This file holds several fonts. Export the one you need as .ttf" } }
+    if kind == 0x774f4646 || kind == 0x774f4632 { fail EngineError { message:"This is a font for web pages. Vena reads .ttf files" } }
+    if kind != 0x10000 && kind != 0x74727565 { fail EngineError { message:"This is not a TrueType font" } }
+    for i in 0..be16(d,4) {
+        let entry = 12+i*16
+        if entry+16 > d.len() || be32(d,entry+8)+be32(d,entry+12) > d.len() { fail EngineError { message:"The font is damaged: the file ends early" } }
+    }
+    for (tag,name) in [(TAG_HEAD,"head"),(TAG_HHEA,"hhea"),(TAG_MAXP,"maxp"),(TAG_HMTX,"hmtx"),(TAG_CMAP,"cmap"),(TAG_LOCA,"loca"),(TAG_GLYF,"glyf")] {
+        if font_table(d,tag).len == 0 { fail EngineError { message:"The font is damaged: its $name table is missing" } }
+    }
+    let f = read_face(d)
+    let units = be16(d,font_table(d,TAG_HEAD).at+18)
+    if f.glyphs == 0 || units < 16 || units > 16384 { fail EngineError { message:"The font is damaged: its sizes make no sense" } }
+    if f.letters == 0 { fail EngineError { message:"The font has no Unicode character map" } }
+    if f.metrics == 0 || f.metrics > f.glyphs || f.hmtx.len < f.metrics*4 { fail EngineError { message:"The font is damaged: its widths are cut off" } }
+    let step: u64 = if f.long_offsets { 4 } else { 2 }
+    if f.loca.len < (f.glyphs+1)*step { fail EngineError { message:"The font is damaged: its outline index is cut off" } }
+    let last: u64 = 0
+    for i in 0..=f.glyphs {
+        let at = face_outline(f,i)
+        if at < last || at > f.glyf.len { fail EngineError { message:"The font is damaged: its outlines are cut off" } }
+        last = at
+    }
+}
+
+priv fn face_outline(f: Face, glyph: u64) -> u64 {
+    if f.long_offsets { be32(f.data,f.loca.at+glyph*4) } else { be16(f.data,f.loca.at+glyph*2)*2 }
+}
+
+/// The glyph for a character, or 0 when the font has none.
+priv fn face_glyph(f: Face, code: u32) -> u64 {
+    if f.letters == 0 { return 0 }
+    let d = f.data
+    let c = code.to_u64()
+    let glyph: u64 = 0
+    if f.wide {
+        let low: u64 = 0
+        let high = be32(d,f.letters+12)
+        while low < high {
+            let mid = (low+high)/2
+            let at = f.letters+16+mid*12
+            if c < be32(d,at) { high = mid }
+            else if c > be32(d,at+4) { low = mid+1 }
+            else {
+                glyph = be32(d,at+8)+c-be32(d,at)
+                break
+            }
+        }
+    } else if c < 65536 {
+        let span = be16(d,f.letters+6)
+        let low: u64 = 0
+        let high = span/2
+        while low < high {
+            let mid = (low+high)/2
+            if c > be16(d,f.letters+14+mid*2) { low = mid+1 } else { high = mid }
+        }
+        let start = f.letters+16+span+low*2
+        if low < span/2 && be16(d,start) <= c {
+            let shift = be16(d,start+span)
+            let offset = be16(d,start+span*2)
+            glyph = if offset == 0 { (c+shift) & 65535 } else {
+                let g = be16(d,start+span*2+offset+(c-be16(d,start))*2)
+                if g == 0 { 0 } else { (g+shift) & 65535 }
+            }
+        }
+    }
+    if glyph < f.glyphs { glyph } else { 0 }
+}
+
+/// The box that stands in for a character without a glyph, in ems.
+priv const BOX_WIDTH: f32 = 0.62
+
+priv fn face_advance(f: Face, glyph: u64) -> i64 {
+    if glyph == 0 || f.metrics == 0 { return (BOX_WIDTH*f.units).to_i64() }
+    be16(f.data,f.hmtx.at+(if glyph < f.metrics { glyph } else { f.metrics-1 })*4).to_i64()
+}

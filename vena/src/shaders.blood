@@ -3235,7 +3235,9 @@ fragment hud_fs_out hud_fs(hud_fs_in in [[stage_in]], texture2d<float> atlas [[t
     float alpha = in.color.w;
     if (in.kind.y == 1.0)
     {
-        alpha *= atlas.sample(atlasSmplr, in.uv, bias(-0.4000000059604644775390625)).x;
+        alpha *= atlas.sample(atlasSmplr, in.uv).x;
+        float tone = sqrt(fast::clamp(dot(in.color.xyz, float3(0.2125999927520751953125, 0.715200006961822509765625, 0.072200000286102294921875)), 0.0, 1.0));
+        alpha = mix(1.0 - pow(1.0 - fast::clamp(alpha, 0.0, 1.0), 2.2000000476837158203125), pow(fast::clamp(alpha, 0.0, 1.0), 2.2000000476837158203125), tone);
     }
     else
     {

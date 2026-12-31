@@ -1,0 +1,206 @@
+namespace vena
+
+priv fn blank_fonts() -> Vec<Vec<u8>> { [[],[],[]] }
+
+// Glyphs, places and widths in font units, as HarfBuzz 15.0.0 gives them for the
+// same font data.
+test "kerning, ligatures, marks and joined letters come out as in HarfBuzz" {
+    let cases = [
+        (0u64,"AVATAR","7824 1:0:0 253:1305:0 1:2610:0 220:3885:0 1:5045:0 202:6497:0"),
+        (0,"To T\u{e5}g","6579 220:0:0 433:1177:0 825:2414:0 220:2960:0 312:4147:0 366:5310:0"),
+        (0,"Vi\u{1ec7}t Nam","8945 253:0:0 384:1452:0 356:1968:0 485:3171:0 825:3868:0 144:4414:0 290:5963:0 420:7126:0"),
+        (0,"a -> b","5475 290:0:0 825:1163:0 832:1709:0 825:3663:0 320:4209:0"),
+        (0,"2x4","4021 679:0:0 769:1327:0 681:2694:0"),
+        (0,"x\u{302} q\u{30c}\u{323}","2953 526:0:0 919:132:0 825:1141:0 468:1687:0 823:2436:-414 920:1878:0"),
+        (0,"\u{413}\u{440}\u{443}\u{448}\u{430}","6350 885:0:0 467:1072:0 543:2299:0 650:3477:0 316:5187:0"),
+        (0,"\u{391}\u{3cd}\u{3c1}\u{3b9}\u{3bf}","5774 29:0:0 620:1452:0 613:2684:0 606:3950:0 460:4537:0"),
+        (1,"0:12.34 \u{f1}","5400 464:0:0 486:600:0 465:1200:0 466:1800:0 484:2400:0 467:3000:0 468:3600:0 482:4200:0 258:4800:0"),
+        (2,"RELAY T\u{f8}","9204 202:0:0 54:1347:0 132:2611:0 1:3769:0 268:5060:0 825:6513:0 220:6922:0 436:7989:0"),
+        (3,"\u{5e9}\u{5b8}\u{5c1}\u{5dc}\u{5d5}\u{5b9}\u{5dd}","2276 21:0:0 41:774:0 112:680:0 48:993:0 71:1758:0 92:2074:0 88:1527:0"),
+        (4,"\u{627}\u{644}\u{633}\u{644}\u{627}\u{645} \u{639}\u{644}\u{64a}\u{643}\u{645}","5120 65:0:0 50:591:0 195:1140:-5 13:1099:0 60:1483:0 41:1796:0 1:2315:0 64:2575:0 7:3078:0 61:3468:0 28:3701:0 62:4601:0 4:4872:0"),
+        (4,"\u{644}\u{627} \u{625}\u{644}\u{647}","1881 71:0:0 62:507:0 202:803:0 8:778:0 1:1024:0 6:1284:0 63:1651:0"),
+        (4,"\u{671}\u{644}\u{631}\u{64e}\u{651}\u{62d}\u{652}\u{645}\u{64e}\u{670}\u{646}\u{650}","2834 248:180:-232 167:255:-158 69:0:0 241:962:103 229:892:-78 66:752:0 235:1381:-82 21:1344:0 229:1905:111 226:1913:-95 25:1905:0 62:2317:0 183:2515:131 8:2588:0"),
+        (4,"\u{6af}\u{641}\u{62a}\u{6af}\u{648}","2308 86:0:0 187:484:0 50:487:0 170:1048:-158 13:995:0 167:1551:-26 44:1379:0 187:1881:0 51:1884:0"),
+    ]
+    let matched: u64 = 0
+    with_fonts(blank_fonts()) { set =>
+        for (face,text,want) in cases {
+            let steps: Vec<f32> = []
+            let line = lay_line(set,if face < 3 { face } else { 0 },false,text,mut steps)
+            let units = set.faces[face].units
+            let got = "${(line.width*units+0.5).to_i64()}"
+            for g in line.glyphs {
+                assert g.face == face
+                got.push(" ${g.id}:${(g.x*units+0.5).floor().to_i64()}:${(g.y*units+0.5).floor().to_i64()}")
+            }
+            assert got == want
+            matched += 1
+        }
+    }
+    assert matched == cases.len()
+}
+
+// From BidiCharacterTest.txt of the Unicode Character Database, 16.0.
+test "mixed directions get the levels that Unicode lists" {
+    let cases = [
+        ("a((\u{5d0})b\u{5d1}()","000100100"),
+        ("a(\u{5d0})b]\u{5d1}","0010001"),
+        ("\u{5d0}]a(b)","112222"),
+        ("a())\u{5d0}","00001"),
+        ("a((\u{5d0})b(\u{5d1})","000100010"),
+        ("a(b)(\u{5d0})c","00000100"),
+        ("a)(b\u{5d0})\u{5d1}","0000101"),
+        ("(a)b[c]\u{5d0}","00000001"),
+        ("(a(\u{5d0}b\u{5d1})","0001010"),
+        ("a(b)\u{5d0}(c","0000100"),
+        ("+\u{661}(\u{662})","02121"),
+        ("%\u{661}(\u{662})","02121"),
+        ("()(a\u{5d0}b)","0000100"),
+        ("a((b\u{5d0})c)","00001000"),
+        ("(\u{5d0}(\u{5d1}[]a)\u{5d2}","111111211"),
+        ("(]\u{5d0}a\u{5d1})b","1112112"),
+        ("((\u{5d0}a\u{5d1})\u{5d2}()","111211111"),
+        ("a(\u{5d0}()\u{5d1})","0011110"),
+        ("\u{5d0}(a(\u{5d1}[b])","112111211"),
+        ("\u{5d0}((\u{5d1})()a","11111112"),
+    ]
+    for (text,want) in cases {
+        let letters = read_letters(text)
+        level_letters(mut letters)
+        let got = ""
+        for l in letters { got.push("${l.level}") }
+        assert got == want
+    }
+}
+
+priv fn seen_order(text: str) -> str {
+    let letters = read_letters(text)
+    level_letters(mut letters)
+    let runs = [Run { from:i,to:i+1,level:letters[i].level } for i in 0..letters.len()]
+    order_runs(mut runs)
+    let out = ""
+    for r in runs { std.text.push_scalar(mut out,if r.level%2 == 1 { mirrored(letters[r.from].code) } else { letters[r.from].code }) }
+    out
+}
+
+test "numbers and brackets stay readable inside right-to-left text" {
+    assert seen_order("\u{5d0}\u{5d1} 12.5% (ab) \u{5d2}") == "\u{5d2} (ab) 12.5% \u{5d1}\u{5d0}"
+    assert seen_order("Level \u{5d0}\u{5d1}\u{5d2} 3") == "Level 3 \u{5d2}\u{5d1}\u{5d0}"
+    assert seen_order("\u{5d0} (1-2)") == "(1-2) \u{5d0}"
+}
+
+test "a character without a glyph is a box, and hidden characters take no room" {
+    let hud = Hud.new()
+    let style = Label { size:100.0 }
+    let own = blank_fonts()
+    with_fonts(own) { set =>
+        for text in ["\u{6f22}","\u{1f600}","\u{915}","\u{e01}","\u{1}\u{6f22}"] {
+            let steps: Vec<f32> = []
+            let line = lay_line(set,0,false,text,mut steps)
+            assert line.glyphs.len() == 1 && line.glyphs[0].id == 0
+        }
+        let box = stamp_glyph(set.faces[0],0,100.0,0.0)
+        assert box.width > 40 && box.height == 72 && box.top == -72
+        let middle = box.ink[(box.height/2)*box.width+box.width/2]
+        assert middle == 0 && box.ink[box.width*2+box.width/2] == 255
+    }
+    assert (hud.measure("\u{6f22}",style)-62.0).abs() < 0.1
+    assert hud.measure("a\u{200b}\u{200d}\u{feff}b",style) == hud.measure("ab",style)
+    assert hud.measure("",style) == 0.0 && hud.measure("a",Label { size:0.0 }) == 0.0
+}
+
+test "every letter that Danish and its neighbours need has a glyph in all three styles" {
+    let missing: u64 = 0
+    with_fonts(blank_fonts()) { set =>
+        for font in 0u64..3 {
+            for l in read_letters("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 ,.:;!?-+*/=()[]{}<>@#&%$$'\"\\^_`|~\u{b7}\u{d7}\u{2026}\u{e6}\u{f8}\u{e5}\u{c6}\u{d8}\u{c5}\u{e4}\u{f6}\u{fc}\u{df}\u{f0}\u{fe}\u{142}\u{17e}\u{151}\u{20ac}") {
+                if face_glyph(set.faces[font],l.code) == 0 { missing += 1 }
+            }
+        }
+    }
+    assert missing == 0
+}
+
+test "a width follows size and tracking, and digits are all as wide" {
+    let hud = Hud.new()
+    let one = hud.measure("Start run",Label { size:10.0 })
+    assert (hud.measure("Start run",Label { size:30.0 })-3.0*one).abs() < 0.001
+    assert (hud.measure("AB",Label { size:10.0,tracking:2.0 })-hud.measure("AB",Label { size:10.0 })-2.0).abs() < 0.001
+    assert (hud.measure("ab",Label { size:10.0,font:.Mono })-12.0).abs() < 0.001
+    // Parts of a loop variable can be measured without a copy.
+    for word in "ab ab".split(" ") { assert hud.measure(word[0..1],Label {}) == hud.measure("a",Label {}) }
+    for font in [Font.Sans,Font.Mono,Font.Display] {
+        let zeros = hud.measure("0000",Label { font })
+        for text in ["1111","4444","7777","9999"] { assert (hud.measure(text,Label { font })-zeros).abs() < 0.001 }
+    }
+}
+
+test "lines break at spaces and hyphens, and fit their width" {
+    let hud = Hud.new()
+    let style = Label { size:20.0 }
+    let text = "The guard is waiting by the brazier. Stay low, keep to the wall, and listen for the well-worn staff."
+    for width in [90.0f32,140.0,233.0,400.0,2000.0] {
+        let lines = hud.wrap(text,width,style)
+        for l in lines { assert hud.measure(l,style) <= width }
+        assert std.text.replace(std.text.join(lines," "),"well- worn","well-worn") == text
+        if width == 2000.0 { assert lines.len() == 1 }
+    }
+    assert hud.wrap("one\n\ntwo",500.0,style) == ["one","","two"]
+    assert hud.wrap("well-known",hud.measure("well-kn",style),style) == ["well-","known"]
+    // No-break spaces hold, and a minus stays with its number.
+    assert hud.wrap("10\u{a0}km -5",hud.measure("10\u{a0}km -",style),style) == ["10\u{a0}km","-5"]
+    // A word too wide for the line is cut, but never between a letter and its mark.
+    let marked = hud.wrap("x\u{302}x\u{302}x\u{302}x\u{302}",hud.measure("xx",style),style)
+    assert marked == ["x\u{302}x\u{302}","x\u{302}x\u{302}"]
+    assert hud.wrap("ab",0.0,style) == ["a","b"]
+}
+
+test "wrapping loses nothing and never runs over" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let hud = Hud.new()
+    let parts = ["AV","To","Tåg","well-known","x\u{302}y","\u{644}\u{627}","\u{5e9}\u{5dc}","2x4","->","Wäschetrocknermaschine","\u{6f22}\u{6f22}","."]
+    for _ in 0..12 {
+        let words: Vec<str> = []
+        for _ in 0..(1+random.pick(12)) { words.push(if random.pick(4) == 0 { "${parts[random.pick(12)]}${parts[random.pick(12)]}" } else { parts[random.pick(12)].clone() }) }
+        let text = std.text.join(words," ")
+        let style = Label { size:10.0+random.pick(40).to_f32()*0.7,font:if random.pick(2) == 0 { .Sans } else { .Display },tracking:if random.pick(3) == 0 { 1.5 } else { 0.0 } }
+        let width = style.size*2.5+random.pick(500).to_f32()
+        let kept = ""
+        for line in hud.wrap(text,width,style) {
+            assert hud.measure(line,style) <= width
+            kept.push(line)
+        }
+        for gone in [" ","\u{200e}","\u{200f}"] {
+            kept = std.text.replace(kept,gone,"")
+            text = std.text.replace(text,gone,"")
+        }
+        assert kept == text
+    }
+}
+
+test "a wrapped line keeps the direction of its paragraph" {
+    let hud = Hud.new()
+    let style = Label { size:20.0 }
+    let lines = hud.wrap("\u{5d0}\u{5d1}\u{5d2}\u{5d3}\u{5d4}\u{5d5} abc (def)",hud.measure("abc (def)",style),style)
+    assert lines == ["\u{5d0}\u{5d1}\u{5d2}\u{5d3}\u{5d4}\u{5d5}","\u{200f}abc (def)"]
+    assert seen_order(lines[1]) == "abc (def)\u{200f}"
+}
+
+priv fn total_ink(s: Stamp) -> f32 {
+    let ink: u64 = 0
+    for b in s.ink { ink += b.to_u64() }
+    ink.to_f32()/255.0
+}
+
+test "a glyph covers as many pixels as its outline does, wherever it stands" {
+    let (area,ink,moved) = with_fonts(blank_fonts()) { set =>
+        let f = set.faces[0]
+        let glyph = face_glyph(f,'l')
+        let lines: Vec<Vec4> = []
+        outline_glyph(f,glyph,Warp { a:64.0/f.units,d:64.0/f.units },mut lines,0)
+        let area: f32 = 0.0
+        for e in lines { area += (e.x*e.w-e.z*e.y)*0.5 }
+        (area.abs(),total_ink(stamp_glyph(f,glyph,64.0,0.0)),total_ink(stamp_glyph(f,glyph,64.0,0.25)))
+    }
+    assert area > 100.0 && (ink-area).abs() < area*0.01 && (moved-area).abs() < area*0.01
+}

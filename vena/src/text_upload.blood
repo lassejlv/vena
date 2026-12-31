@@ -1,0 +1,51 @@
+namespace vena
+
+/// Bring the texture up to date with the glyphs that this frame added. Frames on
+/// their way to the screen may still read it, so new glyphs only go where nothing
+/// was drawn yet, and a renewed sheet gets a texture of its own.
+priv fn send_glyphs(mut r: Renderer) needs { Platform } fails { EngineError } {
+    let sheet: view GlyphSheet = r.glyphs.sheet
+    let side = sheet.side
+    let mac = std.os.target() is .MacOs
+    let patches = sheet.patches.clone()
+    if sheet.renewed || r.atlas == 0 {
+        let texture = if mac { new_texture(Id { raw: r.gfx.device }, width: side, height: side, format: 10, shared: true, usage: 1)?.raw }
+            else { vk_texture(r.gfx.device,format:VK_GRAY,width:side.to_u32(),height:side.to_u32(),usage:1)? }
+        gfx_free_texture(r.gfx,r.atlas)
+        r.atlas = texture
+        patches = [SheetArea { x:0,y:0,width:side,height:side }]
+    }
+    if patches.is_empty() { return }
+    if mac {
+        for p in patches {
+            Platform.write_pixels(Id { raw: r.atlas }, Region { x: p.x, y: p.y, width: p.width, height: p.height }, 0,
+                sheet.pixels.view_of()[(p.y*side+p.x)..], side)
+        }
+    } else { vk_send_glyphs(r,sheet,patches)? }
+    r.glyphs.sheet.renewed = false
+    r.glyphs.sheet.patches.clear()
+}
+
+priv fn vk_send_glyphs(r: Renderer, sheet: GlyphSheet, patches: [SheetArea]) needs { Platform } fails { EngineError } {
+    let side = sheet.side
+    // Rows go up tightly packed, and each patch starts at a multiple of four bytes.
+    let bytes: Vec<u8> = []
+    let starts: Vec<u64> = []
+    for p in patches {
+        while bytes.len()%4 != 0 { bytes.push(0) }
+        starts.push(bytes.len())
+        for y in p.y..(p.y+p.height) { bytes.push_bytes(sheet.pixels.view_of()[(y*side+p.x)..(y*side+p.x+p.width)]) }
+    }
+    let buffer = vk_need(Platform.transfer_buffer(r.gfx.device,BufferInfo {usage:0,size:bytes.len().to_u32()}),"Allocate glyph upload")?
+    defer Platform.free_transfer(r.gfx.device,buffer)
+    let ptr = vk_need(Platform.map_transfer(r.gfx.device,buffer,false),"Map glyph memory")?
+    let _ = Platform.copy_bytes(ptr,bytes,bytes.len())
+    Platform.unmap_transfer(r.gfx.device,buffer)
+    let pass = Platform.begin_copy(r.gfx.command)
+    for i in 0..patches.len() {
+        let p = patches[i]
+        Platform.upload_texture(pass,ImageTransfer {buffer,offset:starts[i].to_u32(),pitch:p.width.to_u32(),rows:p.height.to_u32()},
+            TextureRegion {texture:r.atlas,x:p.x.to_u32(),y:p.y.to_u32(),width:p.width.to_u32(),height:p.height.to_u32()},false)
+    }
+    Platform.end_copy(pass)
+}

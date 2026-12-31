@@ -43,9 +43,12 @@ pub struct Hud {
     /// Engine messages, drawn after the game's own overlay and cleared separately.
     priv notices: Vec<HudOp>,
     height: f32 = 720.0,
+    /// A game's own font files, one for each style, and a number that tells sets of them apart.
+    priv own: Vec<Vec<u8>> = [],
+    priv own_mark: u64 = 0,
 }
 
-pub fn Hud.new() -> Hud { Hud { ops: [], notices: [] } }
+pub fn Hud.new() -> Hud { Hud { ops: [], notices: [], own: [[],[],[]] } }
 pub fn Hud.clear(mut hud: Hud) { hud.ops.clear() }
 priv fn hud_empty(hud: Hud) -> bool { hud.ops.is_empty() && hud.notices.is_empty() }
 pub fn Hud.rect(mut hud: Hud, x: f32, y: f32, width: f32, height: f32, fill: Fill) {
@@ -66,88 +69,8 @@ pub fn Hud.text(mut hud: Hud, x: f32, baseline: f32, text: str, style: Label = L
 
 @repr(C) @derive(Copy)
 priv struct HudQuad { rect: Vec4, uv: Vec4, color: Vec4, shape: Vec4 }
-priv struct Atlas { texture: Id, advances: Vec<f32> }
-
-priv const CELL: u64 = 160
-priv const ATLAS_WIDTH: u64 = 2560
-priv const ATLAS_HEIGHT: u64 = 2880
-
-// Rasterize printable ASCII from three local system faces once per session.
-// CoreText owns the bitmap until replaceRegion copies it into the texture.
-priv fn make_atlas(device: Id, queue: Id) -> Atlas needs { Platform } fails { EngineError } {
-    let gray = Platform.gray_space()
-    defer Platform.release_space(gray)
-    let .Some(ctx) = Platform.bitmap(0, ATLAS_WIDTH, ATLAS_HEIGHT, 8, ATLAS_WIDTH, gray, 0) else {
-        fail EngineError { message: "Failed to allocate HUD bitmap" }
-    }
-    defer Platform.release_context(ctx)
-    Platform.gray_fill(ctx, 1.0, 1.0)
-    Platform.smoothing(ctx, false)
-    let chars: Vec<u16> = []
-    for i in 0..96 { chars.push(if i == 95 { 63 } else { (i+32).to_u16() }) }
-    let glyphs: Vec<u16> = Vec.filled(96, 0)
-    let sizes = Vec.filled(96, Size { width: 0.0, height: 0.0 })
-    let advances: Vec<f32> = []
-    for name in ["HelveticaNeue-Bold", "Menlo-Bold", "AvenirNext-HeavyItalic"] {
-        let font = Platform.font(ns(name), 104.0, 0)
-        defer Platform.release_cf(font)
-        let _ = Platform.glyphs(font, chars, mut glyphs, 96)
-        let _ = Platform.advances(font, 1, glyphs, mut sizes, 96)
-        let points: Vec<Point> = []
-        for i in 0..96 {
-            let k = advances.len()
-            let x = (k % 16)*CELL + 20
-            let y = ATLAS_HEIGHT - (k / 16)*CELL - 116
-            points.push(Point { x: x.to_f64(), y: y.to_f64() })
-            advances.push(sizes[i].width.to_f32())
-        }
-        Platform.draw_glyphs(font, glyphs, points, 96, ctx)
-    }
-    let data = Platform.bitmap_data(ctx)
-    if data == 0 { fail EngineError { message: "No HUD bitmap data" } }
-    let texture = new_texture(device, width: ATLAS_WIDTH, height: ATLAS_HEIGHT, format: 10, shared: true, usage: 1, mipmapped: true)?
-    Platform.write_bitmap(texture, Region { width: ATLAS_WIDTH, height: ATLAS_HEIGHT }, 0, data, ATLAS_WIDTH)
-    generate_mips(queue, texture)
-    Atlas { texture, advances: move advances }
-}
-
-priv fn glyph(font: Font, byte: u8) -> u64 {
-    let start: u64 = match font { .Sans => 0, .Mono => 96, .Display => 192 }
-    start + (if byte >= 32 && byte < 127 { byte.to_u64()-32 } else { 95 })
-}
-
-priv fn lay_out(mut quads: Vec<HudQuad>, advances: [f32], x: f32, y: f32, text: str, style: Label) {
-    let scale = style.size / 104.0
-    let size = CELL.to_f32()*scale
-    let mut_x = x
-    let bytes: [u8] = text
-    if style.align != .Left {
-        let total = -style.tracking
-        for b in bytes { total += advances[glyph(style.font, b)]*scale + style.tracking }
-        mut_x -= if style.align == .Center { total * 0.5 } else { total }
-    }
-    for b in bytes {
-        let g = glyph(style.font, b)
-        if b != 32 {
-            let u = (g % 16).to_f32() / 16.0
-            let v = (g / 16).to_f32() / 18.0
-            quads.push(HudQuad {
-                rect: v4(mut_x-20.0*scale, y-116.0*scale, size, size),
-                uv: v4(u, v, 1.0/16.0, 1.0/18.0),
-                color: style.color.extend(style.opacity),
-                shape: v4(0.0, 0.0, 1.0, 0.0),
-            })
-        }
-        mut_x += advances[g]*scale + style.tracking
-    }
-}
-
-priv fn layout_overlay(mut quads: Vec<HudQuad>, advances: [f32], hud: Hud) {
-    layout_ops(mut quads,advances,hud.ops)
-    layout_ops(mut quads,advances,hud.notices)
-}
-
-priv fn layout_ops(mut quads: Vec<HudQuad>, advances: [f32], ops: [HudOp]) {
+/// False when the glyphs of this frame do not fit the sheet.
+priv fn layout_ops(mut quads: Vec<HudQuad>, mut glyphs: GlyphCache, set: FontSet, ops: [HudOp], grid: f32) -> bool {
     for op in ops {
         match op {
             .Line {ends,color,width} => quads.push(HudQuad {
@@ -166,7 +89,13 @@ priv fn layout_ops(mut quads: Vec<HudQuad>, advances: [f32], ops: [HudOp]) {
                     shape: v4(radius, fill.slant, 0.0, 0.0),
                 })
             },
-            .Text { x, y, text, style } => lay_out(mut quads, advances, x, y, text, style),
+            .Text { x, y, text, style } => {
+                let group = hold_line(mut glyphs,set,text,style)
+                if glyphs.lines[group].get_view(text) is .Some(line) {
+                    if !draw_line(mut quads,mut glyphs.sheet,set,line,x,y,style,grid) { return false }
+                }
+            },
         }
     }
+    true
 }
