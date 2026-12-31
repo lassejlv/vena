@@ -180,19 +180,17 @@ priv fn wrap_part(set: FontSet, text: str, width: f32, style: Label, mut lines: 
     let from: u64 = 0
     loop {
         while !lines.is_empty() && from > 0 && from < letters.len() && fits_break(letters[from].code) { from += 1 }
-        let room = width+0.01
-        let end = line_end(letters,steps,from,room,style)
+        let end = line_end(letters,steps,from,width+0.01,style)
         let line = cut_line(text,letters,from,end,left)
-        // Kerning differs a little once a line stands alone.
-        for _ in 0..3 {
-            if end <= from+1 { break }
+        // Kerning differs a little once a line stands alone. Give up letters until it fits.
+        while end > from+1 {
             let scratch: Vec<f32> = []
-            let over = line_width(lay_line(set,font,loose,line,mut scratch),style)-width
-            if over <= 0.01 { break }
-            room -= over
-            let shorter = line_end(letters,steps,from,room,style)
-            if shorter >= end { continue }
-            end = shorter
+            if line_width(lay_line(set,font,loose,line,mut scratch),style) <= width { break }
+            let taken = -style.tracking
+            for i in from..end { taken += steps[i]*style.size+(if rides(letters[i]) { 0.0 } else { style.tracking }) }
+            let shorter = line_end(letters,steps,from,taken-0.02,style)
+            end = if shorter < end { shorter } else { end-1 }
+            while end > from+1 && rides(letters[end]) { end -= 1 }
             line = cut_line(text,letters,from,end,left)
         }
         lines.push(move line)
@@ -201,13 +199,16 @@ priv fn wrap_part(set: FontSet, text: str, width: f32, style: Label, mut lines: 
     }
 }
 
+/// Marks and hidden characters go with the letter before them.
+priv fn rides(l: Letter) -> bool { l.side == .Mark || unseen(drawn(l.code)) }
+
 /// Where a line that starts at one letter has to stop.
 priv fn line_end(letters: [Letter], steps: [f32], from: u64, room: f32, style: Label) -> u64 {
     let best: Option<u64> = .None
     let wide = -style.tracking
     for i in from..letters.len() {
         if i > from && may_break(letters,i) { best = .Some(i) }
-        let mark = letters[i].side == .Mark || unseen(drawn(letters[i].code))
+        let mark = rides(letters[i])
         wide += steps[i]*style.size+(if mark { 0.0 } else { style.tracking })
         if wide <= room || mark || fits_break(letters[i].code) || i == from { continue }
         return best ?? i

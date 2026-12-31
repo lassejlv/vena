@@ -40,6 +40,7 @@ try {
     Copy-Item -LiteralPath "$blood\LICENSE" -Destination "$out\BLOOD-LICENSE.txt"
     Copy-Item -LiteralPath "$blood\THIRD-PARTY-NOTICES.md" -Destination "$out\BLOOD-THIRD-PARTY-NOTICES.md"
     Copy-Item -LiteralPath "$blood\UNICODE-LICENSE.txt" -Destination "$out\UNICODE-LICENSE.txt"
+    Copy-Item -LiteralPath 'vena\fonts\LICENSE.md' -Destination "$out\FONT-LICENSES.md"
     foreach ($target in $targets.GetEnumerator()) {
         & blood build $target.Value --release --opt 3 -o "$out\$($target.Key).exe"
         if ($LASTEXITCODE -ne 0) { throw "Build failed for $($target.Value)" }

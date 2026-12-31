@@ -6,16 +6,16 @@ priv fn blank_fonts() -> Vec<Vec<u8>> { [[],[],[]] }
 // same font data.
 test "kerning, ligatures, marks and joined letters come out as in HarfBuzz" {
     let cases = [
-        (0u64,"AVATAR","7824 1:0:0 247:1305:0 1:2610:0 214:3885:0 1:5045:0 196:6497:0"),
-        (0,"To T\u{e5}g","6579 214:0:0 422:1177:0 807:2414:0 214:2960:0 305:4147:0 356:5310:0"),
-        (0,"Vi\u{1ec7}t Nam","8945 247:0:0 374:1452:0 346:1968:0 474:3171:0 807:3868:0 138:4414:0 283:5963:0 409:7126:0"),
-        (0,"a -> b","5475 283:0:0 807:1163:0 814:1709:0 807:3663:0 312:4209:0"),
-        (0,"2x4","4021 661:0:0 751:1327:0 663:2694:0"),
-        (0,"x\u{302} q\u{30c}\u{323}","2953 515:0:0 880:132:0 807:1141:0 457:1687:0 805:2436:-414 881:1878:0"),
-        (0,"\u{413}\u{440}\u{443}\u{448}\u{430}","6350 850:0:0 456:1072:0 531:2299:0 632:3477:0 308:5187:0"),
-        (0,"\u{391}\u{3cd}\u{3c1}\u{3b9}\u{3bf}","5774 28:0:0 605:1452:0 598:2684:0 591:3950:0 449:4537:0"),
-        (1,"0:12.34 \u{f1}","5400 460:0:0 482:600:0 461:1200:0 462:1800:0 480:2400:0 463:3000:0 464:3600:0 478:4200:0 255:4800:0"),
-        (2,"RELAY T\u{f8}","9204 196:0:0 50:1347:0 126:2611:0 1:3769:0 262:5060:0 807:6513:0 214:6922:0 425:7989:0"),
+        (0u64,"AVATAR","7824 1:0:0 253:1305:0 1:2610:0 220:3885:0 1:5045:0 202:6497:0"),
+        (0,"To T\u{e5}g","6579 220:0:0 433:1177:0 825:2414:0 220:2960:0 312:4147:0 366:5310:0"),
+        (0,"Vi\u{1ec7}t Nam","8945 253:0:0 384:1452:0 356:1968:0 485:3171:0 825:3868:0 144:4414:0 290:5963:0 420:7126:0"),
+        (0,"a -> b","5475 290:0:0 825:1163:0 832:1709:0 825:3663:0 320:4209:0"),
+        (0,"2x4","4021 679:0:0 769:1327:0 681:2694:0"),
+        (0,"x\u{302} q\u{30c}\u{323}","2953 526:0:0 919:132:0 825:1141:0 468:1687:0 823:2436:-414 920:1878:0"),
+        (0,"\u{413}\u{440}\u{443}\u{448}\u{430}","6350 885:0:0 467:1072:0 543:2299:0 650:3477:0 316:5187:0"),
+        (0,"\u{391}\u{3cd}\u{3c1}\u{3b9}\u{3bf}","5774 29:0:0 620:1452:0 613:2684:0 606:3950:0 460:4537:0"),
+        (1,"0:12.34 \u{f1}","5400 464:0:0 486:600:0 465:1200:0 466:1800:0 484:2400:0 467:3000:0 468:3600:0 482:4200:0 258:4800:0"),
+        (2,"RELAY T\u{f8}","9204 202:0:0 54:1347:0 132:2611:0 1:3769:0 268:5060:0 825:6513:0 220:6922:0 436:7989:0"),
         (3,"\u{5e9}\u{5b8}\u{5c1}\u{5dc}\u{5d5}\u{5b9}\u{5dd}","2276 21:0:0 41:774:0 112:680:0 48:993:0 71:1758:0 92:2074:0 88:1527:0"),
         (4,"\u{627}\u{644}\u{633}\u{644}\u{627}\u{645} \u{639}\u{644}\u{64a}\u{643}\u{645}","5120 65:0:0 50:591:0 195:1140:-5 13:1099:0 60:1483:0 41:1796:0 1:2315:0 64:2575:0 7:3078:0 61:3468:0 28:3701:0 62:4601:0 4:4872:0"),
         (4,"\u{644}\u{627} \u{625}\u{644}\u{647}","1881 71:0:0 62:507:0 202:803:0 8:778:0 1:1024:0 6:1284:0 63:1651:0"),
@@ -141,7 +141,7 @@ test "lines break at spaces and hyphens, and fit their width" {
     let text = "The guard is waiting by the brazier. Stay low, keep to the wall, and listen for the well-worn staff."
     for width in [90.0f32,140.0,233.0,400.0,2000.0] {
         let lines = hud.wrap(text,width,style)
-        for l in lines { assert hud.measure(l,style) <= width+0.02 }
+        for l in lines { assert hud.measure(l,style) <= width }
         assert std.text.replace(std.text.join(lines," "),"well- worn","well-worn") == text
         if width == 2000.0 { assert lines.len() == 1 }
     }
@@ -153,6 +153,29 @@ test "lines break at spaces and hyphens, and fit their width" {
     let marked = hud.wrap("x\u{302}x\u{302}x\u{302}x\u{302}",hud.measure("xx",style),style)
     assert marked == ["x\u{302}x\u{302}","x\u{302}x\u{302}"]
     assert hud.wrap("ab",0.0,style) == ["a","b"]
+}
+
+test "wrapping loses nothing and never runs over" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let hud = Hud.new()
+    let parts = ["AV","To","Tåg","well-known","x\u{302}y","\u{644}\u{627}","\u{5e9}\u{5dc}","2x4","->","Wäschetrocknermaschine","\u{6f22}\u{6f22}","."]
+    for _ in 0..12 {
+        let words: Vec<str> = []
+        for _ in 0..(1+random.pick(12)) { words.push(if random.pick(4) == 0 { "${parts[random.pick(12)]}${parts[random.pick(12)]}" } else { parts[random.pick(12)].clone() }) }
+        let text = std.text.join(words," ")
+        let style = Label { size:10.0+random.pick(40).to_f32()*0.7,font:if random.pick(2) == 0 { .Sans } else { .Display },tracking:if random.pick(3) == 0 { 1.5 } else { 0.0 } }
+        let width = style.size*2.5+random.pick(500).to_f32()
+        let kept = ""
+        for line in hud.wrap(text,width,style) {
+            assert hud.measure(line,style) <= width
+            kept.push(line)
+        }
+        for gone in [" ","\u{200e}","\u{200f}"] {
+            kept = std.text.replace(kept,gone,"")
+            text = std.text.replace(text,gone,"")
+        }
+        assert kept == text
+    }
 }
 
 test "a wrapped line keeps the direction of its paragraph" {
