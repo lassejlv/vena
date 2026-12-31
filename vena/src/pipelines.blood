@@ -68,7 +68,7 @@ priv fn metal_pipe(device: Id, spec: PipeSpec, vertex: Id, fragment: Id) -> Id n
         if spec.blend != .Opaque {
             let dst: u64 = if spec.blend == .Alpha { 5 } else { 1 }
             Platform.blending(color, true)
-            Platform.source_rgb(color, 4)
+            Platform.source_rgb(color, if spec.premultiplied { 1 } else { 4 })
             Platform.destination_rgb(color, dst)
             Platform.source_alpha(color, 1)
             Platform.destination_alpha(color, dst)

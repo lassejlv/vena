@@ -50,7 +50,7 @@ priv struct Instance {
     base_roughness: Vec4,
     emission_metallic: Vec4,
     params: Vec4,
-    /// Normal scale, then free: see geometry.glsl.
+    /// Normal scale, then the first row in Moves.before or 0.
     maps: Vec4,
 }
 
@@ -121,6 +121,10 @@ pub struct Stats {
     /// Lamps that reach the view, how many of them cast shadows, and the squares
     /// of shadow maps drawn for cascades and lamps.
     lamps: u64 = 0, lamp_shadows: u64 = 0, shadow_views: u64 = 0,
+    /// See-through meshes, then particles with pieces of trails, then corners of marks.
+    glass: u64 = 0, quads: u64 = 0, mark_corners: u64 = 0,
+    /// Draws of all three together.
+    effect_draws: u64 = 0,
 }
 
 pub struct RenderPlan {
@@ -133,7 +137,13 @@ pub struct RenderPlan {
     /// map of a sun without cascades.
     priv lamps: LampPlan = LampPlan {},
     priv shadows: ShadowPlan = ShadowPlan {},
+    priv effects: EffectPlan = EffectPlan {},
     priv clip: Mat4 = Mat4 {},
+    /// The camera of the last frame, or this one's when there is none.
+    priv before: Mat4 = Mat4 {},
+    priv moves: Moves = Moves {},
+    /// Set it during extract to have motion_pass draw the depth that shaders read.
+    priv wants_depth: bool = false,
     priv light_clip: Mat4 = Mat4 {},
     stats: Stats = Stats {},
 }
@@ -170,12 +180,18 @@ pub fn RenderPlan.extract(mut plan: RenderPlan, w: World, aspect: f32) {
         plan.shadow = DrawList.new()
         plan.shadows.views.clear()
         plan.identity = w.assets.identity
+        reset_effects(mut plan.effects,true)
     }
+    reset_effects(mut plan.effects,false)
     plan.palette.clear()
     plan.palette.push(Mat4 {})
     plan.color.reset(w.assets.mesh_count())
     plan.shadow.reset(w.assets.mesh_count())
     plan.clip = w.camera.clip(aspect)
+    plan.wants_depth = w.picture.show == .Depth
+    begin_moves(mut plan.moves,w.picture.show == .Motion)
+    plan.before = if plan.moves.clip is .Some(last) { last } else { plan.clip }
+    plan.moves.clip = .Some(plan.clip)
     plan.light_clip = w.sun.clip()
     let camera = Frustum.from_clip(plan.clip)
     let sun = Frustum.from_clip(plan.light_clip)
@@ -204,15 +220,15 @@ pub fn RenderPlan.extract(mut plan: RenderPlan, w: World, aspect: f32) {
             joint = start.to_f32()
         }
         let visible = camera.intersects(sphere)
-        let casts = placed && r.casts_shadow && sun.intersects(sphere)
+        let m = w.assets.material(r.material)
+        let casts = placed && r.casts_shadow && m.blend == .Opaque && sun.intersects(sphere)
         plan.shadows.hits.clear()
-        if r.casts_shadow && plan.shadows.used > 0 { find_views(mut plan.shadows,camera,w.renderables.owners[i],sphere) }
+        if r.casts_shadow && m.blend == .Opaque && plan.shadows.used > 0 { find_views(mut plan.shadows,camera,w.renderables.owners[i],sphere) }
         if !visible { culled += 1 }
         if !visible && !casts && plan.shadows.hits.is_empty() {
             if joint > 0.0 { plan.palette.truncate(start) }
             continue
         }
-        let m = w.assets.material(r.material)
         let tris = mesh_at(w.assets,mesh).indices.len() / 3
         let color = m.color.hadamard(r.tint).extend(m.roughness)
         let emission = m.emission.hadamard(r.tint).extend(m.metallic)
@@ -223,7 +239,14 @@ pub fn RenderPlan.extract(mut plan: RenderPlan, w: World, aspect: f32) {
             color: map_number(w.assets,m.texture), normal: map_number(w.assets,m.normal_texture),
             surface: map_number(w.assets,m.surface_texture), emission: map_number(w.assets,m.emission_texture),
         }
-        let item = Instance { model, base_roughness: color, emission_metallic: emission, params, maps: v4(if maps.normal != 0 { m.normal_scale } else { 0.0 },0.0,0.0,0.0) }
+        let earlier = if !plan.moves.on { 0u64 } else if joint > 0.0 { track_moves(mut plan.moves,w.renderables.owners[i],plan.palette[start..]) }
+            else { track_moves(mut plan.moves,w.renderables.owners[i],[model]) }
+        let normals = if maps.normal != 0 { m.normal_scale } else { 0.0 }
+        let item = Instance { model, base_roughness: color, emission_metallic: emission, params, maps: v4(normals,earlier.to_f32(),0.0,0.0) }
+        if m.blend != .Opaque {
+            add_glass(mut plan.effects,w,mesh,maps,m,item,sphere)
+            continue
+        }
         if visible {
             plan.color.push(mesh, maps, faces, tris, item)
         }
@@ -235,10 +258,13 @@ pub fn RenderPlan.extract(mut plan: RenderPlan, w: World, aspect: f32) {
         }
     }
     close_views(mut plan.shadows,plan.shadow.count+plan.color.count)
+    if gather_effects(mut plan.effects,w,camera) { plan.wants_depth = true }
     plan.stats = Stats {
         visible: plan.color.count, culled, draws: plan.color.draws, triangles: plan.color.triangles,
         shadow_instances: plan.shadow.count, shadow_draws: plan.shadow.draws, shadow_triangles: plan.shadow.triangles,
         lamps: plan.lamps.picks.len(), lamp_shadows: plan.shadows.lamps.len(),
+        glass: plan.effects.glass.len(), quads: plan.effects.rows.len()/QUAD_ROWS, mark_corners: plan.effects.marks.len()/4,
+        effect_draws: plan.effects.runs.len()+plan.effects.mark_runs.len(),
     }
     for i in 0..plan.shadows.used {
         let list: view DrawList = plan.shadows.views[i].list

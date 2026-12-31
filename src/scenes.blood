@@ -18,6 +18,7 @@ priv struct Game {
     waves: vena.Components<Wave>,
     elapsed: f32 = 0.0,
     paused: bool = false,
+    stage: Option<Stage> = .None,
 }
 
 priv fn spin(mut w: vena.World, mut g: Game, e: vena.Entity, axis: vena.Vec3, speed: f32) {
@@ -103,14 +104,26 @@ priv fn make_app(cfg: Config) -> vena.App<Game> needs { std.sys.Fs, vena.Platfor
         .Surfaces => surface_scene(mut app.world, mut app.game),
         .Vault => vault_scene(mut app.world, mut app.game, cfg.view)?,
         .Court => court_scene(mut app.world, mut app.game, cfg.view)?,
+        .Effects => effects_scene(mut app.world, mut app.game),
+        .Compare => compare_scene(mut app.world, mut app.game),
     }
+    app.game.orbit.yaw += cfg.turn*std.f32.PI/180.0
     app.game.initial = app.game.orbit
     app.game.elapsed = cfg.time
     app.world.quality = cfg.quality
+    app.world.picture.show = cfg.show
     if cfg.no_shadows { app.world.sun.shadows = false }
     if cfg.no_bloom { app.world.environment.bloom = 0.0 }
     app.add_system(.Update, controls)
     app.add_system(.Update, animate)
+    if app.game.stage is .Some(_) {
+        // Effects have a past, so play up to the moment.
+        if cfg.no_figures { app.world.effects.figures.clear() }
+        app.add_system(.Update, stage_acts)
+        app.game.elapsed = 0.0
+        app.step(0.0)
+        for _i in 0..std.f32.round(cfg.time*cfg.rate.to_f32()).to_u64() { app.step(1.0/cfg.rate.to_f64()) }
+    }
     app.step(0.0)
     app
 }

@@ -1,0 +1,452 @@
+namespace vena
+
+// What the effects draw in one frame, and in which order. Particles, pieces of
+// trails and see-through meshes blend over what is behind them, so all of them
+// go into one list from far to near. Neighbours in it share a draw.
+
+/// Runs of the sorted list: quads, or one see-through mesh.
+@derive(Copy)
+priv struct EffectRun { glass: bool = false, first: u64, count: u64, texture: u64 = 0 }
+
+/// A particle or a piece of a trail, with its corners in world space.
+@derive(Copy)
+priv struct EffectQuad {
+    a: Vec3, b: Vec3, c: Vec3, d: Vec3,
+    /// Colors with opacity at the sides a-c and b-d.
+    from: Vec4, to: Vec4,
+    uv: Vec4 = Vec4 { z: 1.0, w: 1.0 },
+    /// Light of the lamps that reaches it.
+    lamps: Vec3 = Vec3 {},
+    sprite: f32, glow: f32, soft: f32, seed: f32 = 0.0,
+    texture: u64 = 0,
+}
+/// Rows of particle.vert for each quad.
+priv const QUAD_ROWS: u64 = 8
+
+@derive(Copy)
+priv struct GlassItem {
+    mesh: u64, maps: Maps, program: u64, faces: u64, adds: bool,
+    instance: Instance,
+    center: Vec3, radius: f32,
+    /// Half the size along each axis of the mesh.
+    x: Vec3, y: Vec3, z: Vec3,
+    /// Of the part that shows: the back for back faces, the front otherwise.
+    depth: f32,
+    /// A pane has a plane that faces the viewer, so its sides are known exactly.
+    pane: bool = false,
+    plane: Vec4 = Vec4 {},
+}
+
+@derive(Copy)
+priv struct EffectView { eye: Vec3, forward: Vec3, right: Vec3, up: Vec3, near: f32, flat: bool }
+
+priv fn effect_view(c: Camera) -> EffectView {
+    let forward = c.target.sub(c.eye).unit()
+    let right = forward.cross(c.up).unit()
+    EffectView { eye: c.eye, forward, right, up: right.cross(forward), near: c.near, flat: c.ortho_height > 0.0 }
+}
+priv fn EffectView.depth(v: EffectView, p: Vec3) -> f32 { p.sub(v.eye).dot(v.forward) }
+priv fn EffectView.toward(v: EffectView, p: Vec3) -> Vec3 { if v.flat { v.forward.mul(-1.0) } else { v.eye.sub(p).unit() } }
+/// How far a point is from the line of sight through another.
+priv fn EffectView.apart(v: EffectView, through: Vec3, point: Vec3) -> f32 {
+    let along = v.toward(through)
+    let off = point.sub(through)
+    off.sub(along.mul(off.dot(along))).length()
+}
+
+priv struct EffectPlan {
+    quads: Vec<EffectQuad> = [],
+    keys: Vec<u64> = [],
+    rows: Vec<Vec4> = [],
+    runs: Vec<EffectRun> = [],
+    glass: Vec<GlassItem> = [],
+    marks: Vec<Vec4> = [],
+    mark_runs: Vec<EffectRun> = [],
+    /// What particle.frag needs besides the frame block: see send_effects.
+    figures: Vec<Vec4> = [],
+    lamps: Vec<(Vec3,PointLight)> = [],
+    /// Middle and half size of each mesh that has been see-through.
+    boxes: Vec<Option<(Vec3,Vec3)>> = [],
+    /// Some quad fades out where it meets a surface.
+    soft: bool = false,
+}
+
+priv fn reset_effects(mut p: EffectPlan, forget: bool) {
+    p.quads.clear()
+    p.keys.clear()
+    p.rows.clear()
+    p.runs.clear()
+    p.glass.clear()
+    p.marks.clear()
+    p.mark_runs.clear()
+    p.figures.clear()
+    p.lamps.clear()
+    p.soft = false
+    if forget { p.boxes.clear() }
+}
+
+priv fn EffectPlan.box(mut p: EffectPlan, assets: Assets, mesh: u64) -> (Vec3,Vec3) {
+    while p.boxes.len() <= mesh { p.boxes.push(.None) }
+    if p.boxes[mesh] is .Some(b) { return b }
+    let m: view Mesh = mesh_at(assets,mesh)
+    let lo = m.vertices[0].position
+    let hi = lo
+    for v in m.vertices {
+        let q = v.position
+        lo = v3(lo.x.min(q.x),lo.y.min(q.y),lo.z.min(q.z))
+        hi = v3(hi.x.max(q.x),hi.y.max(q.y),hi.z.max(q.z))
+    }
+    let b = (lo.lerp(hi,0.5),hi.sub(lo).mul(0.5))
+    p.boxes[mesh] = .Some(b)
+    b
+}
+
+/// A see-through mesh. A closed one that shows both sides comes twice, its back
+/// before what is inside it and its front after.
+priv fn add_glass(mut p: EffectPlan, w: World, mesh: u64, maps: Maps, m: Material, item: Instance, sphere: Bounds) {
+    let view = effect_view(w.camera)
+    let model = item.model
+    let skinned = item.params.x > 0.0
+    let program: u64 = 0
+    if skinned { program += SKINNED }
+    if maps.normal != 0 || maps.surface != 0 || maps.emission != 0 { program += MAPPED }
+    let (middle,half) = p.box(w.assets,mesh)
+    let g = GlassItem {
+        mesh, maps, program, faces: if m.double_sided { 2 } else if item.params.z < 0.0 { 1 } else { 0 }, adds: m.blend == .Additive, instance: item,
+        center: if skinned { sphere.center } else { model.point(middle) }, radius: sphere.radius,
+        x: if skinned { v3(sphere.radius,0.0,0.0) } else { model.x.xyz().mul(half.x) },
+        y: if skinned { v3(0.0,sphere.radius,0.0) } else { model.y.xyz().mul(half.y) },
+        z: if skinned { v3(0.0,0.0,sphere.radius) } else { model.z.xyz().mul(half.z) },
+        depth: 0.0,
+    }
+    let (a,b,c) = (g.x.length(),g.y.length(),g.z.length())
+    let thin = a.min(b).min(c)
+    let second = a.max(b).min(b.max(c)).min(a.max(c))
+    g.depth = view.depth(g.center)
+    if thin <= 0.1*second {
+        let n = (if a == thin { g.y.cross(g.z) } else if b == thin { g.z.cross(g.x) } else { g.x.cross(g.y) }).unit()
+        if n.dot(view.toward(g.center)) < 0.0 { n = n.mul(-1.0) }
+        g.pane = true
+        g.plane = n.extend(-n.dot(g.center))
+        p.glass.push(g)
+        return
+    }
+    let deep = reach_along(g,view.forward)
+    if m.double_sided {
+        let back = g
+        back.faces = if item.params.z < 0.0 { 0 } else { 1 }
+        back.depth += deep
+        p.glass.push(back)
+        g.faces = 1-back.faces
+    }
+    g.depth -= deep
+    p.glass.push(g)
+}
+priv fn reach_along(g: GlassItem, n: Vec3) -> f32 { g.x.dot(n).abs()+g.y.dot(n).abs()+g.z.dot(n).abs() }
+
+/// Whether all of `b` is in front of pane `a` (1), all behind it (-1), or neither.
+priv fn pane_side(a: GlassItem, b: GlassItem) -> i64 {
+    if !a.pane { return 0 }
+    let n = a.plane.xyz()
+    let d = n.dot(b.center)+a.plane.w
+    let size = reach_along(b,n)*0.98
+    if d >= size { 1 } else if d <= -size { -1 } else { 0 }
+}
+
+/// Up to this many see-through meshes are ordered by which one covers which.
+/// More fall back to their depth alone.
+priv const GLASS_EXACT: u64 = 64
+
+/// The corners of a pane in the picture. None when part of it is behind the viewer.
+priv fn pane_corners(v: EffectView, g: GlassItem) -> Option<[(f32,f32); 4]> {
+    let (a,b,c) = (g.x.dot(g.x),g.y.dot(g.y),g.z.dot(g.z))
+    let (x,y) = if a <= b && a <= c { (g.y,g.z) } else if b <= c { (g.z,g.x) } else { (g.x,g.y) }
+    let out: [(f32,f32); 4] = [(0.0,0.0); 4]
+    let signs = [(-1.0f32,-1.0f32),(1.0,-1.0),(1.0,1.0),(-1.0,1.0)]
+    for i in 0..4 {
+        let d = g.center.add(x.mul(signs[i].0)).add(y.mul(signs[i].1)).sub(v.eye)
+        let depth = d.dot(v.forward)
+        if depth <= v.near { return .None }
+        let scale = if v.flat { 1.0 } else { 1.0/depth }
+        out[i] = (d.dot(v.right)*scale,d.dot(v.up)*scale)
+    }
+    .Some(out)
+}
+
+/// Whether two panes share any part of the picture: some side of one would
+/// have the whole other beyond it if they did not.
+priv fn panes_meet(v: EffectView, a: GlassItem, b: GlassItem) -> bool {
+    let .Some(p) = pane_corners(v,a) else { return true }
+    let .Some(q) = pane_corners(v,b) else { return true }
+    for (one,two) in [(p,q),(q,p)] {
+        for i in 0..4 {
+            let from = one[i]
+            let to = one[(i+1)%4]
+            let (nx,ny) = (to.1-from.1,from.0-to.0)
+            // The corner across tells which way is in.
+            let inward = (one[(i+2)%4].0-from.0)*nx+(one[(i+2)%4].1-from.1)*ny
+            let beyond = true
+            for c in two { if ((c.0-from.0)*nx+(c.1-from.1)*ny)*inward > 0.0 { beyond = false } }
+            if beyond { return false }
+        }
+    }
+    true
+}
+
+priv fn covers(v: EffectView, a: GlassItem, b: GlassItem) -> bool {
+    if v.apart(a.center,b.center) > a.radius+b.radius { return false }
+    if a.pane && b.pane && !panes_meet(v,a,b) { return false }
+    let s = pane_side(b,a)
+    if s != 0 { return s > 0 }
+    pane_side(a,b) < 0
+}
+
+priv fn sort_glass(mut items: Vec<GlassItem>, v: EffectView) {
+    items.sort_by { a, b => if a.depth > b.depth { std.Ordering.Less } else if a.depth < b.depth { .Greater } else { .Equal } }
+    let n = items.len()
+    if n > GLASS_EXACT { return }
+    for i in 0..n {
+        // The farthest that covers none of the others comes next.
+        for k in i..n {
+            let clear = true
+            for j in i..n { if j != k && covers(v,items[k],items[j]) { clear = false; break } }
+            if !clear { continue }
+            let pick = items[k]
+            let at = k
+            while at > i {
+                items[at] = items[at-1]
+                at -= 1
+            }
+            items[i] = pick
+            break
+        }
+    }
+}
+
+/// Whether the line of sight through a point meets the pane itself.
+priv fn seen_through(v: EffectView, g: GlassItem, at: Vec3, size: f32) -> bool {
+    let n = g.plane.xyz()
+    let way = v.toward(at)
+    let slope = way.dot(n)
+    if slope.abs() < 0.0001 { return false }
+    let off = at.sub(way.mul((n.dot(at)+g.plane.w)/slope)).sub(g.center)
+    for side in [g.x,g.y,g.z] {
+        let long = side.length().max(0.000001)
+        if off.dot(side).abs()/long > long+size { return false }
+    }
+    true
+}
+
+/// How many see-through meshes are drawn before something at `at`.
+priv fn glass_before(items: [GlassItem], v: EffectView, at: Vec3, size: f32) -> u64 {
+    let n = items.len()
+    if n == 0 { return 0 }
+    let depth = v.depth(at)
+    let slot: u64 = 0
+    for g in items { if g.depth > depth { slot += 1 } }
+    if n > GLASS_EXACT { return std.num.min(slot,4095) }
+    let low: u64 = 0
+    let high = n
+    for i in 0..n {
+        let g: view GlassItem = items[i]
+        if v.apart(at,g.center) > g.radius+size || (g.pane && !seen_through(v,g,at,size)) { continue }
+        let front = if g.pane { g.plane.xyz().dot(at)+g.plane.w > 0.0 } else { depth < g.depth }
+        if front { low = i+1 } else if high == n { high = i }
+    }
+    std.num.max(std.num.min(slot,high),low)
+}
+
+priv fn lamps_at(lamps: [(Vec3,PointLight)], at: Vec3) -> Vec3 {
+    let sum = Vec3 {}
+    for (place,lamp) in lamps {
+        let d = place.sub(at)
+        let far = d.dot(d)
+        let fade = 1.0-far/(lamp.range*lamp.range)
+        if fade > 0.0 { sum = sum.add(lamp.light.mul(fade*fade/(0.12+far))) }
+    }
+    // A cloud is lit from every side by about half of what faces a lamp.
+    sum.mul(0.5/std.f32.PI)
+}
+
+priv fn EffectPlan.add_quad(mut p: EffectPlan, v: EffectView, q: EffectQuad) {
+    let middle = q.a.add(q.b).add(q.c).add(q.d).mul(0.25)
+    let depth = v.depth(middle).max(0.0)
+    let slot = glass_before(p.glass,v,middle,q.a.sub(q.d).length()*0.5)
+    // Far to near inside a slot. The number keeps equals in a fixed order.
+    p.keys.push((slot << 52) | ((std.u32.MAX-depth.to_bits()).to_u64() << 20) | p.quads.len())
+    p.soft = p.soft || q.soft > 0.0
+    p.quads.push(q)
+}
+
+priv fn gather_particles(mut p: EffectPlan, w: World, v: EffectView, camera: Frustum) {
+    let e: view Effects = w.effects
+    let share = w.quality.level().particles
+    for x in e.particles {
+        if x.pick >= share { continue }
+        let m = e.sources[x.source.to_u64()].look
+        let age = (e.clock-x.born).to_f32()
+        let u = (age/x.life).clamp(0.0,1.0)
+        let (at,velocity) = flight(m,x.at,x.velocity,age)
+        let half = std.f32.lerp(m.size,m.size_end,u)*x.size*0.5
+        if half <= 0.0 { continue }
+        let across = velocity.sub(v.forward.mul(velocity.dot(v.forward)))
+        let speed = across.length()
+        let long = if m.stretch > 0.0 { speed*std.f32.min(m.stretch,age)*0.5 } else { 0.0 }
+        if !camera.intersects(Bounds { center: at, radius: half*1.5+long*2.0 }) { continue }
+        let opacity = std.f32.lerp(m.opacity,m.opacity_end,u)
+        if m.fade_in > 0.0 { opacity *= (u/m.fade_in).min(1.0) }
+        // Nothing pops up right in front of the camera.
+        if !v.flat { opacity *= ((v.depth(at)-v.near)/(0.3+half)).clamp(0.0,1.0) }
+        if opacity < 0.002 { continue }
+        let side = Vec3 {}
+        let up = Vec3 {}
+        let middle = at
+        if m.stretch > 0.0 && speed > 0.0001 {
+            let way = across.mul(1.0/speed)
+            side = way.mul(half+long)
+            up = v.forward.cross(way).mul(-half)
+            middle = at.sub(way.mul(long))
+        } else {
+            let (s,c) = std.f32.sin_cos(x.angle+x.spin*age)
+            side = v.right.mul(c*half).add(v.up.mul(s*half))
+            up = v.up.mul(c*half).sub(v.right.mul(s*half))
+        }
+        let color = m.color.lerp(m.color_end,u).extend(opacity)
+        let q = EffectQuad {
+            a: middle.sub(side).add(up), b: middle.add(side).add(up), c: middle.sub(side).sub(up), d: middle.add(side).sub(up),
+            from: color, to: color, sprite: match m.sprite { .Dot => 0.0, .Puff => 1.0, .Ring => 2.0, .Flat => 3.0 },
+            glow: m.glow.clamp(0.0,1.0), soft: m.soft, seed: x.pick, texture: map_number(w.assets,m.texture),
+        }
+        if m.glow < 1.0 { q.lamps = lamps_at(p.lamps,at) }
+        if q.texture != 0 && m.cells > 1 {
+            let last = m.cells*m.cells-1
+            let cell = std.num.min((u*(last+1).to_f32()).to_u64(),last)
+            let one = 1.0/m.cells.to_f32()
+            q.uv = v4((cell%m.cells).to_f32()*one,(cell/m.cells).to_f32()*one,one,one)
+        }
+        p.add_quad(v,q)
+    }
+}
+
+/// The sprite number of trails: both sides fade out, the ends do not.
+priv const BAND: f32 = 4.0
+
+@derive(Copy)
+priv struct TrailCut { a: Vec3, b: Vec3, age: f32 }
+
+priv fn gather_trails(mut p: EffectPlan, w: World, v: EffectView, camera: Frustum) {
+    let now = w.effects.clock
+    for t in w.effects.trails {
+        if !t.used || t.points.len() < 2 || t.look.life <= 0.0 { continue }
+        let life = t.look.life.to_f64()
+        let step = life/std.num.clamp(t.look.pieces,2,256).to_f64()
+        let texture = map_number(w.assets,t.look.texture)
+        let last = t.points.len()
+        while last >= 2 {
+            let first = last-1
+            while first > 0 && !t.points[first].first { first -= 1 }
+            if last-first >= 2 { trail_quads(mut p,t,first,last,now,life,step,texture,v,camera) }
+            last = first
+        }
+    }
+}
+
+/// Cut one stroke at moments a fixed time apart, however many frames there were.
+priv fn trail_quads(mut p: EffectPlan, t: TrailState, first: u64, last: u64, now: f64, life: f64, step: f64, texture: u64, v: EffectView, camera: Frustum) {
+    let newest = t.points[last-1].time
+    let oldest = std.f64.max(t.points[first].time,now-life)
+    if newest <= oldest { return }
+    let cuts: Vec<TrailCut> = []
+    let k = last-2
+    let time = newest
+    let grid = std.f64.floor((now-newest)/step)+1.0
+    while true {
+        while k > first && t.points[k].time > time { k -= 1 }
+        let (a,b) = trail_at(t.points,k,time)
+        cuts.push(TrailCut { a, b, age: ((now-time)/life).to_f32().clamp(0.0,1.0) })
+        if time <= oldest { break }
+        time = std.f64.max(now-grid*step,oldest)
+        grid += 1.0
+    }
+    let half = Vec3 {}
+    let before: Option<(Vec3,Vec3,f32)> = .None
+    for i in 0..cuts.len() {
+        let c = cuts[i]
+        let a = c.a
+        let b = c.b
+        if !t.edge {
+            let way = cuts[if i > 0 { i-1 } else { 0 }].a.sub(cuts[std.num.min(i+1,cuts.len()-1)].a)
+            let across = way.cross(v.toward(a)).unit()
+            if across.dot(across) > 0.5 { half = across.mul(0.5*t.look.width) }
+            a = c.a.sub(half.mul(1.0-c.age))
+            b = c.a.add(half.mul(1.0-c.age))
+        }
+        if before is .Some(o) && (o.0.sub(a).length() > 0.00001 || o.1.sub(b).length() > 0.00001) {
+            let middle = a.add(b).add(o.0).add(o.1).mul(0.25)
+            let radius = middle.sub(a).length().max(middle.sub(b).length()).max(middle.sub(o.0).length()).max(middle.sub(o.1).length())
+            if camera.intersects(Bounds { center: middle, radius }) {
+                p.add_quad(v,EffectQuad {
+                    a: o.0, b: a, c: o.1, d: b,
+                    from: t.look.color.lerp(t.look.color_end,o.2).extend(t.look.opacity*(1.0-o.2)),
+                    to: t.look.color.lerp(t.look.color_end,c.age).extend(t.look.opacity*(1.0-c.age)),
+                    uv: v4(o.2,0.0,c.age-o.2,1.0), sprite: if texture == 0 { BAND } else { 3.0 }, glow: t.look.glow.clamp(0.0,1.0), soft: t.look.soft,
+                    lamps: if t.look.glow < 1.0 { lamps_at(p.lamps,middle) } else { Vec3 {} }, texture,
+                })
+            }
+        }
+        before = .Some((a,b,c.age))
+    }
+}
+
+/// Called at the end of RenderPlan.extract, when the see-through meshes are known.
+/// True when something wants to know how far away the opaque surfaces are.
+priv fn gather_effects(mut p: EffectPlan, w: World, camera: Frustum) -> bool {
+    let e: view Effects = w.effects
+    if e.shown { gather_marks(mut p,w,camera) }
+    if p.glass.is_empty() && (!e.shown || (e.particles.is_empty() && e.trails.is_empty())) { return false }
+    let v = effect_view(w.camera)
+    sort_glass(mut p.glass,v)
+    for i in 0..w.lights.len() {
+        let lamp = w.lights.values[i]
+        if lamp.range <= 0.0 || !w.visible(w.lights.owners[i]) { continue }
+        if w.global(w.lights.owners[i]) is .Some(m) { p.lamps.push((m.w.xyz(),lamp)) }
+    }
+    if e.shown {
+        gather_particles(mut p,w,v,camera)
+        gather_trails(mut p,w,v,camera)
+    }
+    for f in e.figures {
+        if p.figures.len() == MAX_FIGURES*2 { break }
+        if !w.visible(f.entity) { continue }
+        let .Some(m) = w.global(f.entity) else { continue }
+        let middle = m.point(f.center)
+        let up = m.y.xyz().unit().mul((f.height*0.5-f.radius).max(0.0))
+        p.figures.push(middle.sub(up).extend(f.radius))
+        p.figures.push(middle.add(up).extend(f.keep.clamp(0.0,1.0)))
+    }
+    p.keys.sort_u64()
+    let slot: u64 = 0
+    for key in p.keys {
+        while slot < (key >> 52) {
+            p.runs.push(EffectRun { glass: true, first: slot, count: 1 })
+            slot += 1
+        }
+        let q = p.quads[key & 1048575]
+        let n = p.runs.len()
+        if n > 0 && !p.runs[n-1].glass && p.runs[n-1].texture == q.texture { p.runs[n-1].count += 1 }
+        else { p.runs.push(EffectRun { first: p.rows.len()/QUAD_ROWS, count: 1, texture: q.texture }) }
+        p.rows.push(q.a.extend(q.sprite))
+        p.rows.push(q.b.extend(q.glow))
+        p.rows.push(q.c.extend(q.soft))
+        p.rows.push(q.d.extend(q.seed))
+        p.rows.push(q.from)
+        p.rows.push(q.to)
+        p.rows.push(q.uv)
+        p.rows.push(q.lamps.extend(q.a.sub(q.c).length()))
+    }
+    while slot < p.glass.len() {
+        p.runs.push(EffectRun { glass: true, first: slot, count: 1 })
+        slot += 1
+    }
+    w.quality.level().soft_particles && p.soft
+}

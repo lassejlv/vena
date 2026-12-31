@@ -132,6 +132,8 @@ priv struct PipeSpec {
     output: Pixels = .Hdr,
     samples: u64 = 1,
     blend: Blend = .Opaque,
+    /// The shader has multiplied its color by the opacity already.
+    premultiplied: bool = false,
     depth: DepthUse = .None,
     faces: Faces = .Both,
     wire: bool = false,

@@ -104,6 +104,10 @@ priv fn prepare_bank(doc: Scene, names: SceneNames, files: SourceSet) -> Publish
         let color = scene_color(m)?
         let material = Material {color,roughness:m.roughness,metallic:m.metallic,emission:color.mul(m.emission)}
         material.normal_scale = m.normal_scale
+        if m.opacity < 1.0 {
+            material.opacity = m.opacity
+            material.blend = .Alpha
+        }
         material.texture = scene_image(mut store,mut textures,files,m.id,"texture",m.texture)?
         material.normal_texture = scene_image(mut store,mut textures,files,m.id,"normal_texture",m.normal_texture)?
         material.surface_texture = scene_image(mut store,mut textures,files,m.id,"surface_texture",m.surface_texture)?

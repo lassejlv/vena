@@ -44,7 +44,7 @@ Both games accept `--level FILE`.
 |---|---|
 | `settings` | Numbers for the game's own rules, read with `doc.setting("speed", 5.2)` |
 | `meshes` | `box`, `sphere`, `cylinder` or `torus` with sizes in metres |
-| `materials` | `#RRGGBB` color, `metallic`, `roughness`, `emission` and optional PNGs: `texture`, `normal_texture` with `normal_scale`, `surface_texture` and `emission_texture`. See [maps](rendering.md#maps) |
+| `materials` | `#RRGGBB` color, `metallic`, `roughness`, `emission`, `opacity` below 1 for [see-through](effects.md#see-through-meshes) ones, and optional PNGs: `texture`, `normal_texture` with `normal_scale`, `surface_texture` and `emission_texture`. See [maps](rendering.md#maps) |
 | `prefabs` | A `.glb` model, or a `.prefab.json` list of mesh parts |
 | `objects` | Everything placed in the level |
 

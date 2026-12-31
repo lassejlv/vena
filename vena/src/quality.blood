@@ -22,24 +22,26 @@ pub struct QualityLevel {
     /// Image: width of the reflected environment, and smoothing over several frames.
     reflections: u64,
     temporal: bool,
-    /// Effects: share of the particles that a game asks for, and decals in view.
+    /// Effects: share of the particles that a game asks for, and marks in view.
     particles: f32,
     decals: u64,
+    /// Effects: particles fade out where they meet a surface. It takes the motion pass.
+    soft_particles: bool,
 }
 
 pub fn Quality.level(q: Quality) -> QualityLevel {
     match q {
         .Low => QualityLevel {
             samples: 1, sun_shadow: 1024, lamps: 64,
-            cascades: 2, lamp_shadows: 1, lamp_shadow_size: 256, reflections: 64, temporal: false, particles: 0.35, decals: 32,
+            cascades: 2, lamp_shadows: 1, lamp_shadow_size: 256, reflections: 64, temporal: false, particles: 0.35, decals: 32, soft_particles: false,
         },
         .Medium => QualityLevel {
             samples: 4, sun_shadow: 2048, lamps: 128,
-            cascades: 3, lamp_shadows: 3, lamp_shadow_size: 384, reflections: 128, temporal: false, particles: 0.7, decals: 64,
+            cascades: 3, lamp_shadows: 3, lamp_shadow_size: 384, reflections: 128, temporal: false, particles: 0.7, decals: 64, soft_particles: true,
         },
         .High => QualityLevel {
             samples: 4, sun_shadow: 8192, lamps: 256,
-            cascades: 4, lamp_shadows: 6, lamp_shadow_size: 512, reflections: 256, temporal: true, particles: 1.0, decals: 128,
+            cascades: 4, lamp_shadows: 6, lamp_shadow_size: 512, reflections: 256, temporal: true, particles: 1.0, decals: 128, soft_particles: true,
         },
     }
 }

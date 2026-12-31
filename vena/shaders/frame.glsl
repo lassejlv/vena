@@ -43,9 +43,11 @@ struct Lights {
     vec4 upward;    // xyz the same to the top edge, w offset of a slice
 };
 
-// Image: exposure, bloom, and later jitter and the previous frame.
+// Image: exposure, bloom, and what smoothing over several frames needs.
 struct Picture {
-    vec4 tone;      // x exposure, y bloom strength
+    mat4 before;    // world to clip space in the last frame, without jitter
+    vec4 tone;      // x exposure, y bloom strength, z which PictureView
+    vec4 shift;     // xy this frame's jitter in clip space
 };
 
 // Effects: whatever particles, trails and decals need from the frame.

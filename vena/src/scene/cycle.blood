@@ -33,11 +33,14 @@ priv fn offscreen<G: std.Storable>(mut app: App<G>, frames: u64, cfg: Benchmark,
 priv fn renderer_usage(r: Renderer) -> GpuUsage {
     let used = GpuUsage {buffers:0,textures:0}
     for m in r.meshes { for id in [m.vertices,m.indices,m.weights,m.tangents] { if id != 0 { used.buffers += 1 } } }
-    for s in [r.instances,r.palette,r.lamps,r.cells,r.cell_rows,r.hud] { used.buffers += gfx_stream_count(s) }
+    for s in [r.instances,r.palette,r.lamps,r.cells,r.cell_rows,r.hud,r.earlier] { used.buffers += gfx_stream_count(s) }
     for id in r.color_maps { if id != 0 { used.textures += 1 } }
     for id in r.data_maps { if id != 0 { used.textures += 1 } }
+    let extra = effect_usage(r.effects)
+    used.buffers += extra.buffers
+    used.textures += extra.textures
     let i = r.images
-    for id in [r.white,r.flat,r.sun_map.id,r.lamp_map.id,r.atlas,i.color,i.samples,i.depth,i.glow,i.scratch] { if id != 0 { used.textures += 1 } }
+    for id in [r.white,r.flat,r.sun_map.id,r.lamp_map.id,r.atlas,i.color,i.samples,i.depth,i.glow,i.scratch,r.motion.motion,r.motion.depth] { if id != 0 { used.textures += 1 } }
     used
 }
 

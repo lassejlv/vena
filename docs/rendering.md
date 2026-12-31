@@ -46,6 +46,7 @@ Colors supplied to `Material` and the HUD are linear. `vena.srgb(0xRRGGBB)` conv
 - A normal map needs `Mesh.tangents`. The importer reads them from the file or works them out. For your own meshes the renderer works them out when they are first drawn with a normal map.
 - Call `mesh.generate_tangents()` yourself when mirrored and unmirrored triangles share vertices. It doubles those vertices, so the mesh can grow.
 - Mirrored UVs and mirrored objects (negative scale) both keep their relief the right way round.
+- `blend: .Alpha` with `opacity` makes a [see-through material](effects.md#see-through-meshes).
 - Materials without the three data and emission maps use the same shaders as before and cost the same.
 
 `blood run gallery.main --release -- --scene surfaces` shows all of it: one relief lit from four sides, mirrored copies, and roughness from 0 to 1 with and without metal.
@@ -81,13 +82,13 @@ If your game also ships as an app, use `vena.asset_path("assets/beacon.glb")` in
 
 - One embedded binary buffer. Indexed or non-indexed triangles, strided attributes, normals, vertex colors, UV0 and embedded PNG base color. The macOS file loader uses ImageIO for JPEGs. The in-memory `import_glb` path is pure Blood and expects PNGs.
 - Scene roots, local TRS and decomposable node matrices. Shared mesh references and multiple primitives per mesh.
-- Metallic and roughness factors, base-color factor, emission factor and strength (`KHR_materials_emissive_strength`), double-sided materials, OPAQUE and MASK modes.
+- Metallic and roughness factors, base-color factor, emission factor and strength (`KHR_materials_emissive_strength`), double-sided materials, OPAQUE, MASK and BLEND modes.
 - Normal, metallic-roughness and emission maps on UV0. Tangents from the file, or worked out when a material has a normal map.
 - For [custom renderers](#bring-your-own-renderer) only: clearcoat factors, a second UV set in `Mesh.uv1` and material names in `Prefab.material_names`. The built-in renderer ignores them.
 - GPU linear blend skinning, inverse bind matrices, and translation, rotation, and scale channels. STEP, LINEAR and CUBICSPLINE interpolation. Pass `false` as the fourth argument of `Clip.apply` to clamp instead of looping. The fifth argument blends a clip into the current pose.
 - Invalid references and truncated chunks return an error. Rejected geometry is rolled back from the destination assets.
 
-[The glTF 2.0 specification](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html) defines the format. This importer does not implement external resources, KTX images, sparse accessors, Draco or meshopt compression, required extensions, morph weights or alpha blending. A normal, metallic-roughness or emission map on another UV set is left out. Occlusion maps are ignored. Unsupported optional properties may be ignored. Use trusted development assets.
+[The glTF 2.0 specification](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html) defines the format. This importer does not implement external resources, KTX images, sparse accessors, Draco or meshopt compression, required extensions or morph weights. A normal, metallic-roughness or emission map on another UV set is left out. Occlusion maps are ignored. Unsupported optional properties may be ignored. Use trusted development assets.
 
 ## Quality
 
@@ -103,8 +104,9 @@ If your game also ships as an app, use `vena.asset_path("assets/beacon.glb")` in
 | Pixels across one of a lamp's six maps | 256 | 384 | 512 | yes |
 | Width of the reflected environment | 64 | 128 | 256 | reserved |
 | Temporal anti-aliasing | off | off | on | reserved |
-| Share of particles | 0.35 | 0.7 | 1 | reserved |
-| Decals in view | 32 | 64 | 128 | reserved |
+| Share of particles | 0.35 | 0.7 | 1 | yes. See [effects](effects.md#what-it-costs) |
+| Marks in view | 32 | 64 | 128 | yes |
+| Particles fade at surfaces | off | on | on | yes. It takes the motion pass |
 
 Reserved numbers are proposals. Whoever builds the feature sets them.
 
@@ -154,7 +156,7 @@ In the test vault, 53 lamps reach the view and a pixel goes through 6.4 of them 
 | `SunShadow` | `shadows.blood` | the one map that a game places, or up to four cascades in one image |
 | `LampShadows` | `shadows.blood` | six squares for each lamp with a shadow, in one image |
 | `Motion` | `picture.blood` | reserved: motion vectors and readable depth |
-| `Scene` | `surfaces.blood` | the layers `Sky`, `Opaque`, `Decals`, `Transparent` and `Particles` in one multisampled pass. The last three are in `effects.blood`, reserved |
+| `Scene` | `surfaces.blood` | the layers `Sky`, `Opaque`, `Decals` and `Transparent` in one multisampled pass. The last two are in `effects.blood`. `Transparent` holds see-through meshes, particles and trails in [one sorted list](effects.md) |
 | `Exposure`, `Temporal` | `picture.blood` | reserved |
 | `Bloom` | `picture.blood` | bright pixels, blurred at quarter size |
 | `Finish` | `picture.blood` | exposure and tone mapping, then the HUD from `overlay.blood` |

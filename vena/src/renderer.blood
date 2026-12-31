@@ -13,7 +13,7 @@ priv enum FramePass {
     SunShadow,
     /// frame/shadows.blood: six squares for each lamp with a shadow.
     LampShadows,
-    /// frame/picture.blood, reserved: motion vectors and readable depth.
+    /// frame/motion.blood: motion vectors and readable depth, when something asks.
     Motion,
     /// frame/surfaces.blood: SCENE_LAYERS in one multisampled pass.
     Scene,
@@ -28,10 +28,11 @@ priv enum FramePass {
 }
 priv const FRAME_PASSES: [FramePass; 9] = [.Reflections, .SunShadow, .LampShadows, .Motion, .Scene, .Exposure, .Temporal, .Bloom, .Finish]
 
-/// What the scene pass draws, in order. The last three are frame/effects.blood, reserved.
+/// What the scene pass draws, in order. The last two are frame/effects.blood.
+/// Particles and trails are sorted among the see-through meshes.
 @derive(Copy, Eq, Show)
-priv enum SceneLayer { Sky, Opaque, Decals, Transparent, Particles }
-priv const SCENE_LAYERS: [SceneLayer; 5] = [.Sky, .Opaque, .Decals, .Transparent, .Particles]
+priv enum SceneLayer { Sky, Opaque, Decals, Transparent }
+priv const SCENE_LAYERS: [SceneLayer; 4] = [.Sky, .Opaque, .Decals, .Transparent]
 
 priv struct Renderer {
     gfx: Gfx,
@@ -46,6 +47,9 @@ priv struct Renderer {
     images: Images = Images {},
     list_pipes: Vec<Pipe> = [],
     picture: PicturePipes = PicturePipes {},
+    motion: MotionImages = MotionImages {},
+    /// Matrices of the last frame, see frame/motion.blood.
+    earlier: Stream = Stream {},
     effects: EffectState = EffectState {},
     hud_pipe: Pipe = Pipe {},
     // Assets, in the order of the store that `identity` names.
@@ -138,9 +142,10 @@ priv fn stop_renderer(mut r: Renderer) needs { Platform } {
     for m in r.meshes { free_mesh(r.gfx,m) }
     for id in r.color_maps { gfx_free_texture(r.gfx,id) }
     for id in r.data_maps { gfx_free_texture(r.gfx,id) }
-    for s in [r.instances,r.palette,r.lamps,r.cells,r.cell_rows,r.hud] { gfx_free_stream(r.gfx,s) }
+    for s in [r.instances,r.palette,r.lamps,r.cells,r.cell_rows,r.hud,r.earlier] { gfx_free_stream(r.gfx,s) }
     for id in [r.white,r.flat,r.sun_map.id,r.lamp_map.id,r.atlas] { gfx_free_texture(r.gfx,id) }
     free_images(r.gfx,r.images)
+    free_motion_images(r.gfx,r.motion)
     for pipe in r.list_pipes { gfx_free_pipe(r.gfx,pipe) }
     close_picture(mut r)
     close_effects(mut r)
@@ -163,6 +168,9 @@ priv fn draw_frame(mut r: Renderer, mut w: World, mut plan: RenderPlan, output: 
     upload_assets(mut r,w.assets)?
     ready_shadows(mut r,w.assets,plan)?
     ready_list(mut r,w.assets,plan.color,.Surface)?
+    ready_motion(mut r,plan)?
+    if r.motion.depth != 0 { ready_list(mut r,w.assets,plan.color,.Motion)? }
+    ready_effects(mut r,w.assets,plan.effects)?
     draw_scene_notices(mut w,aspect)
     prepare_overlay(mut r,w.hud)?
     send_frame(mut r,plan)?

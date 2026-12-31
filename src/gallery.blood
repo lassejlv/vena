@@ -1,7 +1,7 @@
 namespace gallery
 
 @derive(Copy, Eq, Show)
-priv enum Scene { Cube, Wave, Model, Surfaces, Vault, Court }
+priv enum Scene { Cube, Wave, Model, Surfaces, Vault, Court, Effects, Compare }
 @derive(Copy, Eq)
 priv enum Mode { Window, Snapshot, Cpu, Gpu, Lights, Help }
 
@@ -23,13 +23,19 @@ priv struct Config {
     vsync: bool = true,
     no_shadows: bool = false,
     no_bloom: bool = false,
+    /// Frames per second on the way to `time`, for scenes with effects.
+    rate: u64 = 60,
+    no_figures: bool = false,
+    /// Degrees to walk around the scene before it starts.
+    turn: f32 = 0.0,
+    show: vena.PictureView = .Final,
 }
 
 priv struct Usage { message: str }
 
 priv fn help() -> str {
     r#"Vena | native Metal examples
-  blood run -- [--scene beacon|cube|wave|surfaces|vault|court] [--count N]
+  blood run -- [--scene beacon|cube|wave|surfaces|vault|court|effects|compare] [--count N]
   --model FILE       View a binary glTF model and play a clip (--clip N)
   --snapshot FILE    Render a PNG without opening a window
   --time SECONDS     Initial scene time
@@ -40,7 +46,11 @@ priv fn help() -> str {
   --frames N         Frame limit (benchmark default 180)
   --width W --height H --samples 1|4
   --quality low|medium|high
+  --show motion|depth  Draw movement or distance instead of the picture
   --no-retina --no-vsync --no-shadows --no-bloom
+  --rate N           Play effects up to --time at N frames per second
+  --no-figures       Let effects cover the figures
+  --turn DEGREES     Start from another side
 
 Drag to orbit, right drag to pan, scroll to zoom, R to reset.
 Space pauses motion, L toggles shadows, F toggles wireframe,
@@ -70,18 +80,23 @@ priv fn options(args: [str]) -> Config fails { Usage } {
             "--no-vsync" => c.vsync = false,
             "--no-shadows" => c.no_shadows = true,
             "--no-bloom" => c.no_bloom = true,
+            "--no-figures" => c.no_figures = true,
             _ => {
                 if i >= args.len() { fail Usage { message: "Unknown or incomplete option '$flag'" } }
                 let arg: view str = args[i]
                 i += 1
                 match flag {
                     "--scene" => c.scene = match arg {
-                        "beacon" => .Model, "cube" => .Cube, "wave" => .Wave, "surfaces" => .Surfaces, "vault" => .Vault, "court" => .Court,
+                        "beacon" => .Model, "cube" => .Cube, "wave" => .Wave, "surfaces" => .Surfaces, "vault" => .Vault, "court" => .Court, "effects" => .Effects, "compare" => .Compare,
                         _ => fail Usage { message: "Unknown scene '$arg'" },
                     },
                     "--quality" => c.quality = match arg {
                         "low" => .Low, "medium" => .Medium, "high" => .High,
                         _ => fail Usage { message: "Unknown quality '$arg'" },
+                    },
+                    "--show" => c.show = match arg {
+                        "motion" => .Motion, "depth" => .Depth,
+                        _ => fail Usage { message: "Unknown view '$arg'" },
                     },
                     "--clip" => c.clip = number(arg,0,100000)?,
                     "--model" => {
@@ -96,6 +111,11 @@ priv fn options(args: [str]) -> Config fails { Usage } {
                     "--count" => c.count = number(arg, 1, 1000000)?,
                     "--width" => c.width = number(arg, 64, 8192)?,
                     "--height" => c.height = number(arg, 64, 8192)?,
+                    "--turn" => {
+                        c.turn = std.num.parse_f32(arg) ?? std.f32.MAX
+                        if c.turn.abs() > 360.0 { fail Usage { message: "Expected -360 to 360 degrees" } }
+                    },
+                    "--rate" => c.rate = number(arg, 1, 1000)?,
                     "--frames" => c.frames = number(arg, 1, 1000000)?,
                     "--samples" => {
                         c.samples = number(arg, 1, 4)?
@@ -115,7 +135,8 @@ priv fn options(args: [str]) -> Config fails { Usage } {
 
 priv fn fmt(n: f64) -> str { std.text.fmt_f64_fixed(n, 3) }
 priv fn stats(s: vena.Stats) -> str {
-    "${s.visible} visible, ${s.culled} culled, ${s.triangles} triangles, ${s.draws} color draws, ${s.shadow_draws} shadow draws of ${s.shadow_instances} in ${s.shadow_views} squares, ${s.lamps} lamps, ${s.lamp_shadows} with shadows"
+    let extra = if s.effect_draws == 0 { "" } else { ", ${s.quads} particles and trail pieces, ${s.glass} see-through, ${s.mark_corners/3} mark triangles, ${s.effect_draws} effect draws" }
+    "${s.visible} visible, ${s.culled} culled, ${s.triangles} triangles, ${s.draws} color draws, ${s.shadow_draws} shadow draws of ${s.shadow_instances} in ${s.shadow_views} squares, ${s.lamps} lamps, ${s.lamp_shadows} with shadows$extra"
 }
 
 priv fn run(cfg: Config) -> str needs { vena.Platform, std.sys.Fs } fails { vena.EngineError, std.sys.IoError } {
@@ -129,7 +150,7 @@ priv fn run(cfg: Config) -> str needs { vena.Platform, std.sys.Fs } fails { vena
     }
     match cfg.mode {
         .Window => {
-            let name = match cfg.scene { .Cube => "Materials", .Wave => "Wave", .Model => "Model viewer", .Surfaces => "Surfaces", .Vault => "Vault", .Court => "Court" }
+            let name = match cfg.scene { .Cube => "Materials", .Wave => "Wave", .Model => "Model viewer", .Surfaces => "Surfaces", .Vault => "Vault", .Court => "Court", .Effects => "Effects", .Compare => "Before and after" }
             vena.run(mut app, vena.Window {
                 title: "Vena  /  $name", width: cfg.width, height: cfg.height, graphics: samples,
                 vsync: cfg.vsync, retina: cfg.retina, frame_limit: cfg.frames,

@@ -29,7 +29,7 @@
 #define MAP_LOCAL_SHADOW 5
 #define MAP_REFLECTION 6     // Image: reserved, prefiltered environment
 #define MAP_REFLECTION_SCALE 7 // Image: reserved, split-sum table
-#define MAP_DECAL 8          // Effects: reserved
+#define MAP_DECAL 8          // free
 #define MAP_DEPTH 9          // Image, Effects: reserved, depth of the opaque scene
 #define SURFACE_TEXTURES 10
 
@@ -37,4 +37,4 @@
 #define DATA_LIGHTS 0
 #define DATA_CLUSTERS 1      // first row and count for each cell of the view
 #define DATA_LIGHT_ROWS 2    // rows of DATA_LIGHTS, cell by cell
-#define DATA_DECALS 3        // Effects: reserved
+#define DATA_DECALS 3        // free

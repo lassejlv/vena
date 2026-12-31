@@ -27,7 +27,7 @@ priv fn file_material(m: FileMaterial, doc: Glb, images: [TextureId]) -> Materia
     let tex = file_texture(m.pbr.texture,doc,images)?
     let coat = m.extensions.clearcoat ?? FileClearcoat {}
     let glow = m.extensions.emissive ?? FileEmissive {}
-    if m.alpha_mode != "OPAQUE" && m.alpha_mode != "MASK" { fail invalid("expected OPAQUE or MASK material") }
+    if m.alpha_mode != "OPAQUE" && m.alpha_mode != "MASK" && m.alpha_mode != "BLEND" { fail invalid("expected an OPAQUE, MASK or BLEND material") }
     Material {
         color: if c.is_empty() { splat(1.0) } else { v3(c[0],c[1],c[2]) },
         metallic: m.pbr.metal, roughness: m.pbr.roughness, texture: tex,
@@ -35,6 +35,7 @@ priv fn file_material(m: FileMaterial, doc: Glb, images: [TextureId]) -> Materia
         double_sided: m.double_sided,
         alpha_cutoff: if m.alpha_mode == "MASK" { m.cutoff } else { 0.0 },
         opacity: if c.is_empty() { 1.0 } else { c[3] },
+        blend: if m.alpha_mode == "BLEND" { .Alpha } else { .Opaque },
         normal_texture: file_map(m.normal,doc,images)?,
         normal_scale: if m.normal is .Some(n) { n.scale } else { 1.0 },
         surface_texture: file_map(m.pbr.surface,doc,images)?,
