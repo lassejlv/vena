@@ -297,6 +297,27 @@ test "games without effects ask for nothing" {
     assert plan.stats.visible == 1 && plan.stats.effect_draws == 0 && !plan.wants_depth
 }
 
+test "level files and models turn on see-through materials" {
+    provide { std.sys.MemFs } {
+        let doc = Scene {id:"panes",name:"Panes",meshes:[SceneMesh {id:"cube",primitive:"box"}],
+            materials:[SceneMaterial {id:"glass",opacity:0.25},SceneMaterial {id:"stone"}],objects:[SceneObject {id:"pane",mesh:"cube",material:"glass"}]}
+        doc.save("panes.level.json")?
+        assert Scene.load("panes.level.json")? == doc
+        let w = World.new()
+        w.load_scene("panes.level.json",any_scene)?
+        assert w.assets.bank.materials[0].blend == .Alpha && w.assets.bank.materials[0].opacity == 0.25
+        assert w.assets.bank.materials[1].blend == .Opaque
+        doc.materials[0].opacity = 1.5
+        assert (try doc.validate()) is .Err(e) && e.message.contains("opacity")
+    }
+    for (mode,blend) in [("BLEND",Blend.Alpha),("OPAQUE",.Opaque)] {
+        let a = Assets.new()
+        let material = "{\"alphaMode\":\"$mode\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,1,1,0.5]}}"
+        let m = a.material(import_glb(mut a,mapped_file(material,[[1,1,1]]))?.node_parts(0)[0].material)
+        assert m.blend == blend && m.opacity == 0.5
+    }
+}
+
 priv fn area_of(w: World) -> f32 {
     let sum: f32 = 0.0
     for m in w.effects.marks {

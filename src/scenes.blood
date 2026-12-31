@@ -119,6 +119,7 @@ priv fn make_app(cfg: Config) -> vena.App<Game> needs { std.sys.Fs, vena.Platfor
         if cfg.no_figures { app.world.effects.figures.clear() }
         app.add_system(.Update, stage_acts)
         app.game.elapsed = 0.0
+        app.step(0.0)
         for _i in 0..std.f32.round(cfg.time*cfg.rate.to_f32()).to_u64() { app.step(1.0/cfg.rate.to_f64()) }
     }
     app.step(0.0)

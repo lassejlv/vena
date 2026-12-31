@@ -130,7 +130,8 @@ priv fn options(args: [str]) -> Config fails { Usage } {
 
 priv fn fmt(n: f64) -> str { std.text.fmt_f64_fixed(n, 3) }
 priv fn stats(s: vena.Stats) -> str {
-    "${s.visible} visible, ${s.culled} culled, ${s.triangles} triangles, ${s.draws} color draws, ${s.shadow_draws} shadow draws"
+    let extra = if s.effect_draws == 0 { "" } else { ", ${s.quads} particles and trail pieces, ${s.glass} see-through, ${s.mark_corners/3} mark triangles, ${s.effect_draws} effect draws" }
+    "${s.visible} visible, ${s.culled} culled, ${s.triangles} triangles, ${s.draws} color draws, ${s.shadow_draws} shadow draws$extra"
 }
 
 priv fn run(cfg: Config) -> str needs { vena.Platform, std.sys.Fs } fails { vena.EngineError, std.sys.IoError } {
