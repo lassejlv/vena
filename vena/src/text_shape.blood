@@ -126,7 +126,9 @@ priv fn find_lookups(d: [u8], table: u64, script: u64, tags: [u64]) -> Vec<u64> 
 priv fn run_lookups(mut s: Shaper, mut glyphs: Vec<Glyph>, script: u64, tags: [u64], form: u8 = 0) {
     let table = if s.places { s.face.gpos } else { s.face.gsub }
     s.lookups = table+be16(s.face.data,table+8)
+    let marked = glyphs.any { g => g.kind == 3 }
     for index in find_lookups(s.face.data,table,script,tags) {
+        if s.places && !marked && places_marks(s,index) { continue }
         let skip = lookup_skip(s,index)
         let starts = lookup_starts(s,index)
         let i: u64 = 0
@@ -141,6 +143,15 @@ priv fn run_lookups(mut s: Shaper, mut glyphs: Vec<Glyph>, script: u64, tags: [u
             i = if next > i { next } else { i+1 }
         }
     }
+}
+
+/// Whether a lookup only sets marks, which most lines have none of.
+priv fn places_marks(s: Shaper, index: u64) -> bool {
+    let d = s.face.data
+    let at = s.lookups+be16(d,s.lookups+2+index*2)
+    let kind = be16(d,at)
+    if kind == 9 { kind = be16(d,at+be16(d,at+6)+2) }
+    kind >= 4 && kind <= 6
 }
 
 /// A quick filter for lookups with many parts: one bit for each low byte of a
