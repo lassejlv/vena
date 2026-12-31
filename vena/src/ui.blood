@@ -66,31 +66,7 @@ priv fn ui_count(text: str) -> f32 {
 /// Lines no wider than the width. A word that is wider on its own is cut, so
 /// nothing runs out of its box in any language.
 priv fn ui_wrap(hud: Hud, text: str, style: Label, width: f32) -> Vec<str> {
-    let lines: Vec<str> = []
-    let line = ""
-    for word in text.split(" ") {
-        if word.is_empty() { continue }
-        let next = if line.is_empty() { word.clone() } else { "$line $word" }
-        if hud.measure(next,style) <= width {
-            line = next
-            continue
-        }
-        if !line.is_empty() { lines.push(line.clone()) }
-        line = ""
-        let from: u64 = 0
-        for i in 1..word.len() {
-            if !ui_first_byte(word.byte(i)) { continue }
-            let end = i+1
-            while end < word.len() && !ui_first_byte(word.byte(end)) { end += 1 }
-            if hud.measure(word[from..end],style) > width {
-                lines.push(word[from..i].clone())
-                from = i
-            }
-        }
-        line = word[from..].clone()
-    }
-    if !line.is_empty() { lines.push(line.clone()) }
-    lines
+    if text.is_empty() { [] } else { hud.wrap(text,width,style) }
 }
 
 priv fn ui_widest(hud: Hud, lines: [str], style: Label) -> f32 {

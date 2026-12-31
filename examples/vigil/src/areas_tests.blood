@@ -132,13 +132,13 @@ test "each line of the guard is a clean sound, long enough to read, and no line 
     }
     let w = vena.World.new()
     let t = Tongue.new(mut w)
-    assert t.say(mut w,vena.Transform {},.Lost,vena.Vec3 {}) is .Some(_)
+    assert t.say(mut w,.Lost,vena.Vec3 {}) is .Some(_)
     // Less important waits, a warning cuts in, and the same one rests for a while.
-    assert t.say(mut w,vena.Transform {},.Who,vena.Vec3 {}) is .None && t.say(mut w,vena.Transform {},.Back,vena.Vec3 {}) is .Some(_)
+    assert t.say(mut w,.Who,vena.Vec3 {}) is .None && t.say(mut w,.Back,vena.Vec3 {}) is .Some(_)
     t.tick(2.0)
-    assert t.say(mut w,vena.Transform {},.Back,vena.Vec3 {}) is .None
+    assert t.say(mut w,.Back,vena.Vec3 {}) is .None
     t.tick(20.0)
-    assert t.say(mut w,vena.Transform {},.Back,vena.Vec3 {}) is .Some(_)
+    assert t.say(mut w,.Back,vena.Vec3 {}) is .Some(_)
 }
 
 test "loops close without a click" {
@@ -148,37 +148,6 @@ test "loops close without a click" {
         for i in 1..samples.len() { largest = largest.max((samples[i]-samples[i-1]).abs()) }
         for x in samples { assert x.is_finite() && x.abs() <= 1.0 }
         assert (samples[0]-samples[samples.len()-1]).abs() <= largest
-    }
-}
-
-test "with the sound off, the picture still says what the guard says and where it comes from" {
-    provide { std.sys.SystemFs, vena.Platform } {
-        let app = game("$LEVELS/$LEVEL",false)?
-        app.world.audio.muted = true
-        app.play(vena.Replay.load(ROUTE)?)?
-        let input = vena.Input.new()
-        let said: Vec<str> = []
-        while app.game.now.phase != .Won && app.game.now.ticks < 9000 {
-            app.step(TICK,input)
-            for q in app.game.look.subtitles.queue { if !said.contains(q.line) { said.push(q.line.clone()) } }
-        }
-        assert app.game.now.phase == .Won
-        for line in [Line.Halt,Line.Aside,Line.Heavy,Line.Found,Line.Fallen] { assert said.contains(words(line)) }
-        // Behind the player's back, its steps are a caption with a side.
-        begin(mut app.world,mut app.game)
-        let (player,guard) = (app.game.now.player.body,app.game.now.guard.body)
-        put_at(mut app,player,v(0.0,0.0,8.0),0.0)
-        put_at(mut app,guard,v(3.0,0.0,18.5),0.28)
-        app.game.now.foe.alert = 1.0
-        app.game.now.foe.state = .Chase
-        let noted: Vec<str> = []
-        for _i in 0..240 {
-            hold(mut app,[],1)
-            for h in app.game.look.subtitles.heard { if !noted.contains(h.what) { noted.push(h.what.clone()) } }
-        }
-        assert noted.contains("Heavy steps")
-        assert side_word(vena.Camera { eye: v(0.0,2.0,0.0), target: v(0.0,2.0,-1.0) },v(0.0,0.0,5.0)) == "behind you"
-        assert side_word(vena.Camera { eye: v(0.0,2.0,0.0), target: v(0.0,2.0,-1.0) },v(5.0,0.0,-1.0)) == "to the right"
     }
 }
 

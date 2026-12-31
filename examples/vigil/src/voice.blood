@@ -188,30 +188,30 @@ pub fn Tongue.tick(mut t: Tongue, dt: f32) {
 }
 
 /// It carries over the fight, and nothing takes its place.
-priv fn spoken(w: vena.World, ear: vena.Transform, at: vena.Vec3) -> Playback {
-    Playback { volume: 0.8, bus: .Voice, at: .Some(at), near: 5.0, reach: 45.0, blocked: blocked(w,ear,at), priority: 220 }
+priv fn spoken(w: vena.World, at: vena.Vec3) -> vena.Playback {
+    vena.Playback { volume: 0.8, bus: .Voice, at: .Some(at), near: 5.0, reach: 45.0, blocked: blocked(w,at), priority: 220 }
 }
 
 /// Say a line, unless something more important is being said or it was just said.
 /// Returns how long it takes, or nothing.
-pub fn Tongue.say(mut t: Tongue, mut w: vena.World, ear: vena.Transform, line: Line, at: vena.Vec3) -> Option<f32> {
+pub fn Tongue.say(mut t: Tongue, mut w: vena.World, line: Line, at: vena.Vec3) -> Option<f32> {
     let .Some(i) = LINES.find_index({ x => x == line }) else { return .None }
     let s = speech(line)
     if t.rests[i] > 0.0 || (t.left > 0.0 && t.rank >= s.rank) { return .None }
     if t.voice is .Some(voice) { w.audio.stop(voice) }
-    let p = spoken(w,ear,at)
-    t.voice = .Some(emit(mut w,ear,t.ids[i],p))
+    let p = spoken(w,at)
+    t.voice = .Some(w.audio.play(t.ids[i],p))
     t.rank = s.rank
     // The next line waits until this one has been read.
-    t.left = reading(words(line),t.seconds[i])+0.15
+    t.left = (0.5+words(line).len().to_f32()/17.0).max(1.2).max(t.seconds[i])+0.15
     t.rests[i] = t.seconds[i]+s.rest
     .Some(t.seconds[i])
 }
 
 /// The voice stays with whoever speaks.
-pub fn Tongue.stay(t: Tongue, mut w: vena.World, ear: vena.Transform, at: vena.Vec3) {
+pub fn Tongue.stay(t: Tongue, mut w: vena.World, at: vena.Vec3) {
     if t.left > 0.0 && t.voice is .Some(voice) {
-        let p = spoken(w,ear,at)
-        adjust(mut w,ear,voice,p)
+        let p = spoken(w,at)
+        w.audio.adjust(voice,p)
     }
 }

@@ -91,15 +91,15 @@ pub fn Sounds.new(mut w: vena.World) -> Sounds {
 }
 
 /// Play an effect. Give it a place and it is heard from there.
-pub fn Sounds.play(mut s: Sounds, mut w: vena.World, ear: vena.Transform, kind: Effect, volume: f32, at: Option<vena.Vec3> = .None) -> Option<vena.Voice> {
+pub fn Sounds.play(mut s: Sounds, mut w: vena.World, kind: Effect, volume: f32, at: Option<vena.Vec3> = .None) -> Option<vena.Voice> {
     let .Some(i) = EFFECTS.find_index({ e => e == kind }) else { return .None }
     s.serial += 1
     let looping = kind == .Gate
     let rate = if looping || recipe(kind).seconds > 0.5 { 1.0 } else { 0.94+0.12*noise(s.serial) }
-    let hidden = if at is .Some(place) { blocked(w,ear,place) } else { 0.0 }
+    let hidden = if at is .Some(place) { blocked(w,place) } else { 0.0 }
     // What warns of a blow goes before everything else in the fight.
     let priority: u8 = if kind is .Windup | .Heavy { 180 } else { 128 }
-    .Some(emit(mut w,ear,s.ids[i],Playback { volume, rate, looping, at, near: 3.0, blocked: hidden, priority }))
+    .Some(w.audio.play(s.ids[i],vena.Playback { volume, rate, looping, at, near: 3.0, blocked: hidden, priority }))
 }
 
 /// Beds and loops that never start or end: the wind over the court, the air of the
@@ -188,35 +188,35 @@ pub fn Ambience.new(mut w: vena.World) -> Ambience {
 }
 
 /// Quiet things that may give way to anything in a fight.
-priv fn murmur(s: Source) -> Playback { Playback { volume: s.volume, looping: s.kind != .Drip, at: .Some(s.at), near: 1.5, reach: 3.0*s.reach, priority: 40 } }
+priv fn murmur(s: Source) -> vena.Playback { vena.Playback { volume: s.volume, looping: s.kind != .Drip, at: .Some(s.at), near: 1.5, reach: 3.0*s.reach, priority: 40 } }
 
-priv fn bed(volume: f32) -> Playback { Playback { volume, looping: true, priority: 60 } }
+priv fn bed(volume: f32) -> vena.Playback { vena.Playback { volume, looping: true, priority: 60 } }
 
 /// Everything starts over after a change to the level.
-pub fn Ambience.start(mut a: Ambience, mut w: vena.World, ear: vena.Transform, sources: [Source]) {
+pub fn Ambience.start(mut a: Ambience, mut w: vena.World, sources: [Source]) {
     for voice in a.beds { w.audio.stop(voice) }
     for voice in a.loops { w.audio.stop(voice) }
-    a.beds = [emit(mut w,ear,a.wind,bed(0.0)),emit(mut w,ear,a.room,bed(0.0))]
+    a.beds = [w.audio.play(a.wind,bed(0.0)),w.audio.play(a.room,bed(0.0))]
     a.loops.clear()
     a.drips.clear()
     for i in 0..sources.len() {
         a.drips.push(0.4+2.5*noise(i*7+5))
         let id = match sources[i].kind { .Flame => a.flame, .Hum => a.hum, .Draught => a.draught, .Drip => a.drop }
         // A drip gets a voice when it falls.
-        if sources[i].kind != .Drip { a.loops.push(emit(mut w,ear,id,murmur(sources[i]))) }
+        if sources[i].kind != .Drip { a.loops.push(w.audio.play(id,murmur(sources[i]))) }
     }
 }
 
-pub fn Ambience.tick(mut a: Ambience, mut w: vena.World, ear: vena.Transform, sources: [Source], wind: f32, room: f32, dt: f32) {
+pub fn Ambience.tick(mut a: Ambience, mut w: vena.World, sources: [Source], wind: f32, room: f32, dt: f32) {
     if a.beds.len() == 2 {
-        adjust(mut w,ear,a.beds[0],bed(wind))
-        adjust(mut w,ear,a.beds[1],bed(room))
+        w.audio.adjust(a.beds[0],bed(wind))
+        w.audio.adjust(a.beds[1],bed(room))
     }
     let k: u64 = 0
     for i in 0..std.num.min(sources.len(),a.drips.len()) {
         let p = murmur(sources[i])
         if p.looping {
-            if k < a.loops.len() { adjust(mut w,ear,a.loops[k],p) }
+            if k < a.loops.len() { w.audio.adjust(a.loops[k],p) }
             k += 1
             continue
         }
@@ -226,6 +226,6 @@ pub fn Ambience.tick(mut a: Ambience, mut w: vena.World, ear: vena.Transform, so
         let n = noise(a.fallen*13+i)
         a.drips[i] = 1.1+3.4*n
         p.rate = 0.85+0.35*n
-        let _ = emit(mut w,ear,a.drop,p)
+        let _ = w.audio.play(a.drop,p)
     }
 }

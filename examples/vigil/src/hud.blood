@@ -15,9 +15,6 @@ priv fn meter(mut hud: vena.Hud, x: f32, y: f32, width: f32, share: f32, trail: 
     hud.rect(x,y,width*share.clamp(0.0,1.0),6.0,color: vena.splat(1.0),opacity: opacity,radius: 3.0)
 }
 
-// About how wide a label is. The faces of the two hosts differ by a tenth.
-priv fn width_of(text: str, size: f32) -> f32 { text.len().to_f32()*size*0.6 }
-
 /// What to say now: something to use first, then the next thing to learn.
 priv fn advice(w: vena.World, g: Vigil, pad: bool) -> (str,str) {
     let key = labels(g.actions,pad)
@@ -115,7 +112,7 @@ priv fn edges(mut hud: vena.Hud, canvas: f32, rgb: u32, strength: f32) {
 priv fn interface(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     let dt = frame.time.delta
     let aspect = frame.input.aspect.max(0.1)
-    let screen = Screen { aspect }
+    let screen = vena.Screen { aspect }
     screen.begin(mut w.hud)
     let canvas = screen.width()
     let pad = frame.input.device == .Gamepad
@@ -145,7 +142,7 @@ priv fn interface(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
             g.look.said = text.clone()
         }
     } else { g.look.saying = (g.look.saying+6.0*dt).min(1.0) }
-    let top = prompt(mut w.hud,screen,g.look.key,g.look.said,g.look.saying*(1.0-dark))
+    let top = w.hud.prompt(screen,g.look.key,g.look.said,g.look.saying*(1.0-dark))
     let camera = w.camera
     g.look.subtitles.tick(dt,camera)
     g.look.subtitles.draw(mut w.hud,screen,camera,top)

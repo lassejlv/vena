@@ -47,7 +47,7 @@ priv struct Look {
     burning: Vec<Burning> = [],
     /// How far the lamp under the court has caught.
     wick: f32 = 0.0,
-    subtitles: Subtitles = Subtitles.new(),
+    subtitles: vena.Subtitles = vena.Subtitles.new(),
     heard: FoeState = .Patrol,
 }
 
@@ -192,7 +192,7 @@ priv fn build(mut w: vena.World, g: Vigil) -> (Scenery,Vec<Spark>) {
 }
 
 /// After every change to the level: find its moving parts again, and furnish it.
-priv fn find_parts(mut w: vena.World, mut s: Scenery, c: Course, ear: vena.Transform) {
+priv fn find_parts(mut w: vena.World, mut s: Scenery, c: Course) {
     s.lamps.clear()
     s.lever = .None
     s.handle = .None
@@ -207,7 +207,7 @@ priv fn find_parts(mut w: vena.World, mut s: Scenery, c: Course, ear: vena.Trans
         }
     }
     furnish(mut w,mut s.shop)
-    s.ambience.start(mut w,ear,c.sources)
+    s.ambience.start(mut w,c.sources)
 }
 
 /// The camera's direction, at the player's place.
@@ -225,28 +225,28 @@ priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
     g.look.mine_at = [g.look.mine_at[1],me]
     g.look.his_at = [g.look.his_at[1],guard]
     let up = v(0.0,1.6,0.0)
-    let ear = listener(w,g)
+    w.audio.listener = listener(w,g)
     for cue in g.cues.clone() {
         match cue {
             .Step { heavy, running } => {
                 if heavy && g.now.foe.state != .Patrol && unseen(w,guard) && guard.sub(me).length() < 16.0 { g.look.subtitles.hear("Heavy steps",.Some(guard),1.2) }
-                let _ = if heavy { s.sounds.play(mut w,ear,.Tread,if running { 0.5 } else { 0.3 },.Some(guard)) }
-                    else { s.sounds.play(mut w,ear,.Step,if running { 0.10 } else { 0.03 }) }
+                let _ = if heavy { s.sounds.play(mut w,.Tread,if running { 0.5 } else { 0.3 },.Some(guard)) }
+                    else { s.sounds.play(mut w,.Step,if running { 0.10 } else { 0.03 }) }
             },
-            .Swing { heavy } => { let _ = if heavy { s.sounds.play(mut w,ear,.Heavy,0.7,.Some(guard)) } else { s.sounds.play(mut w,ear,.Swing,0.34) } },
+            .Swing { heavy } => { let _ = if heavy { s.sounds.play(mut w,.Heavy,0.7,.Some(guard)) } else { s.sounds.play(mut w,.Swing,0.34) } },
             .Windup => {
-                let _ = s.sounds.play(mut w,ear,.Windup,0.55,.Some(guard))
+                let _ = s.sounds.play(mut w,.Windup,0.55,.Some(guard))
                 speak(mut w,mut s,mut g,if g.now.foe.plan == .Sweep { .Back } else { .Aside })
                 if unseen(w,guard) { g.look.subtitles.hear("A maul goes up",.Some(guard),1.2) }
             },
-            .Jump => { let _ = s.sounds.play(mut w,ear,.Jump,0.22) },
+            .Jump => { let _ = s.sounds.play(mut w,.Jump,0.22) },
             .Land(drop) => {
                 let hit = (drop/9.0).clamp(0.0,1.0)
-                let _ = s.sounds.play(mut w,ear,.Land,0.16+0.24*hit)
+                let _ = s.sounds.play(mut w,.Land,0.16+0.24*hit)
                 burst(mut g.look,.Dust,5,me.sub(v(0.0,HIP-0.05,0.0)),v(0.0,0.5,0.0),1.2,0.05,0.35)
             },
             .Cast(at) => {
-                let _ = s.sounds.play(mut w,ear,.Cast,0.4)
+                let _ = s.sounds.play(mut w,.Cast,0.4)
                 burst(mut g.look,.Pale,6,at,vena.Vec3 {},1.6,0.03,0.22,2.0)
                 g.now.follow.shake(0.10)
             },
@@ -254,13 +254,13 @@ priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
                 let mine = b.victim == g.now.player.body
                 let back = b.direction.mul(-1.4).add(up)
                 if mine {
-                    let _ = s.sounds.play(mut w,ear,.Hurt,0.7)
+                    let _ = s.sounds.play(mut w,.Hurt,0.7)
                     s.player.flash = 0.4
                     g.look.hurt = 1.0
                     burst(mut g.look,.Dust,10,b.at,back,2.2,0.06,0.45)
                     g.now.follow.shake(0.55)
                 } else {
-                    let _ = s.sounds.play(mut w,ear,.Hit,if b.bolt { 0.8 } else { 0.6 },.Some(b.at))
+                    let _ = s.sounds.play(mut w,.Hit,if b.bolt { 0.8 } else { 0.6 },.Some(b.at))
                     s.guard.flash = 0.5
                     if g.now.guard.up() { speak(mut w,mut s,mut g,.Found) }
                     burst(mut g.look,.Warm,12,b.at,back,2.6,0.045,0.38)
@@ -269,7 +269,7 @@ priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
             },
             .Blocked { at, bolt } => {
                 // Iron, white sparks that fly wide, and no flash on the guard.
-                let _ = s.sounds.play(mut w,ear,.Block,0.7,.Some(at))
+                let _ = s.sounds.play(mut w,.Block,0.7,.Some(at))
                 burst(mut g.look,.Pale,18,at,forward_of(g.now.guard.facing).mul(1.6).add(v(0.0,1.2,0.0)),4.6,0.042,0.36,6.0)
                 g.look.block = 1.0
                 g.look.warned = 4.0
@@ -279,47 +279,47 @@ priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
             },
             .Dodged(at) => {
                 // The weapon meets the floor where the player was.
-                let _ = s.sounds.play(mut w,ear,.Land,0.4)
+                let _ = s.sounds.play(mut w,.Land,0.4)
                 burst(mut g.look,.Dust,16,at.sub(v(0.0,HIP-0.08,0.0)),v(0.0,1.6,0.0),2.4,0.085,0.6)
                 speak(mut w,mut s,mut g,.Heavy)
                 g.now.follow.shake(0.18)
             },
             .Clang { at, normal, bolt } => {
                 let away = normal.mul(1.8).add(v(0.0,0.8,0.0))
-                let _ = s.sounds.play(mut w,ear,if bolt { .Burst } else { .Clang },if bolt { 0.6 } else { 0.42 },.Some(at))
+                let _ = s.sounds.play(mut w,if bolt { .Burst } else { .Clang },if bolt { 0.6 } else { 0.42 },.Some(at))
                 burst(mut g.look,if bolt { .Pale } else { .Warm },9,at,away,1.7,0.035,0.32)
                 burst(mut g.look,.Dust,5,at,away,1.0,0.055,0.5)
                 if !bolt { g.now.follow.shake(0.20) }
             },
             .NotReady(at) => {
                 // A puff of grey where a bolt would have left.
-                let _ = s.sounds.play(mut w,ear,.Fizzle,0.36)
+                let _ = s.sounds.play(mut w,.Fizzle,0.36)
                 let ahead = forward_of(g.now.player.facing)
                 burst(mut g.look,.Dust,6,at.add(ahead.mul(0.95)).add(v(0.0,0.5,0.0)),ahead.mul(0.6),0.7,0.04,0.4,-1.0)
             },
             .NotYet => {
-                let _ = s.sounds.play(mut w,ear,.Refuse,0.4)
+                let _ = s.sounds.play(mut w,.Refuse,0.4)
                 burst(mut g.look,.Dust,8,g.course.brazier.add(v(0.0,0.7,0.0)),v(0.0,0.8,0.0),0.6,0.06,0.7,-1.0)
             },
             .Kindled => {
-                let _ = s.sounds.play(mut w,ear,.Kindle,0.5)
+                let _ = s.sounds.play(mut w,.Kindle,0.5)
                 burst(mut g.look,.Warm,16,g.course.wick,v(0.0,1.6,0.0),1.0,0.03,0.8,1.0)
             },
             .Pull => {
                 if g.now.guard.up() && g.now.foe.state != .Patrol { speak(mut w,mut s,mut g,.Round) }
-                let _ = s.sounds.play(mut w,ear,.Pull,0.6)
+                let _ = s.sounds.play(mut w,.Pull,0.6)
                 g.now.follow.shake(0.14)
             },
             .Noticed => {
-                let _ = s.sounds.play(mut w,ear,.Notice,0.42,.Some(guard))
+                let _ = s.sounds.play(mut w,.Notice,0.42,.Some(guard))
                 speak(mut w,mut s,mut g,.Halt)
             },
             .Saved => {
-                let _ = s.sounds.play(mut w,ear,.Saved,0.4)
+                let _ = s.sounds.play(mut w,.Saved,0.4)
                 for lamp in s.lamps { if g.now.reached.len() > 0 && g.course.checkpoints[lamp.1].id == g.now.reached[g.now.reached.len()-1] { burst(mut g.look,.Warm,14,middle(w,lamp.0),v(0.0,1.2,0.0),1.1,0.03,0.8,1.0) } }
             },
             .Defeated => {
-                let _ = s.sounds.play(mut w,ear,.Defeat,0.45)
+                let _ = s.sounds.play(mut w,.Defeat,0.45)
                 speak(mut w,mut s,mut g,.Over)
             },
             .Resumed => {
@@ -328,13 +328,13 @@ priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
                 g.look.hurt = 0.0
             },
             .GuardDown => {
-                let _ = s.sounds.play(mut w,ear,.Down,0.6)
+                let _ = s.sounds.play(mut w,.Down,0.6)
                 speak(mut w,mut s,mut g,.Fallen)
                 burst(mut g.look,.Dust,18,guard.sub(v(0.0,HIP-0.1,0.0)),v(0.0,0.8,0.0),2.0,0.08,0.7)
                 g.now.follow.shake(0.35)
             },
             .Lit => {
-                let _ = s.sounds.play(mut w,ear,.Lit,0.5)
+                let _ = s.sounds.play(mut w,.Lit,0.5)
                 burst(mut g.look,.Warm,24,g.course.brazier.add(v(0.0,0.8,0.0)),v(0.0,3.0,0.0),1.8,0.05,1.1,2.0)
                 g.now.follow.shake(0.12)
             },
@@ -356,10 +356,10 @@ priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
     if moving != g.look.moving {
         g.look.moving = moving
         if moving && shifting && g.now.raised is .Some(r) { g.look.subtitles.hear("A gate goes up",.Some(g.course.gates[r].at),2.0) }
-        if moving { s.sounds.gate = s.sounds.play(mut w,ear,.Gate,0.30) }
+        if moving { s.sounds.gate = s.sounds.play(mut w,.Gate,0.30) }
         else if s.sounds.gate is .Some(voice) {
             w.audio.stop(voice)
-            let _ = s.sounds.play(mut w,ear,.Land,0.4)
+            let _ = s.sounds.play(mut w,.Land,0.4)
         }
     }
     g.look.on = .Some(move s)
@@ -370,8 +370,7 @@ priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
 priv fn speak(mut w: vena.World, mut s: Scenery, mut g: Vigil, line: Line) {
     let at = middle(w,g.now.guard.body)
     let cuts = s.tongue.left > 0.0
-    let ear = listener(w,g)
-    if s.tongue.say(mut w,ear,line,at) is .Some(seconds) {
+    if s.tongue.say(mut w,line,at) is .Some(seconds) {
         if cuts { g.look.subtitles.clear() }
         g.look.subtitles.say("Guard",words(line),seconds)
     }
@@ -392,8 +391,8 @@ priv fn dress(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     let .Some(s) = std.mem.replace(mut g.look.on,.None) else { return }
     if g.look.revision != g.revision {
         g.look.revision = g.revision
-        let ear = listener(w,g)
-        find_parts(mut w,mut s,g.course,ear)
+        w.audio.listener = listener(w,g)
+        find_parts(mut w,mut s,g.course)
         g.look.air.set = false
     }
     let dt = if g.menu.open { 0.0 } else { frame.time.delta }
@@ -511,9 +510,9 @@ priv fn dress(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     breathe(mut w,mut g.look.air,g.course,frame.time.delta)
     g.look.burning = lights.clone()
     light_up(mut w,s.lights,lights,middle(w,player).add(g.now.follow.heading(0.0,2.5)))
-    let ear = listener(w,g)
-    s.ambience.tick(mut w,ear,g.course.sources,g.look.air.wind,g.look.air.room,dt)
-    s.tongue.stay(mut w,ear,middle(w,g.now.guard.body))
+    w.audio.listener = listener(w,g)
+    s.ambience.tick(mut w,g.course.sources,g.look.air.wind,g.look.air.room,dt)
+    s.tongue.stay(mut w,middle(w,g.now.guard.body))
     g.look.on = .Some(move s)
 }
 
