@@ -1,0 +1,169 @@
+namespace vena
+
+// One gray texture holds every glyph on screen, drawn at its exact size in
+// pixels. When it fills up it starts over with what the current frame needs, so
+// memory has a ceiling however many characters a game goes through.
+
+/// A drawn glyph in the texture, and where it sits from its place on the baseline.
+@derive(Copy)
+priv struct Spot { x: u64 = 0, y: u64 = 0, width: u64 = 0, height: u64 = 0, left: i64 = 0, top: i64 = 0 }
+
+@derive(Copy)
+priv struct Shelf { y: u64, height: u64, end: u64 = 0 }
+
+@derive(Copy)
+priv struct SheetArea { x: u64, y: u64, width: u64, height: u64 }
+
+priv struct GlyphSheet {
+    side: u64 = 1024,
+    pixels: Vec<u8> = [],
+    shelves: Vec<Shelf> = [],
+    spots: Map<u64,Spot>,
+    /// Areas drawn since the last upload. A renewed sheet goes up whole, to a new texture.
+    patches: Vec<SheetArea> = [],
+    renewed: bool = true,
+    /// Glyphs are drawn at this part of their size when even the largest sheet is too small.
+    detail: f32 = 1.0,
+    /// How many pixels the last frame's glyphs cover at full size.
+    ink: f32 = 0.0,
+}
+
+priv struct GlyphCache {
+    sheet: GlyphSheet,
+    /// Shaped lines, by style and then by text.
+    lines: Vec<Map<str,TextLine>>,
+    held: u64 = 0,
+    own_mark: u64 = 0,
+}
+
+priv const LARGEST_SHEET: u64 = 4096
+priv const LARGEST_GLYPH: f32 = 320.0
+priv const MOST_HELD: u64 = 512
+
+priv fn new_glyphs() -> GlyphCache {
+    GlyphCache { sheet:GlyphSheet { spots:Map.new() },lines:[Map.new() for _ in 0..6] }
+}
+
+priv fn clear_sheet(mut s: GlyphSheet) {
+    s.pixels = Vec.zeroed_u8(s.side*s.side)
+    s.shelves.clear()
+    s.spots.clear()
+    s.patches.clear()
+    s.renewed = true
+}
+
+/// Start over. The second time in one frame means that the frame itself needs more room.
+priv fn make_room(mut s: GlyphSheet, again: bool) {
+    if !again { s.detail = 1.0 } else if s.side < LARGEST_SHEET { s.side *= 2 } else { s.detail *= 0.5 }
+    clear_sheet(mut s)
+}
+
+/// Find a glyph in the sheet or draw it there. None when the sheet is full.
+priv fn find_spot(mut s: GlyphSheet, set: FontSet, face: u64, glyph: u64, eighths: u64, quarter: u64) -> Option<Spot> {
+    let key = (face << 40) | (glyph << 20) | (eighths << 4) | quarter
+    if s.spots.get_view(key) is .Some(spot) { return .Some(spot) }
+    let stamp = stamp_glyph(set.faces[face],glyph,eighths.to_f32()/8.0,quarter.to_f32()/4.0)
+    let spot = Spot { width:stamp.width,height:stamp.height,left:stamp.left,top:stamp.top }
+    if stamp.width > 0 {
+        // A clear pixel around each glyph keeps its neighbours out when it is stretched.
+        let (width,height) = (stamp.width+2,stamp.height+2)
+        let .Some(place) = shelve(mut s,width,height) else { return .None }
+        spot.x = place.0+1
+        spot.y = place.1+1
+        for y in 0..stamp.height {
+            let row = (spot.y+y)*s.side+spot.x
+            for x in 0..stamp.width { s.pixels[row+x] = stamp.ink[y*stamp.width+x] }
+        }
+        s.patches.push(SheetArea { x:place.0,y:place.1,width,height })
+    }
+    s.spots.insert(key,spot)
+    .Some(spot)
+}
+
+priv fn shelve(mut s: GlyphSheet, width: u64, height: u64) -> Option<(u64,u64)> {
+    let bottom: u64 = 0
+    for i in 0..s.shelves.len() {
+        let shelf = s.shelves[i]
+        if height <= shelf.height && shelf.height <= height+height/4+2 && width <= s.side-shelf.end {
+            s.shelves[i].end += width
+            return .Some((shelf.end,shelf.y))
+        }
+        bottom = shelf.y+shelf.height
+    }
+    if width > s.side || height > s.side-bottom { return .None }
+    s.shelves.push(Shelf { y:bottom,height,end:width })
+    .Some((0,bottom))
+}
+
+/// Shape a line once and keep it for the next frames.
+priv fn hold_line(mut c: GlyphCache, set: FontSet, text: str, style: Label) -> u64 {
+    let loose = style.tracking != 0.0
+    let group = font_index(style.font)*2+(if loose { 1u64 } else { 0 })
+    if c.lines[group].get_view(text) is .None {
+        let steps: Vec<f32> = []
+        let line = lay_line(set,group/2,loose,text,mut steps)
+        c.lines[group].insert(text.clone(),move line)
+        c.held += 1
+    }
+    group
+}
+
+/// Turn the overlay into quads for a canvas that is a number of pixels tall.
+priv fn layout_overlay(mut quads: Vec<HudQuad>, mut c: GlyphCache, hud: Hud, pixels: u64) {
+    if c.own_mark != hud.own_mark || c.held > MOST_HELD {
+        if c.own_mark != hud.own_mark { clear_sheet(mut c.sheet) }
+        for group in mut c.lines { group.clear() }
+        c.held = 0
+        c.own_mark = hud.own_mark
+    }
+    if c.sheet.pixels.is_empty() { clear_sheet(mut c.sheet) }
+    let grid = pixels.to_f32()/hud.height
+    with_fonts(hud.own) { set =>
+        let again = false
+        if c.sheet.detail < 1.0 && c.sheet.ink < 0.5*(c.sheet.side*c.sheet.side).to_f32() { make_room(mut c.sheet,false) }
+        for _ in 0..8 {
+            quads.clear()
+            if layout_ops(mut quads,mut c,set,hud.ops,grid) && layout_ops(mut quads,mut c,set,hud.notices,grid) { break }
+            make_room(mut c.sheet,again)
+            again = true
+        }
+        c.sheet.ink = ink_area(quads,grid)
+    }
+}
+
+priv fn ink_area(quads: [HudQuad], grid: f32) -> f32 {
+    let area: f32 = 0.0
+    for q in quads { if q.shape.z == 1.0 { area += q.rect.z*q.rect.w*grid*grid } }
+    area
+}
+
+/// False when the sheet ran out of room on the way.
+priv fn draw_line(mut quads: Vec<HudQuad>, mut sheet: GlyphSheet, set: FontSet, line: TextLine, x: f32, y: f32, style: Label, grid: f32) -> bool {
+    let size = style.size*grid
+    if !(size >= 1.0 && size < 100000.0) { return true }
+    let start = match style.align { .Left => x, .Center => x-line_width(line,style)*0.5, .Right => x-line_width(line,style) }
+    let wanted = size.min(LARGEST_GLYPH)*sheet.detail
+    let eighths = (wanted*8.0+0.5).max(1.0).to_u64()
+    // Only a title above the largest size, or a full sheet, is stretched.
+    let stretch = if size > LARGEST_GLYPH || sheet.detail < 1.0 { size*8.0/eighths.to_f32() } else { 1.0 }
+    let fine = size < 48.0 && stretch == 1.0
+    let base = (y*grid+0.5).floor()
+    let color = style.color.extend(style.opacity)
+    let step = 1.0/sheet.side.to_f32()
+    for p in line.glyphs {
+        let at = (start+p.gaps*style.tracking)*grid+p.x*size
+        let up = (base-p.y*size+0.5).floor()
+        if !(at.abs() < 100000.0 && up.abs() < 100000.0) { continue }
+        let snapped = if fine { (at*4.0+0.5).floor()*0.25 } else { (at+0.5).floor() }
+        let whole = snapped.floor()
+        let .Some(spot) = find_spot(mut sheet,set,p.face,p.id,eighths,((snapped-whole)*4.0).to_u64()) else { return false }
+        if spot.width == 0 { continue }
+        quads.push(HudQuad {
+            rect:v4((whole+spot.left.to_f32()*stretch)/grid,(up+spot.top.to_f32()*stretch)/grid,
+                spot.width.to_f32()*stretch/grid,spot.height.to_f32()*stretch/grid),
+            uv:v4(spot.x.to_f32()*step,spot.y.to_f32()*step,spot.width.to_f32()*step,spot.height.to_f32()*step),
+            color,shape:v4(0.0,0.0,1.0,0.0),
+        })
+    }
+    true
+}

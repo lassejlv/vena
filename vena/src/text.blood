@@ -1,0 +1,223 @@
+namespace vena
+
+// Text for the overlay, laid out the same way on every platform. See docs/text.md
+// for the scripts that work.
+
+/// Every face a line may draw from: the three styles, Hebrew, Arabic, and a
+/// game's own replacement for each style.
+priv struct FontSet { faces: [Face; 8] }
+
+priv const FACE_HEBREW: u64 = 3
+priv const FACE_ARABIC: u64 = 4
+priv const FACE_OWN: u64 = 5
+
+priv fn with_fonts<T>(own: [Vec<u8>], use_set: FontSet -> T) -> T {
+    use_set(FontSet { faces:[
+        read_face(SANS_FACE[..]),read_face(MONO_FACE[..]),read_face(DISPLAY_FACE[..]),read_face(HEBREW_FACE[..]),read_face(ARABIC_FACE[..]),
+        read_face(own[0][..]),read_face(own[1][..]),read_face(own[2][..]),
+    ] })
+}
+
+priv fn font_index(font: Font) -> u64 { match font { .Sans => 0, .Mono => 1, .Display => 2 } }
+
+@derive(Copy)
+priv struct Placed {
+    face: u64, id: u64,
+    /// In ems, from the start of the line and up from its baseline.
+    x: f32, y: f32,
+    /// How many letter gaps come before it, for tracking.
+    gaps: f32,
+}
+
+/// One line, ready to draw at any size.
+priv struct TextLine { glyphs: Vec<Placed> = [], width: f32 = 0.0, gaps: f32 = 0.0 }
+
+priv fn line_width(l: TextLine, style: Label) -> f32 { l.width*style.size+l.gaps*style.tracking }
+
+/// The first face that has the character, or none. Order: the game's own, the
+/// style, Sans, Hebrew, Arabic.
+priv fn pick_face(set: FontSet, font: u64, l: Letter) -> Option<u64> {
+    let code = drawn(l.code)
+    for face in [FACE_OWN+font,font,0,FACE_HEBREW,FACE_ARABIC] {
+        if face_glyph(set.faces[face],code) != 0 { return .Some(face) }
+    }
+    .None
+}
+
+/// Give every letter a face. A letter and its marks share one that has them all, if there is one.
+priv fn choose_faces(set: FontSet, font: u64, mut letters: Vec<Letter>) {
+    let plain = if set.faces[FACE_OWN+font].glyphs > 0 { FACE_OWN+font } else { font }
+    let script: Script = .Latin
+    let i: u64 = 0
+    while i < letters.len() {
+        let end = i+1
+        while end < letters.len() && (letters[end].side == .Mark || unseen(drawn(letters[end].code))) { end += 1 }
+        let face = pick_face(set,font,letters[i]) ?? plain
+        if end > i+1 {
+            for option in [FACE_OWN+font,font,0,FACE_HEBREW,FACE_ARABIC] {
+                let all = true
+                for l in letters.view_of()[i..end] {
+                    if !unseen(drawn(l.code)) && face_glyph(set.faces[option],drawn(l.code)) == 0 { all = false }
+                }
+                if all {
+                    face = option
+                    break
+                }
+            }
+        }
+        // Spaces inside Hebrew or Arabic have the width that its own font gives them.
+        if i > 0 && drawn(letters[i].code) == ' ' && face_glyph(set.faces[letters[i-1].face],' ') != 0 { face = letters[i-1].face }
+        let own = script_of(letters[i].code)
+        if face < FACE_OWN { script = if face == FACE_ARABIC { .Arabic } else if face == FACE_HEBREW { .Hebrew } else { .Latin } }
+        else if own != .Common { script = own }
+        for k in i..end {
+            letters[k].face = face
+            letters[k].script = script
+        }
+        i = end
+    }
+}
+
+/// Lay out one line. Steps get the width of each letter in ems, in reading order.
+priv fn lay_line(set: FontSet, font: u64, loose: bool, text: str, mut steps: Vec<f32>) -> TextLine {
+    let letters = read_letters(text)
+    sort_marks(mut letters)
+    join_letters(mut letters)
+    level_letters(mut letters)
+    choose_faces(set,font,mut letters)
+    steps.clear()
+    for _ in 0..letters.len() { steps.push(0.0) }
+    let runs: Vec<Run> = []
+    for i in 0..letters.len() {
+        let l = letters[i]
+        if i > 0 && l.level == letters[i-1].level && l.face == letters[i-1].face && l.script == letters[i-1].script { runs[runs.len()-1].to = i+1 }
+        else { runs.push(Run { from:i,to:i+1,level:l.level }) }
+    }
+    order_runs(mut runs)
+    let line = TextLine {}
+    let gaps: f32 = -1.0
+    for r in runs {
+        let face = letters[r.from].face
+        let left = r.level%2 == 1
+        let shaped = shape_run(set.faces[face],letters,r,Style { script:letters[r.from].script,left,loose })
+        let units = set.faces[face].units
+        let last = std.u64.MAX
+        for n in 0..shaped.len() {
+            let g = shaped[if left { shaped.len()-1-n } else { n }]
+            if g.kind != 3 && g.letter != last {
+                // Tracking would tear joined letters apart.
+                if gaps < 0.0 || letters[g.letter].form == 0 { gaps += 1.0 }
+                last = g.letter
+            }
+            line.glyphs.push(Placed { face,id:g.id,x:line.width+g.x.to_f32()/units,y:g.y.to_f32()/units,gaps:gaps.max(0.0) })
+            let step = g.step.to_f32()/units
+            line.width += step
+            steps[g.letter] += step
+        }
+    }
+    line.gaps = gaps.max(0.0)
+    line
+}
+
+/// How wide a line of text is, in the units of the canvas. Needs no window.
+pub fn Hud.measure(hud: Hud, text: str, style: Label) -> f32 {
+    if text.is_empty() || !(style.size > 0.0) { return 0.0 }
+    with_fonts(hud.own) { set =>
+        let steps: Vec<f32> = []
+        line_width(lay_line(set,font_index(style.font),style.tracking != 0.0,text,mut steps),style)
+    }
+}
+
+/// Replace the font behind one style with the bytes of a .ttf file. Characters
+/// that it lacks still come from the built-in fonts. A file that cannot be used
+/// is refused and changes nothing.
+pub fn Hud.use_font(mut hud: Hud, font: Font, move file: Vec<u8>) fails { EngineError } {
+    check_face(file)?
+    hud.own[font_index(font)] = move file
+    hud.own_mark = 1469598103934665603
+    for bytes in hud.own { for b in bytes { hud.own_mark = font_hash(hud.own_mark,b) } }
+}
+@overflow(wrap)
+priv fn font_hash(h: u64, b: u8) -> u64 { (h ^ b.to_u64())*1099511628211 }
+
+/// Whether a line may end before a character.
+priv fn may_break(letters: [Letter], i: u64) -> bool {
+    let before = letters[i-1].code
+    let next = letters[i].code
+    if before == 0x200b { return true }
+    if fits_break(next) { return false }
+    if fits_break(before) { return true }
+    let dash = before == '-' || before == 0x2010 || before == 0x2013 || before == 0x2014
+    dash && i > 1 && !fits_break(letters[i-2].code) && (letters[i].side == .Left || letters[i].side == .Right || letters[i].side == .Arabic)
+}
+/// A space that a line may end at. No-break spaces are not.
+priv fn fits_break(c: u32) -> bool {
+    c == ' ' || c == '\t' || (c >= 0x2000 && c <= 0x200a && c != 0x2007) || c == 0x205f || c == 0x3000
+}
+
+/// Split text into lines no wider than a width, at spaces and after hyphens.
+/// A word that is too wide alone is cut between letters. Keep the result while
+/// the text and width stay the same.
+pub fn Hud.wrap(hud: Hud, text: str, width: f32, style: Label) -> Vec<str> {
+    let lines: Vec<str> = []
+    if !(style.size > 0.0) { return lines }
+    with_fonts(hud.own) { set => for part in text.split("\n") { wrap_part(set,part,width,style,mut lines) } }
+    lines
+}
+
+priv fn wrap_part(set: FontSet, text: str, width: f32, style: Label, mut lines: Vec<str>) {
+    let font = font_index(style.font)
+    let loose = style.tracking != 0.0
+    let steps: Vec<f32> = []
+    let _ = lay_line(set,font,loose,text,mut steps)
+    let letters = read_letters(text)
+    let left = runs_left(letters)
+    let from: u64 = 0
+    loop {
+        while !lines.is_empty() && from > 0 && from < letters.len() && fits_break(letters[from].code) { from += 1 }
+        let room = width+0.01
+        let end = line_end(letters,steps,from,room,style)
+        let line = cut_line(text,letters,from,end,left)
+        // Kerning differs a little once a line stands alone.
+        for _ in 0..3 {
+            if end <= from+1 { break }
+            let scratch: Vec<f32> = []
+            let over = line_width(lay_line(set,font,loose,line,mut scratch),style)-width
+            if over <= 0.01 { break }
+            room -= over
+            let shorter = line_end(letters,steps,from,room,style)
+            if shorter >= end { continue }
+            end = shorter
+            line = cut_line(text,letters,from,end,left)
+        }
+        lines.push(move line)
+        if end >= letters.len() { return }
+        from = end
+    }
+}
+
+/// Where a line that starts at one letter has to stop.
+priv fn line_end(letters: [Letter], steps: [f32], from: u64, room: f32, style: Label) -> u64 {
+    let best: Option<u64> = .None
+    let wide = -style.tracking
+    for i in from..letters.len() {
+        if i > from && may_break(letters,i) { best = .Some(i) }
+        let mark = letters[i].side == .Mark || unseen(drawn(letters[i].code))
+        wide += steps[i]*style.size+(if mark { 0.0 } else { style.tracking })
+        if wide <= room || mark || fits_break(letters[i].code) || i == from { continue }
+        return best ?? i
+    }
+    letters.len()
+}
+
+/// One line on its own, still in the direction of its paragraph.
+priv fn cut_line(text: str, letters: [Letter], from: u64, to: u64, left: bool) -> str {
+    let end = to
+    while end > from && fits_break(letters[end-1].code) { end -= 1 }
+    if end == from { return "" }
+    let part: view str = text[letters[from].at..(if end < letters.len() { letters[end].at } else { text.len() })]
+    if runs_left(letters[from..end]) == left { return part.to_owned() }
+    let line = if left { "\u{200f}" } else { "\u{200e}" }
+    line.push(part)
+    line
+}

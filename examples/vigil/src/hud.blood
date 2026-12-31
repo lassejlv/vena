@@ -15,14 +15,11 @@ priv fn meter(mut hud: vena.Hud, x: f32, y: f32, width: f32, share: f32, trail: 
     hud.rect(x,y,width*share.clamp(0.0,1.0),6.0,color: vena.splat(1.0),opacity: opacity,radius: 3.0)
 }
 
-// About how wide a label is. The faces of the two hosts differ by a tenth.
-priv fn width_of(text: str, size: f32) -> f32 { text.len().to_f32()*size*0.6 }
-
 /// One key and what it does, in the middle at the bottom.
 priv fn prompt(mut hud: vena.Hud, canvas: f32, key: str, text: str, opacity: f32) {
     if text.is_empty() || opacity <= 0.0 { return }
-    let chip = if key.is_empty() { 0.0 } else { width_of(key,15.0)+20.0 }
-    let total = chip+width_of(text,18.0)+(if chip > 0.0 { 12.0 } else { 0.0 })
+    let chip = if key.is_empty() { 0.0 } else { hud.measure(key,vena.Label { size: 15.0 })+20.0 }
+    let total = chip+hud.measure(text,vena.Label { size: 18.0 })+(if chip > 0.0 { 12.0 } else { 0.0 })
     let x = (canvas-total)*0.5
     let y = hud.height-84.0
     hud.rect(x-14.0,y-13.0,total+28.0,50.0,color: vena.srgb(0x0a0a0a),opacity: 0.62*opacity,radius: 14.0)

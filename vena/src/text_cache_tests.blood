@@ -1,0 +1,70 @@
+namespace vena
+
+test "thousands of characters and sizes leave the sheet at its ceiling" {
+    let hud = Hud.new()
+    let glyphs = new_glyphs()
+    let quads: Vec<HudQuad> = []
+    let renewed: u64 = 0
+    let codes: Vec<u32> = []
+    for c in 0x21u32..0x2714 { if !unseen(c) && !(c >= 0xd800) { codes.push(c) } }
+    // Every character up to the arrows and signs, a line at a time, at sizes that keep changing.
+    for frame in 0..600 {
+        hud.clear()
+        for row in 0u64..8 {
+            let text = ""
+            for k in 0u64..30 { std.text.push_scalar(mut text,codes[(frame*240+row*30+k)%codes.len()]) }
+            hud.text(10.0,60.0+row.to_f32()*60.0,text,size:12.0+(frame%37).to_f32()*0.75)
+        }
+        layout_overlay(mut quads,mut glyphs,hud,720)
+        if glyphs.sheet.renewed { renewed += 1 }
+        glyphs.sheet.renewed = false
+        glyphs.sheet.patches.clear()
+        assert quads.len() > 100
+        assert glyphs.sheet.side == 1024 && glyphs.sheet.pixels.len() == 1024*1024
+        assert glyphs.held <= MOST_HELD+8 && glyphs.sheet.spots.len() < 30000
+        for q in quads { assert q.uv.x >= 0.0 && q.uv.y >= 0.0 && q.uv.x+q.uv.z <= 1.0 && q.uv.y+q.uv.w <= 1.0 }
+    }
+    assert codes.len() > 9000 && renewed > 3
+}
+
+test "a frame with more letters than the sheet holds grows it to the limit, then loses detail" {
+    let hud = Hud.new()
+    let glyphs = new_glyphs()
+    let quads: Vec<HudQuad> = []
+    for row in 0u32..12 {
+        let text = ""
+        for k in 0u32..60 { std.text.push_scalar(mut text,0x100+(row*60+k)%600) }
+        hud.text(0.0,100.0,text,size:300.0,font:if row < 6 { .Sans } else { .Display })
+    }
+    layout_overlay(mut quads,mut glyphs,hud,720)
+    assert glyphs.sheet.side == LARGEST_SHEET && glyphs.sheet.detail < 1.0
+    let full = quads.len()
+    assert full > 500
+    // The next frame finds everything in place.
+    glyphs.sheet.renewed = false
+    layout_overlay(mut quads,mut glyphs,hud,720)
+    assert quads.len() == full && !glyphs.sheet.renewed
+    // Once the crowd is gone, letters are sharp again.
+    hud.clear()
+    hud.text(0.0,100.0,"Trail",size:20.0)
+    layout_overlay(mut quads,mut glyphs,hud,720)
+    layout_overlay(mut quads,mut glyphs,hud,720)
+    assert glyphs.sheet.detail == 1.0 && quads.len() == 5
+}
+
+test "a line that stays on screen costs no memory and lands on whole pixels" {
+    let hud = Hud.new()
+    let glyphs = new_glyphs()
+    let quads: Vec<HudQuad> = []
+    hud.text(33.3,100.4,"Follow the red marks",size:15.0)
+    hud.text(640.0,300.0,"0:12.3",size:34.0,align:.Center)
+    layout_overlay(mut quads,mut glyphs,hud,1080)
+    layout_overlay(mut quads,mut glyphs,hud,1080)
+    for q in quads {
+        for v in [q.rect.x,q.rect.y,q.rect.z,q.rect.w] { assert (v*1.5-(v*1.5+0.5).floor()).abs() < 0.001 }
+        assert (q.rect.z*1.5-q.uv.z*1024.0).abs() < 0.001
+    }
+    let before = std.perf.heap_allocs()
+    layout_overlay(mut quads,mut glyphs,hud,1080)
+    assert std.perf.heap_allocs() == before
+}

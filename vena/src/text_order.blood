@@ -1,0 +1,245 @@
+namespace vena
+
+/// One character on its way to becoming glyphs.
+@derive(Copy)
+priv struct Letter {
+    code: u32,
+    /// First byte in the text.
+    at: u64,
+    side: Side,
+    /// Even levels run to the right, odd ones to the left.
+    level: u64 = 0,
+    /// Which shape an Arabic letter takes: 1 alone, 2 last, 3 middle, 4 first. 0 for everything else.
+    form: u8 = 0,
+    face: u64 = 0,
+    script: Script = .Common,
+}
+
+priv fn decode(b: [u8], at: u64) -> (u32,u64) {
+    let first = b[at].to_u32()
+    let size: u64 = if first < 0x80 { 1 } else if first < 0xe0 { 2 } else if first < 0xf0 { 3 } else { 4 }
+    let code: u32 = if size == 1 { first } else if size == 2 { first & 31 } else if size == 3 { first & 15 } else { first & 7 }
+    for i in 1..size { code = (code << 6) | (b[at+i] & 63).to_u32() }
+    (code,size)
+}
+
+priv fn read_letters(text: str) -> Vec<Letter> {
+    let bytes: [u8] = text
+    let letters: Vec<Letter> = Vec.with_capacity(bytes.len())
+    let at: u64 = 0
+    while at < bytes.len() {
+        let (raw,size) = decode(bytes,at)
+        let code: u32 = if raw == '\n' || raw == '\t' || raw == '\r' { ' ' } else { raw }
+        letters.push(Letter { code,at,side:side_of(code) })
+        at += size
+    }
+    letters
+}
+
+/// Put the marks on each letter in the order that fonts expect.
+priv fn sort_marks(mut letters: Vec<Letter>) {
+    for i in 1..letters.len() {
+        let k = i
+        while k > 0 && letters[k].side == .Mark && letters[k-1].side == .Mark && mark_order(letters[k].code) < mark_order(letters[k-1].code) {
+            letters.swap(k,k-1)
+            k -= 1
+        }
+    }
+}
+
+/// Arabic letters change shape with their neighbours, across marks between them.
+priv fn join_letters(mut letters: Vec<Letter>) {
+    let last: Option<u64> = .None
+    for i in 0..letters.len() {
+        let joins = joining_of(letters[i].code)
+        if joins == .Through { continue }
+        let letter = joins != .None && letters[i].code != 0x200d
+        if letter { letters[i].form = 1 }
+        if last is .Some(p) && joins != .None && joining_of(letters[p].code) == .Both {
+            if letter { letters[i].form = 2 }
+            if letters[p].form == 1 { letters[p].form = 4 } else if letters[p].form == 2 { letters[p].form = 3 }
+        }
+        last = .Some(i)
+    }
+}
+
+/// The direction of a paragraph is that of its first letter.
+priv fn runs_left(letters: [Letter]) -> bool {
+    for l in letters {
+        if silent(l.code) { continue }
+        if l.side == .Left { return false }
+        if l.side == .Right || l.side == .Arabic { return true }
+    }
+    false
+}
+
+priv fn strong(side: Side) -> Option<Side> {
+    match side {
+        .Left => .Some(.Left),
+        .Right | .Arabic | .Digit | .ArabicDigit => .Some(.Right),
+        _ => .None,
+    }
+}
+
+priv fn fill_sides(mut sides: Vec<Side>, from: u64, to: u64, value: Side) { for i in from..to { sides[i] = value } }
+
+/// Directions by the Unicode bidirectional algorithm, UAX #9. Embedding,
+/// override and isolate characters are ignored. Characters that never show take
+/// no part and go along with the letter before them.
+priv fn level_letters(mut letters: Vec<Letter>) {
+    if !(letters.any { l => silent(l.code) }) {
+        level_seen(mut letters)
+        return
+    }
+    let seen = [l for l in letters if !silent(l.code)]
+    level_seen(mut seen)
+    let next: u64 = 0
+    for l in mut letters {
+        if !silent(l.code) { next += 1 }
+        if !seen.is_empty() { l.level = seen[if next > 0 { next-1 } else { 0 }].level }
+    }
+}
+priv fn silent(c: u32) -> bool { unseen(c) && c != '\n' && c != '\t' && c != '\r' && c != 0x200e && c != 0x200f && c != 0x61c }
+
+priv fn level_seen(mut letters: Vec<Letter>) {
+    let left = runs_left(letters)
+    let base: u64 = if left { 1 } else { 0 }
+    if !left && !(letters.any { l => l.side == .Right || l.side == .Arabic || l.side == .ArabicDigit }) { return }
+    let along: Side = if left { .Right } else { .Left }
+    let sides = [l.side for l in letters]
+    let n = sides.len()
+    // W1 to W7: marks, numbers and the signs around them.
+    let before = along
+    for i in 0..n {
+        if sides[i] == .Mark { sides[i] = before }
+        before = sides[i]
+    }
+    before = along
+    for i in 0..n {
+        match sides[i] {
+            .Left | .Right | .Arabic => before = sides[i],
+            .Digit if before == .Arabic => sides[i] = .ArabicDigit,
+            _ => {},
+        }
+    }
+    for i in 0..n { if sides[i] == .Arabic { sides[i] = .Right } }
+    for i in 0..n {
+        if i == 0 || i+1 == n || sides[i-1] != sides[i+1] { continue }
+        let number = sides[i-1]
+        if (number == .Digit && (sides[i] == .Plus || sides[i] == .Comma)) || (number == .ArabicDigit && sides[i] == .Comma) { sides[i] = number }
+    }
+    let i: u64 = 0
+    while i < n {
+        if sides[i] != .Percent { i += 1; continue }
+        let end = i
+        while end < n && sides[end] == .Percent { end += 1 }
+        let beside = (i > 0 && sides[i-1] == .Digit) || (end < n && sides[end] == .Digit)
+        fill_sides(mut sides,i,end,if beside { .Digit } else { .Neutral })
+        i = end
+    }
+    before = along
+    for k in 0..n {
+        match sides[k] {
+            .Plus | .Percent | .Comma => sides[k] = .Neutral,
+            .Left | .Right => before = sides[k],
+            .Digit if before == .Left => sides[k] = .Left,
+            _ => {},
+        }
+    }
+    pair_brackets(letters,mut sides,along)
+    // N1 and N2: spaces and punctuation go with their neighbours, or with the paragraph.
+    i = 0
+    while i < n {
+        if sides[i] != .Neutral && sides[i] != .Space { i += 1; continue }
+        let end = i
+        while end < n && (sides[end] == .Neutral || sides[end] == .Space) { end += 1 }
+        let first = if i > 0 { strong(sides[i-1]) ?? along } else { along }
+        let last = if end < n { strong(sides[end]) ?? along } else { along }
+        fill_sides(mut sides,i,end,if first == last { first } else { along })
+        i = end
+    }
+    for k in 0..n {
+        letters[k].level = match sides[k] {
+            .Right => 1,
+            .Digit | .ArabicDigit => 2,
+            _ => if left { 2 } else { 0 },
+        }
+    }
+    // L1: spaces at the end stay at the end.
+    let end = n
+    while end > 0 && letters[end-1].side == .Space {
+        end -= 1
+        letters[end].level = base
+    }
+}
+
+/// N0: a pair of brackets takes one direction, from what it holds.
+priv fn pair_brackets(letters: [Letter], mut sides: Vec<Side>, along: Side) {
+    let open: Vec<(u32,u64)> = []
+    let pairs: Vec<(u64,u64)> = []
+    for i in 0..sides.len() {
+        if sides[i] != .Neutral { continue }
+        if closing(letters[i].code) is .Some(c) {
+            if open.len() == 63 { break }
+            open.push((c,i))
+            continue
+        }
+        for back in 0..open.len() {
+            let k = open.len()-1-back
+            if open[k].0 == letters[i].code {
+                pairs.push((open[k].1,i))
+                open.truncate(k)
+                break
+            }
+        }
+    }
+    pairs.sort_by { a,b => a.0.cmp(b.0) }
+    for (from,to) in pairs {
+        let (same,other) = (false,false)
+        for i in (from+1)..to {
+            if strong(sides[i]) is .Some(s) { if s == along { same = true } else { other = true } }
+        }
+        if !same && !other { continue }
+        let side = along
+        if !same {
+            for back in 0..from {
+                if strong(sides[from-1-back]) is .Some(s) {
+                    side = s
+                    break
+                }
+            }
+        }
+        for at in [from,to] {
+            sides[at] = side
+            for i in (at+1)..sides.len() {
+                if letters[i].side != .Mark { break }
+                sides[i] = side
+            }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Run { from: u64, to: u64, level: u64 }
+
+/// L2: runs in the order in which they appear on screen, from left to right.
+priv fn order_runs(mut runs: Vec<Run>) {
+    let level: u64 = 0
+    for r in runs { if r.level > level { level = r.level } }
+    while level > 0 {
+        let i: u64 = 0
+        while i < runs.len() {
+            if runs[i].level < level { i += 1; continue }
+            let end = i
+            while end < runs.len() && runs[end].level >= level { end += 1 }
+            let (a,b) = (i,end-1)
+            while a < b {
+                runs.swap(a,b)
+                a += 1
+                b -= 1
+            }
+            i = end
+        }
+        level -= 1
+    }
+}

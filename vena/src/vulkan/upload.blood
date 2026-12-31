@@ -11,7 +11,7 @@ priv struct VkRenderer {
     generation: u64 = 0, base_meshes: u64 = 0, base_images: u64 = 0,
     meshes: Vec<VkMesh> = [], textures: Vec<u64> = [], identity: u64 = 0,
     instances: VkBuffer = VkBuffer {}, palette: VkBuffer = VkBuffer {}, hud: VkBuffer = VkBuffer {},
-    quads: Vec<HudQuad> = [], advances: Vec<f32> = [], atlas: u64 = 0,
+    quads: Vec<HudQuad> = [], glyphs: GlyphCache, atlas: u64 = 0,
 }
 
 priv fn vk_free_buffer(device: u64, buffer: VkBuffer) needs { Platform } {
@@ -62,7 +62,7 @@ priv fn open_vk(device: u64, format: u32, graphics: Graphics) -> VkRenderer need
     }
     errdefer Platform.free_texture(device,white)
     if !Platform.submit(cmd) { fail sdl_failure("Submit white texture") }
-    VkRenderer {device,pipes:move pipes,graphics,samples,shadow,white}
+    VkRenderer {device,pipes:move pipes,graphics,samples,shadow,white,glyphs:new_glyphs()}
 }
 
 priv fn vk_reserve(device: u64, mut buffer: VkBuffer, size: u64, usage: u32) needs { Platform } fails { EngineError } {

@@ -1,0 +1,576 @@
+namespace vena
+
+// OpenType shaping: the substitution and position tables that the shipped
+// fonts use, plus the plain and chained contexts most others need.
+
+@derive(Copy)
+priv struct Glyph {
+    id: u64,
+    /// The letter it came from, and what the font says it is: 1 base, 2 ligature, 3 mark.
+    letter: u64, kind: u64, form: u8 = 0,
+    /// Which ligature a mark belongs to, and which of its parts.
+    joined: u64 = 0, part: u64 = 0, parts: u64 = 1,
+    step: i64 = 0, x: i64 = 0, y: i64 = 0,
+    /// How many places back the glyph stands that a mark sits on.
+    host: u64 = 0,
+}
+
+/// Glyphs that one lookup must not see.
+@derive(Copy)
+priv struct Skip { flag: u64, set: u64 = 0 }
+
+@derive(Copy)
+priv struct Shaper { face: Face, places: bool, lookups: u64 = 0, ligatures: u64 = 0, budget: u64 = 200000 }
+
+priv const TAG_ARABIC: u64 = 0x61726162
+priv const TAG_HEBREW: u64 = 0x68656272
+priv const TAG_LATIN: u64 = 0x6c61746e
+priv const TAG_DEFAULT: u64 = 0x44464c54
+
+priv fn coverage(d: [u8], at: u64, id: u64) -> Option<u64> {
+    let ranges = be16(d,at) == 2
+    let size: u64 = if ranges { 6 } else { 2 }
+    let low: u64 = 0
+    let high = be16(d,at+2)
+    while low < high {
+        let mid = (low+high)/2
+        let entry = at+4+mid*size
+        let first = be16(d,entry)
+        if id < first { high = mid }
+        else if id > (if ranges { be16(d,entry+2) } else { first }) { low = mid+1 }
+        else { return .Some(if ranges { be16(d,entry+4)+id-first } else { mid }) }
+    }
+    .None
+}
+
+priv fn glyph_class(d: [u8], at: u64, id: u64) -> u64 {
+    if be16(d,at) == 1 {
+        let first = be16(d,at+2)
+        return if id >= first && id-first < be16(d,at+4) { be16(d,at+6+(id-first)*2) } else { 0 }
+    }
+    let low: u64 = 0
+    let high = be16(d,at+2)
+    while low < high {
+        let mid = (low+high)/2
+        let entry = at+4+mid*6
+        if id < be16(d,entry) { high = mid }
+        else if id > be16(d,entry+2) { low = mid+1 }
+        else { return be16(d,entry+4) }
+    }
+    0
+}
+
+/// What a glyph is. A font that does not say leaves it to the character.
+priv fn glyph_kind(f: Face, id: u64, otherwise: u64) -> u64 {
+    let at = if f.gdef == 0 { 0u64 } else { be16(f.data,f.gdef+4) }
+    if at == 0 { otherwise } else { glyph_class(f.data,f.gdef+at,id) }
+}
+
+priv fn skipped(s: Shaper, g: Glyph, skip: Skip) -> bool {
+    if skip.flag == 0 { return false }
+    if (g.kind == 1 && (skip.flag & 2) != 0) || (g.kind == 2 && (skip.flag & 4) != 0) || (g.kind == 3 && (skip.flag & 8) != 0) { return true }
+    if g.kind != 3 || s.face.gdef == 0 { return false }
+    let d = s.face.data
+    if (skip.flag & 16) != 0 {
+        let sets = s.face.gdef+be16(d,s.face.gdef+12)
+        return coverage(d,sets+be32(d,sets+4+skip.set*4),g.id) is .None
+    }
+    let class = skip.flag >> 8
+    class != 0 && glyph_class(d,s.face.gdef+be16(d,s.face.gdef+10),g.id) != class
+}
+
+priv fn after(s: Shaper, glyphs: [Glyph], skip: Skip, from: u64) -> u64 {
+    let i = from
+    while i < glyphs.len() && skipped(s,glyphs[i],skip) { i += 1 }
+    i
+}
+
+priv fn earlier(s: Shaper, glyphs: [Glyph], skip: Skip, from: u64) -> Option<u64> {
+    let i = from
+    while i > 0 {
+        i -= 1
+        if !skipped(s,glyphs[i],skip) { return .Some(i) }
+    }
+    .None
+}
+
+/// Lookups of the wanted features, in the order the font lists them.
+priv fn find_lookups(d: [u8], table: u64, script: u64, tags: [u64]) -> Vec<u64> {
+    let found: Vec<u64> = []
+    if table == 0 { return found }
+    let scripts = table+be16(d,table+4)
+    let chosen: u64 = 0
+    for want in [script,TAG_DEFAULT,TAG_LATIN] {
+        for i in 0..be16(d,scripts) {
+            if chosen == 0 && be32(d,scripts+2+i*6) == want { chosen = scripts+be16(d,scripts+6+i*6) }
+        }
+    }
+    if chosen == 0 || be16(d,chosen) == 0 { return found }
+    let language = chosen+be16(d,chosen)
+    let features = table+be16(d,table+6)
+    for i in 0..be16(d,language+4) {
+        let entry = features+2+be16(d,language+6+i*2)*6
+        let tag = be32(d,entry)
+        if !(tags.any { t => t == tag }) { continue }
+        let feature = features+be16(d,entry+4)
+        for k in 0..be16(d,feature+2) {
+            let index = be16(d,feature+4+k*2)
+            if !found.contains(index) { found.push(index) }
+        }
+    }
+    found.sort_by { a,b => a.cmp(b) }
+    found
+}
+
+/// Run some features over the whole run. A form limits them to the letters that take it.
+priv fn run_lookups(mut s: Shaper, mut glyphs: Vec<Glyph>, script: u64, tags: [u64], form: u8 = 0) {
+    let table = if s.places { s.face.gpos } else { s.face.gsub }
+    s.lookups = table+be16(s.face.data,table+8)
+    for index in find_lookups(s.face.data,table,script,tags) {
+        let skip = lookup_skip(s,index)
+        let starts = lookup_starts(s,index)
+        let i: u64 = 0
+        while i < glyphs.len() && s.budget > 0 {
+            let next: u64 = 0
+            let id = glyphs[i].id
+            if (starts[(id >> 6) & 3] >> (id & 63)) & 1 == 0 {
+                i += 1
+                continue
+            }
+            if (form == 0 || glyphs[i].form == form) && !skipped(s,glyphs[i],skip) { next = apply_lookup(mut s,mut glyphs,index,i,0) }
+            i = if next > i { next } else { i+1 }
+        }
+    }
+}
+
+/// A quick filter for lookups with many parts: one bit for each low byte of a
+/// glyph number that may start a match.
+priv fn lookup_starts(s: Shaper, index: u64) -> [u64;4] {
+    let d = s.face.data
+    let at = s.lookups+be16(d,s.lookups+2+index*2)
+    let bits: [u64;4] = [0;4]
+    let every: [u64;4] = [std.u64.MAX;4]
+    let kind = be16(d,at)
+    if be16(d,at+4) < 8 || s.places || kind == 7 { return every }
+    for k in 0..be16(d,at+4) {
+        let sub = at+be16(d,at+6+k*2)
+        let list = sub+be16(d,sub+2)
+        if be16(d,sub) == 3 { list = sub+be16(d,if kind == 5 { sub+6 } else { sub+6+be16(d,sub+2)*2 }) }
+        let ranges = be16(d,list) == 2
+        for n in 0..be16(d,list+2) {
+            let first = be16(d,list+4+n*(if ranges { 6u64 } else { 2 }))
+            let last = if ranges { be16(d,list+6+n*6) } else { first }
+            if last < first || last-first > 255 { return every }
+            for id in first..=last { bits[(id >> 6) & 3] |= 1u64 << (id & 63) }
+        }
+    }
+    bits
+}
+
+priv fn lookup_skip(s: Shaper, index: u64) -> Skip {
+    let d = s.face.data
+    let at = s.lookups+be16(d,s.lookups+2+index*2)
+    let flag = be16(d,at+2)
+    Skip { flag:flag & 0xff1e,set:if (flag & 16) != 0 { be16(d,at+6+be16(d,at+4)*2) } else { 0 } }
+}
+
+/// Try one lookup at one glyph. Answers where to go on, or 0 when nothing applied.
+priv fn apply_lookup(mut s: Shaper, mut glyphs: Vec<Glyph>, index: u64, i: u64, depth: u64) -> u64 {
+    let d = s.face.data
+    if i >= glyphs.len() || depth > 6 || index >= be16(d,s.lookups) { return 0 }
+    let at = s.lookups+be16(d,s.lookups+2+index*2)
+    let skip = lookup_skip(s,index)
+    for k in 0..be16(d,at+4) {
+        if s.budget == 0 { return 0 }
+        s.budget -= 1
+        let kind = be16(d,at)
+        let sub = at+be16(d,at+6+k*2)
+        if kind == (if s.places { 9u64 } else { 7 }) {
+            kind = be16(d,sub+2)
+            sub += be32(d,sub+4)
+        }
+        let next = if s.places {
+            match kind {
+                1 => place_one(s,mut glyphs,sub,i),
+                2 => place_pair(s,mut glyphs,sub,skip,i),
+                4 | 5 | 6 => place_mark(s,mut glyphs,sub,skip,i,kind),
+                7 | 8 => match_context(mut s,mut glyphs,sub,skip,i,kind == 8,depth),
+                _ => 0,
+            }
+        } else {
+            match kind {
+                1 => swap_one(s,mut glyphs,sub,i),
+                2 => swap_many(s,mut glyphs,sub,i),
+                4 => swap_ligature(mut s,mut glyphs,sub,skip,i),
+                5 | 6 => match_context(mut s,mut glyphs,sub,skip,i,kind == 6,depth),
+                _ => 0,
+            }
+        }
+        if next != 0 { return next }
+    }
+    0
+}
+
+priv fn swap_one(s: Shaper, mut glyphs: Vec<Glyph>, sub: u64, i: u64) -> u64 {
+    let d = s.face.data
+    let .Some(k) = coverage(d,sub+be16(d,sub+2),glyphs[i].id) else { return 0 }
+    glyphs[i].id = if be16(d,sub) == 1 { (glyphs[i].id+be16(d,sub+4)) & 65535 } else { be16(d,sub+6+k*2) }
+    glyphs[i].kind = glyph_kind(s.face,glyphs[i].id,glyphs[i].kind)
+    i+1
+}
+
+priv fn swap_many(s: Shaper, mut glyphs: Vec<Glyph>, sub: u64, i: u64) -> u64 {
+    let d = s.face.data
+    let .Some(k) = coverage(d,sub+be16(d,sub+2),glyphs[i].id) else { return 0 }
+    let list = sub+be16(d,sub+6+k*2)
+    let count = be16(d,list)
+    let old = glyphs[i]
+    if count == 0 || glyphs.len() > 20000 { return 0 }
+    for n in 0..count {
+        let id = be16(d,list+2+n*2)
+        let g = Glyph { id,kind:glyph_kind(s.face,id,old.kind),..old }
+        if n == 0 { glyphs[i] = g } else { glyphs.insert(i+n,g) ?? () }
+    }
+    i+count
+}
+
+priv fn swap_ligature(mut s: Shaper, mut glyphs: Vec<Glyph>, sub: u64, skip: Skip, i: u64) -> u64 {
+    let d = s.face.data
+    let .Some(k) = coverage(d,sub+be16(d,sub+2),glyphs[i].id) else { return 0 }
+    let list = sub+be16(d,sub+6+k*2)
+    for n in 0..be16(d,list) {
+        let entry = list+be16(d,list+2+n*2)
+        let count = be16(d,entry+2)
+        if count == 0 || count > 32 { continue }
+        let spots: [u64;32] = [0;32]
+        if match_after(s,glyphs,skip,Test { mode:.Same },entry+4,count-1,i,mut spots) is .None { continue }
+        make_ligature(mut s,mut glyphs,be16(d,entry),spots[0..count])
+        return i+1
+    }
+    0
+}
+
+/// Marks between the parts stay, and remember which part they were on.
+priv fn make_ligature(mut s: Shaper, mut glyphs: Vec<Glyph>, id: u64, spots: [u64]) {
+    let first = glyphs[spots[0]]
+    let total: u64 = 0
+    let only_marks = true
+    for k in 0..spots.len() {
+        total += glyphs[spots[k]].parts
+        if k > 0 && glyphs[spots[k]].kind != 3 { only_marks = false }
+    }
+    let whole = !(only_marks && (first.kind == 1 || first.kind == 3))
+    s.ligatures += 1
+    let tag = s.ligatures
+    let last = first
+    let done = first.parts
+    let next: u64 = 1
+    let i = spots[0]+1
+    while i < glyphs.len() {
+        let g = glyphs[i]
+        if next < spots.len() && i == spots[next] {
+            last = g
+            done += g.parts
+            next += 1
+        } else if next < spots.len() || (last.joined != 0 && g.joined == last.joined && g.part != 0) {
+            if whole {
+                let part = if g.part == 0 { last.parts } else { g.part }
+                glyphs[i].joined = tag
+                glyphs[i].part = done-last.parts+(if part < last.parts { part } else { last.parts })
+            }
+        } else { break }
+        i += 1
+    }
+    glyphs[spots[0]] = Glyph {
+        id,kind:glyph_kind(s.face,id,if whole { 2 } else { first.kind }),
+        joined:if whole { tag } else { first.joined },part:if whole { 0 } else { first.part },parts:if whole { total } else { first.parts },..first
+    }
+    for k in 1..spots.len() { let _ = glyphs.remove(spots[spots.len()-k]) ?? first }
+}
+
+@derive(Copy, Eq)
+priv enum TestMode { Same, Class, Covered }
+/// How a context compares a glyph: by its number, its class or a coverage table.
+@derive(Copy)
+priv struct Test { mode: TestMode, base: u64 = 0 }
+
+priv fn class_test(at: u64) -> Test { Test { mode:.Class,base:at } }
+
+priv fn passes(d: [u8], t: Test, value: u64, id: u64) -> bool {
+    match t.mode {
+        .Same => value == id,
+        .Class => glyph_class(d,t.base,id) == value,
+        .Covered => coverage(d,t.base+value,id) is .Some(_),
+    }
+}
+
+/// Match a list of glyphs behind this one and note where they stand.
+priv fn match_after(s: Shaper, glyphs: [Glyph], skip: Skip, t: Test, values: u64, count: u64, from: u64, mut spots: [u64;32]) -> Option<u64> {
+    let d = s.face.data
+    let i = from
+    if count > 31 { return .None }
+    spots[0] = from
+    for n in 0..count {
+        i = after(s,glyphs,skip,i+1)
+        if i >= glyphs.len() || !passes(d,t,be16(d,values+n*2),glyphs[i].id) { return .None }
+        spots[n+1] = i
+    }
+    .Some(i)
+}
+
+priv fn match_before(s: Shaper, glyphs: [Glyph], skip: Skip, t: Test, values: u64, count: u64, from: u64) -> bool {
+    let d = s.face.data
+    let i = from
+    for n in 0..count {
+        let .Some(p) = earlier(s,glyphs,skip,i) else { return false }
+        if !passes(d,t,be16(d,values+n*2),glyphs[p].id) { return false }
+        i = p
+    }
+    true
+}
+
+priv fn match_context(mut s: Shaper, mut glyphs: Vec<Glyph>, sub: u64, skip: Skip, i: u64, chained: bool, depth: u64) -> u64 {
+    let d = s.face.data
+    let id = glyphs[i].id
+    let format = be16(d,sub)
+    if format == 3 {
+        let t = Test { mode:.Covered,base:sub }
+        if !chained {
+            let count = be16(d,sub+2)
+            if count == 0 || !passes(d,t,be16(d,sub+6),id) { return 0 }
+            let spots: [u64;32] = [0;32]
+            if match_after(s,glyphs,skip,t,sub+8,count-1,i,mut spots) is .None { return 0 }
+            return run_records(mut s,mut glyphs,spots,count,sub+6+count*2,be16(d,sub+4),depth)
+        }
+        let rule = sub+2
+        let input = rule+2+be16(d,rule)*2
+        if be16(d,input) == 0 || !passes(d,t,be16(d,input+2),id) { return 0 }
+        return match_rule(mut s,mut glyphs,Rule { back:t,input:t,ahead:t,at:rule,full:true },skip,i,depth)
+    }
+    let .Some(k) = coverage(d,sub+be16(d,sub+2),id) else { return 0 }
+    let same = Test { mode:.Same }
+    let rule = Rule { back:same,input:same,ahead:same,at:0,plain:!chained }
+    let sets = sub+6
+    let index = k
+    if format == 2 {
+        rule.back = class_test(sub+be16(d,sub+4))
+        rule.input = if chained { class_test(sub+be16(d,sub+6)) } else { rule.back }
+        rule.ahead = if chained { class_test(sub+be16(d,sub+8)) } else { rule.back }
+        sets = if chained { sub+12 } else { sub+8 }
+        index = glyph_class(d,rule.input.base,id)
+    } else if format != 1 { return 0 }
+    if index >= be16(d,sets-2) || be16(d,sets+index*2) == 0 { return 0 }
+    let set = sub+be16(d,sets+index*2)
+    for n in 0..be16(d,set) {
+        rule.at = set+be16(d,set+2+n*2)
+        let next = match_rule(mut s,mut glyphs,rule,skip,i,depth)
+        if next != 0 { return next }
+    }
+    0
+}
+
+@derive(Copy)
+priv struct Rule {
+    back: Test, input: Test, ahead: Test, at: u64,
+    /// No glyphs before or behind.
+    plain: bool = false,
+    /// The first glyph is part of the list.
+    full: bool = false,
+}
+
+priv fn match_rule(mut s: Shaper, mut glyphs: Vec<Glyph>, r: Rule, skip: Skip, i: u64, depth: u64) -> u64 {
+    let d = s.face.data
+    let spots: [u64;32] = [0;32]
+    if r.plain {
+        let count = be16(d,r.at)
+        if count == 0 || match_after(s,glyphs,skip,r.input,r.at+4,count-1,i,mut spots) is .None { return 0 }
+        return run_records(mut s,mut glyphs,spots,count,r.at+4+(count-1)*2,be16(d,r.at+2),depth)
+    }
+    let before = be16(d,r.at)
+    let input = r.at+2+before*2
+    let count = be16(d,input)
+    if count == 0 { return 0 }
+    let list = if r.full { input+4 } else { input+2 }
+    let .Some(end) = match_after(s,glyphs,skip,r.input,list,count-1,i,mut spots) else { return 0 }
+    if !match_before(s,glyphs,skip,r.back,r.at+2,before,i) { return 0 }
+    let ahead = list+(count-1)*2
+    let behind: [u64;32] = [0;32]
+    if match_after(s,glyphs,skip,r.ahead,ahead+2,be16(d,ahead),end,mut behind) is .None { return 0 }
+    let records = ahead+2+be16(d,ahead)*2
+    run_records(mut s,mut glyphs,spots,count,records+2,be16(d,records),depth)
+}
+
+/// Run the lookups of a matched context on its glyphs, which may grow or shrink on the way.
+priv fn run_records(mut s: Shaper, mut glyphs: Vec<Glyph>, matched: [u64;32], length: u64, records: u64, count: u64, depth: u64) -> u64 {
+    let d = s.face.data
+    let spots: Vec<u64> = [matched[k] for k in 0..length]
+    let end = spots[length-1]+1
+    for n in 0..count {
+        let index = be16(d,records+n*4)
+        if index >= spots.len() { continue }
+        let before = glyphs.len()
+        let _ = apply_lookup(mut s,mut glyphs,be16(d,records+n*4+2),spots[index],depth+1)
+        let now = glyphs.len()
+        if now == before { continue }
+        if now > before {
+            let more = now-before
+            end += more
+            for k in (index+1)..spots.len() { spots[k] += more }
+            for k in 1..=more { spots.insert(index+k,spots[index]+k) ?? () }
+        } else {
+            let fewer = before-now
+            end = if end > spots[index]+1+fewer { end-fewer } else { spots[index]+1 }
+            for _ in 0..fewer { if spots.len() > index+1 { let _ = spots.remove(index+1) ?? 0 } }
+            for k in (index+1)..spots.len() { spots[k] -= fewer }
+        }
+    }
+    end
+}
+
+/// Add a value record to a glyph. Only moves and widths across the line matter here.
+priv fn nudge(d: [u8], mut g: Glyph, at: u64, format: u64) {
+    let i = at
+    for bit in 0u64..4 {
+        if (format & (1u64 << bit)) == 0 { continue }
+        let v = be16s(d,i)
+        i += 2
+        match bit {
+            0 => g.x += v,
+            1 => g.y += v,
+            2 => g.step += v,
+            _ => {},
+        }
+    }
+}
+priv fn record_size(format: u64) -> u64 {
+    let size: u64 = 0
+    for bit in 0u64..8 { if (format & (1u64 << bit)) != 0 { size += 2 } }
+    size
+}
+
+priv fn place_one(s: Shaper, mut glyphs: Vec<Glyph>, sub: u64, i: u64) -> u64 {
+    let d = s.face.data
+    let .Some(k) = coverage(d,sub+be16(d,sub+2),glyphs[i].id) else { return 0 }
+    let format = be16(d,sub+4)
+    nudge(d,mut glyphs[i],if be16(d,sub) == 1 { sub+6 } else { sub+8+k*record_size(format) },format)
+    i+1
+}
+
+priv fn place_pair(s: Shaper, mut glyphs: Vec<Glyph>, sub: u64, skip: Skip, i: u64) -> u64 {
+    let d = s.face.data
+    let .Some(k) = coverage(d,sub+be16(d,sub+2),glyphs[i].id) else { return 0 }
+    let j = after(s,glyphs,skip,i+1)
+    if j >= glyphs.len() { return 0 }
+    let (one,two) = (be16(d,sub+4),be16(d,sub+6))
+    let first = record_size(one)
+    let size = first+record_size(two)
+    let at: u64 = 0
+    let other = glyphs[j].id
+    if be16(d,sub) == 1 {
+        let set = sub+be16(d,sub+10+k*2)
+        let low: u64 = 0
+        let high = be16(d,set)
+        while low < high {
+            let mid = (low+high)/2
+            let entry = set+2+mid*(size+2)
+            let id = be16(d,entry)
+            if other < id { high = mid } else if other > id { low = mid+1 } else {
+                at = entry+2
+                break
+            }
+        }
+        if at == 0 { return 0 }
+    } else {
+        let a = glyph_class(d,sub+be16(d,sub+8),glyphs[i].id)
+        let b = glyph_class(d,sub+be16(d,sub+10),other)
+        let width = be16(d,sub+14)
+        if a >= be16(d,sub+12) || b >= width { return 0 }
+        at = sub+16+(a*width+b)*size
+    }
+    nudge(d,mut glyphs[i],at,one)
+    nudge(d,mut glyphs[j],at+first,two)
+    if two != 0 { j+1 } else { j }
+}
+
+/// Set a mark on its base (4), on one part of a ligature (5) or on another mark (6).
+priv fn place_mark(s: Shaper, mut glyphs: Vec<Glyph>, sub: u64, skip: Skip, i: u64, kind: u64) -> u64 {
+    let d = s.face.data
+    let mark = glyphs[i]
+    let .Some(m) = coverage(d,sub+be16(d,sub+2),mark.id) else { return 0 }
+    let past = if kind == 6 { Skip { flag:skip.flag & 0xfff0,set:skip.set } } else { Skip { flag:8 } }
+    let .Some(j) = earlier(s,glyphs,past,i) else { return 0 }
+    let host = glyphs[j]
+    if kind == 6 {
+        let same = if mark.joined == host.joined { mark.joined == 0 || mark.part == host.part }
+            else { (mark.joined > 0 && mark.part == 0) || (host.joined > 0 && host.part == 0) }
+        if host.kind != 3 || !same { return 0 }
+    }
+    let .Some(b) = coverage(d,sub+be16(d,sub+4),host.id) else { return 0 }
+    let classes = be16(d,sub+6)
+    let marks = sub+be16(d,sub+8)
+    let hosts = sub+be16(d,sub+10)
+    let class = be16(d,marks+2+m*4)
+    if class >= classes { return 0 }
+    let base = hosts
+    let row = b
+    if kind == 5 {
+        base = hosts+be16(d,hosts+2+b*2)
+        let parts = be16(d,base)
+        if parts == 0 { return 0 }
+        row = if mark.joined != 0 && mark.joined == host.joined && mark.part > 0 && mark.part <= parts { mark.part-1 } else { parts-1 }
+    }
+    let to = be16(d,base+2+(row*classes+class)*2)
+    if to == 0 { return 0 }
+    let from = marks+be16(d,marks+4+m*4)
+    glyphs[i].x = be16s(d,base+to+2)-be16s(d,from+2)
+    glyphs[i].y = be16s(d,base+to+4)-be16s(d,from+4)
+    glyphs[i].host = i-j
+    i+1
+}
+
+@derive(Copy)
+priv struct Style { script: Script, left: bool, loose: bool }
+
+/// Turn the letters of one run into glyphs of one face, in reading order.
+priv fn shape_run(f: Face, letters: [Letter], r: Run, style: Style) -> Vec<Glyph> {
+    let glyphs: Vec<Glyph> = Vec.with_capacity(r.to-r.from)
+    for i in r.from..r.to {
+        let l = letters[i]
+        let code = drawn(l.code)
+        if unseen(code) { continue }
+        let id = face_glyph(f,if style.left { mirrored(code) } else { code })
+        glyphs.push(Glyph { id,letter:i,kind:glyph_kind(f,id,if l.side == .Mark { 3 } else { 1 }),form:l.form })
+    }
+    let s = Shaper { face:f,places:false }
+    let tag = match style.script { .Arabic => TAG_ARABIC, .Hebrew => TAG_HEBREW, _ => TAG_LATIN }
+    if f.gsub != 0 {
+        if style.script == .Arabic {
+            run_lookups(mut s,mut glyphs,tag,[0x63636d70])
+            for (feature,form) in [(0x69736f6cu64,1u8),(0x66696e61,2),(0x6d656469,3),(0x696e6974,4)] { run_lookups(mut s,mut glyphs,tag,[feature],form) }
+            run_lookups(mut s,mut glyphs,tag,[0x726c6967])
+            run_lookups(mut s,mut glyphs,tag,[0x63616c74])
+            run_lookups(mut s,mut glyphs,tag,[0x6c696761,0x636c6967])
+        } else if style.loose { run_lookups(mut s,mut glyphs,tag,[0x63636d70,0x726c6967]) }
+        else { run_lookups(mut s,mut glyphs,tag,[0x63636d70,0x726c6967,0x63616c74,0x6c696761,0x636c6967]) }
+    }
+    for g in mut glyphs { g.step = face_advance(f,g.id) }
+    if f.gpos != 0 {
+        s.places = true
+        run_lookups(mut s,mut glyphs,tag,[0x6b65726e,0x6d61726b,0x6d6b6d6b])
+    }
+    for g in mut glyphs { if g.kind == 3 && g.id != 0 { g.step = 0 } }
+    for i in 0..glyphs.len() {
+        if glyphs[i].host == 0 { continue }
+        let j = i-glyphs[i].host
+        glyphs[i].x += glyphs[j].x
+        glyphs[i].y += glyphs[j].y
+        if style.left { for k in (j+1)..=i { glyphs[i].x += glyphs[k].step } }
+        else { for k in j..i { glyphs[i].x -= glyphs[k].step } }
+    }
+    glyphs
+}
+
+/// Line ends, tabs and spaces of odd widths are drawn as a space.
+priv fn drawn(c: u32) -> u32 {
+    if c == '\n' || c == '\t' || c == '\r' || (c >= 0x2000 && c <= 0x200a) || c == 0x202f || c == 0x205f || c == 0x3000 { ' ' } else { c }
+}

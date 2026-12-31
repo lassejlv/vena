@@ -90,8 +90,8 @@ priv fn vk_frame(mut r: VkRenderer, mut w: World, mut plan: RenderPlan, cmd: u64
     r.quads.clear()
     draw_scene_notices(mut w,aspect)
     if !hud_empty(w.hud) {
-        if r.atlas == 0 { vk_font(mut r,cmd)? }
-        layout_overlay(mut r.quads,r.advances,w.hud)
+        layout_overlay(mut r.quads,mut r.glyphs,w.hud,height.to_u64())
+        vk_send_glyphs(mut r,cmd)?
     }
     vk_frame_data(mut r,cmd,plan)?
     let canvas = v4(aspect*w.hud.height,w.hud.height,0.0,0.0)
