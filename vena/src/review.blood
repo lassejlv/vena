@@ -1,0 +1,265 @@
+namespace vena
+
+/// What a review was asked to do. A game reads it from its own command line
+/// with review_options, so the command is the same for every game and system.
+pub struct Review {
+    path: str,
+    out: str = "build/review",
+    /// Measure along the path instead of saving frames.
+    timing: bool = false,
+    quality: str = "high",
+    /// Width and height that replace the ones in the path.
+    size: Option<(u64,u64)> = .None,
+    fault: ReviewFault = .None,
+}
+
+/// A character that a path can name in `outline=`. Everything attached to the
+/// body counts as part of it.
+pub struct ReviewSubject { name: str, body: Entity }
+
+/// What each quality setting costs.
+priv fn review_quality(name: str) -> Graphics fails { EngineError } {
+    match name {
+        "low" => Graphics { samples: 1, shadow_size: 1024 },
+        "medium" => Graphics { shadow_size: 1024 },
+        "high" => Graphics {},
+        _ => fail EngineError { message: "Choose low, medium or high instead of $name" },
+    }
+}
+
+/// Take the review options out of a command line and leave the rest for the game:
+/// --review PATH, --review-out FOLDER, --review-timing, --review-quality NAME,
+/// --review-size WIDTHxHEIGHT and --review-fault NAME.
+pub fn review_options(mut args: Vec<str>) -> Option<Review> fails { EngineError } {
+    let r = Review { path: "" }
+    let rest: Vec<str> = []
+    let found = false
+    let i: u64 = 0
+    while i < args.len() {
+        let flag = args[i].clone()
+        i += 1
+        if !flag.starts_with("--review") {
+            rest.push(flag)
+            continue
+        }
+        found = true
+        if flag == "--review-timing" {
+            r.timing = true
+            continue
+        }
+        if i >= args.len() { fail EngineError { message: "$flag needs a value" } }
+        let value = args[i].clone()
+        i += 1
+        match flag {
+            "--review" => r.path = value,
+            "--review-out" => r.out = value,
+            "--review-quality" => {
+                let _ = review_quality(value)?
+                r.quality = value
+            },
+            "--review-size" => {
+                let parts = value.split("x")
+                let width = if parts.len() == 2 { std.num.parse_u64(parts[0]) ?? 0 } else { 0u64 }
+                let height = if parts.len() == 2 { std.num.parse_u64(parts[1]) ?? 0 } else { 0u64 }
+                if width < 64 || height < 64 || width > 4096 || height > 4096 {
+                    fail EngineError { message: "Expected --review-size WIDTHxHEIGHT from 64 to 4096" }
+                }
+                r.size = .Some((width,height))
+            },
+            "--review-fault" => r.fault = review_fault(value)?,
+            _ => fail EngineError { message: "Invalid option $flag" },
+        }
+    }
+    if !found { return .None }
+    if r.path.is_empty() { fail EngineError { message: "Choose a camera path with --review PATH" } }
+    args = move rest
+    .Some(r)
+}
+
+/// Play the game along a camera path without a window. The game runs in fixed
+/// ticks from its first one, so the same path shows the same moments on every
+/// machine. Whatever steers the game, an autopilot or a recording, stays in
+/// charge of it. The camera of the path only looks. Call it before the first step.
+pub fn review<G: std.Storable>(mut app: App<G>, r: Review, subjects: G -> Vec<ReviewSubject>) -> str
+    needs { Platform, std.sys.Fs } fails { EngineError } {
+    let path = CameraPath.load(r.path)?
+    if r.size is .Some(size) { path.width = size.0; path.height = size.1 }
+    std.sys.Fs.make_dir_all(r.out) catch { e => fail EngineError { message: "Cannot create ${r.out}: $e" } }
+    if r.timing { return review_timing(mut app,r,path)? }
+    let graphics = review_quality(r.quality)?
+    if r.fault == .Texture { shift_textures(mut app.world)? }
+    let stage = open_stage(path.width,path.height,graphics,true)?
+    defer close_stage(mut stage)
+    // Masks have a renderer of their own, so that they leave no trace in effects
+    // that build up from frame to frame.
+    let masks: Vec<ReviewStage> = []
+    defer { if !masks.is_empty() { close_stage(mut masks[0]) } }
+    let input = Input {}
+    input.aspect = path.width.to_f32()/path.height.to_f32()
+    app.step(0.0,input)
+    let tick: u64 = 0
+    let log = ""
+    for f in path.frames {
+        let due = std.f64.round(f.at.to_f64()/app.fixed_dt).to_u64()
+        while true {
+            if tick+path.settle >= due {
+                let shot = aim_shot(mut app.world,path,(tick.to_f64()*app.fixed_dt).to_f32(),r.fault)
+                if tick == due {
+                    log.push("${f.name}: tick $due, ${view_text(app.world.camera,f.at)}\n")
+                    let found = subjects(app.game)
+                    let hidden = fault_begin(mut app.world,mut stage,r.fault,found)?
+                    stage_draw(mut stage,mut app.world)?
+                    let pixels = stage_pixels(mut stage)?
+                    if r.fault == .Color { encode_twice(mut pixels) }
+                    fault_end(mut app.world,hidden)
+                    save_review("${r.out}/${f.name}.png",png_bgra(path.width,path.height,pixels))?
+                    for name in f.outlines {
+                        if masks.is_empty() { masks.push(open_stage(path.width,path.height,Graphics { samples: 1 },true,true)?) }
+                        let body = subject_body(found,name)?
+                        save_review("${r.out}/${f.name}.$name.mask.png",png_bgra(path.width,path.height,draw_mask(mut masks[0],mut app.world,body)?))?
+                    }
+                } else { stage_draw(mut stage,mut app.world)? }
+                restore_shot(mut app.world,shot)
+            }
+            if tick == due { break }
+            app.step(app.fixed_dt,input)
+            tick += 1
+        }
+    }
+    "${log}${path.frames.len()} frames in ${r.out}"
+}
+
+/// A view as a path has it, to copy into one.
+priv fn view_text(c: Camera, at: f32) -> str {
+    let point = c.target
+    // The target can be kilometers away. Ten meters ahead shows the same.
+    if point.sub(c.eye).length() > 50.0 { point = c.eye.add(point.sub(c.eye).unit().mul(10.0)) }
+    let spell = [std.text.fmt_f32_fixed(n,2) for n in [c.eye.x,c.eye.y,c.eye.z,point.x,point.y,point.z]]
+    "key $at eye=${spell[0]},${spell[1]},${spell[2]} target=${spell[3]},${spell[4]},${spell[5]} fov=${std.text.fmt_f32_fixed(c.fov(),2)}"
+}
+
+priv fn save_review(file: str, bytes: [u8]) needs { std.sys.Fs } fails { EngineError } {
+    std.sys.Fs.write_atomic(file,bytes) catch { e => fail EngineError { message: "Cannot save $file: $e" } }
+}
+
+priv fn subject_body(found: Vec<ReviewSubject>, name: str) -> Entity fails { EngineError } {
+    for s in found { if s.name == name { return s.body } }
+    fail EngineError { message: "This game has no character called $name to draw a mask of" }
+}
+
+/// What the review borrows from the game's own view.
+@derive(Copy)
+priv struct Shot { camera: Camera, sun: Sun }
+
+priv fn aim_shot(mut w: World, path: CameraPath, seconds: f32, fault: ReviewFault) -> Shot {
+    let shot = Shot { camera: w.camera, sun: w.sun }
+    if path.view(seconds) is .Some(v) {
+        w.camera.eye = v.eye
+        w.camera.target = v.target
+        w.camera.fov_y = v.fov
+        w.camera.up = v3(0.0,1.0,0.0)
+        w.camera.ortho_height = 0.0
+    }
+    if !path.hud { w.hud.clear() }
+    if fault == .Shadows { w.sun.shadows = false }
+    if fault == .Edges {
+        // A fifth of a pixel to the side: every edge falls on other samples.
+        let ahead = w.camera.target.sub(w.camera.eye)
+        let pixel = 2.0*std.f32.tan(0.5*w.camera.fov())/path.height.to_f32()*ahead.length()
+        w.camera.target = w.camera.target.add(ahead.cross(w.camera.up).unit().mul(0.2*pixel))
+    }
+    shot
+}
+priv fn restore_shot(mut w: World, shot: Shot) {
+    w.camera = shot.camera
+    w.sun = shot.sun
+}
+
+/// The pixels where a character shows, white on black. Everything else is drawn
+/// black, so what stands in front of the character cuts into it.
+priv fn draw_mask(mut stage: ReviewStage, mut w: World, body: Entity) -> Vec<u8> needs { Platform } fails { EngineError } {
+    let (sun,environment) = (w.sun,w.environment)
+    let looks = w.renderables.values.clone()
+    let lamps = w.lights.values.clone()
+    let paints = w.assets.materials.len()
+    for i in 0..w.renderables.len() {
+        let e = w.renderables.owners[i]
+        let own = e == body
+        while !own {
+            let .Some(p) = w.parent(e) else { break }
+            e = p
+            own = e == body
+        }
+        if own && w.assets.has_material(looks[i].material) {
+            let m = w.assets.material(looks[i].material)
+            w.renderables.values[i].tint = splat(1.0)
+            w.renderables.values[i].material = w.assets.add_material(Material {
+                color: Vec3 {}, emission: splat(1.0), texture: m.texture, double_sided: m.double_sided,
+                alpha_cutoff: m.alpha_cutoff, opacity: m.opacity,
+            })
+        } else { w.renderables.values[i].tint = Vec3 {} }
+    }
+    for lamp in mut w.lights.values { lamp.light = Vec3 {} }
+    w.sun.light = Vec3 {}
+    w.sun.shadows = false
+    w.environment = Environment { horizon: Vec3 {}, zenith: Vec3 {}, ground: Vec3 {}, ambient: 0.0, fog: 0.0, bloom: 0.0 }
+    w.hud.clear()
+    let drawn = try stage_draw(mut stage,mut w)
+    w.sun = sun
+    w.environment = environment
+    w.renderables.values = move looks
+    w.lights.values = move lamps
+    w.assets.materials.truncate(paints)
+    drawn?
+    let pixels = stage_pixels(mut stage)?
+    for i in 0..pixels.len()/4 {
+        let v: u8 = if pixels[i*4+1] >= 128 { 255 } else { 0 }
+        pixels[i*4] = v
+        pixels[i*4+1] = v
+        pixels[i*4+2] = v
+    }
+    pixels
+}
+
+priv fn ms(value: f64) -> str { std.text.fmt_f64_fixed(value,3) }
+priv fn timing_line(p: Percentiles) -> str { "p50 ${ms(p.p50)}  p95 ${ms(p.p95)}  p99 ${ms(p.p99)}" }
+
+/// One fact per line and nothing that changes from run to run but the times, so
+/// that a plain diff compares two commits.
+pub fn Timing.report(t: Timing, scene: str, cfg: Benchmark, quality: str) -> str {
+    let out = "vena-timing 1\nscene    $scene\ngpu      ${t.gpu}\ndriver   ${t.driver}\nsize     ${cfg.width} x ${cfg.height}\n"
+    out.push("quality  $quality: ${t.samples}x MSAA, ${cfg.graphics.shadow_size} px shadow map\n")
+    out.push("frames   ${cfg.frames}, 1/60 s apart, after ${cfg.warmup} to warm up\n")
+    if t.software { out.push("note     NOT A PERFORMANCE RESULT: drawn on the processor, without a GPU\n") }
+    out.push("cpu ms   ${timing_line(t.cpu)}\n")
+    if t.gpu_times is .Some(p) { out.push("gpu ms   ${timing_line(p)}\n") }
+    else { out.push("gpu ms   not available: SDL 3.4 has no GPU timestamps\n") }
+    out.push("last     ${t.stats.visible} objects, ${t.stats.draws} draws, ${t.stats.triangles} triangles, ${t.stats.shadow_draws} shadow draws\n")
+    out
+}
+
+priv fn review_timing<G: std.Storable>(mut app: App<G>, r: Review, path: CameraPath) -> str needs { Platform, std.sys.Fs } fails { EngineError } {
+    let (first,last) = path.span()
+    let frames = ((last-first)*60.0).to_u64()
+    if frames < 100 { fail EngineError { message: "${r.path}: p99 needs a path of at least 100 frames, but this one has $frames" } }
+    let cfg = Benchmark { width: path.width, height: path.height, warmup: 30, frames, graphics: review_quality(r.quality)? }
+    let input = Input {}
+    input.aspect = cfg.width.to_f32()/cfg.height.to_f32()
+    app.step(0.0,input)
+    let ahead = (first*60.0).to_u64()
+    let skip = if ahead > cfg.warmup { ahead-cfg.warmup } else { 0u64 }
+    for _i in 0..skip { app.step(1.0/60.0,input) }
+    let own = app.world.camera
+    let sun = app.world.sun
+    let t = measure(mut app,cfg,true) { w, i, done =>
+        if done { restore_shot(mut w,Shot { camera: own, sun }) }
+        else {
+            let shot = aim_shot(mut w,path,(skip+i+1).to_f32()/60.0,.None)
+            own = shot.camera
+            sun = shot.sun
+        }
+    }?
+    let text = t.report(r.path,cfg,r.quality)
+    save_review("${r.out}/timing-${r.quality}.txt",text)?
+    text.trim()
+}

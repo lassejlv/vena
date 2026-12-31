@@ -1,0 +1,252 @@
+namespace vena
+
+// Compares two frames the way an eye does, after NVIDIA's FLIP (Andersson et
+// al. 2020): blur away what cannot be seen at a normal distance, measure color
+// distance in L*a*b*, and count a changed edge or point more than a flat change.
+// Two things differ from FLIP, so the numbers are not FLIP's: the blue-yellow blur
+// is one Gaussian instead of two, and edges may move by less than a pixel.
+
+/// Pixels per degree of vision. A 4K screen of 70 cm seen from 70 cm.
+priv const SIGHT: f32 = 67.02
+
+/// Both numbers go from 0, no visible change, to 1, black against white.
+@derive(Copy, Show)
+pub struct ImageDifference {
+    /// Over the whole frame. Finds a wrong exposure or color space.
+    mean: f32,
+    /// The mean of the worst square, a twentieth of the height wide. Finds one
+    /// missing object. A row of changed edge pixels hardly moves it.
+    patch: f32,
+    /// Middle of that square, in pixels.
+    x: u64,
+    y: u64,
+}
+
+pub fn ImageDifference.within(d: ImageDifference, t: FrameTolerance) -> bool { d.mean <= t.mean && d.patch <= t.patch }
+
+priv struct Planes { a: Vec<f32>, b: Vec<f32>, c: Vec<f32> }
+
+priv fn gauss(sigma: f32) -> Vec<f32> {
+    let r = std.f32.ceil(3.0*sigma).to_i64()
+    let k = [std.f32.exp(-0.5*(i*i).to_f32()/(sigma*sigma)) for i in -r..r+1]
+    let sum: f32 = 0.0
+    for v in k { sum += v }
+    [v/sum for v in k]
+}
+/// First or second derivative of a Gaussian. Each sign sums to one.
+priv fn gauss_slope(sigma: f32, second: bool) -> Vec<f32> {
+    let r = std.f32.ceil(3.0*sigma).to_i64()
+    let k: Vec<f32> = []
+    let up: f32 = 0.0
+    let down: f32 = 0.0
+    for i in -r..r+1 {
+        let x = i.to_f32()
+        let g = std.f32.exp(-0.5*x*x/(sigma*sigma))
+        let v = if second { (x*x/(sigma*sigma)-1.0)*g } else { -x*g }
+        if v > 0.0 { up += v } else { down -= v }
+        k.push(v)
+    }
+    [if v > 0.0 { v/up } else { v/down } for v in k]
+}
+
+priv fn blur_line(src: Vec<f32>, width: u64, height: u64, k: Vec<f32>, down: bool) -> Vec<f32> {
+    let r = (k.len()/2).to_i64()
+    let out: Vec<f32> = Vec.with_capacity(src.len())
+    let last = (if down { height } else { width }).to_i64()-1
+    let stride = if down { width } else { 1u64 }
+    for y in 0..height {
+        for x in 0..width {
+            let at = (if down { y } else { x }).to_i64()
+            let start = y*width+x-at.to_u64()*stride
+            let sum: f32 = 0.0
+            for i in 0..k.len() { sum += k[i]*src[start+std.num.clamp(at+i.to_i64()-r,0,last).to_u64()*stride] }
+            out.push(sum)
+        }
+    }
+    out
+}
+priv fn blur_plane(src: Vec<f32>, width: u64, height: u64, across: Vec<f32>, down: Vec<f32>) -> Vec<f32> {
+    blur_line(blur_line(src,width,height,across,false),width,height,down,true)
+}
+
+/// Linear RGB to Y, X-Y and Y-Z against white, which can be blurred on their own.
+priv fn opponent(c: Vec3) -> Vec3 {
+    let x = (0.41238656*c.x+0.35759149*c.y+0.18045049*c.z)/0.95042854
+    let y = 0.21263682*c.x+0.71518298*c.y+0.0721802*c.z
+    let z = (0.01933062*c.x+0.11919716*c.y+0.95037259*c.z)/1.08890037
+    v3(116.0*y-16.0,500.0*(x-y),200.0*(y-z))
+}
+priv fn from_opponent(o: Vec3) -> Vec3 {
+    let y = (o.x+16.0)/116.0
+    let x = (y+o.y/500.0)*0.95042854
+    let z = (y-o.z/200.0)*1.08890037
+    v3((3.24100326*x-1.53739899*y-0.49861588*z).clamp(0.0,1.0),(-0.96922426*x+1.87592999*y+0.04155422*z).clamp(0.0,1.0),
+        (0.05563942*x-0.2040112*y+1.05714897*z).clamp(0.0,1.0))
+}
+priv fn lab_curve(t: f32) -> f32 { if t > 0.00885645 { std.f32.cbrt(t) } else { 7.787037*t+0.13793103 } }
+/// L*a*b*, with less color in the dark, as eyes have it.
+priv fn seen_lab(rgb: Vec3) -> Vec3 {
+    let o = opponent(rgb)
+    let y = (o.x+16.0)/116.0
+    let fy = lab_curve(y)
+    let l = 116.0*fy-16.0
+    v3(l,0.01*l*500.0*(lab_curve(y+o.y/500.0)-fy),0.01*l*200.0*(fy-lab_curve(y-o.z/200.0)))
+}
+/// Lightness counts in full, on top of the distance in color.
+priv fn lab_gap(a: Vec3, b: Vec3) -> f32 {
+    let d = a.sub(b)
+    d.x.abs()+(d.y*d.y+d.z*d.z).sqrt()
+}
+
+priv fn frame_planes(t: Texture) -> Planes {
+    let linear = [linear_channel(i) for i in 0u32..256]
+    let n = t.width*t.height
+    let p = Planes { a: Vec.with_capacity(n), b: Vec.with_capacity(n), c: Vec.with_capacity(n) }
+    for i in 0..n {
+        let o = opponent(v3(linear[t.rgba[i*4].to_u64()],linear[t.rgba[i*4+1].to_u64()],linear[t.rgba[i*4+2].to_u64()]))
+        p.a.push(o.x)
+        p.b.push(o.y)
+        p.c.push(o.z)
+    }
+    p
+}
+
+/// What is left of the colors at a normal distance.
+priv fn seen_colors(p: Planes, width: u64, height: u64) -> Vec<Vec3> {
+    // Widths of the contrast sensitivity of the eye, in degrees.
+    let light = gauss(0.01543*SIGHT)
+    let red = gauss(0.01638*SIGHT)
+    let blue = gauss(0.0430*SIGHT)
+    let a = blur_plane(p.a,width,height,light,light)
+    let b = blur_plane(p.b,width,height,red,red)
+    let c = blur_plane(p.c,width,height,blue,blue)
+    [seen_lab(from_opponent(v3(a[i],b[i],c[i]))) for i in 0..a.len()]
+}
+
+/// How strong the edge, x, and the point, y, at each pixel are.
+priv fn seen_shapes(light: Vec<f32>, width: u64, height: u64) -> Vec<Vec3> {
+    let y = [(v+16.0)/116.0 for v in light]
+    let sigma: f32 = 0.041*SIGHT
+    let flat = gauss(sigma)
+    let edge = gauss_slope(sigma,false)
+    let point = gauss_slope(sigma,true)
+    let ex = blur_plane(y,width,height,edge,flat)
+    let ey = blur_plane(y,width,height,flat,edge)
+    let px = blur_plane(y,width,height,point,flat)
+    let py = blur_plane(y,width,height,flat,point)
+    [v3((ex[i]*ex[i]+ey[i]*ey[i]).sqrt(),(px[i]*px[i]+py[i]*py[i]).sqrt(),0.0) for i in 0..y.len()]
+}
+
+/// The least and most of each value among a pixel and its eight neighbors.
+priv fn around_pixels(src: Vec<Vec3>, width: u64, height: u64) -> Vec<(Vec3,Vec3)> {
+    let out: Vec<(Vec3,Vec3)> = Vec.with_capacity(src.len())
+    for y in 0..height {
+        for x in 0..width {
+            let lo = src[y*width+x]
+            let hi = lo
+            for j in (if y > 0 { y-1 } else { 0u64 })..std.num.min(y+2,height) {
+                for i in (if x > 0 { x-1 } else { 0u64 })..std.num.min(x+2,width) {
+                    let v = src[j*width+i]
+                    lo = v3(lo.x.min(v.x),lo.y.min(v.y),lo.z.min(v.z))
+                    hi = v3(hi.x.max(v.x),hi.y.max(v.y),hi.z.max(v.z))
+                }
+            }
+            out.push((lo,hi))
+        }
+    }
+    out
+}
+priv fn nearest(v: Vec3, range: (Vec3,Vec3)) -> Vec3 {
+    v3(v.x.clamp(range.0.x,range.1.x),v.y.clamp(range.0.y,range.1.y),v.z.clamp(range.0.z,range.1.z))
+}
+
+/// The visible change at every pixel, 0 to 1. GPUs place edges a fraction of a
+/// pixel apart. So a pixel only counts as far as it lies outside what the other
+/// frame has right around it, whichever of the two frames is the odd one.
+priv fn difference_map(a: Texture, b: Texture) -> Vec<f32> {
+    let (w,h) = (a.width,a.height)
+    let pa = frame_planes(a)
+    let pb = frame_planes(b)
+    let ca = seen_colors(pa,w,h)
+    let cb = seen_colors(pb,w,h)
+    let sa = seen_shapes(pa.a,w,h)
+    let sb = seen_shapes(pb.a,w,h)
+    let (near_ca,near_cb) = (around_pixels(ca,w,h),around_pixels(cb,w,h))
+    let (near_sa,near_sb) = (around_pixels(sa,w,h),around_pixels(sb,w,h))
+    // Green against blue is the largest distance a screen can show. Changes past
+    // 0.4 of it are all plainly wrong, so they share the last twentieth.
+    let most = std.f32.pow(lab_gap(seen_lab(v3(0.0,1.0,0.0)),seen_lab(v3(0.0,0.0,1.0))),0.7)
+    let out: Vec<f32> = Vec.with_capacity(ca.len())
+    for i in 0..ca.len() {
+        let gap = lab_gap(ca[i],nearest(ca[i],near_cb[i])).max(lab_gap(cb[i],nearest(cb[i],near_ca[i])))
+        let d = std.f32.pow(gap,0.7)/most
+        let color = if d < 0.4 { d*0.95/0.4 } else { (0.95+(d-0.4)/0.6*0.05).min(1.0) }
+        let da = sa[i].sub(nearest(sa[i],near_sb[i]))
+        let db = sb[i].sub(nearest(sb[i],near_sa[i]))
+        let shape = da.x.abs().max(da.y.abs()).max(db.x.abs()).max(db.y.abs())
+        out.push(if color <= 0.0 { 0.0 } else { std.f32.pow(color,1.0-(shape*0.70710677).sqrt().min(1.0)) })
+    }
+    out
+}
+
+priv fn patch_size(height: u64) -> u64 { std.num.max(height/20,8) }
+
+priv fn summarize(map: Vec<f32>, width: u64, height: u64) -> ImageDifference {
+    // Sums over everything above and to the left make each square four reads.
+    let sums: Vec<f64> = Vec.filled((width+1)*(height+1),0.0)
+    for y in 0..height {
+        let row: f64 = 0.0
+        for x in 0..width {
+            row += map[y*width+x].to_f64()
+            sums[(y+1)*(width+1)+x+1] = sums[y*(width+1)+x+1]+row
+        }
+    }
+    let size = std.num.min(patch_size(height),std.num.min(width,height))
+    let worst = ImageDifference { mean: (sums[sums.len()-1]/map.len().to_f64()).to_f32(), patch: -1.0, x: 0, y: 0 }
+    for y in 0..height-size+1 {
+        for x in 0..width-size+1 {
+            let (top,low) = (y*(width+1)+x,(y+size)*(width+1)+x)
+            let mean = ((sums[low+size]-sums[low]-sums[top+size]+sums[top])/(size*size).to_f64()).to_f32()
+            if mean > worst.patch { worst.patch = mean; worst.x = x+size/2; worst.y = y+size/2 }
+        }
+    }
+    worst
+}
+
+/// Measure how different two frames look, and draw where: the reference, the
+/// new frame, and the change from black over red to white with the worst square
+/// marked. The picture is a PNG.
+pub fn compare_frames(reference: Texture, frame: Texture) -> (ImageDifference,Vec<u8>) fails { EngineError } {
+    if reference.width != frame.width || reference.height != frame.height {
+        fail EngineError { message: "The frame is ${frame.width} x ${frame.height}, but the reference is ${reference.width} x ${reference.height}" }
+    }
+    if reference.width < 8 || reference.height < 8 { fail EngineError { message: "A frame to compare needs at least 8 x 8 pixels" } }
+    let map = difference_map(reference,frame)
+    let found = summarize(map,frame.width,frame.height)
+    (found,difference_picture(reference,frame,map,found))
+}
+
+priv fn difference_picture(a: Texture, b: Texture, map: Vec<f32>, found: ImageDifference) -> Vec<u8> {
+    let half = patch_size(a.height)/2+2
+    let out: Vec<u8> = Vec.with_capacity(a.rgba.len()*3)
+    for y in 0..a.height {
+        for t in [0u64,1] {
+            for x in 0..a.width {
+                let i = (y*a.width+x)*4
+                if t == 0 { out.push_bytes([a.rgba[i+2],a.rgba[i+1],a.rgba[i],255]) }
+                else { out.push_bytes([b.rgba[i+2],b.rgba[i+1],b.rgba[i],255]) }
+            }
+        }
+        for x in 0..a.width {
+            let dx = if x > found.x { x-found.x } else { found.x-x }
+            let dy = if y > found.y { y-found.y } else { found.y-y }
+            if found.patch > 0.0 && ((dx == half && dy <= half) || (dy == half && dx <= half)) {
+                out.push_bytes([255,200,60,255])
+                continue
+            }
+            let v = map[y*a.width+x]*3.0
+            out.push_bytes([(255.0*(v-2.0).clamp(0.0,1.0)).to_u8(),(255.0*(v-1.0).clamp(0.0,1.0)).to_u8(),(255.0*v.clamp(0.0,1.0)).to_u8(),255])
+        }
+    }
+    png_bgra(a.width*3,a.height,out)
+}

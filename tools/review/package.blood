@@ -1,0 +1,7 @@
+Package {
+    name: "review"
+    version: "0.2.0"
+    entry: "review.main"
+    caps: [.Stdio, .Fs, .Env]
+    deps: [Dep { name: "vena", allow_ffi: true }]
+}

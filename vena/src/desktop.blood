@@ -23,8 +23,7 @@ pub fn snapshot(mut w: World, width: u64, height: u64, graphics: Graphics = Grap
 }
 
 pub fn benchmark<G: std.Storable>(mut app: App<G>, cfg: Benchmark) -> Timing needs { Platform } fails { EngineError } {
-    if std.os.target() is .MacOs { metal_benchmark(mut app,cfg)? }
-    else { vk_benchmark(mut app,cfg)? }
+    measure(mut app,cfg,false) { _w, _i, _done => () }?
 }
 
 pub fn asset_path(path: str) -> str needs { Platform, std.sys.Fs } {

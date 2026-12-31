@@ -1,0 +1,177 @@
+namespace vena
+
+/// The name of the graphics hardware, and of the driver as it reports itself.
+pub struct GpuName { gpu: str, driver: str }
+
+/// Mesa and others can draw on the processor. Their times say nothing about a game.
+pub fn GpuName.software(n: GpuName) -> bool {
+    let name = std.text.lower("${n.gpu} ${n.driver}")
+    (["llvmpipe","lavapipe","softpipe","swiftshader","basic render"].any { word => name.contains(word) })
+}
+
+priv struct MetalStage { session: Id, device: Id, renderer: Renderer, dst: Id }
+priv struct VkStage { device: u64, renderer: VkRenderer, dst: u64, session: bool }
+
+/// A renderer without a window that stays open from frame to frame, for
+/// captures and measurements. One of the two lists holds the backend.
+priv struct ReviewStage {
+    width: u64, height: u64, plan: RenderPlan,
+    metal: Vec<MetalStage> = [],
+    vk: Vec<VkStage> = [],
+    /// How long the GPU worked on each finished frame, in milliseconds. Metal reports
+    /// it for each command buffer. SDL gets timestamps in 3.6, so with Vulkan this
+    /// stays empty.
+    gpu_ms: Vec<f64> = [],
+}
+
+/// Set `read` for pictures. Leave it off for measurements, because a texture
+/// that the processor can read may cost the GPU more. A second stage beside an
+/// open one has to say so, since SDL shuts down as a whole.
+priv fn open_stage(width: u64, height: u64, graphics: Graphics, read: bool, second: bool = false) -> ReviewStage
+    needs { Platform } fails { EngineError } {
+    if width == 0 || height == 0 || width > 8192 || height > 8192 { fail EngineError { message: "Invalid frame dimensions" } }
+    let stage = ReviewStage { width, height, plan: RenderPlan.new() }
+    if std.os.target() is .MacOs { stage.metal.push(open_metal_stage(width,height,graphics,read)?) }
+    else { stage.vk.push(open_vk_stage(width,height,graphics,!second)?) }
+    stage
+}
+
+priv fn open_metal_stage(width: u64, height: u64, graphics: Graphics, read: bool) -> MetalStage needs { Platform } fails { EngineError } {
+    let session = pool()
+    errdefer Platform.drain(session)
+    let device = open_device()?
+    let renderer = open_renderer(device,graphics)?
+    let dst = new_texture(device,width:width,height:height,format:SRGB_BGRA,shared:read,usage:4) catch {
+        e => {
+            close_renderer(mut renderer)
+            fail e
+        },
+    }
+    MetalStage { session, device, renderer: move renderer, dst: Platform.auto(dst) }
+}
+
+priv fn open_vk_stage(width: u64, height: u64, graphics: Graphics, session: bool) -> VkStage needs { Platform } fails { EngineError } {
+    if session && !Platform.init_sdl(32) { fail sdl_failure("Initialize SDL") }
+    errdefer { if session { Platform.quit_sdl() } }
+    let device = vk_need(Platform.create_gpu(2,false,c"vulkan"),"Open Vulkan")?
+    errdefer Platform.destroy_gpu(device)
+    let renderer = open_vk(device,VK_RGBA,graphics)?
+    let dst = vk_texture(device,width:width.to_u32(),height:height.to_u32(),format:VK_RGBA,usage:2) catch {
+        e => {
+            close_vk(mut renderer)
+            fail e
+        },
+    }
+    VkStage { device, renderer: move renderer, dst, session }
+}
+
+priv fn close_stage(mut s: ReviewStage) needs { Platform } {
+    if std.os.target() is .MacOs {
+        for m in mut s.metal {
+            close_renderer(mut m.renderer)
+            Platform.drain(m.session)
+        }
+        s.metal.clear()
+    } else {
+        for v in mut s.vk {
+            close_vk(mut v.renderer)
+            Platform.free_texture(v.device,v.dst)
+            Platform.destroy_gpu(v.device)
+            if v.session { Platform.quit_sdl() }
+        }
+        s.vk.clear()
+    }
+}
+
+/// Submit one frame. It does not wait for the GPU to draw it.
+priv fn stage_draw(mut s: ReviewStage, mut w: World) needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs {
+        let p = pool()
+        defer Platform.drain(p)
+        let dst = s.metal[0].dst
+        render_frame(mut s.metal[0].renderer,mut w,mut s.plan,dst,.None)?
+    } else {
+        let (device,dst) = (s.vk[0].device,s.vk[0].dst)
+        let cmd = vk_need(Platform.begin_gpu(device),"Begin frame")?
+        vk_frame(mut s.vk[0].renderer,mut w,mut s.plan,cmd,dst,s.width.to_u32(),s.height.to_u32()) catch {
+            e => {
+                let _ = Platform.cancel(cmd)
+                fail e
+            },
+        }
+        if !Platform.submit(cmd) { fail sdl_failure("Submit frame") }
+    }
+}
+
+/// Wait until the GPU has drawn everything.
+priv fn stage_finish(mut s: ReviewStage) needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs { for i in 0..s.metal[0].renderer.flights.len() { stage_reclaim(mut s,i)? } }
+    else if !Platform.wait_idle(s.vk[0].device) { fail sdl_failure("Finish frames") }
+}
+
+/// The last frame as rows of BGRA from the top.
+priv fn stage_pixels(mut s: ReviewStage) -> Vec<u8> needs { Platform } fails { EngineError } {
+    stage_finish(mut s)?
+    let size = s.width*s.height*4
+    let out = Vec.zeroed_u8(size)
+    if std.os.target() is .MacOs {
+        Platform.read_pixels(s.metal[0].dst,mut out,s.width*4,Region { width: s.width, height: s.height },0)
+    } else {
+        let (device,texture) = (s.vk[0].device,s.vk[0].dst)
+        let (width,height) = (s.width.to_u32(),s.height.to_u32())
+        let buffer = vk_need(Platform.transfer_buffer(device,BufferInfo {usage:1,size:size.to_u32()}),"Allocate readback")?
+        defer Platform.free_transfer(device,buffer)
+        let cmd = vk_need(Platform.begin_gpu(device),"Begin readback")?
+        let pass = Platform.begin_copy(cmd)
+        Platform.download_texture(pass,TextureRegion {texture,width,height},ImageTransfer {buffer,pitch:width,rows:height})
+        Platform.end_copy(pass)
+        if !Platform.submit(cmd) || !Platform.wait_idle(device) { fail sdl_failure("Complete readback") }
+        let address = vk_need(Platform.map_transfer(device,buffer,false),"Map readback")?
+        let _ = Platform.copy_pixels(mut out,address,size)
+        Platform.unmap_transfer(device,buffer)
+        for i in 0..s.width*s.height { out.swap(i*4,i*4+2) }
+    }
+    out
+}
+
+/// Drivers may put line breaks in here.
+priv fn vk_property(props: u32, name: std.ffi.CStr) -> str needs { Platform } {
+    std.text.join(std.text.split_whitespace(read_c_string(Platform.property_text(props,name,0)))," ")
+}
+
+priv fn stage_name(s: ReviewStage) -> GpuName needs { Platform } {
+    if std.os.target() is .MacOs {
+        let p = pool()
+        defer Platform.drain(p)
+        let system = text(Platform.system_version(Platform.process(Platform.process_class())))
+        return GpuName { gpu: text(Platform.name(s.metal[0].device)), driver: "Metal, macOS $system" }
+    }
+    let device = s.vk[0].device
+    let props = Platform.gpu_properties(device)
+    let driver = vk_property(props,c"SDL.gpu.device.driver_name")
+    let info = vk_property(props,c"SDL.gpu.device.driver_info")
+    if info.is_empty() { info = vk_property(props,c"SDL.gpu.device.driver_version") }
+    GpuName { gpu: vk_property(props,c"SDL.gpu.device.name"), driver: "${read_c_string(Platform.driver_name(device))}, $driver $info" }
+}
+
+/// Take back one frame slot of Metal and note how long its GPU work took.
+priv fn stage_reclaim(mut s: ReviewStage, slot: u64) needs { Platform } fails { EngineError } {
+    let (ms,frames) = (s.metal[0].renderer.gpu_ms,s.metal[0].renderer.gpu_frames)
+    reclaim_slot(mut s.metal[0].renderer,slot)?
+    if s.metal[0].renderer.gpu_frames > frames { s.gpu_ms.push(s.metal[0].renderer.gpu_ms-ms) }
+}
+
+/// Make room for the next frame, so that drawing it does not wait. Metal keeps
+/// three frames in flight and gives back the oldest. SDL does not say which
+/// frames are done, so Vulkan can only finish all of them, if `alone` asks for it.
+priv fn stage_room(mut s: ReviewStage, alone: bool) needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs {
+        let oldest = s.metal[0].renderer.current
+        stage_reclaim(mut s,oldest)?
+    } else if alone { stage_finish(mut s)? }
+}
+
+priv fn stage_samples(s: ReviewStage) -> u64 {
+    if std.os.target() is .MacOs { s.metal[0].renderer.graphics.samples }
+    else if s.vk[0].renderer.samples == 2 { 4 } else { 1 }
+}

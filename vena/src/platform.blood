@@ -433,6 +433,13 @@ pub extern service Platform {
     fn driver_name(device: u64) -> u64 = "SDL_GetGPUDeviceDriver"
     fn init_sdl_part(flags: u32) -> bool = "SDL_InitSubSystem"
     fn set_minimum(win: u64, w: i32, h: i32) -> bool = "SDL_SetWindowMinimumSize"
+
+    // Names of the hardware and driver for the review tools
+    fn gpu_properties(device: u64) -> u32 = "SDL_GetGPUDeviceProperties"
+    fn property_text(props: u32, name: std.ffi.CStr, fallback: u64) -> u64 = "SDL_GetStringProperty"
+    @objc_class("NSProcessInfo") fn process_class() -> Id
+    @objc("processInfo") fn process(cls: Id) -> Id
+    @objc("operatingSystemVersionString") fn system_version(process: Id) -> Id
 }
 
 priv fn pool() -> Id needs { Platform } { Platform.create(Platform.pool_class()) }

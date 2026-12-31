@@ -147,6 +147,7 @@ priv fn Renderer.reclaim(mut r: Renderer, index: u64) needs { Platform } fails {
         r.gpu_frames += 1
     }
 }
+priv fn reclaim_slot(mut r: Renderer, index: u64) needs { Platform } fails { EngineError } { r.reclaim(index)? }
 priv fn flush_renderer(mut r: Renderer) needs { Platform } fails { EngineError } {
     for i in 0..r.flights.len() { r.reclaim(i)? }
 }

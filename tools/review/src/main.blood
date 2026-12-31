@@ -1,0 +1,112 @@
+namespace review
+
+// Checks frames that a game saved with --review. It never draws, so it needs no
+// GPU and gives the same answer on every machine.
+
+priv const HELP: str = "review compare PATH [REFERENCES] FRAMES [--out FOLDER] [--mean N] [--patch N]
+  Compare the frames of a camera path with the references beside it, or with another
+  folder such as the frames of another system. Writes a picture of each difference.
+review outline PATH FRAMES [--out FOLDER]
+  Check that the characters the path names keep their outline.
+Exit status: 0 passed, 1 something is wrong, 2 the check could not run."
+
+priv struct Job { words: Vec<str>, out: str = "", mean: Option<f32> = .None, patch: Option<f32> = .None }
+
+priv fn parse(args: [str]) -> Job fails { vena.EngineError } {
+    let job = Job { words: [] }
+    let i: u64 = 0
+    while i < args.len() {
+        let word = args[i].clone()
+        i += 1
+        if !word.starts_with("--") {
+            job.words.push(word)
+            continue
+        }
+        if i >= args.len() { fail vena.EngineError { message: "$word needs a value" } }
+        let value = args[i].clone()
+        i += 1
+        if word == "--out" {
+            job.out = value
+            continue
+        }
+        let n = std.num.parse_f32(value) ?? -1.0
+        if (word != "--mean" && word != "--patch") || !(n >= 0.0 && n <= 1.0) { fail vena.EngineError { message: "Invalid option $word $value" } }
+        if word == "--mean" { job.mean = .Some(n) } else { job.patch = .Some(n) }
+    }
+    job
+}
+
+priv fn load(file: str) -> vena.Texture needs { std.sys.Fs } fails { vena.EngineError } {
+    let bytes = std.sys.Fs.read(file) catch { e => fail vena.EngineError { message: "Cannot read $file: $e" } }
+    vena.decode_png(bytes) catch { vena.EngineError { message } => fail vena.EngineError { message: "$file: $message" } }
+}
+priv fn save(file: str, bytes: [u8]) needs { std.sys.Fs } fails { vena.EngineError } {
+    std.sys.Fs.write_atomic(file,bytes) catch { e => fail vena.EngineError { message: "Cannot save $file: $e" } }
+}
+
+/// The references of ruin.path are in the folder ruin beside it.
+priv fn beside(path: str) -> str { if path.ends_with(".path") { path[..path.len()-5].clone() } else { "$path-frames" } }
+
+priv fn digits(n: f32) -> str { std.text.fmt_f32_fixed(n,4) }
+priv fn verdict(good: bool) -> str { if good { "pass" } else { "FAIL" } }
+
+priv fn compare(job: Job) -> (str,bool) needs { std.sys.Fs } fails { vena.EngineError } {
+    let path = vena.CameraPath.load(job.words[1])?
+    let references = if job.words.len() == 4 { job.words[2].clone() } else { beside(job.words[1]) }
+    let frames = job.words[job.words.len()-1].clone()
+    let out = if job.out.is_empty() { frames.clone() } else { job.out.clone() }
+    let limit = path.tolerance
+    if job.mean is .Some(n) { limit.mean = n }
+    if job.patch is .Some(n) { limit.patch = n }
+    let text = "tolerance: mean ${digits(limit.mean)}, patch ${digits(limit.patch)}\n"
+    let passed = true
+    for f in path.frames {
+        let (d,picture) = vena.compare_frames(load("$references/${f.name}.png")?,load("$frames/${f.name}.png")?)?
+        let good = d.within(limit)
+        passed = passed && good
+        save("$out/${f.name}.difference.png",picture)?
+        text.push("${verdict(good)}  ${f.name}: mean ${digits(d.mean)}, patch ${digits(d.patch)} at ${d.x},${d.y}\n")
+    }
+    (text,passed)
+}
+
+priv fn outline(job: Job) -> (str,bool) needs { std.sys.Fs } fails { vena.EngineError } {
+    let path = vena.CameraPath.load(job.words[1])?
+    let frames = job.words[2].clone()
+    let out = if job.out.is_empty() { frames.clone() } else { job.out.clone() }
+    let limit = path.outline
+    let text = "limit: visible ${digits(limit.visible)}, each side ${digits(limit.side)}\n"
+    let passed = true
+    let count: u64 = 0
+    for f in path.frames {
+        for name in f.outlines {
+            let (r,picture) = vena.check_outline(load("$frames/${f.name}.png")?,load("$frames/${f.name}.$name.mask.png")?)?
+            let good = r.within(limit)
+            passed = passed && good
+            count += 1
+            save("$out/${f.name}.$name.outline.png",picture)?
+            text.push("${verdict(good)}  ${f.name} $name: visible ${digits(r.visible)}, worst side ${digits(r.side)}, ${r.length} pixels\n")
+        }
+    }
+    if count == 0 { fail vena.EngineError { message: "${job.words[1]} names no character, as in frame 14 fight outline=player" } }
+    (text,passed)
+}
+
+priv fn run(args: [str]) -> (str,bool) needs { std.sys.Fs } fails { vena.EngineError } {
+    let job = parse(args)?
+    let n = job.words.len()
+    if n > 0 && job.words[0] == "compare" && (n == 3 || n == 4) { return compare(job)? }
+    if n == 3 && job.words[0] == "outline" { return outline(job)? }
+    fail vena.EngineError { message: HELP.clone() }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let (text,passed) = run(std.os.args()) catch {
+        vena.EngineError { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 2
+        },
+    }
+    std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => return 2 }
+    if passed { 0 } else { 1 }
+}
