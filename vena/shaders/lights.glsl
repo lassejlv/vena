@@ -8,7 +8,8 @@ layout(std430,FRAGMENT_BUFFER(DATA_LIGHT_ROWS)) readonly buffer CellRows { uint 
 
 vec3 sunLight(Surface s) {
     vec3 color = shade(s,u.sun.direction.xyz)*u.sun.light.rgb;
-    return dot(s.normal,u.sun.direction.xyz) > 0.0 ? color*sunShadow(s) : color;
+    if (dot(s.normal,u.sun.direction.xyz) <= 0.0) return color;
+    return color*sunShadow(s.position,u.shadows.sun.y > 0.5 ? s.face : s.normal);
 }
 
 vec3 lampLight(Surface s, int row) {
@@ -21,7 +22,7 @@ vec3 lampLight(Surface s, int row) {
     vec3 strength = lamp.power.rgb*(fade*fade/(0.12+d2));
     vec3 l = delta*inversesqrt(d2);
     vec3 color = shade(s,l)*strength;
-    return dot(s.normal,l) > 0.0 ? color*lampShadow(lamp.place,lamp.power.w,s) : color;
+    return dot(s.normal,l) > 0.0 ? color*lampShadow(lamp.place,lamp.power.w,s.position,s.face) : color;
 }
 
 // Works for any point in view, so particles can use it too.

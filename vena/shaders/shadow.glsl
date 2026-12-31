@@ -43,31 +43,33 @@ float placedSunShadow(vec3 p, vec3 n) {
     return mix(1.0,value/9.0,1.0-smoothstep(0.92,1.0,max(abs(q.x),abs(q.y))));
 }
 
-float cascadeShadow(int i, Surface s, float share, float move) {
+float cascadeShadow(int i, vec3 p, vec3 face, float share, float move) {
     mat4 m = u.shadows.clip[i];
     // The rows of the matrix are at right angles, so the normal in the map is
     // its part along each row, divided by the row's own scale.
     vec3 across = vec3(m[0].x,m[1].x,m[2].x), down = vec3(m[0].y,m[1].y,m[2].y), deep = vec3(m[0].z,m[1].z,m[2].z);
-    vec3 n = vec3(dot(s.face,across)/dot(across,across),dot(s.face,down)/dot(down,down),dot(s.face,deep)/dot(deep,deep));
-    vec3 q = (m*vec4(s.position+s.face*(u.shadows.texels[i]*move),1)).xyz;
+    vec3 n = vec3(dot(face,across)/dot(across,across),dot(face,down)/dot(down,down),dot(face,deep)/dot(deep,deep));
+    vec3 q = (m*vec4(p+face*(u.shadows.texels[i]*move),1)).xyz;
     return softShadow(sunShadowMap,q,-n.xy/min(n.z,-1e-9)*share);
 }
 
-float sunShadow(Surface s) {
+// `face` is the normal of the surface itself, without any map. Something without
+// a surface, such as smoke, passes the direction of the sun.
+float sunShadow(vec3 p, vec3 face) {
     if (u.shadows.sun.x < 0.5) return 1.0;
     int count = int(u.shadows.sun.y);
-    if (count == 0) return placedSunShadow(s.position,s.normal);
-    float away = distance(s.position,u.shadows.center.xyz);
+    if (count == 0) return placedSunShadow(p,face);
+    float away = distance(p,u.shadows.center.xyz);
     int i = 0;
     while (i < count && away >= u.shadows.splits[i]) i++;
     if (i == count) return 1.0;
-    float along = dot(s.face,u.sun.direction.xyz), aside = sqrt(max(0.0,1.0-along*along));
+    float along = dot(face,u.sun.direction.xyz), aside = sqrt(max(0.0,1.0-along*along));
     float share = followed(along,aside), move = lift(share,aside);
-    float value = cascadeShadow(i,s,share,move);
+    float value = cascadeShadow(i,p,face,share,move);
     // Each cascade blends into the next, and the last one into full light.
     float blend = smoothstep(0.8,1.0,away/u.shadows.splits[i]);
     if (blend <= 0.0) return value;
-    return mix(value,i+1 < count ? cascadeShadow(i+1,s,share,move) : 1.0,blend);
+    return mix(value,i+1 < count ? cascadeShadow(i+1,p,face,share,move) : 1.0,blend);
 }
 
 vec3 lampAxes(vec3 v, int axis, float side) {
@@ -77,16 +79,16 @@ vec3 lampAxes(vec3 v, int axis, float side) {
 // Six tiles in a row for each lamp: +x -x +y -y +z -z. The matrices are in
 // lamp_face in frame/shadows.blood. `ticket` is the row plus how strong its
 // shadow is, or 0.
-float lampShadow(vec4 place, float ticket, Surface s) {
+float lampShadow(vec4 place, float ticket, vec3 p, vec3 face) {
     if (ticket <= 0.0) return 1.0;
     float row = ceil(ticket)-1.0;
-    vec3 ray = s.position-place.xyz, a = abs(ray);
+    vec3 ray = p-place.xyz, a = abs(ray);
     int axis = a.x >= a.y && a.x >= a.z ? 0 : a.y >= a.z ? 1 : 2;
     float side = ray[axis] < 0.0 ? -1.0 : 1.0;
     // The normal and the ray along the sides of the tile, then along its axis.
-    vec3 n = lampAxes(s.face,axis,side);
-    float height = max(-dot(s.face,ray),1e-5), aside = length(n.xy), share = followed(height/a[axis],aside);
-    ray = lampAxes(ray+s.face*(a[axis]*u.shadows.lamps.y*lift(share,aside)),axis,side);
+    vec3 n = lampAxes(face,axis,side);
+    float height = max(-dot(face,ray),1e-5), aside = length(n.xy), share = followed(height/a[axis],aside);
+    ray = lampAxes(ray+face*(a[axis]*u.shadows.lamps.y*lift(share,aside)),axis,side);
     float away = max(ray.z,1e-4), near = u.shadows.lamps.w, deep = place.w/(place.w-near);
     vec2 scale = u.shadows.lamps.x*vec2(0.5,-0.5), tiles = vec2(6.0,u.shadows.lamps.z);
     vec2 tile = vec2(float(axis*2)+(side < 0.0 ? 1.0 : 0.0),row);
