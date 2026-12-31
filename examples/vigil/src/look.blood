@@ -599,7 +599,7 @@ priv fn frame_both(mut w: vena.World, mut g: Vigil, dt: f32, alpha: f32) {
     let soon = stride.unit().mul(room_for(w,pivot,stride))
     let spot = eye
     let least_bad: f32 = 1000.0
-    for k in 0..6 {
+    for k in 0..(if close || g.look.lift > 0.01 { 6u64 } else { 0 }) {
         let there = if k < 5 { perch(w,pivot,back,t.loft*g.look.lift*(1.0-0.25*k.to_f32())) } else { perch(w,pivot,flat(back),0.0) }
         let bad = 0.1*k.to_f32()+(if clear(w,pivot,there) { 0.0f32 } else { 100.0 })
         if close {
