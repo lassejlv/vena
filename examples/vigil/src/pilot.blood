@@ -89,8 +89,13 @@ pub fn Pilot.plan(mut p: Pilot, w: vena.World, g: Vigil) -> Plan {
     p.fight(w,g,at,guard)
 }
 
-/// The authored way in: stairs, a jump, the gatehouse.
+/// The authored way in: the undercroft and its lamp, stairs, a jump, the gatehouse.
 pub fn Pilot.enter(mut p: Pilot, g: Vigil, at: vena.Vec3) -> Plan {
+    let wick = flat(g.course.wick.sub(at))
+    if !g.now.kindled && wick.z.abs() < 2.4 {
+        if wick.length() < g.tuning.wick-0.15 { return Plan { use: g.now.player.act == .Free } }
+        return Plan { walk: wick.unit() }
+    }
     while p.next < g.course.route.len() {
         let step = g.course.route[p.next]
         let away = flat(step.at.sub(at))

@@ -1,0 +1,80 @@
+namespace vigil
+
+// The light plan of the level, made to fit the renderer of today: one air for the
+// whole picture, and four lights that reach. The level has more of both.
+
+/// Lights of the level that burn at the same time. One more goes with the staff.
+priv const SHOWN: u64 = 3
+
+@derive(Copy)
+priv struct Air { ambient: f32 = 0.44, fog: f32 = 0.0062, exposure: f32 = 0.95, bloom: f32 = 0.06, shadows: f32 = 17.0, wind: f32 = 0.0, room: f32 = 0.0, set: bool = false }
+
+priv fn within(a: Area, p: vena.Vec3) -> bool {
+    let d = p.sub(a.at).abs()
+    d.x <= a.half.x && d.y <= a.half.y && d.z <= a.half.z
+}
+
+/// Take on the air of the area that the camera is in, over a second or so.
+priv fn breathe(mut w: vena.World, mut air: Air, c: Course, dt: f32) {
+    let goal = air
+    for a in c.areas { if within(a,w.camera.eye) { goal = Air { ambient: a.ambient, fog: a.fog, exposure: a.exposure, bloom: a.bloom, shadows: a.shadows, wind: a.wind, room: a.room } } }
+    let k = if air.set { 1.0-std.f32.exp(-2.0*dt) } else { 1.0 }
+    air = Air {
+        ambient: std.f32.lerp(air.ambient,goal.ambient,k), fog: std.f32.lerp(air.fog,goal.fog,k), exposure: std.f32.lerp(air.exposure,goal.exposure,k),
+        bloom: std.f32.lerp(air.bloom,goal.bloom,k), shadows: std.f32.lerp(air.shadows,goal.shadows,k),
+        wind: std.f32.lerp(air.wind,goal.wind,k), room: std.f32.lerp(air.room,goal.room,k), set: true,
+    }
+    w.environment.ambient = air.ambient
+    w.environment.fog = air.fog
+    w.environment.exposure = air.exposure
+    w.environment.bloom = air.bloom
+    w.sun.direction = c.sun.direction
+    w.sun.light = c.sun.light
+    w.sun.shadow_extent = air.shadows
+}
+
+/// A light as it is in this frame.
+@derive(Copy)
+priv struct Burning { at: vena.Vec3, color: vena.Vec3, range: f32 }
+
+/// What the lights of the level give now. Flames move, and the lamp under the
+/// court is dark until it is lit.
+priv fn burning(c: Course, kindled: f32, now: f32) -> Vec<Burning> {
+    let all: Vec<Burning> = []
+    for i in 0..c.lights.len() {
+        let l: view Light = c.lights[i]
+        let t = now+7.3*i.to_f32()
+        let beat = 1.0+l.flicker*(0.6*std.f32.sin(t*9.1)+0.4*std.f32.sin(t*14.7+1.3))
+        let share = if l.waits { kindled } else { 1.0 }
+        if share > 0.0 { all.push(Burning { at: l.at, color: l.color.mul(beat*share), range: l.range }) }
+    }
+    all
+}
+
+/// Choose the lights that matter most around a point. One that is about to lose
+/// its place is already faded out, so none of them pops.
+priv fn light_up(mut w: vena.World, lamps: [vena.Entity], all: [Burning], around: vena.Vec3) {
+    let scores: Vec<f32> = []
+    for b in all {
+        let far = b.at.sub(around).length()
+        let reach = b.range+7.0
+        let fade = (1.0-far*far/(reach*reach)).max(0.0)
+        scores.push(b.color.x.max(b.color.y).max(b.color.z)*fade*fade/(4.0+far*far))
+    }
+    let order: Vec<u64> = []
+    while order.len() < std.num.min(SHOWN+1,all.len()) {
+        let best: Option<u64> = .None
+        for i in 0..all.len() { if !order.contains(i) && !(best is .Some(k) && scores[k] >= scores[i]) { best = .Some(i) } }
+        if best is .Some(k) { order.push(k) }
+    }
+    let last = if order.len() > SHOWN { scores[order[SHOWN]] } else { 0.0 }
+    for i in 0..SHOWN {
+        let shown = if i < order.len() && scores[order[i]] > 0.0 {
+            let b = all[order[i]]
+            let score = scores[order[i]]
+            Burning { at: b.at, color: b.color.mul(((score-last)/(0.4*score)).clamp(0.0,1.0)), range: b.range }
+        } else { Burning { at: around, color: vena.Vec3 {}, range: 0.0 } }
+        let _ = w.transforms.edit(lamps[i]) { t => t.translation = shown.at }
+        let _ = w.lights.edit(lamps[i]) { l => l = vena.PointLight { light: shown.color, range: shown.range } }
+    }
+}

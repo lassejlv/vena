@@ -43,6 +43,12 @@ priv struct Look {
     key: str = "",
     said: str = "",
     saying: f32 = 0.0,
+    air: Air = Air {},
+    burning: Vec<Burning> = [],
+    /// How far the lamp under the court has caught.
+    wick: f32 = 0.0,
+    subtitles: Subtitles = Subtitles.new(),
+    heard: FoeState = .Patrol,
 }
 
 /// What the look has put in the world.
@@ -57,18 +63,19 @@ priv struct Scenery {
     /// A ring that opens where the guard stops a hit.
     ward: vena.Entity,
     flames: Vec<vena.Entity>,
-    /// The stones that walls and floors are drawn with.
-    masonry: Vec<vena.Entity> = [],
-    block: vena.MeshId,
-    stone: vena.MaterialId,
-    paving: vena.MaterialId,
+    tongue: Tongue,
+    ambience: Ambience,
+    /// The stones, vaults and cloth that the level only names.
+    shop: Workshop,
+    /// The flame of the lamp under the court.
+    wick: Option<vena.Entity> = .None,
     lamps: Vec<(vena.Entity,u64)> = [],
     /// Points at the gate that is up, and the part that is pulled.
     lever: Option<vena.Entity> = .None,
     handle: Option<vena.Entity> = .None,
     lit: vena.MaterialId,
     glass: vena.MaterialId,
-    /// Two lanterns, the fire, and one that goes with the staff and its bolts.
+    /// The lights of the level that matter now, and one that goes with the staff and its bolts.
     lights: Vec<vena.Entity>,
 }
 
@@ -104,8 +111,11 @@ priv fn burst(mut look: Look, kind: Glow, count: u64, at: vena.Vec3, way: vena.V
 
 priv fn country(mut w: vena.World) {
     let grass = paint(mut w,0x6d7850,0.97)
-    let ground = w.assets.add_mesh(vena.cuboid(v(900.0,2.0,900.0)))
-    let _ = w.spawn_mesh(ground,grass,vena.at(0.0,-3.44,0.0))
+    // Around the undercroft and its stairs, which lie below it.
+    for (x0,x1,z0,z1) in [(-450.0f32,450.0f32,-450.0f32,43.0f32),(-450.0,-2.0,43.0,47.7),(2.0,450.0,43.0,47.7),(-450.0,-5.0,47.7,78.5),(5.0,450.0,47.7,78.5),(-450.0,450.0,78.5,450.0)] {
+        let ground = w.assets.add_mesh(vena.cuboid(v(x1-x0,2.0,z1-z0)))
+        let _ = w.spawn_mesh(ground,grass,vena.at(0.5*(x0+x1),-3.44,0.5*(z0+z1)))
+    }
     let pine = w.assets.add_mesh(vena.lathe([
         vena.profile(0.1,0.0,1.0,0.0), vena.profile(0.1,0.2,1.0,0.0),
         vena.profile(0.1,0.2,0.0,-1.0), vena.profile(1.0,0.16,0.0,-1.0),
@@ -118,7 +128,7 @@ priv fn country(mut w: vena.World) {
         let a = noise(i*7+1)*std.f32.TAU
         let r = 34.0+90.0*std.f32.sqrt(noise(i*7+2))
         let (x,z) = (r*std.f32.cos(a),r*std.f32.sin(a))
-        if x.abs() < 20.0 && z > -34.0 && z < 50.0 { continue }
+        if x.abs() < 20.0 && z > -34.0 && z < 84.0 { continue }
         let h = 6.0+noise(i*7+3)*6.5
         let _ = w.spawn_mesh(pine,greens[i%3],vena.Transform { translation: v(x,-2.5,z), scale: v(h*0.23,h,h*0.23) })
     }
@@ -136,10 +146,9 @@ priv fn country(mut w: vena.World) {
     }
 }
 
-// Late in the day. The sun comes over the west wall, so the gates throw shadows
-// into the courts and a lantern shows up when it is lit.
+// Late in the day. The sun of the level comes over the west wall, so the gates
+// throw shadows into the courts and a lantern shows up when it is lit.
 priv fn daylight(mut w: vena.World) {
-    w.sun = vena.Sun { direction: v(-0.62,0.60,0.50), light: v(3.9,3.25,2.45), shadow_extent: 17.0 }
     w.environment = vena.Environment {
         horizon: vena.srgb(0xdcd6ca), zenith: vena.srgb(0x7f9aa6), ground: vena.srgb(0x625e52),
         fog: 0.0062, ambient: 0.44, exposure: 0.95, bloom: 0.06,
@@ -148,7 +157,7 @@ priv fn daylight(mut w: vena.World) {
     w.camera.far = 420.0
 }
 
-priv fn build(mut w: vena.World, g: Vigil) -> (Scenery,Vec<Spark>) {
+priv fn build(mut w: vena.World, g: Vigil, move claddings: Vec<Cladding>) -> (Scenery,Vec<Spark>) {
     let warm = glow(mut w,0xffa24d,5.0)
     let pale = glow(mut w,0xffe2b8,6.0)
     let dust = paint(mut w,0xb8ab93,1.0)
@@ -176,97 +185,34 @@ priv fn build(mut w: vena.World, g: Vigil) -> (Scenery,Vec<Spark>) {
     let s = Scenery {
         player: Skin.new(w,g.warden), guard: Skin.new(w,g.sentry),
         sounds: Sounds.new(mut w), bolts: move bolts, trails: move trails, marker, ward, flames: move flames,
-        block: w.assets.add_mesh(vena.cuboid(v(1.0,1.0,1.0))), stone: paint(mut w,0xaba596,0.9), paving: paint(mut w,0x98917f,0.92),
+        tongue: Tongue.new(mut w), ambience: Ambience.new(mut w), shop: Workshop { claddings: move claddings },
         lit: glow(mut w,0xffb45e,7.0), glass: paint(mut w,0x8d8571,0.35), lights: move lights,
     }
     (s,sparks)
 }
 
-/// After every change to the level: find its moving parts again, and lay the
-/// stones of its walls and floors. The level itself only has plain boxes.
-priv fn find_parts(mut w: vena.World, mut s: Scenery, c: Course) {
+/// After every change to the level: find its moving parts again, and furnish it.
+priv fn find_parts(mut w: vena.World, mut s: Scenery, c: Course, ear: vena.Transform) {
     s.lamps.clear()
     s.lever = .None
     s.handle = .None
-    for e in s.masonry { let _ = w.despawn(e) }
-    s.masonry.clear()
-    let laid: Vec<(vena.Transform,bool,f32)> = []
-    let hidden: Vec<vena.Entity> = []
+    s.wick = .None
     if w.scene_doc() is .Some(doc) {
-        for i in 0..doc.objects.len() {
-            let o: view vena.SceneObject = doc.objects[i]
+        for o in doc.objects {
             let .Some(e) = w.scene_entity(o.id) else { continue }
             if o.role == "lamp" && c.checkpoints.find_index({ x => x.id == o.target }) is .Some(k) { s.lamps.push((e,k)) }
             if o.role == "arm" { s.lever = .Some(e) }
             if o.role == "handle" { s.handle = .Some(e) }
-            let .Some(b) = o.body else { continue }
-            if b.shape != "box" || o.rotation is .Some(_) { continue }
-            let wall = o.material == "stone" && b.half.y > 0.5
-            if !wall && !(o.material == "paving" && b.half.x > 2.0) { continue }
-            if wall { lay_wall(mut laid,o.position,b.half,i) } else { lay_floor(mut laid,o.position,b.half,i) }
-            hidden.push(e)
+            if o.role == "wick" { s.wick = .Some(e) }
         }
     }
-    // What is left of the box between the stones is their mortar.
-    for e in hidden { let _ = w.renderables.edit(e) { r => r.tint = vena.splat(0.52) } }
-    for x in laid {
-        let e = w.spawn_mesh(s.block,if x.1 { s.stone } else { s.paving },x.0)
-        let _ = w.renderables.edit(e) { r =>
-            r.tint = v(x.2*1.01,x.2,x.2*0.98)
-            // The box behind them already does.
-            r.casts_shadow = false
-        }
-        s.masonry.push(e)
-    }
+    furnish(mut w,mut s.shop)
+    s.ambience.start(mut w,ear,c.sources)
 }
 
-/// Courses of stones, each a little in front of the wall or behind the next.
-priv fn lay_wall(mut laid: Vec<(vena.Transform,bool,f32)>, at: vena.Vec3, half: vena.Vec3, seed: u64) {
-    let along_x = half.x > half.z
-    let long = 2.0*half.x.max(half.z)
-    let thick = 2.0*half.x.min(half.z)
-    let rows = std.num.max(std.f32.round(2.0*half.y/0.62).to_u64(),1)
-    let tall = 2.0*half.y/rows.to_f32()
-    let count = std.num.max(std.f32.round(long/1.25).to_u64(),1)
-    let wide = long/count.to_f32()
-    for r in 0..rows {
-        // Every other course starts with half a stone.
-        let shift = r%2 == 1 && count > 1
-        for k in 0..(if shift { count+1 } else { count }) {
-            let from = if shift { (k.to_f32()-0.5)*wide } else { k.to_f32()*wide }
-            let to = (from+wide).min(long)
-            from = from.max(0.0)
-            let n = noise(seed*977+r*61+k*7+3)
-            let size = v(to-from-0.022,tall-0.022,thick+0.035+0.055*n)
-            let off = (from+to)*0.5-half.x.max(half.z)
-            let here = at.add(v(if along_x { off } else { 0.0 },(r.to_f32()+0.5)*tall-half.y,if along_x { 0.0 } else { off }))
-            laid.push((vena.Transform { translation: here, scale: if along_x { size } else { v(size.z,size.y,size.x) } },true,0.82+0.22*noise(seed*313+r*17+k*5)))
-        }
-    }
-}
-
-priv fn lay_floor(mut laid: Vec<(vena.Transform,bool,f32)>, at: vena.Vec3, half: vena.Vec3, seed: u64) {
-    let columns = std.num.max(std.f32.round(half.x/0.95).to_u64(),1)
-    let rows = std.num.max(std.f32.round(half.z/0.7).to_u64(),1)
-    let (wide,deep) = (2.0*half.x/columns.to_f32(),2.0*half.z/rows.to_f32())
-    for r in 0..rows {
-        for k in 0..columns {
-            let slip: f32 = if r%2 == 1 { 0.25 } else { -0.25 }
-            // Some have been gone for a long time.
-            if noise(seed*131+r*89+k*13) > 0.93 { continue }
-            let left = (k.to_f32()+slip).max(0.0)*wide
-            let right = ((k.to_f32()+1.0+slip)*wide).min(2.0*half.x)
-            let here = at.add(v((left+right)*0.5-half.x,half.y,(r.to_f32()+0.5)*deep-half.z))
-            laid.push((vena.Transform { translation: here, scale: v(right-left-0.03,0.024,deep-0.03) },false,0.86+0.18*noise(seed*53+r*41+k*11)))
-        }
-    }
-}
-
-priv fn near_volume(w: vena.World, g: Vigil, at: vena.Vec3, volume: f32) -> f32 { volume/(1.0+at.sub(middle(w,g.now.player.body)).length()/7.0) }
-
-priv fn side_of(g: Vigil, w: vena.World, at: vena.Vec3) -> f32 {
-    let away = at.sub(middle(w,g.now.player.body))
-    0.7*away.dot(g.now.follow.heading(1.0,0.0))/away.length().max(2.0)
+/// The camera's direction, at the player's place.
+priv fn listener(w: vena.World, g: Vigil) -> vena.Transform {
+    vena.Transform { translation: middle(w,g.now.player.body).add(v(0.0,0.6,0.0)), rotation: vena.Quat.y_rotation(g.now.follow.yaw) }
 }
 
 // Once per tick, so no hit is missed at a low frame rate. Each thing that
@@ -279,22 +225,28 @@ priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
     g.look.mine_at = [g.look.mine_at[1],me]
     g.look.his_at = [g.look.his_at[1],guard]
     let up = v(0.0,1.6,0.0)
+    let ear = listener(w,g)
     for cue in g.cues.clone() {
         match cue {
             .Step { heavy, running } => {
-                let _ = if heavy { s.sounds.play(mut w,.Tread,near_volume(w,g,guard,if running { 0.5 } else { 0.3 }),side_of(g,w,guard)) }
-                    else { s.sounds.play(mut w,.Step,if running { 0.10 } else { 0.03 }) }
+                if heavy && g.now.foe.state != .Patrol && unseen(w,guard) && guard.sub(me).length() < 16.0 { g.look.subtitles.hear("Heavy steps",.Some(guard),1.2) }
+                let _ = if heavy { s.sounds.play(mut w,ear,.Tread,if running { 0.5 } else { 0.3 },.Some(guard)) }
+                    else { s.sounds.play(mut w,ear,.Step,if running { 0.10 } else { 0.03 }) }
             },
-            .Swing { heavy } => { let _ = if heavy { s.sounds.play(mut w,.Heavy,near_volume(w,g,guard,0.7),side_of(g,w,guard)) } else { s.sounds.play(mut w,.Swing,0.34) } },
-            .Windup => { let _ = s.sounds.play(mut w,.Windup,near_volume(w,g,guard,0.55),side_of(g,w,guard)) },
-            .Jump => { let _ = s.sounds.play(mut w,.Jump,0.22) },
+            .Swing { heavy } => { let _ = if heavy { s.sounds.play(mut w,ear,.Heavy,0.7,.Some(guard)) } else { s.sounds.play(mut w,ear,.Swing,0.34) } },
+            .Windup => {
+                let _ = s.sounds.play(mut w,ear,.Windup,0.55,.Some(guard))
+                speak(mut w,mut s,mut g,if g.now.foe.plan == .Sweep { .Back } else { .Aside })
+                if unseen(w,guard) { g.look.subtitles.hear("A maul goes up",.Some(guard),1.2) }
+            },
+            .Jump => { let _ = s.sounds.play(mut w,ear,.Jump,0.22) },
             .Land(drop) => {
                 let hit = (drop/9.0).clamp(0.0,1.0)
-                let _ = s.sounds.play(mut w,.Land,0.16+0.24*hit)
+                let _ = s.sounds.play(mut w,ear,.Land,0.16+0.24*hit)
                 burst(mut g.look,.Dust,5,me.sub(v(0.0,HIP-0.05,0.0)),v(0.0,0.5,0.0),1.2,0.05,0.35)
             },
             .Cast(at) => {
-                let _ = s.sounds.play(mut w,.Cast,0.4)
+                let _ = s.sounds.play(mut w,ear,.Cast,0.4)
                 burst(mut g.look,.Pale,6,at,vena.Vec3 {},1.6,0.03,0.22,2.0)
                 g.now.follow.shake(0.10)
             },
@@ -302,90 +254,133 @@ priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
                 let mine = b.victim == g.now.player.body
                 let back = b.direction.mul(-1.4).add(up)
                 if mine {
-                    let _ = s.sounds.play(mut w,.Hurt,0.7)
+                    let _ = s.sounds.play(mut w,ear,.Hurt,0.7)
                     s.player.flash = 0.4
                     g.look.hurt = 1.0
                     burst(mut g.look,.Dust,10,b.at,back,2.2,0.06,0.45)
                     g.now.follow.shake(0.55)
                 } else {
-                    let _ = s.sounds.play(mut w,.Hit,if b.bolt { near_volume(w,g,b.at,0.8) } else { 0.6 },side_of(g,w,b.at))
+                    let _ = s.sounds.play(mut w,ear,.Hit,if b.bolt { 0.8 } else { 0.6 },.Some(b.at))
                     s.guard.flash = 0.5
+                    if g.now.guard.up() { speak(mut w,mut s,mut g,.Found) }
                     burst(mut g.look,.Warm,12,b.at,back,2.6,0.045,0.38)
                     g.now.follow.shake(if b.bolt { 0.16 } else { 0.26 })
                 }
             },
             .Blocked { at, bolt } => {
                 // Iron, white sparks that fly wide, and no flash on the guard.
-                let _ = s.sounds.play(mut w,.Block,near_volume(w,g,at,0.7),side_of(g,w,at))
+                let _ = s.sounds.play(mut w,ear,.Block,0.7,.Some(at))
                 burst(mut g.look,.Pale,18,at,forward_of(g.now.guard.facing).mul(1.6).add(v(0.0,1.2,0.0)),4.6,0.042,0.36,6.0)
                 g.look.block = 1.0
                 g.look.warned = 4.0
                 g.look.warded = at
+                speak(mut w,mut s,mut g,.Iron)
                 g.now.follow.shake(if bolt { 0.05 } else { 0.20 })
             },
             .Dodged(at) => {
                 // The weapon meets the floor where the player was.
-                let _ = s.sounds.play(mut w,.Land,0.4)
+                let _ = s.sounds.play(mut w,ear,.Land,0.4)
                 burst(mut g.look,.Dust,16,at.sub(v(0.0,HIP-0.08,0.0)),v(0.0,1.6,0.0),2.4,0.085,0.6)
+                speak(mut w,mut s,mut g,.Heavy)
                 g.now.follow.shake(0.18)
             },
             .Clang { at, normal, bolt } => {
                 let away = normal.mul(1.8).add(v(0.0,0.8,0.0))
-                let _ = s.sounds.play(mut w,if bolt { .Burst } else { .Clang },near_volume(w,g,at,if bolt { 0.6 } else { 0.42 }),side_of(g,w,at))
+                let _ = s.sounds.play(mut w,ear,if bolt { .Burst } else { .Clang },if bolt { 0.6 } else { 0.42 },.Some(at))
                 burst(mut g.look,if bolt { .Pale } else { .Warm },9,at,away,1.7,0.035,0.32)
                 burst(mut g.look,.Dust,5,at,away,1.0,0.055,0.5)
                 if !bolt { g.now.follow.shake(0.20) }
             },
             .NotReady(at) => {
                 // A puff of grey where a bolt would have left.
-                let _ = s.sounds.play(mut w,.Fizzle,0.36)
+                let _ = s.sounds.play(mut w,ear,.Fizzle,0.36)
                 let ahead = forward_of(g.now.player.facing)
                 burst(mut g.look,.Dust,6,at.add(ahead.mul(0.95)).add(v(0.0,0.5,0.0)),ahead.mul(0.6),0.7,0.04,0.4,-1.0)
             },
             .NotYet => {
-                let _ = s.sounds.play(mut w,.Refuse,0.4)
+                let _ = s.sounds.play(mut w,ear,.Refuse,0.4)
                 burst(mut g.look,.Dust,8,g.course.brazier.add(v(0.0,0.7,0.0)),v(0.0,0.8,0.0),0.6,0.06,0.7,-1.0)
             },
+            .Kindled => {
+                let _ = s.sounds.play(mut w,ear,.Kindle,0.5)
+                burst(mut g.look,.Warm,16,g.course.wick,v(0.0,1.6,0.0),1.0,0.03,0.8,1.0)
+            },
             .Pull => {
-                let _ = s.sounds.play(mut w,.Pull,0.6)
+                if g.now.guard.up() && g.now.foe.state != .Patrol { speak(mut w,mut s,mut g,.Round) }
+                let _ = s.sounds.play(mut w,ear,.Pull,0.6)
                 g.now.follow.shake(0.14)
             },
-            .Noticed => { let _ = s.sounds.play(mut w,.Notice,0.42,side_of(g,w,guard)) },
+            .Noticed => {
+                let _ = s.sounds.play(mut w,ear,.Notice,0.42,.Some(guard))
+                speak(mut w,mut s,mut g,.Halt)
+            },
             .Saved => {
-                let _ = s.sounds.play(mut w,.Saved,0.4)
+                let _ = s.sounds.play(mut w,ear,.Saved,0.4)
                 for lamp in s.lamps { if g.now.reached.len() > 0 && g.course.checkpoints[lamp.1].id == g.now.reached[g.now.reached.len()-1] { burst(mut g.look,.Warm,14,middle(w,lamp.0),v(0.0,1.2,0.0),1.1,0.03,0.8,1.0) } }
             },
-            .Defeated => { let _ = s.sounds.play(mut w,.Defeat,0.45) },
+            .Defeated => {
+                let _ = s.sounds.play(mut w,ear,.Defeat,0.45)
+                speak(mut w,mut s,mut g,.Over)
+            },
             .Resumed => {
                 g.look.wake = 1.0
                 g.look.mine = 1.0
                 g.look.hurt = 0.0
             },
             .GuardDown => {
-                let _ = s.sounds.play(mut w,.Down,0.6)
+                let _ = s.sounds.play(mut w,ear,.Down,0.6)
+                speak(mut w,mut s,mut g,.Fallen)
                 burst(mut g.look,.Dust,18,guard.sub(v(0.0,HIP-0.1,0.0)),v(0.0,0.8,0.0),2.0,0.08,0.7)
                 g.now.follow.shake(0.35)
             },
             .Lit => {
-                let _ = s.sounds.play(mut w,.Lit,0.5)
+                let _ = s.sounds.play(mut w,ear,.Lit,0.5)
                 burst(mut g.look,.Warm,24,g.course.brazier.add(v(0.0,0.8,0.0)),v(0.0,3.0,0.0),1.8,0.05,1.1,2.0)
                 g.now.follow.shake(0.12)
             },
         }
     }
+    // What it thinks, said once as it changes its mind.
+    let (before,after) = (g.look.heard,g.now.foe.state)
+    g.look.heard = after
+    if g.now.guard.up() && before != after {
+        if after == .Notice && before == .Patrol { speak(mut w,mut s,mut g,.Who) }
+        if after == .Search { speak(mut w,mut s,mut g,.Lost) }
+        if after == .Patrol && before == .Search { speak(mut w,mut s,mut g,.Quiet) }
+    }
     trace(mut g.look.my_trail,g.now.player,w,g.now.combat)
     trace(mut g.look.his_trail,g.now.guard,w,g.now.combat)
     // The gates rumble for as long as one of them moves.
-    let moving = g.now.raised is .Some(r) && !g.menu.open && (g.now.gates[r] < 1.0 || g.now.gates[(r+1)%GATES] > 0.0)
+    let shifting = g.now.raised is .Some(r) && (g.now.gates[r] < 1.0 || g.now.gates[(r+1)%GATES] > 0.0)
+    let moving = !g.menu.open && (shifting || (g.now.kindled && g.now.grille < 1.0))
     if moving != g.look.moving {
         g.look.moving = moving
-        if moving { s.sounds.gate = s.sounds.play(mut w,.Gate,0.30) }
+        if moving && shifting && g.now.raised is .Some(r) { g.look.subtitles.hear("A gate goes up",.Some(g.course.gates[r].at),2.0) }
+        if moving { s.sounds.gate = s.sounds.play(mut w,ear,.Gate,0.30) }
         else if s.sounds.gate is .Some(voice) {
             w.audio.stop(voice)
-            let _ = s.sounds.play(mut w,.Land,0.4)
+            let _ = s.sounds.play(mut w,ear,.Land,0.4)
         }
     }
     g.look.on = .Some(move s)
+}
+
+/// The guard says a line, and the picture says it too. A warning does not wait
+/// for the line before it.
+priv fn speak(mut w: vena.World, mut s: Scenery, mut g: Vigil, line: Line) {
+    let at = middle(w,g.now.guard.body)
+    let cuts = s.tongue.left > 0.0
+    let ear = listener(w,g)
+    if s.tongue.say(mut w,ear,line,at) is .Some(seconds) {
+        if cuts { g.look.subtitles.clear() }
+        g.look.subtitles.say("Guard",words(line),seconds)
+    }
+}
+
+/// Outside the picture, with some room for a narrow window.
+priv fn unseen(w: vena.World, at: vena.Vec3) -> bool {
+    let .Some(p) = w.camera.project(at,1.6) else { return true }
+    p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0
 }
 
 priv fn show(mut w: vena.World, e: vena.Entity, at: vena.Vec3, scale: vena.Vec3) {
@@ -393,21 +388,21 @@ priv fn show(mut w: vena.World, e: vena.Entity, at: vena.Vec3, scale: vena.Vec3)
     let _ = w.transforms.edit(e) { t => t = vena.Transform { translation: at, scale } }
 }
 
-priv fn shine(mut w: vena.World, e: vena.Entity, at: vena.Vec3, rgb: u32, strength: f32, range: f32) {
-    let _ = w.transforms.edit(e) { t => t.translation = at }
-    let light = vena.PointLight { light: vena.srgb(rgb).mul(strength), range: if strength > 0.0 { range } else { 0.0 } }
-    let _ = w.lights.edit(e) { l => l = light }
-}
-
 priv fn dress(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     let .Some(s) = std.mem.replace(mut g.look.on,.None) else { return }
     if g.look.revision != g.revision {
         g.look.revision = g.revision
-        find_parts(mut w,mut s,g.course)
+        let ear = listener(w,g)
+        find_parts(mut w,mut s,g.course,ear)
+        g.look.air.set = false
     }
     let dt = if g.menu.open { 0.0 } else { frame.time.delta }
     let now = frame.time.elapsed
     let ahead = (frame.time.alpha-1.0)*0.0166667
+    s.tongue.tick(dt)
+    g.look.wick += ((if g.now.kindled { 1.0f32 } else { 0.0 })-g.look.wick)*(1.0-std.f32.exp(-3.0*dt))
+    let lights = burning(g.course,if g.look.wick > 0.02 { g.look.wick } else { 0.0 },now)
+    if s.wick is .Some(e) { w.set_visible(e,g.look.wick > 0.02) }
     g.look.hurt *= std.f32.exp(-5.0*dt)
     g.look.wake = (g.look.wake-1.8*dt).max(0.0)
 
@@ -466,7 +461,7 @@ priv fn dress(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
         let on = g.now.reached.contains(g.course.checkpoints[k].id)
         let mat = if on { s.lit } else { s.glass }
         let _ = w.renderables.edit(e) { r => r.material = mat }
-        if i < 2 { shine(mut w,s.lights[i],middle(w,e),0xffa552,if on { 9.0+0.8*std.f32.sin(now*9.0+i.to_f32()) } else { 0.0 },7.0) }
+        if on { lights.push(Burning { at: middle(w,e), color: vena.srgb(0xffa552).mul(9.0+0.8*std.f32.sin(now*9.0+i.to_f32())), range: 7.0 }) }
     }
     let lean: f32 = if g.now.raised is .Some(r) { if g.course.gates[r].at.x < g.course.lever.x { 0.62 } else { -0.62 } } else { 0.0 }
     g.look.needle += (lean-g.look.needle)*(1.0-std.f32.exp(-9.0*dt))
@@ -489,10 +484,12 @@ priv fn dress(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
         show(mut w,s.flames[i],bowl.add(v(out*std.f32.cos(a),0.6*tall,out*std.f32.sin(a))),v(0.15*g.look.fire,tall,0.15*g.look.fire))
     }
     if g.look.fire > 0.2 && dt > 0.0 && chance(mut g.look) > 0.55 { burst(mut g.look,.Warm,1,bowl.add(v(0.0,0.5,0.0)),v(0.2,1.8,0.0),0.5,0.03,1.4,-0.6) }
-    shine(mut w,s.lights[2],bowl.add(v(0.0,0.9,0.0)),0xff9340,g.look.fire*(34.0+5.0*std.f32.sin(now*11.0)),16.0)
+    if g.look.fire > 0.0 { lights.push(Burning { at: bowl.add(v(0.0,0.9,0.0)), color: vena.srgb(0xff9340).mul(g.look.fire*(34.0+5.0*std.f32.sin(now*11.0))), range: 16.0 }) }
     let hand = g.now.player.acting.tip(w)
     let at = if g.now.combat.bolts.is_empty() { hand } else { g.now.combat.bolts[0].position }
-    shine(mut w,s.lights[3],at,0xffd9a0,if g.now.combat.bolts.is_empty() { if g.now.wish.aiming { 1.6*g.look.ready } else { 0.0 } } else { 7.0 },6.0)
+    let strength = if g.now.combat.bolts.is_empty() { if g.now.wish.aiming { 1.6*g.look.ready } else { 0.0 } } else { 7.0 }
+    let _ = w.transforms.edit(s.lights[SHOWN]) { t => t.translation = at }
+    let _ = w.lights.edit(s.lights[SHOWN]) { l => l = vena.PointLight { light: vena.srgb(0xffd9a0).mul(strength), range: if strength > 0.0 { 6.0 } else { 0.0 } } }
 
     for i in 0..g.look.sparks.len() {
         if g.look.sparks[i].age >= g.look.sparks[i].life {
@@ -511,6 +508,12 @@ priv fn dress(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     g.now.follow.update(mut w,player,frame.time.delta,frame.time.alpha)
     frame_both(mut w,mut g,frame.time.delta,frame.time.alpha)
     w.sun.shadow_center = middle(w,player).add(g.now.follow.heading(0.0,8.0))
+    breathe(mut w,mut g.look.air,g.course,frame.time.delta)
+    g.look.burning = lights.clone()
+    light_up(mut w,s.lights,lights,middle(w,player).add(g.now.follow.heading(0.0,2.5)))
+    let ear = listener(w,g)
+    s.ambience.tick(mut w,ear,g.course.sources,g.look.air.wind,g.look.air.room,dt)
+    s.tongue.stay(mut w,ear,middle(w,g.now.guard.body))
     g.look.on = .Some(move s)
 }
 
@@ -735,7 +738,8 @@ priv fn ease(from: f32, to: f32, t: f32) -> f32 {
 
 priv fn game(level: str, demo: bool) -> vena.App<Vigil> needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
     let app = simulation(level,demo)?
-    let (scenery,sparks) = build(mut app.world,app.game)
+    let claddings = load_claddings(mut app.world,level)?
+    let (scenery,sparks) = build(mut app.world,app.game,move claddings)
     app.game.look.on = .Some(move scenery)
     app.game.look.sparks = move sparks
     app.world.blend_motion = true

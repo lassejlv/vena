@@ -443,7 +443,7 @@ test "R starts again with a clean run" {
         let app = open()?
         let fresh = state_of(app)
         let pilot = Pilot {}
-        for _i in 0..500 {
+        for _i in 0..1100 {
             let input = pilot.steer(app.world,app.game)
             app.step(TICK,input)
         }

@@ -1,0 +1,228 @@
+namespace vigil
+
+// The meshes that the level only describes as plain boxes and sizes: courses of
+// stone, vaults, hanging cloth and moss. Texture coordinates are in metres, so a
+// texture tiles at one size everywhere. Along every face u runs right and v runs
+// down as seen from outside, which is what a normal map with green up expects.
+
+/// Four corners, counterclockwise from outside, all facing the same way.
+priv fn quad(mut m: vena.Mesh, p: [vena.Vec3; 4], uv: [(f32,f32); 4], tint: f32) {
+    let first = m.vertices.len().to_u32()
+    let normal = p[1].sub(p[0]).cross(p[2].sub(p[0])).unit()
+    for i in 0..4 { m.vertices.push(vena.Vertex { position: p[i], normal, u: uv[i].0, v: uv[i].1, color: vena.v4(tint*1.01,tint,tint*0.98,1.0) }) }
+    m.triangle(first,first+1,first+2)
+    m.triangle(first,first+2,first+3)
+}
+
+/// A side of a block, as seen from outside: its middle, half its width and half its height.
+priv fn side_face(mut m: vena.Mesh, at: vena.Vec3, across: vena.Vec3, up: vena.Vec3, tint: f32, slip: (f32,f32)) {
+    let (w,h) = (across.length(),up.length())
+    quad(mut m,[at.sub(across).sub(up),at.add(across).sub(up),at.add(across).add(up),at.sub(across).add(up)],
+        [(slip.0-w,slip.1+h),(slip.0+w,slip.1+h),(slip.0+w,slip.1-h),(slip.0-w,slip.1-h)],tint)
+}
+
+/// One stone. Each is cut from another place in the texture.
+priv fn block(mut m: vena.Mesh, at: vena.Vec3, size: vena.Vec3, tint: f32, seed: u64) {
+    let h = size.mul(0.5)
+    let slip = (7.0*noise(seed*3+1),7.0*noise(seed*3+2))
+    let (x,y,z) = (v(h.x,0.0,0.0),v(0.0,h.y,0.0),v(0.0,0.0,h.z))
+    side_face(mut m,at.add(x),z.mul(-1.0),y,tint,slip)
+    side_face(mut m,at.sub(x),z,y,tint,slip)
+    side_face(mut m,at.add(z),x,y,tint,slip)
+    side_face(mut m,at.sub(z),x.mul(-1.0),y,tint,slip)
+    side_face(mut m,at.add(y),x,z.mul(-1.0),tint,slip)
+    side_face(mut m,at.sub(y),x,z,tint,slip)
+}
+
+/// Courses of stones around the middle of a wall, each a little in front of the
+/// wall or behind the next.
+priv fn wall_mesh(half: vena.Vec3, seed: u64) -> vena.Mesh {
+    let m = vena.Mesh.new()
+    let along_x = half.x > half.z
+    let long = 2.0*half.x.max(half.z)
+    let thick = 2.0*half.x.min(half.z)
+    let rows = std.num.max(std.f32.round(2.0*half.y/0.62).to_u64(),1)
+    let tall = 2.0*half.y/rows.to_f32()
+    let count = std.num.max(std.f32.round(long/1.25).to_u64(),1)
+    let wide = long/count.to_f32()
+    for r in 0..rows {
+        // Every other course starts with half a stone.
+        let shift = r%2 == 1 && count > 1
+        for k in 0..(if shift { count+1 } else { count }) {
+            let from = if shift { (k.to_f32()-0.5)*wide } else { k.to_f32()*wide }
+            let to = (from+wide).min(long)
+            from = from.max(0.0)
+            let n = noise(seed*977+r*61+k*7+3)
+            let size = v(to-from-0.022,tall-0.022,thick+0.035+0.055*n)
+            let off = (from+to)*0.5-half.x.max(half.z)
+            let here = v(if along_x { off } else { 0.0 },(r.to_f32()+0.5)*tall-half.y,if along_x { 0.0 } else { off })
+            block(mut m,here,if along_x { size } else { v(size.z,size.y,size.x) },0.82+0.22*noise(seed*313+r*17+k*5),seed*131+r*37+k)
+        }
+    }
+    m
+}
+
+/// Slabs on top of a floor. Some have been gone for a long time.
+priv fn floor_mesh(half: vena.Vec3, seed: u64) -> vena.Mesh {
+    let m = vena.Mesh.new()
+    let columns = std.num.max(std.f32.round(half.x/0.95).to_u64(),1)
+    let rows = std.num.max(std.f32.round(half.z/0.7).to_u64(),1)
+    let (wide,deep) = (2.0*half.x/columns.to_f32(),2.0*half.z/rows.to_f32())
+    for r in 0..rows {
+        for k in 0..columns {
+            let slip: f32 = if r%2 == 1 { 0.25 } else { -0.25 }
+            if noise(seed*131+r*89+k*13) > 0.93 { continue }
+            let left = (k.to_f32()+slip).max(0.0)*wide
+            let right = ((k.to_f32()+1.0+slip)*wide).min(2.0*half.x)
+            let here = v((left+right)*0.5-half.x,half.y,(r.to_f32()+0.5)*deep-half.z)
+            block(mut m,here,v(right-left-0.03,0.024,deep-0.03),0.86+0.18*noise(seed*53+r*41+k*11),seed*71+r*29+k)
+        }
+    }
+    m
+}
+
+/// An arch over a width: the middle of its circle below the crown, its radius and
+/// half its angle.
+@derive(Copy)
+priv struct Arc { deep: f32, radius: f32, half: f32 }
+
+priv fn arc_over(width: f32, rise: f32) -> Arc {
+    let w = width*0.5
+    let radius = (w*w+rise*rise)/(2.0*rise)
+    Arc { deep: rise-radius, radius, half: std.f32.asin((w/radius).min(1.0)) }
+}
+
+priv fn Arc.at(a: Arc, angle: f32, r: f32, z: f32) -> vena.Vec3 { v(r*std.f32.sin(angle),a.deep+r*std.f32.cos(angle),z) }
+
+/// A stone of an arch, from one angle to another. Only the sides that show.
+priv fn wedge(mut m: vena.Mesh, a: Arc, from: f32, to: f32, back: f32, front: f32, inner: f32, outer: f32, tint: f32, seed: u64) {
+    let slip = (7.0*noise(seed*3+1),7.0*noise(seed*3+2))
+    let (long,wide,deep) = (front-back,inner*(to-from),outer-inner)
+    let along = [(slip.0,slip.1+deep),(slip.0+wide,slip.1+deep),(slip.0+wide,slip.1),(slip.0,slip.1)]
+    let aside = [(slip.0,slip.1+deep),(slip.0+long,slip.1+deep),(slip.0+long,slip.1),(slip.0,slip.1)]
+    quad(mut m,[a.at(from,inner,back),a.at(to,inner,back),a.at(to,inner,front),a.at(from,inner,front)],
+        [(slip.0,slip.1+long),(slip.0+wide,slip.1+long),(slip.0+wide,slip.1),(slip.0,slip.1)],tint)
+    quad(mut m,[a.at(from,inner,front),a.at(to,inner,front),a.at(to,outer,front),a.at(from,outer,front)],along,tint)
+    quad(mut m,[a.at(to,inner,back),a.at(from,inner,back),a.at(from,outer,back),a.at(to,outer,back)],along,tint)
+    quad(mut m,[a.at(from,inner,back),a.at(from,inner,front),a.at(from,outer,front),a.at(from,outer,back)],aside,tint)
+    quad(mut m,[a.at(to,inner,front),a.at(to,inner,back),a.at(to,outer,back),a.at(to,outer,front)],aside,tint)
+}
+
+/// A vault over a width (x), with a rise (y) and a length (z), from the line where
+/// it leaves the walls. Behind the stones there is mortar, and flat ends close it
+/// to a square.
+priv fn vault_mesh(size: vena.Vec3, seed: u64) -> vena.Mesh {
+    let m = vena.Mesh.new()
+    let a = arc_over(size.x,size.y)
+    let rows = std.num.max(std.f32.round(2.0*a.half*a.radius/0.5).to_u64(),3)
+    let count = std.num.max(std.f32.round(size.z/1.05).to_u64(),1)
+    let (turn,long) = (2.0*a.half/rows.to_f32(),size.z/count.to_f32())
+    let gap = 0.011/a.radius
+    for r in 0..rows {
+        let from = r.to_f32()*turn-a.half
+        let shift = r%2 == 1
+        for k in 0..(if shift { count+1 } else { count }) {
+            let back = if shift { (k.to_f32()-0.5)*long } else { k.to_f32()*long }
+            let front = (back+long).min(size.z)-size.z*0.5
+            back = back.max(0.0)-size.z*0.5
+            let n = noise(seed*977+r*61+k*7+3)
+            wedge(mut m,a,from+gap,from+turn-gap,back+0.011,front-0.011,a.radius-0.02-0.035*n,a.radius+0.02,0.80+0.22*noise(seed*313+r*17+k*5),seed*131+r*37+k)
+        }
+        let (b,f) = (-size.z*0.5,size.z*0.5)
+        quad(mut m,[a.at(from,a.radius,b),a.at(from+turn,a.radius,b),a.at(from+turn,a.radius,f),a.at(from,a.radius,f)],[(0.0,size.z),(0.5,size.z),(0.5,0.0),(0.0,0.0)],0.42)
+        for end in [b+0.03,f-0.03] {
+            let (p,q) = (a.at(from,a.radius,end),a.at(from+turn,a.radius,end))
+            let (top,out) = (size.y+0.02,if end > 0.0 { 1.0f32 } else { -1.0 })
+            let (l,r_) = if end > 0.0 { (p,q) } else { (q,p) }
+            quad(mut m,[l,r_,v(r_.x,top,end),v(l.x,top,end)],[(l.x*out,-l.y),(r_.x*out,-r_.y),(r_.x*out,-top),(l.x*out,-top)],0.8)
+        }
+    }
+    m
+}
+
+/// A ring of heavier stones under a vault.
+priv fn rib_mesh(size: vena.Vec3, seed: u64) -> vena.Mesh {
+    let m = vena.Mesh.new()
+    let a = arc_over(size.x,size.y)
+    let count = std.num.max(std.f32.round(2.0*a.half*a.radius/0.62).to_u64(),5)|1
+    let turn = 2.0*a.half/count.to_f32()
+    let gap = 0.010/a.radius
+    for k in 0..count {
+        let from = k.to_f32()*turn-a.half
+        wedge(mut m,a,from+gap,from+turn-gap,-size.z*0.5,size.z*0.5,a.radius-0.02*noise(seed*17+k),a.radius+0.5,0.88+0.2*noise(seed*7+k*3),seed*19+k)
+    }
+    m
+}
+
+priv const FOLDS: (u64,u64) = (20,10)
+
+/// A point of a cloth, columns from the left and rows from the top.
+priv fn hang(size: vena.Vec3, seed: u64, i: u64, j: u64) -> vena.Vec3 {
+    let (s,t) = (i.to_f32()/FOLDS.0.to_f32(),j.to_f32()/FOLDS.1.to_f32())
+    let tall = size.y*(1.0-(if j == FOLDS.1 { 0.07*noise(seed*31+i*5) } else { 0.0 }))
+    let fold = std.f32.sin(s*17.0+noise(seed)*6.0+t*0.9)+0.3*std.f32.sin(s*31.0+noise(seed+9)*6.0)
+    v((s-0.5)*size.x*(1.0-0.05*t),0.5*size.y-tall*t,0.030*fold*(0.25+0.75*t))
+}
+
+/// A cloth that hangs from its upper edge, frayed below.
+priv fn cloth_mesh(size: vena.Vec3, seed: u64) -> vena.Mesh {
+    let m = vena.Mesh.new()
+    let (columns,rows) = FOLDS
+    for j in 0..=rows {
+        for i in 0..=columns {
+            let (a,b) = (if i > 0 { i-1 } else { 0 },std.num.min(i+1,columns))
+            let (c,d) = (if j > 0 { j-1 } else { 0 },std.num.min(j+1,rows))
+            let normal = hang(size,seed,b,j).sub(hang(size,seed,a,j)).cross(hang(size,seed,i,c).sub(hang(size,seed,i,d))).unit()
+            let p = hang(size,seed,i,j)
+            m.vertices.push(vena.Vertex { position: p, normal, u: p.x, v: -p.y })
+            if i == columns || j == rows { continue }
+            let k = (j*(columns+1)+i).to_u32()
+            let under = k+columns.to_u32()+1
+            m.triangle(k,under,under+1)
+            m.triangle(k,under+1,k+1)
+        }
+    }
+    m
+}
+
+/// Moss or a puddle: a flat patch with an uneven edge that thins out.
+priv fn patch_mesh(size: vena.Vec3, seed: u64) -> vena.Mesh {
+    let m = vena.Mesh.new()
+    let count: u64 = 22
+    let up = v(0.0,1.0,0.0)
+    m.vertices.push(vena.Vertex { position: v(0.0,0.5*size.y,0.0), normal: up })
+    for i in 0..count {
+        let (s,c) = std.f32.sin_cos(std.f32.TAU*i.to_f32()/count.to_f32())
+        let r = 0.62+0.38*noise(seed*41+i*7)*(0.6+0.4*noise(seed*43+i/3))
+        let p = v(0.5*size.x*r*c,0.5*size.y,-0.5*size.z*r*s)
+        m.vertices.push(vena.Vertex { position: p, normal: up, u: p.x, v: p.z, color: vena.splat(0.72+0.3*noise(seed*47+i)).extend(1.0) })
+        let (a,b) = (i.to_u32()+1,((i+1)%count).to_u32()+1)
+        m.triangle(0,a,b)
+    }
+    m
+}
+
+/// Give a box, a cylinder or a ball coordinates in metres. Long pieces of wood
+/// take the grain along their length.
+priv fn unwrap(mut m: vena.Mesh, round: f32, grain: vena.Vec3, seed: u64) {
+    let slip = (7.0*noise(seed*3+1),7.0*noise(seed*3+2))
+    for p in mut m.vertices {
+        let (n,at) = (p.normal,p.position)
+        if round > 0.0 && n.y.abs() < 0.8 {
+            p.u = slip.0+std.f32.atan2(-at.z,at.x)*round
+            p.v = slip.1-at.y
+            continue
+        }
+        let right = if n.y.abs() > 0.7 { v(1.0,0.0,0.0) } else { v(0.0,1.0,0.0).cross(n).unit() }
+        let up = n.cross(right)
+        let (a,b) = (at.dot(right),at.dot(up))
+        // The grain of the texture runs up and down.
+        if right.dot(grain).abs() > 0.7 {
+            p.u = slip.0-b
+            p.v = slip.1-a
+        } else {
+            p.u = slip.0+a
+            p.v = slip.1-b
+        }
+    }
+}

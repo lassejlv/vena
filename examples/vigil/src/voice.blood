@@ -1,0 +1,217 @@
+namespace vigil
+
+/// What the guard says. Each line tells the player something about the fight, and
+/// the subtitle is the only place where it can be understood.
+@derive(Copy, Eq)
+pub enum Line { Who, Halt, Back, Aside, Iron, Heavy, Found, Lost, Round, Quiet, Fallen, Over }
+
+priv const LINES: [Line; 12] = [.Who, .Halt, .Back, .Aside, .Iron, .Heavy, .Found, .Lost, .Round, .Quiet, .Fallen, .Over]
+
+/// The words, and how they are said: pitch in hertz, how it ends compared with how
+/// it starts, seconds per syllable and how hard the voice is pressed.
+@derive(Copy)
+priv struct Speech { pitch: f32, bend: f32, pace: f32, press: f32,
+    /// A line with a higher rank cuts off one with a lower one.
+    rank: u64,
+    /// Seconds before the same line comes again.
+    rest: f32 }
+
+priv fn words(line: Line) -> str {
+    match line {
+        .Who => "Who walks there?",
+        .Halt => "You. Not one step more.",
+        // The answer to a sweep and to a lunge.
+        .Back => "Get back!",
+        .Aside => "Step aside!",
+        .Iron => "My front is iron.",
+        .Heavy => "Up, heavy thing. Up.",
+        .Found => "You found the gap.",
+        .Lost => "Where did you go?",
+        .Round => "Shut it, then. I walk round.",
+        .Quiet => "Only the wind.",
+        .Fallen => "The watch is yours.",
+        .Over => "Lie still. It is over.",
+    }
+}
+
+priv fn speech(line: Line) -> Speech {
+    match line {
+        .Who => Speech { pitch: 84.0, bend: 1.30, pace: 0.23, press: 0.35, rank: 2, rest: 5.0 },
+        .Halt => Speech { pitch: 92.0, bend: 0.82, pace: 0.19, press: 0.75, rank: 3, rest: 5.0 },
+        .Back => Speech { pitch: 112.0, bend: 0.80, pace: 0.21, press: 1.0, rank: 5, rest: 9.0 },
+        .Aside => Speech { pitch: 96.0, bend: 1.42, pace: 0.19, press: 1.0, rank: 5, rest: 9.0 },
+        .Iron => Speech { pitch: 80.0, bend: 0.86, pace: 0.20, press: 0.5, rank: 4, rest: 12.0 },
+        .Heavy => Speech { pitch: 90.0, bend: 0.68, pace: 0.23, press: 0.7, rank: 3, rest: 10.0 },
+        .Found => Speech { pitch: 100.0, bend: 0.72, pace: 0.19, press: 0.8, rank: 4, rest: 11.0 },
+        .Lost => Speech { pitch: 80.0, bend: 1.25, pace: 0.21, press: 0.3, rank: 2, rest: 8.0 },
+        .Round => Speech { pitch: 86.0, bend: 0.84, pace: 0.18, press: 0.65, rank: 4, rest: 8.0 },
+        .Quiet => Speech { pitch: 76.0, bend: 0.80, pace: 0.25, press: 0.2, rank: 2, rest: 8.0 },
+        .Fallen => Speech { pitch: 82.0, bend: 0.55, pace: 0.31, press: 0.3, rank: 9, rest: 0.0 },
+        .Over => Speech { pitch: 78.0, bend: 0.74, pace: 0.27, press: 0.35, rank: 9, rest: 0.0 },
+    }
+}
+
+/// One syllable: where the mouth is, how it opens, and a pause before it.
+@derive(Copy)
+priv struct Syllable { mouth: vena.Vec3, hiss: f32, pause: f32, long: f32 }
+
+// The vowels are swapped around, so the rhythm of the line stays and its words do not.
+priv fn mouth(letter: u8) -> vena.Vec3 {
+    match letter {
+        'a' => v(420.0,830.0,2350.0), 'e' => v(690.0,1130.0,2440.0), 'i' => v(530.0,1650.0,2480.0),
+        'o' => v(330.0,1290.0,2200.0), _ => v(560.0,920.0,2300.0),
+    }
+}
+
+priv fn syllables(text: str) -> Vec<Syllable> {
+    let all: Vec<Syllable> = []
+    let bytes: [u8] = text
+    let (inside,hiss,pause): (bool,f32,f32) = (false,0.0,0.0)
+    for b in bytes {
+        let c = if b >= 'A' && b <= 'Z' { b+32 } else { b }
+        if c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'y' {
+            if inside { continue }
+            all.push(Syllable { mouth: mouth(c), hiss, pause, long: 1.0 })
+            inside = true
+            hiss = 0.0
+            pause = 0.0
+        } else {
+            inside = false
+            if c == 's' || c == 'h' || c == 'f' || c == 'c' { hiss = 0.8 }
+            if c == 't' || c == 'k' || c == 'p' || c == 'g' || c == 'd' { pause += 0.035; hiss = hiss.max(0.35) }
+            if c == ',' { pause += 0.13 }
+            if c == '.' { pause += 0.24 }
+        }
+    }
+    if !all.is_empty() { let last = all.len()-1; all[last].long = 1.5 }
+    all
+}
+
+priv const PITCHED: f32 = 24000.0
+
+/// A deep voice inside a helmet, made of a buzz, a breath and three resonances.
+priv fn say_out(line: Line) -> Vec<f32> {
+    let s = speech(line)
+    let parts = syllables(words(line))
+    let out: Vec<f32> = []
+    let total: f32 = 0.0
+    for p in parts { total += p.pause+s.pace*p.long }
+    let (phase,under,clock): (f32,f32,f32) = (0.0,0.0,0.0)
+    let state: u32 = 90210
+    // The last two values of each resonance, and the echo in the helmet.
+    let (a,b) = ([0.0f32,0.0,0.0],[0.0f32,0.0,0.0])
+    let echo: Vec<f32> = Vec.filled(83,0.0)
+    let now = if parts.is_empty() { v(500.0,1000.0,2300.0) } else { parts[0].mouth }
+    // What the lips let out: more of the higher sounds than the throat makes.
+    let (throat,lips): (f32,f32) = (0.0,0.0)
+    let gains = [1.0f32,0.95,0.70]
+    let widths = [90.0f32,120.0,190.0]
+    for k in 0..parts.len() {
+        let p = parts[k]
+        let (hush,voiced) = ((p.pause*PITCHED).to_u64(),(s.pace*p.long*PITCHED).to_u64())
+        let coefficients = [(0.0f32,0.0f32),(0.0,0.0),(0.0,0.0)]
+        for i in 0..(hush+voiced) {
+            clock += 1.0/PITCHED
+            if i%48 == 0 {
+                now = now.lerp(p.mouth,0.04)
+                let f = [now.x,now.y,now.z]
+                for n in 0..3 {
+                    let r = std.f32.exp(-std.f32.PI*widths[n]/PITCHED)
+                    coefficients[n] = (2.0*r*std.f32.cos(std.f32.TAU*f[n]/PITCHED),-r*r)
+                }
+            }
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223)
+            let breath = (state >> 8).to_f32()/8388608.0-1.0
+            let u = if i < hush { 0.0 } else { (i-hush).to_f32()/voiced.to_f32() }
+            let open = if i < hush { 0.0 } else { (u*9.0).min(1.0)*((1.0-u)*5.0).min(1.0) }
+            // Each syllable leans on its start, and the line bends as a whole.
+            let pitch = s.pitch*std.f32.lerp(1.0,s.bend,clock/total)*(1.05-0.10*u)*(1.0+0.012*std.f32.sin(clock*31.0))
+            phase += pitch/PITCHED
+            if phase >= 1.0 { phase -= 1.0; under = 1.0-under }
+            let buzz = if phase < 0.58 { std.f32.sin(std.f32.PI*phase/0.58)*2.0-0.8 } else { -0.8-s.press*0.9*(1.0-(phase-0.58)/0.42) }
+            let source = open*(buzz*(0.78+0.22*under)+breath*(0.10+0.10*s.press))
+            // The consonant before it is only a breath.
+            if u < 0.22 && i >= hush { source += p.hiss*breath*(u*25.0).min(1.0)*(1.0-u/0.22)*0.9 }
+            lips = source-0.985*throat
+            throat = source
+            let sum: f32 = 0.0
+            for n in 0..3 {
+                let y = lips*0.06+coefficients[n].0*a[n]+coefficients[n].1*b[n]
+                b[n] = a[n]
+                a[n] = y
+                sum += gains[n]*y
+            }
+            let slot = out.len()%echo.len()
+            let heard = sum+0.42*echo[slot]
+            echo[slot] = heard
+            out.push(heard*(1.0+s.press))
+        }
+    }
+    for i in 0..2400 {
+        let slot = out.len()%echo.len()
+        let heard = 0.42*echo[slot]*(1.0-i.to_f32()/2400.0)
+        echo[slot] = heard
+        out.push(heard)
+    }
+    let peak: f32 = 0.001
+    for x in out { peak = peak.max(x.abs()) }
+    for x in mut out { x = 0.92*std.f32.tanh(1.7*x/peak)/std.f32.tanh(1.7) }
+    out
+}
+
+/// The guard's lines, ready to play.
+pub struct Tongue {
+    ids: Vec<vena.SoundId> = [],
+    seconds: Vec<f32> = [],
+    voice: Option<vena.Voice> = .None,
+    rank: u64 = 0,
+    /// Left of the line that is being said, and until each one may come again.
+    left: f32 = 0.0,
+    rests: Vec<f32> = [],
+}
+
+pub fn Tongue.new(mut w: vena.World) -> Tongue {
+    let t = Tongue {}
+    for line in LINES {
+        let samples = say_out(line)
+        t.seconds.push(samples.len().to_f32()/PITCHED)
+        t.rests.push(0.0)
+        t.ids.push(w.audio.add(vena.wav(samples,24000)))
+    }
+    t
+}
+
+pub fn Tongue.tick(mut t: Tongue, dt: f32) {
+    t.left = (t.left-dt).max(0.0)
+    if t.left == 0.0 { t.rank = 0 }
+    for r in mut t.rests { r = (r-dt).max(0.0) }
+}
+
+/// It carries over the fight, and nothing takes its place.
+priv fn spoken(w: vena.World, ear: vena.Transform, at: vena.Vec3) -> Playback {
+    Playback { volume: 0.8, bus: .Voice, at: .Some(at), near: 5.0, reach: 45.0, blocked: blocked(w,ear,at), priority: 220 }
+}
+
+/// Say a line, unless something more important is being said or it was just said.
+/// Returns how long it takes, or nothing.
+pub fn Tongue.say(mut t: Tongue, mut w: vena.World, ear: vena.Transform, line: Line, at: vena.Vec3) -> Option<f32> {
+    let .Some(i) = LINES.find_index({ x => x == line }) else { return .None }
+    let s = speech(line)
+    if t.rests[i] > 0.0 || (t.left > 0.0 && t.rank >= s.rank) { return .None }
+    if t.voice is .Some(voice) { w.audio.stop(voice) }
+    let p = spoken(w,ear,at)
+    t.voice = .Some(emit(mut w,ear,t.ids[i],p))
+    t.rank = s.rank
+    // The next line waits until this one has been read.
+    t.left = reading(words(line),t.seconds[i])+0.15
+    t.rests[i] = t.seconds[i]+s.rest
+    .Some(t.seconds[i])
+}
+
+/// The voice stays with whoever speaks.
+pub fn Tongue.stay(t: Tongue, mut w: vena.World, ear: vena.Transform, at: vena.Vec3) {
+    if t.left > 0.0 && t.voice is .Some(voice) {
+        let p = spoken(w,ear,at)
+        adjust(mut w,ear,voice,p)
+    }
+}

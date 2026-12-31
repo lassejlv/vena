@@ -117,10 +117,10 @@ def rock(size):
 def stone(size=512):
     height, swell, grain, pits, cracks = rock(size)
     warm = step(-1.4, 1.6, noise(size, 4, 17, slope=1.8))
-    color = mix((158, 152, 138), (184, 177, 160), warm)
+    color = mix((163, 154, 136), (184, 175, 155), warm)
     color *= (1.0 + 0.035 * swell + 0.035 * grain - 0.24 * pits - 0.30 * cracks)[..., None]
     lichen = step(1.35, 1.9, noise(size, 9, 18, slope=1.5))
-    color = color * (1 - 0.35 * lichen[..., None]) + np.array((148, 150, 118)) * 0.35 * lichen[..., None]
+    color = color * (1 - 0.2 * lichen[..., None]) + np.array((148, 150, 118)) * 0.2 * lichen[..., None]
     save("stone", color, height, 1.0, 0.88 + 0.05 * grain * 0.5 + 0.08 * pits, 0.0)
 
 

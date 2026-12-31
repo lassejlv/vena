@@ -114,6 +114,7 @@ priv fn survey(w: vena.World, c: Course) -> vena.NavMesh fails { vena.EngineErro
 priv fn gates(w: vena.World, c: Course) -> Vec<vena.Entity> {
     let all: Vec<vena.Entity> = []
     for gate in c.gates { if w.scene_entity(gate.id) is .Some(e) { all.push(e) } }
+    if w.scene_entity(c.grille.id) is .Some(e) { all.push(e) }
     all
 }
 
@@ -150,6 +151,7 @@ priv fn decide(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     let turn = g.actions.axis_value(keys,"turn")*TURN*dt+drag.x*LOOK
     let tilt = g.actions.axis_value(keys,"tilt")*TILT*dt+drag.y*LOOK
     g.now.follow.look(-turn*fine,-tilt*fine)
+    if g.now.looked < 1.0 { g.now.looked += turn.abs() }
     let t: view Tuning = g.tuning
     g.now.follow.distance = if aiming { t.close } else { t.far }
     g.now.follow.fov = if aiming { t.narrow } else { t.wide }
@@ -219,8 +221,13 @@ priv fn aim_point(w: vena.World, g: Vigil) -> vena.Vec3 {
 }
 
 priv fn move_gates(mut w: vena.World, mut g: Vigil, dt: f32) {
-    let .Some(raised) = g.now.raised else { return }
     let (lift,fall) = (g.tuning.lift,g.tuning.fall)
+    // The grille goes up once and stays there.
+    if g.now.kindled && g.now.grille < 1.0 {
+        g.now.grille = (g.now.grille+dt/lift).min(1.0)
+        place_gates(mut w,g)
+    }
+    let .Some(raised) = g.now.raised else { return }
     for i in 0..g.now.gates.len() {
         let up = g.now.gates[i]
         if i == raised { up = (up+dt/lift).min(1.0) } else {
@@ -252,14 +259,19 @@ priv fn place_gates(mut w: vena.World, g: Vigil) {
         let at = gate_pose(g.course.gates[i],g.now.gates[i])
         let _ = w.transforms.edit(e) { t => t.translation = at }
     }
+    if w.scene_entity(g.course.grille.id) is .Some(e) {
+        let at = gate_pose(g.course.grille,g.now.grille)
+        let _ = w.transforms.edit(e) { t => t.translation = at }
+    }
 }
 
-/// The lever or the brazier, if it is close enough to touch.
+/// The lever, the brazier or the unlit lamp, if it is close enough to touch.
 pub fn Vigil.usable(g: Vigil, w: vena.World) -> Option<Usable> {
     if g.now.phase != .Playing || !g.now.player.walker.grounded { return .None }
     let at = middle(w,g.now.player.body)
     if flat(g.course.stand.sub(at)).length() < g.tuning.hand { return .Some(.Lever) }
     if flat(g.course.brazier.sub(at)).length() < g.tuning.warm { return .Some(.Brazier) }
+    if !g.now.kindled && (g.course.wick.y-at.y).abs() < 2.0 && flat(g.course.wick.sub(at)).length() < g.tuning.wick { return .Some(.Lamp) }
     .None
 }
 
@@ -309,7 +321,7 @@ priv fn player_turn(mut w: vena.World, mut g: Vigil, dt: f32) {
             let yaw = g.now.follow.yaw
             g.now.player.turn(yaw,18.0,dt)
         } else if intent.direction.length() > 0.05 { g.now.player.turn(yaw_to(intent.direction),13.0,dt) },
-        .Use => { let to = if g.usable(w) == .Some(.Lever) { g.course.stand_yaw } else { yaw_to(g.course.brazier.sub(at)) }; g.now.player.turn(to,10.0,dt) },
+        .Use => { let to = match g.usable(w) { .Some(.Lever) => g.course.stand_yaw, .Some(.Brazier) => yaw_to(g.course.brazier.sub(at)), .Some(.Lamp) => yaw_to(g.course.wick.sub(at)), .None => yaw_to((if g.now.phase == .Won { g.course.brazier } else { g.course.wick }).sub(at)) }; g.now.player.turn(to,10.0,dt) },
         .Swing | .Hurt | .Down => {},
     }
     if intent.direction.length() > 0.0 && g.now.player.walker.grounded { g.now.learned.walk = true }
@@ -366,11 +378,14 @@ priv fn start_act(w: vena.World, mut g: Vigil, wish: Wish) {
     g.now.pressed = 1.0
 }
 
-/// The hand is on the lever, or at the brazier.
+/// The hand is on the lever, at the brazier or at the lamp.
 priv fn operate(w: vena.World, mut g: Vigil) {
     let .Some(u) = g.usable(w) else { return }
     let at = middle(w,g.now.player.body)
-    if u == .Lever {
+    if u == .Lamp {
+        g.now.kindled = true
+        g.cues.push(.Kindled)
+    } else if u == .Lever {
         let next = if g.now.raised is .Some(i) { (i+1)%g.course.gates.len() } else { g.course.first }
         g.now.raised = .Some(next)
         g.now.learned.pull = true

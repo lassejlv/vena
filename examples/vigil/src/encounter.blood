@@ -12,7 +12,7 @@ pub enum Act { Free, Swing, Cast, Use, Hurt, Down }
 pub enum Cue {
     Step { heavy: bool, running: bool }, Swing { heavy: bool }, Windup, Jump, Land(f32), Cast(vena.Vec3),
     Hit(vena.CombatHit), Blocked { at: vena.Vec3, bolt: bool }, Dodged(vena.Vec3), Clang { at: vena.Vec3, normal: vena.Vec3, bolt: bool },
-    NotReady(vena.Vec3), NotYet, Pull, Noticed, Saved, Defeated, Resumed, GuardDown, Lit,
+    NotReady(vena.Vec3), NotYet, Kindled, Pull, Noticed, Saved, Defeated, Resumed, GuardDown, Lit,
 }
 
 // Both characters are 1.75 m tall. The middle of the capsule is HIP above the feet.
@@ -65,6 +65,11 @@ pub struct Encounter {
     /// How far up each gate is, 0 to 1, and which one the lever wants up.
     gates: Vec<f32>,
     raised: Option<u64> = .None,
+    /// The lamp under the court burns, and how far up its grille is.
+    kindled: bool = false,
+    grille: f32 = 0.0,
+    /// Radians the player has turned the camera so far. The HUD asks for a look around.
+    looked: f32 = 0.0,
     aim: vena.Vec3 = vena.Vec3 {},
     /// The guard's weapon is out and has hit nobody.
     missing: bool = false,
@@ -113,6 +118,8 @@ pub struct Tuning {
     /// From the player to the place at the lever, and to the brazier.
     hand: f32 = 1.3,
     warm: f32 = 1.9,
+    /// To the lamp under the court.
+    wick: f32 = 1.25,
     /// Time on the ground before the last checkpoint comes back.
     defeat: f32 = 2.6,
     /// Camera distance and field of view, free and aiming.
@@ -136,7 +143,7 @@ pub struct Tuning {
 
 /// What there is to use within reach.
 @derive(Copy, Eq)
-pub enum Usable { Lever, Brazier }
+pub enum Usable { Lever, Brazier, Lamp }
 
 /// Where a body is: the middle of a character, or the place of anything else.
 priv fn middle(w: vena.World, e: vena.Entity) -> vena.Vec3 {

@@ -1,0 +1,100 @@
+namespace vigil
+
+// Stand-ins for the shared interface: the same names and calls as vena.Screen,
+// vena.Subtitles and Hud.prompt, with less behind them. When those are in, delete
+// this file and write vena.Screen and vena.Subtitles where Vigil uses them.
+
+@derive(Copy)
+pub struct Screen { aspect: f32 = 1.7777778 }
+
+pub fn Screen.height(s: Screen) -> f32 { (800.0/s.aspect).max(720.0) }
+pub fn Screen.width(s: Screen) -> f32 { s.height()*s.aspect }
+pub fn Screen.begin(s: Screen, mut hud: vena.Hud) {
+    hud.clear()
+    hud.height = s.height()
+}
+
+priv struct Spoken { speaker: str, line: str, seconds: f32 }
+priv struct Noted { what: str, from: Option<vena.Vec3>, left: f32 }
+
+pub struct Subtitles { priv queue: Vec<Spoken> = [], priv shown: f32 = 0.0, priv heard: Vec<Noted> = [] }
+
+pub fn Subtitles.new() -> Subtitles { Subtitles {} }
+
+/// How long a line stays: as long as it is said, or longer if nobody could read it.
+priv fn reading(line: str, seconds: f32) -> f32 { seconds.max(0.5+line.len().to_f32()/17.0).max(1.2) }
+
+pub fn Subtitles.say(mut s: Subtitles, speaker: str, line: str, seconds: f32) {
+    if s.queue.is_empty() { s.shown = 0.0 }
+    s.queue.push(Spoken { speaker: speaker.clone(), line: line.clone(), seconds: reading(line,seconds) })
+}
+
+/// A sound that matters, and where it came from.
+pub fn Subtitles.hear(mut s: Subtitles, what: str, from: Option<vena.Vec3>, seconds: f32 = 3.0) {
+    let left = reading(what,seconds)
+    for h in mut s.heard {
+        if h.what != what { continue }
+        h.from = from
+        h.left = h.left.max(left)
+        return
+    }
+    if s.heard.len() >= 3 { s.heard = s.heard.view_of()[1..].to_vec() }
+    s.heard.push(Noted { what: what.clone(), from, left })
+}
+
+pub fn Subtitles.clear(mut s: Subtitles) {
+    s.queue.clear()
+    s.heard.clear()
+}
+
+pub fn Subtitles.tick(mut s: Subtitles, dt: f32, _camera: vena.Camera) {
+    s.shown += dt
+    if !s.queue.is_empty() && s.shown >= s.queue[0].seconds {
+        s.queue = s.queue.view_of()[1..].to_vec()
+        s.shown = 0.0
+    }
+    for h in mut s.heard { h.left -= dt }
+    s.heard.retain { h => h.left > 0.0 }
+}
+
+priv fn side_word(c: vena.Camera, from: vena.Vec3) -> str {
+    let ahead = flat(c.target.sub(c.eye)).unit()
+    let away = flat(from.sub(c.eye)).unit()
+    let across = away.dot(ahead.cross(v(0.0,1.0,0.0)))
+    if across.abs() > away.dot(ahead).abs() { if across > 0.0 { "to the right" } else { "to the left" } }
+    else if away.dot(ahead) > 0.0 { "ahead" } else { "behind you" }
+}
+
+priv fn plate(mut hud: vena.Hud, middle: f32, bottom: f32, text: str, size: f32) -> f32 {
+    let (wide,tall) = (width_of(text,size)+size*1.2,size*1.7)
+    hud.rect(middle-wide*0.5,bottom-tall,wide,tall,color: vena.srgb(0x161616),opacity: 0.8,radius: size*0.45)
+    hud.text(middle,bottom-size*0.52,text,size: size,align: .Center)
+    bottom-tall-size*0.3
+}
+
+pub fn Subtitles.draw(s: Subtitles, mut hud: vena.Hud, screen: Screen, camera: vena.Camera, above: f32 = std.f32.INFINITY) {
+    let middle = screen.width()*0.5
+    let floor = (screen.height()-106.0).min(above)-10.0
+    if !s.queue.is_empty() { let _ = plate(mut hud,middle,floor,"${s.queue[0].speaker}: ${s.queue[0].line}",22.0) }
+    let bottom = floor-48.0
+    for h in s.heard {
+        let place = if h.from is .Some(from) { " ${side_word(camera,from)}" } else { "" }
+        bottom = plate(mut hud,middle,bottom,"${h.what}$place",17.0)
+    }
+}
+
+/// One key and what it does, in the middle at the bottom. Returns its top.
+priv fn prompt(mut hud: vena.Hud, screen: Screen, key: str, text: str, opacity: f32 = 1.0) -> f32 {
+    let y = hud.height-84.0
+    if text.is_empty() || opacity <= 0.0 { return y }
+    let chip = if key.is_empty() { 0.0 } else { width_of(key,15.0)+20.0 }
+    let total = chip+width_of(text,18.0)+(if chip > 0.0 { 12.0 } else { 0.0 })
+    let x = (screen.width()-total)*0.5
+    hud.rect(x-14.0,y-13.0,total+28.0,50.0,color: vena.srgb(0x0a0a0a),opacity: 0.62*opacity,radius: 14.0)
+    if chip > 0.0 {
+        hud.rect(x,y-2.0,chip,28.0,color: vena.splat(1.0),opacity: 0.94*opacity,radius: 7.0)
+        hud.text(x+chip*0.5,y+17.5,key,size: 15.0,color: vena.srgb(0x0a0a0a),opacity: opacity,align: .Center)
+    }
+    hud.text(x+total,y+18.5,text,size: 18.0,opacity: opacity,align: .Right)
+    y-13.0
+}

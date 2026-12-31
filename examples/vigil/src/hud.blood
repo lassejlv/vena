@@ -18,21 +18,6 @@ priv fn meter(mut hud: vena.Hud, x: f32, y: f32, width: f32, share: f32, trail: 
 // About how wide a label is. The faces of the two hosts differ by a tenth.
 priv fn width_of(text: str, size: f32) -> f32 { text.len().to_f32()*size*0.6 }
 
-/// One key and what it does, in the middle at the bottom.
-priv fn prompt(mut hud: vena.Hud, canvas: f32, key: str, text: str, opacity: f32) {
-    if text.is_empty() || opacity <= 0.0 { return }
-    let chip = if key.is_empty() { 0.0 } else { width_of(key,15.0)+20.0 }
-    let total = chip+width_of(text,18.0)+(if chip > 0.0 { 12.0 } else { 0.0 })
-    let x = (canvas-total)*0.5
-    let y = hud.height-84.0
-    hud.rect(x-14.0,y-13.0,total+28.0,50.0,color: vena.srgb(0x0a0a0a),opacity: 0.62*opacity,radius: 14.0)
-    if chip > 0.0 {
-        hud.rect(x,y-2.0,chip,28.0,color: vena.splat(1.0),opacity: 0.94*opacity,radius: 7.0)
-        hud.text(x+chip*0.5,y+17.5,key,size: 15.0,color: vena.srgb(0x0a0a0a),opacity: opacity,align: .Center)
-    }
-    hud.text(x+total,y+18.5,text,size: 18.0,opacity: opacity,align: .Right)
-}
-
 /// What to say now: something to use first, then the next thing to learn.
 priv fn advice(w: vena.World, g: Vigil, pad: bool) -> (str,str) {
     let key = labels(g.actions,pad)
@@ -41,11 +26,14 @@ priv fn advice(w: vena.World, g: Vigil, pad: bool) -> (str,str) {
     if g.now.player.act == .Use { return ("","") }
     if g.usable(w) is .Some(u) {
         if u == .Lever { return (key.use.clone(),"Pull the lever") }
+        if u == .Lamp { return (key.use.clone(),"Light the lamp") }
         return if g.now.guard.up() { ("","The guard still stands") } else { (key.use.clone(),"Light the fire") }
     }
     let did = g.now.learned
+    if g.now.looked < 0.35 && !did.pull { return (key.look.clone(),"Look around") }
     if !did.walk { return (key.go.clone(),"Run") }
     let at = middle(w,g.now.player.body)
+    if !g.now.kindled && at.y < g.course.wick.y && flat(g.course.grille.at.sub(at)).length() < 3.0 { return ("","The grille lifts when the lamp burns") }
     for p in g.course.route {
         if p.step != .Leap || flat(p.at.sub(at)).length() > 3.6 { continue }
         // Short of the far side, a wall is all there is to see from below.
@@ -66,10 +54,10 @@ priv fn advice(w: vena.World, g: Vigil, pad: bool) -> (str,str) {
     ("","")
 }
 
-priv struct Labels { go: str, jump: str, attack: str, aim: str, use: str, restart: str }
+priv struct Labels { look: str, go: str, jump: str, attack: str, aim: str, use: str, restart: str }
 priv fn labels(a: vena.Actions, pad: bool) -> Labels {
     Labels {
-        go: move_label(a,pad), jump: slot_label(a,"jump",pad), attack: slot_label(a,"attack",pad),
+        look: if pad { "Right stick" } else { "Mouse" }, go: move_label(a,pad), jump: slot_label(a,"jump",pad), attack: slot_label(a,"attack",pad),
         aim: slot_label(a,"aim",pad), use: slot_label(a,"use",pad), restart: slot_label(a,"restart",pad),
     }
 }
@@ -127,9 +115,9 @@ priv fn edges(mut hud: vena.Hud, canvas: f32, rgb: u32, strength: f32) {
 priv fn interface(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     let dt = frame.time.delta
     let aspect = frame.input.aspect.max(0.1)
-    w.hud.clear()
-    w.hud.height = (800.0/aspect).max(720.0)
-    let canvas = w.hud.height*aspect
+    let screen = Screen { aspect }
+    screen.begin(mut w.hud)
+    let canvas = screen.width()
     let pad = frame.input.device == .Gamepad
     let (mine,his) = (g.now.health(g.now.player.body),g.now.health(g.now.guard.body))
     let slow = 1.0-std.f32.exp(-3.5*dt)
@@ -157,5 +145,8 @@ priv fn interface(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
             g.look.said = text.clone()
         }
     } else { g.look.saying = (g.look.saying+6.0*dt).min(1.0) }
-    prompt(mut w.hud,canvas,g.look.key,g.look.said,g.look.saying*(1.0-dark))
+    let top = prompt(mut w.hud,screen,g.look.key,g.look.said,g.look.saying*(1.0-dark))
+    let camera = w.camera
+    g.look.subtitles.tick(dt,camera)
+    g.look.subtitles.draw(mut w.hud,screen,camera,top)
 }

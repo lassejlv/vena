@@ -12,6 +12,39 @@ pub struct Checkpoint { id: str, at: vena.Vec3, half: vena.Vec3 }
 /// A gate where it stands when it is shut.
 pub struct Gateway { id: str, at: vena.Vec3, half: vena.Vec3 }
 
+/// A lamp, a glow or daylight, where the level puts it. The renderer decides how
+/// many of them it can show.
+pub struct Light {
+    id: str,
+    at: vena.Vec3,
+    /// Linear, power included.
+    color: vena.Vec3,
+    range: f32,
+    /// Worth a shadow map once there is one for lamps.
+    shadow: bool,
+    /// How much a flame moves it, 0 to 1.
+    flicker: f32,
+    /// Dark until the player has lit the lamp.
+    waits: bool,
+}
+
+/// A part of the level with its own air. Where two overlap, the last one counts.
+pub struct Area {
+    id: str, at: vena.Vec3, half: vena.Vec3,
+    ambient: f32, fog: f32, exposure: f32, bloom: f32,
+    /// How far around the player the sun casts shadows, in metres.
+    shadows: f32,
+    /// How loud the wind and the room are.
+    wind: f32, room: f32,
+}
+
+@derive(Copy, Eq)
+pub enum Murmur { Flame, Drip, Hum, Draught }
+
+/// Something that is heard from where it is, and not beyond its reach.
+@derive(Copy)
+pub struct Source { kind: Murmur, at: vena.Vec3, volume: f32, reach: f32 }
+
 /// What the encounter, the guard, the autopilot and the HUD read from the level.
 pub struct Course {
     id: str = "",
@@ -29,6 +62,13 @@ pub struct Course {
     /// The gate that the first pull opens.
     first: u64 = 0,
     brazier: vena.Vec3 = vena.Vec3 {},
+    /// The lamp under the court, and the grille that rises when it burns.
+    wick: vena.Vec3 = vena.Vec3 {},
+    grille: Gateway = Gateway { id: "", at: vena.Vec3 {}, half: vena.Vec3 {} },
+    sun: vena.Sun = vena.Sun {},
+    lights: Vec<Light> = [],
+    areas: Vec<Area> = [],
+    sources: Vec<Source> = [],
     route: Vec<Waypoint> = [],
     speed: f32 = 0.0,
     jump_height: f32 = 0.0,
@@ -73,6 +113,49 @@ priv fn one(doc: vena.Scene, role: str) -> u64 fails { vena.EngineError } {
     found[0]
 }
 
+/// A gate or the grille: a box that only the game moves, which no foot steps onto.
+priv fn gateway(o: vena.SceneObject) -> Gateway fails { vena.EngineError } {
+    let .Some(b) = o.body else { fail refuse(o.id,"body","expected a kinematic box") }
+    if b.motion != "kinematic" || b.shape != "box" { fail refuse(o.id,"body","expected a kinematic box") }
+    // Navigation tracks each one.
+    if b.layer != GATE_LAYER { fail refuse(o.id,"body.layer","expected $GATE_LAYER") }
+    Gateway { id: o.id.clone(), at: o.position, half: b.half }
+}
+
+priv fn sensor(o: vena.SceneObject) -> vena.Vec3 fails { vena.EngineError } {
+    let .Some(b) = o.body else { fail refuse(o.id,"body","expected a sensor") }
+    if !b.sensor { fail refuse(o.id,"body","expected a sensor") }
+    b.half
+}
+
+priv fn color_of(doc: vena.Scene, kind: str) -> vena.Vec3 fails { vena.EngineError } {
+    v(number(doc,"$kind.red",0.0,100.0)?,number(doc,"$kind.green",0.0,100.0)?,number(doc,"$kind.blue",0.0,100.0)?)
+}
+
+/// Every light of a kind shares the settings of that kind, such as "lamp.power".
+priv fn read_light(doc: vena.Scene, o: vena.SceneObject, kind: str) -> Light fails { vena.EngineError } {
+    if doc.setting("$kind.range",0.0) <= 0.0 { fail refuse(o.id,"role","no setting $kind.range") }
+    Light {
+        id: o.id.clone(), at: o.position, color: color_of(doc,kind)?.mul(number(doc,"$kind.power",0.0,1000.0)?),
+        range: number(doc,"$kind.range",0.1,100.0)?, shadow: doc.setting("$kind.shadow",0.0) > 0.0,
+        flicker: number(doc,"$kind.flicker",0.0,1.0)?, waits: role_of(doc,o.target) == "wick",
+    }
+}
+
+priv fn read_area(doc: vena.Scene, o: vena.SceneObject) -> Area fails { vena.EngineError } {
+    let id = o.id.clone()
+    Area {
+        at: o.position, half: sensor(o)?,
+        ambient: number(doc,"$id.ambient",0.0,10.0)?, fog: number(doc,"$id.fog",0.0,1.0)?,
+        exposure: number(doc,"$id.exposure",0.05,20.0)?, bloom: number(doc,"$id.bloom",0.0,1.0)?,
+        shadows: number(doc,"$id.shadows",1.0,200.0)?, wind: number(doc,"$id.wind",0.0,1.0)?, room: number(doc,"$id.room",0.0,1.0)?, id,
+    }
+}
+
+priv fn read_source(doc: vena.Scene, o: vena.SceneObject, kind: Murmur, name: str) -> Source fails { vena.EngineError } {
+    Source { kind, at: o.position, volume: number(doc,"$name.volume",0.0,1.0)?, reach: number(doc,"$name.reach",0.1,200.0)? }
+}
+
 /// The one reader of a level. The rules refuse a bad edit with it and the game
 /// plays a good one with it.
 priv fn read_course(doc: vena.Scene) -> Course fails { vena.EngineError } {
@@ -89,6 +172,9 @@ priv fn read_course(doc: vena.Scene) -> Course fails { vena.EngineError } {
         guard_speed: number(doc,"guard_speed",0.5,20.0)?,
         player_health: number(doc,"player_health",1.0,10000.0)?, guard_health: number(doc,"guard_health",1.0,10000.0)?,
     }
+    c.wick = doc.objects[one(doc,"wick")?].position
+    c.grille = gateway(doc.objects[one(doc,"grille")?])?
+    c.sun = vena.Sun { direction: doc.objects[one(doc,"sun")?].position, light: color_of(doc,"sun")? }
     let handle: view vena.SceneObject = doc.objects[one(doc,"handle")?]
     if role_of(doc,handle.parent) != "lever" { fail refuse(handle.id,"parent","expected the lever") }
     let pose = doc.objects[lever].pose()
@@ -96,26 +182,28 @@ priv fn read_course(doc: vena.Scene) -> Course fails { vena.EngineError } {
     c.stand_yaw = yaw_of(doc.objects[lever])
     for o in doc.objects {
         match o.role {
-            "" | "spawn" | "guard" | "lever" | "handle" | "brazier" => {},
-            "checkpoint" => {
-                let .Some(b) = o.body else { fail refuse(o.id,"body","expected a sensor") }
-                if !b.sensor { fail refuse(o.id,"body","expected a sensor") }
-                c.checkpoints.push(Checkpoint { id: o.id.clone(), at: o.position, half: b.half })
-            },
-            "gate" => {
-                let .Some(b) = o.body else { fail refuse(o.id,"body","expected a kinematic box") }
-                if b.motion != "kinematic" || b.shape != "box" { fail refuse(o.id,"body","expected a kinematic box") }
-                // No foot steps onto a gate, and navigation tracks each one.
-                if b.layer != GATE_LAYER { fail refuse(o.id,"body.layer","expected $GATE_LAYER") }
-                c.gates.push(Gateway { id: o.id.clone(), at: o.position, half: b.half })
-            },
+            "" | "spawn" | "guard" | "lever" | "handle" | "brazier" | "wick" | "grille" | "sun" => {},
+            // Only for the look: it builds these itself.
+            "vault" | "rib" => if o.scale is .None { fail refuse(o.id,"scale","expected width, rise and length") },
+            "cloth" | "pool" | "flame" => if o.mesh.is_empty() { fail refuse(o.id,"mesh","expected a mesh") },
+            "light-key" => c.lights.push(read_light(doc,o,"key")?),
+            "light-lamp" => c.lights.push(read_light(doc,o,"lamp")?),
+            "light-glow" => c.lights.push(read_light(doc,o,"glow")?),
+            "light-day" => c.lights.push(read_light(doc,o,"day")?),
+            "area" => c.areas.push(read_area(doc,o)?),
+            "sound-flame" => c.sources.push(read_source(doc,o,.Flame,"flame")?),
+            "sound-drip" => c.sources.push(read_source(doc,o,.Drip,"drip")?),
+            "sound-hum" => c.sources.push(read_source(doc,o,.Hum,"hum")?),
+            "sound-draught" => c.sources.push(read_source(doc,o,.Draught,"draught")?),
+            "checkpoint" => c.checkpoints.push(Checkpoint { id: o.id.clone(), at: o.position, half: sensor(o)? }),
+            "gate" => c.gates.push(gateway(o)?),
             "patrol" => c.patrol.push(o.position),
             "way" => c.route.push(Waypoint { step: .Go, at: o.position }),
             "leap" => c.route.push(Waypoint { step: .Leap, at: o.position }),
             "arm" => if role_of(doc,o.parent) != "lever" { fail refuse(o.id,"parent","expected the lever") },
             "fire" => if role_of(doc,o.parent) != "brazier" { fail refuse(o.id,"parent","expected the brazier") },
             "lamp" => if role_of(doc,o.target) != "checkpoint" { fail refuse(o.id,"target","expected a checkpoint") },
-            _ => fail refuse(o.id,"role","choose spawn, guard, patrol, checkpoint, lamp, gate, lever, handle, arm, brazier, fire, way or leap"),
+            _ => fail refuse(o.id,"role","choose spawn, guard, patrol, checkpoint, lamp, gate, lever, handle, arm, brazier, fire, wick, grille, flame, light-key, light-lamp, light-glow, light-day, area, sun, sound-flame, sound-drip, sound-hum, sound-draught, vault, rib, cloth, pool, way or leap"),
         }
     }
     if c.gates.len() != GATES { fail refuse(doc.id,"gate","expected two objects with this role, found ${c.gates.len()}") }

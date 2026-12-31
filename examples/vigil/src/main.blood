@@ -10,6 +10,8 @@ priv struct Options {
     record: str = "",
     replay: str = "",
     level: str = "",
+    views: str = "",
+    shots: str = "",
     time: f32 = 0.0,
     frames: u64 = 0,
     width: u64 = 1280,
@@ -32,6 +34,8 @@ priv fn parse(args: [str]) -> Options fails { vena.EngineError } {
             else if flag == "--record" { cfg.record = arg.to_owned() }
             else if flag == "--replay" { cfg.replay = arg.to_owned() }
             else if flag == "--level" { cfg.level = arg.to_owned() }
+            else if flag == "--views" { cfg.views = arg.to_owned() }
+            else if flag == "--shots" { cfg.shots = arg.to_owned() }
             else if flag == "--time" {
                 cfg.time = std.num.parse_f32(arg) ?? -1.0
                 if !cfg.time.is_finite() || cfg.time < 0.0 || cfg.time > 600.0 {
@@ -47,6 +51,9 @@ priv fn parse(args: [str]) -> Options fails { vena.EngineError } {
         }
     }
     if cfg.demo && !cfg.replay.is_empty() { fail vena.EngineError { message: "--demo does not go with --replay" } }
+    if cfg.views.is_empty() != cfg.shots.is_empty() || (!cfg.views.is_empty() && cfg.replay.is_empty()) {
+        fail vena.EngineError { message: "--views, --shots and --replay go together" }
+    }
     cfg
 }
 
@@ -88,6 +95,12 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env }
     let input = vena.Input.new()
     input.aspect = cfg.width.to_f32()/cfg.height.to_f32()
     app.step(0.0,input)
+    if !cfg.views.is_empty() {
+        let .Some(text) = read_choice(cfg.views)? else { fail vena.EngineError { message: "No file ${cfg.views}" } }
+        let views = read_views(text)?
+        shoot_views(mut app,views,cfg.shots,cfg.width,cfg.height)?
+        return "Vigil / ${summary(app.game)} / ${views.len()} views in ${cfg.shots}"
+    }
     for _i in 0..(cfg.time*60.0).to_u64() { app.step(1.0/60.0,input) }
     if !cfg.output.is_empty() {
         let png = vena.snapshot(mut app.world,cfg.width,cfg.height)?
@@ -106,7 +119,7 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env }
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let args = std.os.args()
     if args.contains("--help") {
-        std.sys.Stdio.eprintln("Vigil | WASD runs, Shift walks quietly, Space jumps, the mouse or the arrow keys look.\nLeft click swings. Hold right click to aim, then left click casts. E uses a lever or the brazier.\nOn a controller the sticks run and look, RT attacks, LT aims, A jumps, X uses, LB walks.\nR starts again, C or Menu opens the controls, Esc quits. H shows the level keys.\n--level FILE --demo --record FILE --replay FILE --mute --snapshot FILE --time SECONDS --frames N --width W --height H\n--demo --record FILE saves the autopilot's run without a window.")
+        std.sys.Stdio.eprintln("Vigil | WASD runs, Shift walks quietly, Space jumps, the mouse or the arrow keys look.\nLeft click swings. Hold right click to aim, then left click casts. E uses a lever or the brazier.\nOn a controller the sticks run and look, RT attacks, LT aims, A jumps, X uses, LB walks.\nR starts again, C or Menu opens the controls, Esc quits. H shows the level keys.\n--level FILE --demo --record FILE --replay FILE --mute --snapshot FILE --time SECONDS --frames N --width W --height H\n--replay FILE --views FILE --shots DIR saves a picture of every view in a recorded run.\n--demo --record FILE saves the autopilot's run without a window.")
         return 0
     }
     provide { vena.Platform } {

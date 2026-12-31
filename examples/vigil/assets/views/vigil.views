@@ -1,0 +1,30 @@
+# The camera path for comparing pictures: name, seconds into ruin.replay, eye, target, fov.
+#   vigil --replay examples/vigil/assets/replays/ruin.replay --views examples/vigil/assets/views/vigil.views --shots DIR
+# The run decides where everyone is, so the times go with that recording.
+
+# Indoors, from the hall to the foot of the stairs.
+hall-lamps        0.5   0.0 -2.6 77.4    0.4 -3.9 66.0   0.98
+hall-wet-floor    1.2  -2.6 -3.4 71.0    1.4 -5.2 63.6   0.90
+hall-stone        1.6  -1.6 -3.9 70.6   -4.5 -3.7 72.6   0.80
+passage-dark      2.2   2.1 -3.4 62.4    2.1 -4.5 55.0   0.98
+passage-glow      3.9   1.4 -4.4 59.6    3.5 -5.1 60.6   0.70
+lamp-unlit        5.2  -1.2 -3.6 54.4    2.2 -4.4 50.4   0.90
+lamp-lit          6.6  -1.2 -3.6 54.4    2.2 -4.4 50.4   0.90
+stairs-up         7.4   0.4 -3.9 50.6    0.0 -3.4 45.0   0.90
+
+# Outdoors, from the stairs to the fire.
+lane              9.0   0.4  0.2 43.6    0.0 -0.9 32.0   0.98
+gatehouse        12.6  -1.0  1.9 25.2    0.4  1.4 14.0   0.98
+south-court      15.0  -2.6  2.6 16.4    1.6  1.4  0.0   0.98
+court-wall       16.0  -5.6  2.0  4.6   -9.0  2.2  0.6   0.80
+gallery          21.2  -7.0  3.4 -2.6  -11.4  2.0 -9.0   0.98
+north-court      22.0  12.6  3.8 -3.4   -2.0  0.8 -18.0  0.98
+
+# Bright effects in front of the player and of the guard.
+bolt-on-player   22.70 -6.2  2.8 -8.1   -9.7  2.5 -8.8   0.70
+bolt-on-guard    23.37  4.6  1.7 -10.6   7.8  1.0 -11.7  0.70
+lunge-trail      42.55  3.6  1.9 12.4    0.2  0.9  8.6   0.80
+sparks-on-guard  43.13  0.9  1.6  6.4   -0.4  1.0  8.8   0.70
+sparks-on-player 50.20 -1.9  2.3  6.6    0.6  0.9  8.8   0.70
+fire-on-player   63.60  2.0  2.3 -25.3   3.6  1.1 -21.2  0.80
+fire-court       64.60 -4.6  3.0 -13.6   3.0  0.8 -22.6  0.98

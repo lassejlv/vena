@@ -1,0 +1,51 @@
+namespace vigil
+
+// A stand-in for sounds with a place. Bus, Playback and World.blocked have the
+// names, fields and defaults of the shared mixer. When that is in, delete Bus and
+// Playback, write vena.Playback, let emit and adjust hand the request on as it
+// is, set audio.listener once per frame, and use World.blocked for blocked.
+
+@derive(Copy, Eq)
+pub enum Bus { Effects, Voice, Music, Interface }
+
+@derive(Copy)
+pub struct Playback {
+    volume: f32 = 1.0,
+    rate: f32 = 1.0,
+    looping: bool = false,
+    bus: Bus = .Effects,
+    /// None is heard in both ears at any distance.
+    at: Option<vena.Vec3> = .None,
+    /// Full volume up to near, silence at reach.
+    near: f32 = 2.0,
+    reach: f32 = 30.0,
+    /// 0 is a clear path and 1 is behind a wall.
+    blocked: f32 = 0.0,
+    priority: u8 = 128,
+}
+
+/// What the mixer of today can do with a request: a volume and a side.
+priv fn as_heard(ear: vena.Transform, p: Playback) -> vena.Playback {
+    let plain = vena.Playback { volume: p.volume, rate: p.rate, looping: p.looping }
+    let .Some(at) = p.at else { return plain }
+    let away = at.sub(ear.translation)
+    let far = away.length()
+    let level = if far <= p.near { 1.0 } else if far >= p.reach { 0.0 } else {
+        let u = (far-p.near)/(p.reach-p.near)
+        p.near/far*(1.0-u*u)
+    }
+    plain.volume = p.volume*level*(1.0-0.55*p.blocked)
+    plain.pan = 0.5*away.dot(ear.rotation.rotate(v(1.0,0.0,0.0)))/far.max(p.near)
+    plain
+}
+
+pub fn emit(mut w: vena.World, ear: vena.Transform, sound: vena.SoundId, p: Playback) -> vena.Voice { w.audio.play(sound,as_heard(ear,p)) }
+
+/// The same request again, from a new place or for a new listener.
+pub fn adjust(mut w: vena.World, ear: vena.Transform, voice: vena.Voice, p: Playback) { w.audio.adjust(voice,as_heard(ear,p)) }
+
+/// How much of the level stands between a sound and the listener.
+priv fn blocked(w: vena.World, ear: vena.Transform, at: vena.Vec3) -> f32 {
+    let way = at.sub(ear.translation)
+    if way.length() > 0.1 && w.cast(vena.Ray { origin: ear.translation, direction: way },distance: way.length()-0.05,mask: GROUND_LAYER | GATE_LAYER) is .Some(_) { 1.0 } else { 0.0 }
+}

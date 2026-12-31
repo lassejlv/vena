@@ -1,0 +1,58 @@
+namespace vigil
+
+/// Where the camera is at one moment of a recorded run. The same fields as the
+/// ViewKey of the review tools, which can take over from this one.
+@derive(Copy, Eq, Show)
+pub struct ViewKey { at: f32, eye: vena.Vec3, target: vena.Vec3, fov: f32 }
+
+/// A named moment. Between two keys of the same path the camera can move straight.
+pub struct View { name: str, key: ViewKey }
+
+/// One view per line: a name, seconds into the run, the eye, the target and the
+/// vertical field of view in radians. Lines that start with # are comments.
+pub fn read_views(text: str) -> Vec<View> fails { vena.EngineError } {
+    let all: Vec<View> = []
+    let line: u64 = 0
+    for row in text.split("\n") {
+        line += 1
+        let words: Vec<str> = [x.clone() for x in row.trim().split(" ") if !x.is_empty()]
+        if words.is_empty() || words[0].starts_with("#") { continue }
+        let n: Vec<f32> = []
+        for i in 1..words.len() {
+            let value = std.num.parse_f32(words[i]) ?? std.f32.NAN
+            if !value.is_finite() { fail vena.EngineError { message: "Line $line: ${words[i]} is not a number" } }
+            n.push(value)
+        }
+        if n.len() != 8 { fail vena.EngineError { message: "Line $line: expected a name and eight numbers" } }
+        let key = ViewKey { at: n[0], eye: v(n[1],n[2],n[3]), target: v(n[4],n[5],n[6]), fov: n[7] }
+        if !all.is_empty() && key.at < all[all.len()-1].key.at { fail vena.EngineError { message: "Line $line: the views go forward in time" } }
+        all.push(View { name: words[0].clone(), key })
+    }
+    if all.is_empty() { fail vena.EngineError { message: "No views" } }
+    all
+}
+
+/// Look from there instead of from behind the player, in the air and the light of
+/// that place at once, and without the HUD.
+pub fn look_from(mut w: vena.World, mut g: Vigil, key: ViewKey) {
+    w.camera.eye = key.eye
+    w.camera.target = key.target
+    w.camera.fov_y = key.fov
+    w.hud.clear()
+    w.set_visible(g.warden.root,true)
+    g.look.air.set = false
+    breathe(mut w,mut g.look.air,g.course,0.0)
+    w.sun.shadow_center = key.eye.add(key.target.sub(key.eye).unit().mul(8.0))
+    if g.look.on is .Some(s) { light_up(mut w,s.lights,g.look.burning,key.target) }
+}
+
+/// Play a run and save a picture of every view on the way.
+priv fn shoot_views(mut app: vena.App<Vigil>, views: [View], folder: str, width: u64, height: u64) needs { vena.Platform, std.sys.Fs } fails { vena.EngineError, std.sys.IoError } {
+    let input = vena.Input.new()
+    std.sys.Fs.make_dir_all(folder)?
+    for x in views {
+        while app.game.now.ticks < (x.key.at*60.0).round().to_u64() { app.step(1.0/60.0,input) }
+        look_from(mut app.world,mut app.game,x.key)
+        std.sys.Fs.write_atomic(std.path.join(folder,"${x.name}.png"),vena.snapshot(mut app.world,width,height)?)?
+    }
+}

@@ -3,12 +3,12 @@ namespace vigil
 @derive(Copy, Eq)
 priv enum Effect {
     Step, Tread, Jump, Land, Swing, Heavy, Windup, Hit, Block, Hurt, Clang, Cast, Burst, Fizzle,
-    Pull, Gate, Notice, Saved, Refuse, Defeat, Down, Lit,
+    Pull, Gate, Notice, Saved, Refuse, Defeat, Down, Lit, Kindle,
 }
 
-priv const EFFECTS: [Effect; 22] = [
+priv const EFFECTS: [Effect; 23] = [
     .Step, .Tread, .Jump, .Land, .Swing, .Heavy, .Windup, .Hit, .Block, .Hurt, .Clang, .Cast, .Burst, .Fizzle,
-    .Pull, .Gate, .Notice, .Saved, .Refuse, .Defeat, .Down, .Lit,
+    .Pull, .Gate, .Notice, .Saved, .Refuse, .Defeat, .Down, .Lit, .Kindle,
 ]
 
 /// Noise through a filter, and up to four struck notes one after the other.
@@ -47,6 +47,7 @@ priv fn recipe(kind: Effect) -> Recipe {
         .Refuse => Recipe { seconds: 0.26, note: 132.0, bend: 0.85, ring: 17.0, rough: 0.4, chord: v(112.0,0.0,0.0), gap: 0.09 },
         .Defeat => Recipe { seconds: 1.3, note: 220.0, ring: 3.4, rough: 0.2, chord: v(185.0,146.8,0.0), gap: 0.2 },
         .Down => Recipe { seconds: 1.0, noise: 1.4, low: 0.10, high: 0.02, note: 98.0, bend: 0.6, ring: 5.0, rough: 0.4 },
+        .Kindle => Recipe { seconds: 1.2, noise: 0.9, low: 0.05, high: 0.30, swell: 0.25, note: 261.6, ring: 4.0, chord: v(392.0,0.0,0.0), gap: 0.16 },
         .Lit => Recipe { seconds: 2.4, noise: 0.5, low: 0.04, high: 0.14, swell: 0.3, note: 392.0, ring: 2.6, chord: v(523.25,659.26,1046.5), gap: 0.14 },
     }
 }
@@ -89,9 +90,142 @@ pub fn Sounds.new(mut w: vena.World) -> Sounds {
     s
 }
 
-pub fn Sounds.play(mut s: Sounds, mut w: vena.World, kind: Effect, volume: f32, pan: f32 = 0.0) -> Option<vena.Voice> {
+/// Play an effect. Give it a place and it is heard from there.
+pub fn Sounds.play(mut s: Sounds, mut w: vena.World, ear: vena.Transform, kind: Effect, volume: f32, at: Option<vena.Vec3> = .None) -> Option<vena.Voice> {
     let .Some(i) = EFFECTS.find_index({ e => e == kind }) else { return .None }
     s.serial += 1
     let looping = kind == .Gate
-    .Some(w.audio.play(s.ids[i],volume: volume,pan: pan,looping: looping,rate: if looping || recipe(kind).seconds > 0.5 { 1.0 } else { 0.94+0.12*noise(s.serial) }))
+    let rate = if looping || recipe(kind).seconds > 0.5 { 1.0 } else { 0.94+0.12*noise(s.serial) }
+    let hidden = if at is .Some(place) { blocked(w,ear,place) } else { 0.0 }
+    // What warns of a blow goes before everything else in the fight.
+    let priority: u8 = if kind is .Windup | .Heavy { 180 } else { 128 }
+    .Some(emit(mut w,ear,s.ids[i],Playback { volume, rate, looping, at, near: 3.0, blocked: hidden, priority }))
+}
+
+/// Beds and loops that never start or end: the wind over the court, the air of the
+/// undercroft, a flame, the hum of what glows and a draught in an opening.
+@derive(Copy)
+priv struct Bed { seconds: f32, low: f32, high: f32, level: f32, note: f32 = 0.0, beat: f32 = 0.0, crackle: f32 = 0.0 }
+
+priv const WIND: Bed = Bed { seconds: 7.0, low: 0.012, high: 0.05, level: 3.2 }
+priv const ROOM: Bed = Bed { seconds: 5.0, low: 0.008, high: 0.014, level: 3.6, note: 55.0, beat: 0.4 }
+priv const FLAME: Bed = Bed { seconds: 3.0, low: 0.10, high: 0.22, level: 0.9, crackle: 0.45 }
+priv const HUM: Bed = Bed { seconds: 4.0, low: 0.02, high: 0.02, level: 0.2, note: 277.0, beat: 1.5 }
+priv const DRAUGHT: Bed = Bed { seconds: 4.0, low: 0.03, high: 0.09, level: 2.4 }
+
+priv fn loop_of(b: Bed) -> Vec<f32> {
+    let count = (b.seconds*24000.0).to_u64()
+    let lap: u64 = 6000
+    let raw: Vec<f32> = Vec.with_capacity(count+lap)
+    let state: u32 = 7919
+    let (low,wide,spit): (f32,f32,f32) = (0.0,0.0,0.0)
+    for i in 0..(count+lap) {
+        let t = i.to_f32()/24000.0
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223)
+        let hiss = (state >> 8).to_f32()/8388608.0-1.0
+        // Swells that fit a whole number of times.
+        let turn = std.f32.TAU*t/b.seconds
+        let swell = 0.62+0.24*std.f32.sin(turn)+0.14*std.f32.sin(3.0*turn+1.1)
+        low += (hiss-low)*std.f32.lerp(b.low,b.high,swell)
+        wide += (low-wide)*0.004
+        if b.crackle > 0.0 && (state >> 4)%2400 == 0 { spit = 1.0 }
+        spit *= 0.988
+        let hum = if b.note > 0.0 {
+            // Whole cycles, so the ends meet.
+            let cycles = std.f32.round(b.note*b.seconds)
+            (std.f32.sin(turn*cycles)+0.5*std.f32.sin(turn*(cycles*1.5).round())+0.3*std.f32.sin(turn*(cycles*2.0+1.0)))*(0.7+0.3*std.f32.sin(turn*std.f32.round(b.beat*b.seconds)))*0.22
+        } else { 0.0 }
+        raw.push(b.level*((low-wide)*swell+spit*hiss*b.crackle)+hum)
+    }
+    // The end runs over into the start.
+    let out: Vec<f32> = Vec.with_capacity(count)
+    for i in 0..count {
+        let x = raw[i]
+        if i < lap {
+            let k = i.to_f32()/lap.to_f32()
+            x = raw[i]*std.f32.sqrt(k)+raw[count+i]*std.f32.sqrt(1.0-k)
+        }
+        out.push(x)
+    }
+    out
+}
+
+/// A drop into still water.
+priv fn drop_of() -> Vec<f32> {
+    let out: Vec<f32> = []
+    let phase: f32 = 0.0
+    for i in 0..16800 {
+        let t = i.to_f32()/24000.0
+        phase += std.f32.TAU*(900.0+900.0*(1.0-std.f32.exp(-t*30.0)))/24000.0
+        // And twice more, back from the vault.
+        let sum: f32 = 0.0
+        for (late,part) in [(0.0f32,1.0f32),(0.11,0.34),(0.23,0.16)] { if t > late { sum += part*std.f32.exp(-34.0*(t-late))*((t-late)*900.0).min(1.0) } }
+        out.push(0.7*std.f32.sin(phase)*sum)
+    }
+    out
+}
+
+/// What the level sounds like when nothing happens. Beds follow the area, and each
+/// source is heard from where it is.
+pub struct Ambience {
+    wind: vena.SoundId, room: vena.SoundId, drop: vena.SoundId, flame: vena.SoundId, hum: vena.SoundId, draught: vena.SoundId,
+    beds: Vec<vena.Voice> = [],
+    loops: Vec<vena.Voice> = [],
+    /// Seconds until each source drips again.
+    drips: Vec<f32> = [],
+    fallen: u64 = 0,
+}
+
+pub fn Ambience.new(mut w: vena.World) -> Ambience {
+    Ambience {
+        wind: w.audio.add(vena.wav(loop_of(WIND),24000)),
+        room: w.audio.add(vena.wav(loop_of(ROOM),24000)),
+        flame: w.audio.add(vena.wav(loop_of(FLAME),24000),9),
+        hum: w.audio.add(vena.wav(loop_of(HUM),24000),4),
+        draught: w.audio.add(vena.wav(loop_of(DRAUGHT),24000),3),
+        drop: w.audio.add(vena.wav(drop_of(),24000),4),
+    }
+}
+
+/// Quiet things that may give way to anything in a fight.
+priv fn murmur(s: Source) -> Playback { Playback { volume: s.volume, looping: s.kind != .Drip, at: .Some(s.at), near: 1.5, reach: 3.0*s.reach, priority: 40 } }
+
+priv fn bed(volume: f32) -> Playback { Playback { volume, looping: true, priority: 60 } }
+
+/// Everything starts over after a change to the level.
+pub fn Ambience.start(mut a: Ambience, mut w: vena.World, ear: vena.Transform, sources: [Source]) {
+    for voice in a.beds { w.audio.stop(voice) }
+    for voice in a.loops { w.audio.stop(voice) }
+    a.beds = [emit(mut w,ear,a.wind,bed(0.0)),emit(mut w,ear,a.room,bed(0.0))]
+    a.loops.clear()
+    a.drips.clear()
+    for i in 0..sources.len() {
+        a.drips.push(0.4+2.5*noise(i*7+5))
+        let id = match sources[i].kind { .Flame => a.flame, .Hum => a.hum, .Draught => a.draught, .Drip => a.drop }
+        // A drip gets a voice when it falls.
+        if sources[i].kind != .Drip { a.loops.push(emit(mut w,ear,id,murmur(sources[i]))) }
+    }
+}
+
+pub fn Ambience.tick(mut a: Ambience, mut w: vena.World, ear: vena.Transform, sources: [Source], wind: f32, room: f32, dt: f32) {
+    if a.beds.len() == 2 {
+        adjust(mut w,ear,a.beds[0],bed(wind))
+        adjust(mut w,ear,a.beds[1],bed(room))
+    }
+    let k: u64 = 0
+    for i in 0..std.num.min(sources.len(),a.drips.len()) {
+        let p = murmur(sources[i])
+        if p.looping {
+            if k < a.loops.len() { adjust(mut w,ear,a.loops[k],p) }
+            k += 1
+            continue
+        }
+        a.drips[i] -= dt
+        if a.drips[i] > 0.0 { continue }
+        a.fallen += 1
+        let n = noise(a.fallen*13+i)
+        a.drips[i] = 1.1+3.4*n
+        p.rate = 0.85+0.35*n
+        let _ = emit(mut w,ear,a.drop,p)
+    }
 }
