@@ -21,13 +21,15 @@ Lights are objects in `ruin.level.json` with a role. Each kind shares its settin
 
 The two lanterns, the brazier and the staff light up during play. `look.blood` adds them. The brazier should cast shadows as well.
 
-An `area` object is a box with its own air: `undercroft.ambient`, `.fog`, `.exposure`, `.bloom`, `.shadows` (how far the sun's shadow map reaches), `.wind` and `.room`. `dark` lies inside the undercroft, from z 63.5 to 55. The dark there is on purpose: only the caps, the light of the staff and the grille ahead.
+An `area` object is a box with its own air: `undercroft.ambient`, `.fog`, `.exposure`, `.bloom`, `.shadows` (how far the sun's shadow map reaches), `.wind`, `.room` and `.staff` (how bright the staff burns by itself, so the player stands out in the dark). `dark` lies inside the undercroft, from z 63.5 to 55. The dark there is on purpose: only the caps, the staff and the grille ahead.
 
-Today the renderer takes four lights and one air. `air.blood` picks the three lights that matter most around the player and fades each one out before it loses its place. The fourth goes with the staff. The way out:
+The picture has one air, so it changes over a second as the camera moves from one area to the next. `air.blood` burns the 15 lights that matter most around the player, and the staff makes 16, which is what the lowest quality draws. A light fades out before it loses its place.
 
-- More lights: raise `SHOWN`, or hand all of `burning()` to the world.
-- Shadows for lamps: `Light.shadow` in `course.blood`.
-- Air per place, or exposure that adapts: replace `breathe()`.
+For the next wave:
+
+- Shadows for lamps: `Light.shadow` in `course.blood`, from the setting `key.shadow` and `day.shadow`.
+- Reflections: the wet floor and the puddles (role `pool`) are dark until there is something to reflect.
+- Exposure that adapts, or air per place: replace `breathe()`.
 
 ## Materials
 
@@ -37,15 +39,13 @@ Today the renderer takes four lights and one air. `air.blood` picks the three li
 |---|---|
 | `NAME_color.png` | sRGB color |
 | `NAME_normal.png` | Tangent-space normal, green up |
-| `NAME_surface.png` | Linear: red is occlusion, green roughness, blue metal, like glTF |
+| `NAME_surface.png` | Linear: green is roughness and blue is metal, like glTF. Red is occlusion, which the renderer ignores today |
 
-`surfaces.blood` reads them from beside the level and binds all three. The level's color still decides the tone. The renderer shows only the color map today. Texture coordinates are in metres, u to the right and v down, never mirrored. The meshes have no tangents.
-
-When the renderer multiplies the maps with `roughness` and `metallic`, set both to 1 in `load_claddings`. They hold averages now, because the maps are ignored.
+The level names them. Its `color` is a tint over the color map: what a material should look like, divided by the average of the map. `surfaces.blood` gives every object coordinates in metres, u to the right and v down and never mirrored, so all maps tile at one size. It also builds the stones of walls, floors and vaults, the cloth and the moss.
 
 ## Sound
 
-Sources are objects with the role `sound-flame`, `sound-drip`, `sound-hum` or `sound-draught`, and settings for volume and reach. The undercroft has a low room tone, drips over its puddles and flames. The court has wind. `placed()` in `sound.blood` works out volume and side, until the mixer does it.
+Sources are objects with the role `sound-flame`, `sound-drip`, `sound-hum` or `sound-draught`, and settings for volume and reach. The undercroft has a low room tone, drips over its puddles and flames. The court has wind. Every request has the fields of the shared mixer: a place, `near`, `reach`, `blocked`, a bus and a priority. `hearing.blood` turns them into a volume and a side until that mixer is merged.
 
 ### What the guard says
 
@@ -92,16 +92,19 @@ Every sound that says something also shows:
 
 Jumps, landings and the player's own steps repeat what the picture shows. Drips, flames, hum, draught, wind and room tone say nothing.
 
-Subtitles and captions go through the calls of `vena.Subtitles`. `captions.blood` stands in for them until the shared ones are merged. The game does not play a voice after `Subtitles.wait()`: the guard says nothing new until the last line has been read, and a warning clears what is there.
+Subtitles and captions go through the calls of `vena.Subtitles`. `captions.blood` stands in for them until the shared ones are merged. The guard says nothing new until the last line has been read, and a warning clears what is there.
 
 One gap: before it hunts, a guard outside the picture shows nowhere. It is on patrol then and does no harm.
 
 ## Pictures
 
-`assets/views/vigil.views` holds 21 views in the order of the recorded run: eight indoors, thirteen outdoors. Six of them put something bright in front of a fighter. Each line has the fields of `ViewKey`.
+`review/ruin.path` is the camera path for `vena-review`: 21 frames in the order of the run, eight indoors and thirteen outdoors. Six of them have something bright in front of a fighter, and sixteen check the outline of the player, the guard or both.
 
 ```sh
-vigil --replay examples/vigil/assets/replays/ruin.replay --views examples/vigil/assets/views/vigil.views --shots DIR
+./build/vigil --demo --review examples/vigil/review/ruin.path --review-out build/frames
+./build/vena-review outline examples/vigil/review/ruin.path build/frames
 ```
 
-After a change to the level, record the run again, pin its fingerprint in `route_tests.blood` and check the times of the last seven views, which follow the fight.
+There are no stored references yet, because the next wave changes every frame. `scripts/review.sh update` makes them.
+
+After a change to the level, record the run again, pin its fingerprint in `route_tests.blood`, and look at the times of the last seven frames, which follow the fight. `gallery.replay` was played in a window by a script. If only the look of the level changed, its input still fits and only the hash in its third line has to follow.

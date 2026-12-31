@@ -3,8 +3,8 @@ namespace vigil
 // A whole run by the autopilot, as input. After a change to the level or to
 // how the game plays, record it again:
 //   vigil --demo --record examples/vigil/assets/replays/ruin.replay
-// gallery.replay was played in a window, by a script with key and mouse events. view_tests.blood needs a
-// new one then: vigil --record FILE, with a fight on the gallery and in the gateway.
+// gallery.replay was played in a window, by a script with key and mouse events. After a change to where things
+// stand, view_tests.blood needs a new one: vigil --record FILE, with a fight on the gallery and in the gateway.
 priv const ROUTE: str = "examples/vigil/assets/replays/ruin.replay"
 
 priv fn watch_vigil(w: vena.World, g: Vigil, mut t: vena.RunTrace) {
