@@ -1,0 +1,329 @@
+namespace gallery
+
+// Two test scenes for particles, trails, marks and see-through meshes. Both run
+// on the clock alone, so the same time always gives the same picture.
+
+priv fn v(x: f32, y: f32, z: f32) -> vena.Vec3 { vena.v3(x,y,z) }
+
+priv struct Stage {
+    kind: Scene,
+    clock: f32 = 0.0,
+    /// How often each repeating event has happened.
+    hits: u64 = 0,
+    marks: bool = false,
+    look_after: bool = true,
+    staff: Option<(vena.TrailId,vena.Entity)> = .None,
+    orbiter: Option<vena.EmitterId> = .None,
+    crack: Option<vena.TextureId> = .None,
+    old: OldWay = OldWay {},
+}
+
+priv fn paint(mut w: vena.World, rgb: u32, rough: f32) -> vena.MaterialId { w.assets.add_material(vena.Material { color: vena.srgb(rgb), roughness: rough }) }
+priv fn glow(mut w: vena.World, rgb: u32, power: f32) -> vena.MaterialId { w.assets.add_material(vena.Material { color: vena.srgb(rgb), emission: vena.srgb(rgb).mul(power) }) }
+
+priv fn smoke(rate: f32) -> vena.Emitter {
+    vena.Emitter {
+        rate, life: 3.2, size: 0.28, size_end: 1.1, color: vena.srgb(0x9a958c), color_end: vena.srgb(0xb8b4ac),
+        opacity: 0.5, fade_in: 0.12, velocity: v(0.0,0.62,0.0), spread: 0.16, drag: 0.5, wind: v(0.05,0.55,0.0),
+        area: v(0.1,0.02,0.1), turn: 0.5, sprite: .Puff, warm: true, seed: 11,
+    }
+}
+priv fn flames() -> vena.Emitter {
+    vena.Emitter {
+        rate: 46.0, life: 0.75, size: 0.42, size_end: 0.10, color: vena.srgb(0xffa030).mul(5.0), color_end: vena.srgb(0xd8300a).mul(2.0),
+        opacity: 0.55, fade_in: 0.15, velocity: v(0.0,1.3,0.0), spread: 0.25, drag: 1.0, gravity: -1.2,
+        area: v(0.14,0.02,0.14), turn: 2.0, sprite: .Puff, glow: 0.85, warm: true, seed: 12,
+    }
+}
+priv fn embers() -> vena.Emitter {
+    vena.Emitter {
+        rate: 16.0, life: 1.8, size: 0.03, size_end: 0.012, color: vena.srgb(0xffb050).mul(9.0), color_end: vena.srgb(0xff4a10).mul(5.0),
+        opacity_end: 0.4, velocity: v(0.0,1.6,0.0), spread: 0.6, drag: 0.8, gravity: -0.5, wind: v(0.3,0.0,0.1),
+        stretch: 0.03, area: v(0.12,0.05,0.12), glow: 1.0, warm: true, seed: 13,
+    }
+}
+priv fn motes() -> vena.Emitter {
+    vena.Emitter {
+        rate: 40.0, life: 6.0, size: 0.022, size_end: 0.022, color: vena.srgb(0xfff0d8), opacity: 0.55, opacity_end: 0.0, fade_in: 0.3,
+        spread: 0.05, drag: 1.0, wind: v(0.10,0.03,0.04), area: v(5.0,1.5,2.5), warm: true, seed: 14,
+    }
+}
+priv fn hit_sparks() -> vena.Emitter {
+    vena.Emitter {
+        burst: 90, life: 0.55, vary: 0.5, size: 0.05, size_end: 0.012, color: vena.srgb(0xffd9a0).mul(14.0), color_end: vena.srgb(0xff7a20).mul(6.0),
+        opacity_end: 0.3, velocity: v(0.0,0.9,0.6), spread: 4.2, drag: 3.0, gravity: 7.0, stretch: 0.035, glow: 1.0,
+    }
+}
+priv fn hit_flash() -> vena.Emitter {
+    vena.Emitter { burst: 3, life: 0.5, size: 1.5, size_end: 2.2, color: vena.srgb(0xffc070).mul(4.0), color_end: vena.srgb(0xff8030).mul(2.0), opacity: 0.8, glow: 1.0 }
+}
+priv fn hit_dust() -> vena.Emitter {
+    vena.Emitter {
+        burst: 14, life: 1.1, size: 0.22, size_end: 0.7, color: vena.srgb(0xb8ab93), color_end: vena.srgb(0xb8ab93), opacity: 0.45,
+        velocity: v(0.0,0.5,0.0), spread: 1.3, drag: 3.0, gravity: -0.1, turn: 1.0, sprite: .Puff,
+    }
+}
+
+/// Cracks that run out from the middle, cut out by alpha.
+priv fn crack_image() -> vena.Texture {
+    let side: u64 = 128
+    let rgba: Vec<u8> = Vec.with_capacity(side*side*4)
+    for y in 0..side {
+        for x in 0..side {
+            let dx = (x.to_f32()+0.5)/64.0-1.0
+            let dy = (y.to_f32()+0.5)/64.0-1.0
+            let r = (dx*dx+dy*dy).sqrt()
+            let a = std.f32.atan2(dy,dx)
+            let line: f32 = 0.0
+            for k in 0..7 {
+                let ray = k.to_f32()*0.8976+0.35*std.f32.sin(k.to_f32()*5.1)+0.22*std.f32.sin(r*9.0+k.to_f32()*2.0)
+                let off = std.f32.sin((a-ray)*0.5).abs()*2.0*r
+                let ends = 0.55+0.35*std.f32.sin(k.to_f32()*3.7)
+                if std.f32.cos(a-ray) > 0.0 && r < ends { line = line.max(1.0-off/(0.045*(1.0-r/ends)+0.004)) }
+            }
+            let hole = (1.0-r/0.13).clamp(0.0,1.0)*3.0
+            for b in [255u8,255,255,std.f32.round(line.max(hole).clamp(0.0,1.0)*255.0).to_u8()] { rgba.push(b) }
+        }
+    }
+    vena.Texture { width: side, height: side, rgba: move rgba }
+}
+
+priv fn effects_scene(mut w: vena.World, mut g: Game) {
+    let stone = paint(mut w,0x8f897c,0.9)
+    let pale = paint(mut w,0xa39c8c,0.88)
+    let block = w.assets.add_mesh(vena.cuboid(vena.splat(1.0),0.02))
+    let _ = w.spawn_mesh(block,stone,vena.Transform { translation: v(0.0,-0.25,-0.5), scale: v(12.0,0.5,7.0) })
+    let _ = w.spawn_mesh(block,pale,vena.Transform { translation: v(0.0,1.75,-3.2), scale: v(12.0,3.5,0.4) })
+    let _ = w.spawn_mesh(block,pale,vena.Transform { translation: v(0.55,0.4,-1.9), scale: v(0.8,0.8,0.8), rotation: vena.Quat.y_rotation(0.5) })
+
+    // Two panes that overlap in the picture, and a ball with smoke inside.
+    let blue = w.assets.add_material(vena.Material { color: vena.srgb(0x3f8fd0), roughness: 0.08, opacity: 0.35, blend: .Alpha })
+    let red = w.assets.add_material(vena.Material { color: vena.srgb(0xd0503f), roughness: 0.08, opacity: 0.35, blend: .Alpha })
+    let clear = w.assets.add_material(vena.Material { color: vena.srgb(0xd8f0ea), roughness: 0.06, opacity: 0.10, blend: .Alpha, double_sided: true })
+    let _ = w.spawn_mesh(block,blue,vena.Transform { translation: v(-3.9,1.0,-0.6), scale: v(1.9,2.0,0.03), rotation: vena.Quat.y_rotation(0.9) })
+    let _ = w.spawn_mesh(block,red,vena.Transform { translation: v(-3.3,1.0,-1.5), scale: v(1.9,2.0,0.03), rotation: vena.Quat.y_rotation(-0.35) })
+    let ball = w.assets.add_mesh(vena.sphere(0.62,48,24))
+    let _ = w.spawn_mesh(ball,clear,vena.at(-1.75,0.62,0.3))
+    let _ = w.effects.emit(smoke(9.0),vena.at(-3.55,0.05,-1.0))
+    let caught = smoke(16.0)
+    caught.size = 0.12
+    caught.size_end = 0.34
+    caught.life = 1.6
+    caught.velocity = v(0.0,0.25,0.0)
+    caught.wind = v(0.0,0.2,0.0)
+    caught.color = vena.srgb(0x60c0a0)
+    caught.color_end = vena.srgb(0x4090c0)
+    let _ = w.effects.emit(caught,vena.at(-1.75,0.38,0.3))
+
+    // Fire, with its smoke and embers.
+    let bowl = w.assets.add_mesh(vena.cylinder(0.32,0.30,32,0.03))
+    let _ = w.spawn_mesh(bowl,paint(mut w,0x2b2a2c,0.6),vena.at(-0.45,0.15,-1.4))
+    let _ = w.effects.emit(flames(),vena.at(-0.45,0.38,-1.4))
+    let _ = w.effects.emit(embers(),vena.at(-0.45,0.5,-1.4))
+    let dark = smoke(6.0)
+    dark.color = vena.srgb(0x4a4642)
+    dark.color_end = vena.srgb(0x6a6660)
+    dark.opacity = 0.32
+    let _ = w.effects.emit(dark,vena.at(-0.45,1.2,-1.4))
+    let _ = w.spawn_light(v(-0.45,0.95,-1.4),light: v(9.0,4.2,1.2),range: 6.0)
+    let _ = w.effects.emit(motes(),vena.at(0.0,1.6,0.0))
+
+    // Someone who is hit again and again, and someone who swings a staff.
+    let cloth = paint(mut w,0x33363f,0.85)
+    let body = w.assets.add_mesh(vena.cylinder(0.26,1.05,24,0.1))
+    let head = w.assets.add_mesh(vena.sphere(0.17,24,16))
+    for x in [2.0f32,4.0] {
+        let e = w.spawn(vena.at(x,0.9,0.0))
+        for (mesh,y) in [(body,-0.25f32),(head,0.52)] {
+            let part = w.spawn_mesh(mesh,cloth,vena.at(0.0,y,0.0))
+            let _ = w.set_parent(part,e)
+        }
+        w.effects.figures.push(vena.Figure { entity: e, height: 1.7, radius: 0.36 })
+    }
+    let staff = w.spawn_mesh(w.assets.add_mesh(vena.cylinder(0.022,1.5,12)),paint(mut w,0x5a4632,0.7))
+    let sweep = w.effects.add_trail(vena.Trail { life: 0.26, color: vena.srgb(0xbfe0ff).mul(3.0), color_end: vena.srgb(0x3f70ff).mul(1.4), opacity: 0.75 })
+    let stage = Stage { kind: .Effects }
+    stage.staff = .Some((sweep,staff))
+    stage.crack = .Some(w.assets.add_texture(crack_image()))
+    stage.orbiter = .Some(w.effects.emit(vena.Emitter {
+        rate: 150.0, life: 0.6, size: 0.045, size_end: 0.0, color: vena.srgb(0x80ffd0).mul(5.0), color_end: vena.srgb(0x2080ff).mul(3.0),
+        spread: 0.18, glow: 1.0, seed: 15,
+    },vena.at(2.0,2.1,0.0)))
+    g.stage = .Some(move stage)
+    w.sun = vena.Sun { direction: v(-0.45,0.75,0.55), light: v(2.9,2.6,2.2), shadow_extent: 7.0 }
+    w.environment = vena.Environment {
+        horizon: vena.srgb(0x9aa4ac), zenith: vena.srgb(0x55708a), ground: vena.srgb(0x55504a), ambient: 0.42, fog: 0.02, exposure: 0.95, bloom: 0.10,
+    }
+    w.camera.fov_y = 0.62
+    g.orbit = vena.Orbit { center: v(0.1,1.05,-0.6), distance: 9.4, yaw: 0.0, pitch: 0.16 }
+}
+
+priv fn stage_acts(mut w: vena.World, mut g: Game, frame: vena.Frame) {
+    let .Some(s) = g.stage.take() else { return }
+    if !g.paused { s.clock += frame.time.delta }
+    w.effects.pace = if g.paused { 0.0 } else { 1.0 }
+    if s.kind == .Compare { compare_acts(mut w,mut s,frame) } else { effects_act(mut w,mut s) }
+    g.stage = .Some(move s)
+}
+
+/// Events happen at fixed times. `late` is how long ago that was.
+priv fn due(mut done: u64, clock: f32, first: f32, every: f32) -> Option<f32> {
+    let next = first+done.to_f32()*every
+    if clock < next { return .None }
+    done += 1
+    .Some(clock-next)
+}
+
+priv fn effects_act(mut w: vena.World, mut s: Stage) {
+    if !s.marks && s.clock > 0.0 {
+        s.marks = true
+        let wall = v(0.0,0.0,1.0)
+        let floor = v(0.0,1.0,0.0)
+        // On the wall, over the corner of the box, and where wall and floor meet.
+        let _ = w.mark(vena.Decal { size: 1.3, life: 600.0 },v(2.6,1.9,-3.0),wall)
+        let _ = w.mark(vena.Decal { size: 1.1, life: 600.0, texture: s.crack, color: v(0.01,0.01,0.01), opacity: 0.95 },v(4.3,2.1,-3.0),wall,0.4)
+        let _ = w.mark(vena.Decal { size: 0.9, life: 600.0, texture: s.crack, color: vena.srgb(0xff7a20), glow: 5.0 },v(3.4,0.9,-3.0),wall,1.4)
+        let _ = w.mark(vena.Decal { size: 1.0, life: 600.0 },v(0.85,0.8,-1.7),floor)
+        let _ = w.mark(vena.Decal { size: 1.2, life: 600.0, texture: s.crack, color: v(0.01,0.01,0.01) },v(1.6,0.0,0.9),floor,0.7)
+        // Under a figure. It must stay off the figure.
+        let _ = w.mark(vena.Decal { size: 1.5, reach: 0.5, life: 600.0, color: vena.srgb(0x4a1008) },v(4.0,0.0,0.1),floor)
+    }
+    while due(mut s.hits,s.clock,0.4,0.9) is .Some(late) {
+        let at = vena.at(1.85,1.2,0.42)
+        w.effects.burst(hit_sparks(),at,late)
+        w.effects.burst(hit_flash(),at,late)
+        w.effects.burst(hit_dust(),at,late)
+    }
+    if s.orbiter is .Some(id) {
+        let a = s.clock*2.6
+        let _ = w.effects.place(id,vena.at(2.0+0.75*std.f32.cos(a),1.1+0.5*std.f32.sin(a*0.7),0.75*std.f32.sin(a)))
+    }
+    if s.staff is .Some(x) {
+        let a = -1.9+2.6*std.f32.sin(s.clock*5.0)
+        let grip = v(4.0,1.15,0.25)
+        let way = v(std.f32.cos(a),0.55*std.f32.sin(a)+0.25,0.75*std.f32.sin(a).abs()+0.2).unit()
+        let _ = w.transforms.edit(x.1) { t =>
+            t.translation = grip.add(way.mul(0.5))
+            t.rotation = upright_to(way)
+        }
+        let _ = w.effects.sweep(x.0,grip.add(way.mul(0.75)),grip.add(way.mul(1.25)))
+    }
+}
+
+/// The turn that takes the Y axis to a direction.
+priv fn upright_to(way: vena.Vec3) -> vena.Quat {
+    let up = v(0.0,1.0,0.0)
+    let axis = up.cross(way)
+    if axis.length() < 0.0001 { return vena.Quat {} }
+    vena.Quat.axis(axis,std.f32.acos(up.dot(way).clamp(-1.0,1.0)))
+}
+
+// The way Vigil and Relay do it today, on the left, beside World.effects on the right.
+
+/// Copies of what examples/vigil/src/look.blood and examples/relay/src/ship.blood do.
+priv struct OldWay { sparks: Vec<OldSpark> = [], seed: u64 = 1, links: Vec<vena.Entity> = [], path: Vec<vena.Vec3> = [], jet: Option<vena.Entity> = .None, trail: Option<vena.TrailId> = .None, tick: u64 = 0 }
+@derive(Copy)
+priv struct OldSpark { entity: vena.Entity, at: vena.Vec3 = vena.Vec3 {}, velocity: vena.Vec3 = vena.Vec3 {}, age: f32 = 1.0, life: f32 = 0.0, size: f32 = 0.0 }
+
+priv fn OldWay.chance(mut o: OldWay) -> f32 {
+    o.seed += 1
+    let n = o.seed.wrapping_mul(2654435761)
+    let h = (n ^ (n >> 15)).wrapping_mul(2246822519)
+    ((h ^ (h >> 13)) & 65535).to_f32()/65535.0*2.0-1.0
+}
+
+/// Vigil's sparks when the guard blocks: pale, 18 of them.
+priv fn block_sparks() -> vena.Emitter {
+    vena.Emitter {
+        burst: 18, life: 0.26, vary: 0.45, size: 0.06, size_end: 0.0, color: vena.srgb(0xffe2b8).mul(7.0), color_end: vena.srgb(0xffb060).mul(7.0),
+        opacity_end: 0.8, velocity: v(0.0,1.2,1.6), spread: 7.0, gravity: 6.0, drag: 1.6, stretch: 0.03, glow: 1.0,
+    }
+}
+/// Relay's jet: a cone of light that shivers.
+priv fn jet() -> vena.Emitter {
+    vena.Emitter {
+        rate: 260.0, life: 0.16, vary: 0.35, size: 0.32, size_end: 0.03, color: vena.srgb(0x24d8ff).mul(2.2), color_end: vena.srgb(0x1060ff).mul(1.4),
+        opacity: 0.5, velocity: v(6.5,0.0,0.0), spread: 0.35, glow: 1.0, warm: true, stretch: 0.02, seed: 21,
+    }
+}
+
+priv fn compare_scene(mut w: vena.World, mut g: Game) {
+    let block = w.assets.add_mesh(vena.cuboid(vena.splat(1.0),0.02))
+    let stone = paint(mut w,0x4c4a48,0.9)
+    let _ = w.spawn_mesh(block,stone,vena.Transform { translation: v(0.0,-0.25,0.0), scale: v(12.0,0.5,6.0) })
+    let _ = w.spawn_mesh(block,stone,vena.Transform { translation: v(0.0,2.2,-1.6), scale: v(12.0,5.4,0.4) })
+    let _ = w.spawn_mesh(block,paint(mut w,0x8f897c,0.9),vena.Transform { translation: v(0.0,2.2,-1.0), scale: v(0.06,5.0,1.0) })
+    let pale = glow(mut w,0xffe2b8,6.0)
+    let bead = w.assets.add_mesh(vena.sphere(1.0,12,8))
+    let link = w.assets.add_mesh(vena.sphere(0.5,8,6))
+    let old = OldWay {}
+    for _i in 0..28 { old.sparks.push(OldSpark { entity: w.spawn_mesh(bead,pale) }) }
+    for _i in 0..8 { old.links.push(w.spawn_mesh(link,pale)) }
+    for o in old.sparks { w.set_visible(o.entity,false) }
+    for e in old.links { w.set_visible(e,false) }
+    let cone = w.assets.add_mesh(vena.lathe([vena.profile(0.16,0.0,1.0,0.0),vena.profile(0.09,0.32,1.0,0.2),vena.profile(0.008,1.0,1.0,0.1)],24))
+    let ion = glow(mut w,0x24d8ff,3.0)
+    old.jet = .Some(w.spawn_mesh(cone,ion,vena.Transform { translation: v(-3.2,0.75,0.0), rotation: vena.Quat.z_rotation(-std.f32.HALF_PI) }))
+    old.trail = .Some(w.effects.add_trail(vena.Trail { life: 0.15, width: 0.11, color: vena.srgb(0xffe2b8).mul(6.0), color_end: vena.srgb(0xffb060).mul(4.0), pieces: 32 }))
+    let steel = w.assets.add_material(vena.Material { color: vena.srgb(0x56616b), metallic: 0.8, roughness: 0.35 })
+    let nozzle = w.assets.add_mesh(vena.cylinder(0.2,0.3,24,0.03))
+    for x in [-3.35f32,1.25] { let _ = w.spawn_mesh(nozzle,steel,vena.Transform { translation: v(x,0.75,0.0), rotation: vena.Quat.z_rotation(std.f32.HALF_PI) }) }
+    let _ = w.effects.emit(jet(),vena.at(1.42,0.75,0.0))
+    g.stage = .Some(Stage { kind: .Compare, old: move old })
+    w.sun = vena.Sun { direction: v(-0.4,0.8,0.6), light: v(1.5,1.4,1.3), shadow_extent: 7.0 }
+    w.environment = vena.Environment { horizon: vena.srgb(0x5a626a), zenith: vena.srgb(0x303a46), ground: vena.srgb(0x3a3632), ambient: 0.5, fog: 0.0, bloom: 0.08 }
+    w.camera.fov_y = 0.6
+    g.orbit = vena.Orbit { center: v(0.0,2.05,0.0), distance: 8.6, yaw: 0.0, pitch: 0.05 }
+}
+
+/// Where the weapon's tip is: strokes of 0.3 seconds, one every 0.8.
+priv fn stroke(clock: f32) -> Option<vena.Vec3> {
+    let t = std.f32.fract((clock-0.1)/0.8)*0.8/0.3
+    if clock < 0.1 || t > 1.0 { return .None }
+    let a = 2.6-3.6*std.f32.smoothstep(0.0,1.0,t)
+    .Some(v(1.15*std.f32.cos(a),1.9+0.95*std.f32.sin(a),0.45*std.f32.sin(a*1.3)))
+}
+
+priv fn compare_acts(mut w: vena.World, mut s: Stage, frame: vena.Frame) {
+    let dt = if w.effects.pace > 0.0 { frame.time.delta } else { 0.0 }
+    let left = v(-2.3,0.0,0.0)
+    let right = v(2.3,0.0,0.0)
+    while due(mut s.hits,s.clock,0.2,0.8) is .Some(late) {
+        let at = v(0.0,3.55,0.0)
+        for i in 0..18 {
+            let off = v(s.old.chance(),s.old.chance(),s.old.chance()).mul(4.6)
+            let scale = 0.7+0.3*s.old.chance()
+            s.old.sparks[i] = OldSpark { entity: s.old.sparks[i].entity, at: at.add(left), velocity: v(0.0,1.2,1.6).add(off), age: 0.0, life: 0.36*scale, size: 0.042*scale }
+        }
+        w.effects.burst(block_sparks(),vena.Transform { translation: at.add(right) },late)
+    }
+    for x in mut s.old.sparks {
+        if x.age >= x.life { w.set_visible(x.entity,false); continue }
+        x.age += dt
+        x.velocity.y -= 6.0*dt
+        x.velocity = x.velocity.mul(std.f32.exp(-1.6*dt))
+        x.at = x.at.add(x.velocity.mul(dt))
+        let now = vena.Transform { translation: x.at, scale: vena.splat((x.size*(1.0-x.age/x.life)).max(0.0005)) }
+        w.set_visible(x.entity,true)
+        let _ = w.transforms.edit(x.entity) { t => t = now }
+    }
+    // The old trail remembers one point for each tick of the simulation.
+    while s.old.tick.to_f32()/60.0 <= s.clock {
+        let point = stroke(s.old.tick.to_f32()/60.0)
+        if point is .Some(p) { s.old.path.push(p.add(left)) }
+        if !s.old.path.is_empty() && (point is .None || s.old.path.len() > 9) { s.old.path = s.old.path.view_of()[1..].to_vec() }
+        s.old.tick += 1
+    }
+    for i in 0..s.old.links.len() {
+        let e = s.old.links[i]
+        if i+1 >= s.old.path.len() { w.set_visible(e,false); continue }
+        let along = s.old.path[i+1].sub(s.old.path[i])
+        let thin = 0.05*(i+1).to_f32()/9.0
+        let now = vena.Transform { translation: s.old.path[i].lerp(s.old.path[i+1],0.5), rotation: upright_to(along.unit()), scale: v(thin,along.length()*1.25,thin) }
+        w.set_visible(e,true)
+        let _ = w.transforms.edit(e) { t => t = now }
+    }
+    if s.old.trail is .Some(id) { let _ = if stroke(s.clock) is .Some(p) { w.effects.lead(id,p.add(right)) } else { w.effects.lift(id) } }
+    let long = 0.62*(1.0+0.14*std.f32.sin(s.clock*68.0))
+    if s.old.jet is .Some(e) { let _ = w.transforms.edit(e) { t => t.scale = v(1.0,long,1.0) } }
+}

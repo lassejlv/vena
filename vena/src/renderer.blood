@@ -28,10 +28,11 @@ priv enum FramePass {
 }
 priv const FRAME_PASSES: [FramePass; 9] = [.Reflections, .SunShadow, .LampShadows, .Motion, .Scene, .Exposure, .Temporal, .Bloom, .Finish]
 
-/// What the scene pass draws, in order. The last three are frame/effects.blood, reserved.
+/// What the scene pass draws, in order. The last two are frame/effects.blood.
+/// Particles and trails are sorted among the see-through meshes.
 @derive(Copy, Eq, Show)
-priv enum SceneLayer { Sky, Opaque, Decals, Transparent, Particles }
-priv const SCENE_LAYERS: [SceneLayer; 5] = [.Sky, .Opaque, .Decals, .Transparent, .Particles]
+priv enum SceneLayer { Sky, Opaque, Decals, Transparent }
+priv const SCENE_LAYERS: [SceneLayer; 4] = [.Sky, .Opaque, .Decals, .Transparent]
 
 priv struct Renderer {
     gfx: Gfx,
@@ -169,6 +170,7 @@ priv fn draw_frame(mut r: Renderer, mut w: World, mut plan: RenderPlan, output: 
     upload_assets(mut r,w.assets)?
     ready_list(mut r,w.assets,plan.shadow,.Depth)?
     ready_list(mut r,w.assets,plan.color,.Surface)?
+    ready_effects(mut r,w.assets,plan.effects)?
     draw_scene_notices(mut w,aspect)
     prepare_overlay(mut r,w.hud)?
     send_frame(mut r,plan)?

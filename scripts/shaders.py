@@ -52,6 +52,12 @@ SHADERS = [
     ("blur_x_fs", "bloom.frag", "HORIZONTAL", "screen_vs", 1, 0, 0),
     ("blur_y_fs", "bloom.frag", "VERTICAL", "screen_vs", 1, 0, 0),
     ("finish_fs", "finish.frag", "", "screen_vs", 2, 0, 1),
+    ("glass_fs", "glass.frag", "", "surface_vs", SURFACE_TEXTURES, 4, 2),
+    ("glass_mapped_fs", "glass.frag", "MAPPED", "surface_mapped_vs", SURFACE_TEXTURES, 4, 2),
+    ("decal_vs", "decal.vert", "", None, 0, 1, 2),
+    ("decal_fs", "glass.frag", "DECAL", "decal_vs", SURFACE_TEXTURES, 4, 2),
+    ("particle_vs", "particle.vert", "", None, 0, 1, 2),
+    ("particle_fs", "particle.frag", "", "particle_vs", SURFACE_TEXTURES, 0, 2),
     ("hud_vs", "hud.vert", "", None, 0, 1, 1),
     ("hud_fs", "hud.frag", "", "hud_vs", 1, 0, 0),
 ]

@@ -1,0 +1,484 @@
+namespace vena
+
+// What is only for the eyes: particles and trails. Marks are in
+// effects_marks.blood. World.effects holds all of it. Nothing here is read by
+// physics or by fixed ticks, and nothing draws random numbers from the game.
+//
+// A particle keeps how it started. Where it is at any moment follows from that
+// by formula, so the picture does not depend on the frame rate.
+
+/// The shape of a particle without a texture, or what its texture is cut to.
+@derive(Copy, Eq, Show)
+pub enum Sprite {
+    /// Bright in the middle, gone at the rim.
+    Dot,
+    /// Round and uneven, for smoke and dust.
+    Puff,
+    Ring,
+    /// The whole square. Use it for textures.
+    Flat,
+}
+
+/// Everything about a stream or a burst of particles. Lengths are in metres,
+/// times in seconds and colors linear, above one for things that glow.
+@derive(Copy)
+pub struct Emitter {
+    /// Particles per second.
+    rate: f32 = 0.0,
+    /// Particles that appear at once at the start.
+    burst: u64 = 0,
+    life: f32 = 1.0,
+    /// How much life and size differ between particles, from 0 to 1.
+    vary: f32 = 0.3,
+    /// Width at birth and at the end.
+    size: f32 = 0.1,
+    size_end: f32 = 0.1,
+    color: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 },
+    color_end: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 },
+    opacity: f32 = 1.0,
+    opacity_end: f32 = 0.0,
+    /// Share of the life it takes to appear.
+    fade_in: f32 = 0.0,
+    /// Speed along the axes of the pose, and the most that is added in any direction.
+    velocity: Vec3 = Vec3 {},
+    spread: f32 = 0.0,
+    /// Half the size of the box, along the axes of the pose, that particles appear in.
+    area: Vec3 = Vec3 {},
+    /// Metres per second squared, downward. Below zero they rise.
+    gravity: f32 = 0.0,
+    /// How fast they take on the speed of the air, per second.
+    drag: f32 = 0.0,
+    wind: Vec3 = Vec3 {},
+    /// Most that a particle turns, in radians per second.
+    turn: f32 = 0.0,
+    /// Draw a streak as long as the way it flew in this time.
+    stretch: f32 = 0.0,
+    sprite: Sprite = .Dot,
+    texture: Option<TextureId> = .None,
+    /// Pictures along each side of the texture, shown one after another over the life.
+    cells: u64 = 1,
+    /// 0 is lit by the scene and covers what is behind it. 1 is light of its
+    /// own that adds to it. Fire is in between.
+    glow: f32 = 0.0,
+    /// Fades out over this distance where it meets a surface.
+    soft: f32 = 0.25,
+    /// Start as if it had been running for a while. For weather and torches.
+    warm: bool = false,
+    /// 0 picks the next one of World.effects.
+    seed: u64 = 0,
+}
+
+@derive(Copy, Eq, Show)
+pub struct EmitterId { priv slot: u32, priv generation: u32 }
+
+/// The path of a point, or the surface that an edge sweeps over.
+@derive(Copy)
+pub struct Trail {
+    /// How far back it reaches, in seconds.
+    life: f32 = 0.22,
+    /// Of the trail of a point, where it is newest. An edge brings its own.
+    width: f32 = 0.08,
+    color: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 },
+    color_end: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 },
+    opacity: f32 = 1.0,
+    /// As in Emitter.
+    glow: f32 = 1.0,
+    soft: f32 = 0.1,
+    /// Stretched along the trail. Without one, both sides fade out.
+    texture: Option<TextureId> = .None,
+    /// Straight pieces it is drawn with.
+    pieces: u64 = 24,
+}
+
+@derive(Copy, Eq, Show)
+pub struct TrailId { priv slot: u32, priv generation: u32 }
+
+/// Someone who has to stay readable. Particles and trails thin out where they
+/// would cover the capsule, and marks never land on the entity or its children.
+@derive(Copy)
+pub struct Figure {
+    entity: Entity,
+    /// The middle of the capsule, in the entity's space.
+    center: Vec3 = Vec3 {},
+    height: f32 = 1.8,
+    radius: f32 = 0.45,
+    /// What is left of an effect in front of the figure.
+    keep: f32 = 0.25,
+}
+/// Figures that a frame looks after. The first ones win.
+pub const MAX_FIGURES: u64 = 4
+
+@derive(Copy)
+priv struct Particle {
+    source: u32,
+    /// Seconds since its burst was asked for, until advance turns it into a time.
+    born: f64,
+    life: f32,
+    at: Vec3,
+    velocity: Vec3,
+    size: f32,
+    angle: f32,
+    spin: f32,
+    /// Between 0 and 1. Lower ones survive a lower quality.
+    pick: f32,
+}
+
+@derive(Copy)
+priv struct Source {
+    look: Emitter,
+    generation: u32 = 1,
+    used: bool = true,
+    running: bool = false,
+    started: bool = false,
+    from: Transform = Transform {},
+    to: Transform = Transform {},
+    /// When the next particle appears, and its number.
+    next: f64 = 0.0,
+    number: u64 = 0,
+    alive: u64 = 0,
+}
+
+@derive(Copy)
+priv struct TrailPoint { time: f64, a: Vec3, b: Vec3, first: bool }
+
+priv struct TrailState {
+    look: Trail,
+    generation: u32 = 1,
+    used: bool = true,
+    edge: bool = false,
+    /// The next point begins a new stroke.
+    lifted: bool = true,
+    pending: Option<(Vec3,Vec3)> = .None,
+    points: Vec<TrailPoint> = [],
+}
+
+pub struct Effects {
+    /// 1 is normal speed, 0 stands still.
+    pace: f32 = 1.0,
+    figures: Vec<Figure> = [],
+    /// Particles kept at once. The oldest make room.
+    limit: u64 = 8192,
+    /// Marks kept at once. The oldest fade out as new ones come. World.quality can lower it.
+    mark_limit: u64 = 128,
+    priv clock: f64 = 0.0,
+    priv seed: u64 = 0,
+    priv sources: Vec<Source> = [],
+    priv free: Vec<u32> = [],
+    priv particles: Vec<Particle> = [],
+    /// Particles from here on have not been through advance yet.
+    priv fresh: u64 = 0,
+    priv trails: Vec<TrailState> = [],
+    priv marks: Vec<MarkState> = [],
+}
+
+/// Two random numbers in one go: the high and the low half of a mixed word.
+priv fn effect_random(seed: u64, step: u64) -> (f32,f32) {
+    let z = seed.wrapping_add(step.wrapping_mul(0x9E3779B97F4A7C15))
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9)
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB)
+    z = z ^ (z >> 31)
+    ((z >> 40).to_f32()/16777216.0,((z >> 8) & 16777215).to_f32()/16777216.0)
+}
+
+/// Where a particle is and how fast it goes, `t` seconds after it appeared.
+priv fn flight(m: Emitter, at: Vec3, velocity: Vec3, t: f32) -> (Vec3,Vec3) {
+    let fall = v3(0.0,-m.gravity,0.0)
+    if m.drag < 0.001 { return (at.add(velocity.mul(t)).add(fall.mul(0.5*t*t)),velocity.add(fall.mul(t))) }
+    // It ends at the speed at which drag and gravity cancel out.
+    let last = m.wind.add(fall.mul(1.0/m.drag))
+    let left = std.f32.exp(-m.drag*t)
+    let extra = velocity.sub(last)
+    (at.add(last.mul(t)).add(extra.mul((1.0-left)/m.drag)),last.add(extra.mul(left)))
+}
+
+priv fn birth(m: Emitter, seed: u64, source: u32, number: u64, pose: Transform, born: f64) -> Particle {
+    let base = seed.wrapping_mul(0xD6E8FEB86659FD93).wrapping_add(number.wrapping_mul(8))
+    let (a,b) = effect_random(base,1)
+    let (c,d) = effect_random(base,2)
+    let (e,f) = effect_random(base,3)
+    let (g,h) = effect_random(base,4)
+    let (i,j) = effect_random(base,5)
+    let (k,_) = effect_random(base,6)
+    let place = v3(a*2.0-1.0,b*2.0-1.0,c*2.0-1.0).hadamard(m.area).hadamard(pose.scale)
+    // Evenly spread through a ball.
+    let up = d*2.0-1.0
+    let flat = (1.0-up*up).max(0.0).sqrt()
+    let (s,o) = std.f32.sin_cos(e*std.f32.TAU)
+    let push = v3(flat*o,up,flat*s).mul(m.spread*std.f32.cbrt(f))
+    let vary = m.vary.clamp(0.0,1.0)
+    Particle {
+        source, born, life: m.life.max(0.001)*(1.0+vary*(g*2.0-1.0)).max(0.02),
+        at: pose.translation.add(pose.rotation.rotate(place)),
+        velocity: pose.rotation.rotate(m.velocity).add(push),
+        size: (1.0+vary*(h*2.0-1.0)).max(0.02), angle: if m.turn != 0.0 || m.sprite == .Puff { i*std.f32.TAU } else { 0.0 },
+        spin: (j*2.0-1.0)*m.turn, pick: k,
+    }
+}
+
+priv fn Effects.open_source(mut e: Effects, look: Emitter, pose: Transform) -> u64 {
+    e.seed += 1
+    let s = Source { look, from: pose, to: pose }
+    if look.seed == 0 { s.look.seed = e.seed }
+    if !e.free.is_empty() {
+        let i = (e.free.pop() ?? 0).to_u64()
+        s.generation = e.sources[i].generation
+        e.sources[i] = s
+        return i
+    }
+    e.sources.push(s)
+    e.sources.len()-1
+}
+
+priv fn Effects.throw(mut e: Effects, i: u64, count: u64, ago: f32) {
+    let n = std.num.min(count,e.limit)
+    e.particles.reserve(n)
+    for _k in 0..n {
+        let s = e.sources[i]
+        e.particles.push(birth(s.look,s.look.seed,i.to_u32(),s.number,s.to,ago.max(0.0).to_f64()))
+        e.sources[i].number += 1
+    }
+    // Many bursts in one frame must not pile up until the next advance.
+    if e.particles.len() > e.limit*2 { e.trim() }
+}
+
+/// Drop the oldest particles beyond the limit.
+priv fn Effects.trim(mut e: Effects) {
+    if e.particles.len() <= e.limit { return }
+    let extra = e.particles.len()-e.limit
+    for i in extra..e.particles.len() { e.particles[i-extra] = e.particles[i] }
+    e.particles.truncate(e.limit)
+    e.fresh = if e.fresh > extra { e.fresh-extra } else { 0 }
+}
+
+/// Start a stream that runs until stop. Its burst, if it has one, comes first.
+pub fn Effects.emit(mut e: Effects, look: Emitter, pose: Transform) -> EmitterId {
+    let i = e.open_source(look,pose)
+    e.sources[i].running = true
+    e.throw(i,look.burst,0.0)
+    EmitterId { slot: i.to_u32(), generation: e.sources[i].generation }
+}
+
+/// Throw the emitter's burst once. `ago` is how long before this frame it
+/// happened, for events of a fixed tick.
+pub fn Effects.burst(mut e: Effects, look: Emitter, pose: Transform, ago: f32 = 0.0) {
+    if look.burst == 0 { return }
+    let i = e.open_source(look,pose)
+    e.throw(i,look.burst,ago)
+}
+
+priv fn Effects.source(e: Effects, id: EmitterId) -> Option<u64> {
+    let i = id.slot.to_u64()
+    if i < e.sources.len() && e.sources[i].running && e.sources[i].generation == id.generation { .Some(i) } else { .None }
+}
+
+/// Move a stream. Particles of this frame are spread along the way, unless it jumps.
+pub fn Effects.place(mut e: Effects, id: EmitterId, pose: Transform, jump: bool = false) -> bool {
+    let .Some(i) = e.source(id) else { return false }
+    e.sources[i].to = pose
+    if jump || !e.sources[i].started { e.sources[i].from = pose }
+    true
+}
+
+pub fn Effects.set_rate(mut e: Effects, id: EmitterId, rate: f32) -> bool {
+    let .Some(i) = e.source(id) else { return false }
+    if e.sources[i].look.rate == rate { return true }
+    e.sources[i].look.rate = rate
+    if rate > 0.0 { e.sources[i].next = e.sources[i].next.min(e.clock+1.0/rate.to_f64()) }
+    true
+}
+
+/// No more new particles. Those in the air live on.
+pub fn Effects.stop(mut e: Effects, id: EmitterId) -> bool {
+    let .Some(i) = e.source(id) else { return false }
+    e.sources[i].running = false
+    true
+}
+
+/// Remove everything at once, as when a level closes. Figures stay.
+pub fn Effects.clear(mut e: Effects) {
+    e.particles.clear()
+    e.fresh = 0
+    for i in 0..e.sources.len() { if e.sources[i].used { e.close_source(i) } }
+    for t in mut e.trails { if t.used { close_trail(mut t) } }
+    e.marks.clear()
+}
+
+priv fn Effects.close_source(mut e: Effects, i: u64) {
+    e.sources[i].used = false
+    e.sources[i].running = false
+    e.sources[i].generation = e.sources[i].generation.wrapping_add(1)
+    e.free.push(i.to_u32())
+}
+
+/// Particles in the air.
+pub fn Effects.count(e: Effects) -> u64 { e.particles.len() }
+
+/// Let time pass. App.step does this after Update and PostUpdate. A game with a
+/// loop of its own calls it once a frame.
+pub fn Effects.advance(mut e: Effects, seconds: f64) {
+    let before = e.clock
+    let now = before+(if seconds.is_finite() { seconds.max(0.0) } else { 0.0 })*e.pace.max(0.0).to_f64()
+    e.clock = now
+    for i in e.fresh..e.particles.len() { e.particles[i].born = now-e.particles[i].born }
+    for i in 0..e.sources.len() {
+        if e.sources[i].running { e.stream(i,before,now) }
+        e.sources[i].alive = 0
+    }
+    let kept: u64 = 0
+    for i in 0..e.particles.len() {
+        let p = e.particles[i]
+        if now-p.born >= p.life.to_f64() { continue }
+        e.sources[p.source.to_u64()].alive += 1
+        if kept != i { e.particles[kept] = p }
+        kept += 1
+    }
+    e.particles.truncate(kept)
+    e.trim()
+    e.fresh = e.particles.len()
+    for i in 0..e.sources.len() {
+        let s = e.sources[i]
+        if s.used && !s.running && s.alive == 0 { e.close_source(i) }
+    }
+    for t in mut e.trails { if t.used { advance_trail(mut t,now) } }
+    e.marks.retain { m => now < m.until }
+}
+
+priv fn Effects.stream(mut e: Effects, i: u64, before: f64, now: f64) {
+    let s = e.sources[i]
+    let rate = s.look.rate.clamp(0.0,100000.0).to_f64()
+    let longest = (s.look.life.max(0.001)*(1.0+s.look.vary.clamp(0.0,1.0))).to_f64()
+    if !s.started {
+        s.started = true
+        s.next = now-(if s.look.warm { longest } else { 0.0 })
+        if rate > 0.0 { s.next += 0.5/rate }
+    }
+    if rate <= 0.0 { s.next = now }
+    else {
+        // Skip those that have come and gone since the last frame.
+        let useful = now-std.f64.min(longest,e.limit.to_f64()/rate)
+        if s.next < useful {
+            let skipped = std.f64.floor((useful-s.next)*rate)
+            s.number = s.number.wrapping_add(skipped.to_u64())
+            s.next += skipped/rate
+        }
+        while s.next <= now {
+            let along = if now > before { ((s.next-before)/(now-before)).clamp(0.0,1.0).to_f32() } else { 1.0 }
+            let pose = Transform {
+                translation: s.from.translation.lerp(s.to.translation,along),
+                rotation: s.from.rotation.slerp(s.to.rotation,along), scale: s.to.scale,
+            }
+            e.particles.push(birth(s.look,s.look.seed,i.to_u32(),s.number,pose,s.next))
+            s.number += 1
+            s.next += 1.0/rate
+        }
+    }
+    s.from = s.to
+    e.sources[i] = s
+}
+
+// Trails
+
+pub fn Effects.add_trail(mut e: Effects, look: Trail) -> TrailId {
+    for i in 0..e.trails.len() {
+        if e.trails[i].used { continue }
+        e.trails[i].used = true
+        e.trails[i].lifted = true
+        e.trails[i].look = look
+        return TrailId { slot: i.to_u32(), generation: e.trails[i].generation }
+    }
+    e.trails.push(TrailState { look })
+    TrailId { slot: (e.trails.len()-1).to_u32(), generation: 1 }
+}
+
+priv fn Effects.trail(e: Effects, id: TrailId) -> Option<u64> {
+    let i = id.slot.to_u64()
+    if i < e.trails.len() && e.trails[i].used && e.trails[i].generation == id.generation { .Some(i) } else { .None }
+}
+
+/// Where the point is in this frame. Call it every frame while it draws.
+pub fn Effects.lead(mut e: Effects, id: TrailId, point: Vec3) -> bool {
+    let .Some(i) = e.trail(id) else { return false }
+    e.trails[i].edge = false
+    e.trails[i].pending = .Some((point,point))
+    true
+}
+
+/// Where both ends of the edge are in this frame, such as the grip and the tip.
+pub fn Effects.sweep(mut e: Effects, id: TrailId, a: Vec3, b: Vec3) -> bool {
+    let .Some(i) = e.trail(id) else { return false }
+    e.trails[i].edge = true
+    e.trails[i].pending = .Some((a,b))
+    true
+}
+
+/// End the stroke. What is there fades out, and the next point starts another.
+pub fn Effects.lift(mut e: Effects, id: TrailId) -> bool {
+    let .Some(i) = e.trail(id) else { return false }
+    e.trails[i].lifted = true
+    e.trails[i].pending = .None
+    true
+}
+
+pub fn Effects.remove_trail(mut e: Effects, id: TrailId) -> bool {
+    let .Some(i) = e.trail(id) else { return false }
+    close_trail(mut e.trails[i])
+    true
+}
+
+priv fn close_trail(mut t: TrailState) {
+    t.used = false
+    t.generation = t.generation.wrapping_add(1)
+    t.pending = .None
+    t.points.clear()
+}
+
+priv const TRAIL_STEP: f64 = 0.004
+
+priv fn advance_trail(mut t: TrailState, now: f64) {
+    if t.pending is .Some(p) {
+        let n = t.points.len()
+        let point = TrailPoint { time: now, a: p.0, b: p.1, first: t.lifted }
+        // At very high frame rates only the newest point moves along.
+        if !t.lifted && n >= 2 && !t.points[n-1].first && now-t.points[n-2].time < TRAIL_STEP { t.points[n-1] = point }
+        else if !t.lifted && n >= 1 && now <= t.points[n-1].time { t.points[n-1].a = p.0; t.points[n-1].b = p.1 }
+        else { t.points.push(point) }
+        t.lifted = false
+        t.pending = .None
+    }
+    // The curve needs one point on either side of the part that shows.
+    let oldest = now-t.look.life.max(0.0).to_f64()
+    let drop: u64 = 0
+    while drop+2 < t.points.len() && t.points[drop+2].time < oldest { drop += 1 }
+    if drop > 0 {
+        for i in drop..t.points.len() { t.points[i-drop] = t.points[i] }
+        t.points.truncate(t.points.len()-drop)
+    }
+    if t.lifted && !t.points.is_empty() && t.points[t.points.len()-1].time < oldest { t.points.clear() }
+}
+
+/// A smooth curve through points that are not evenly spaced in time.
+priv fn trail_curve(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t0: f32, t1: f32, t2: f32, t3: f32, t: f32) -> Vec3 {
+    let span = (t2-t1).max(0.000001)
+    let m1 = p2.sub(p0).mul(span/(t2-t0).max(0.000001))
+    let m2 = p3.sub(p1).mul(span/(t3-t1).max(0.000001))
+    let u = ((t-t1)/span).clamp(0.0,1.0)
+    let uu = u*u
+    let uuu = uu*u
+    p1.mul(2.0*uuu-3.0*uu+1.0).add(m1.mul(uuu-2.0*uu+u)).add(p2.mul(3.0*uu-2.0*uuu)).add(m2.mul(uuu-uu))
+}
+
+/// Both ends at a moment between points k and k+1 of one stroke.
+priv fn trail_at(points: [TrailPoint], k: u64, time: f64) -> (Vec3,Vec3) {
+    let p1 = points[k]
+    let p2 = points[k+1]
+    // Past an end of the stroke, go on in a straight line.
+    let p0 = if k > 0 && !p1.first { points[k-1] }
+        else { TrailPoint { time: 2.0*p1.time-p2.time, a: p1.a.mul(2.0).sub(p2.a), b: p1.b.mul(2.0).sub(p2.b), first: true } }
+    let p3 = if k+2 < points.len() && !points[k+2].first { points[k+2] }
+        else { TrailPoint { time: 2.0*p2.time-p1.time, a: p2.a.mul(2.0).sub(p1.a), b: p2.b.mul(2.0).sub(p1.b), first: false } }
+    let t0 = (p0.time-p1.time).to_f32()
+    let t2 = (p2.time-p1.time).to_f32()
+    let t3 = (p3.time-p1.time).to_f32()
+    let t = (time-p1.time).to_f32()
+    (trail_curve(p0.a,p1.a,p2.a,p3.a,t0,0.0,t2,t3,t),trail_curve(p0.b,p1.b,p2.b,p3.b,t0,0.0,t2,t3,t))
+}

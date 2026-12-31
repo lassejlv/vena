@@ -49,11 +49,13 @@ priv fn ready_list(mut r: Renderer, assets: Assets, list: DrawList, kind: ListKi
         if b.instances.is_empty() { continue }
         let slot = list_pipe_slot(kind,b,r.graphics.wireframe)
         if r.list_pipes[slot].id == 0 { r.list_pipes[slot] = make_pipe(r,list_pipe_spec(r,kind,b))? }
-        if kind == .Surface && b.maps.normal != 0 && r.meshes[b.mesh].tangents == 0 {
-            let m: view Mesh = mesh_at(assets,b.mesh)
-            r.meshes[b.mesh].tangents = if m.tangents.is_empty() { gfx_rows(r.gfx,mesh_tangents(m))? } else { gfx_rows(r.gfx,m.tangents)? }
-        }
+        if kind == .Surface { ready_tangents(mut r,assets,b.mesh,b.maps)? }
     }
+}
+priv fn ready_tangents(mut r: Renderer, assets: Assets, mesh: u64, maps: Maps) needs { Platform } fails { EngineError } {
+    if maps.normal == 0 || r.meshes[mesh].tangents != 0 { return }
+    let m: view Mesh = mesh_at(assets,mesh)
+    r.meshes[mesh].tangents = if m.tangents.is_empty() { gfx_rows(r.gfx,mesh_tangents(m))? } else { gfx_rows(r.gfx,m.tangents)? }
 }
 
 /// What every lit surface reads besides its own material, in the order of
@@ -84,18 +86,19 @@ priv fn draw_list(r: Renderer, d: Drawing, list: DrawList, kind: ListKind, start
         let weights = if m.weights != 0 { m.weights } else { m.vertices }
         let tangents = if m.tangents != 0 { m.tangents } else { m.vertices }
         gfx_vertex_buffers(d,[m.vertices,instances,weights,palette,tangents])
-        if kind == .Surface {
-            gfx_images(d,0,[
-                map_image(r,r.color_maps,b.maps.color,r.white), map_image(r,r.data_maps,b.maps.normal,r.flat),
-                map_image(r,r.data_maps,b.maps.surface,r.white), map_image(r,r.color_maps,b.maps.emission,r.white),
-            ])
-        } else if (b.program & MASKED) != 0 { gfx_images(d,0,[map_image(r,r.color_maps,b.maps.color,r.white)]) }
+        if kind == .Surface { bind_maps(r,d,b.maps) } else if (b.program & MASKED) != 0 { gfx_images(d,0,[map_image(r,r.color_maps,b.maps.color,r.white)]) }
         gfx_vertex_rows(d,1,[v4(first.to_f32(),0.0,0.0,0.0)])
         gfx_draw_mesh(d,m.indices,m.count,n)
         first += n
     }
 }
 
+priv fn bind_maps(r: Renderer, d: Drawing, maps: Maps) needs { Platform } {
+    gfx_images(d,0,[
+        map_image(r,r.color_maps,maps.color,r.white), map_image(r,r.data_maps,maps.normal,r.flat),
+        map_image(r,r.data_maps,maps.surface,r.white), map_image(r,r.color_maps,maps.emission,r.white),
+    ])
+}
 priv fn map_image(r: Renderer, images: [u64], number: u64, fallback: u64) -> SamplerBinding {
     SamplerBinding {texture:if number == 0 { fallback } else { images[number-1] },sampler:r.repeat}
 }
@@ -118,7 +121,6 @@ priv fn scene_pass(r: Renderer, plan: RenderPlan, u: Uniforms) needs { Platform 
             },
             .Decals => decal_layer(r,d,plan),
             .Transparent => transparent_layer(r,d,plan),
-            .Particles => particle_layer(r,d,plan),
         }
     }
     gfx_end(d)

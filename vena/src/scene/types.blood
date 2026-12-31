@@ -37,6 +37,8 @@ pub struct SceneMaterial {
     metallic: f32 = 0.0,
     roughness: f32 = 0.5,
     emission: f32 = 0.0,
+    /// Below one, things show through.
+    opacity: f32 = 1.0,
     @std.Json(omit_empty:true) texture: str = "",
     @std.Json(omit_empty:true) normal_texture: str = "",
     normal_scale: f32 = 1.0,

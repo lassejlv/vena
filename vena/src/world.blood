@@ -97,6 +97,8 @@ pub struct World {
     environment: Environment = Environment {},
     /// How much a frame may cost. It can change at any time.
     quality: Quality = .High,
+    /// Particles, trails and marks. Only for the eyes.
+    effects: Effects = Effects {},
 }
 
 pub fn World.new() -> World {

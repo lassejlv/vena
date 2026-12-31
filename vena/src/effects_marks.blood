@@ -1,0 +1,176 @@
+namespace vena
+
+// Marks on walls and floors: scorches, cracks, puddles. A mark is cut out of the
+// triangles it lands on, once, when it is made. So it follows the surface, ends
+// at its edges, moves with its owner and costs nothing where it is not.
+
+/// What a mark looks like. Without a texture it is a soft round stain.
+@derive(Copy)
+pub struct Decal {
+    /// Width and height on the surface, in metres.
+    size: f32 = 0.5,
+    /// How far in front of and behind the point it still finds a surface.
+    reach: f32 = 0.12,
+    color: Vec3 = Vec3 { x: 0.02, y: 0.018, z: 0.016 },
+    opacity: f32 = 0.85,
+    roughness: f32 = 0.95,
+    /// Light of its own, as a multiple of the color.
+    glow: f32 = 0.0,
+    /// Seconds until it is gone, and how many of them it spends fading.
+    life: f32 = 20.0,
+    fade: f32 = 3.0,
+    /// Its alpha cuts the mark out.
+    texture: Option<TextureId> = .None,
+}
+
+@derive(Copy)
+priv struct MarkPoint { at: Vec3, normal: Vec3, u: f32, v: f32 }
+/// Triangles on one entity, in its own space.
+priv struct MarkPiece { entity: Entity, points: Vec<MarkPoint>, bounds: Bounds }
+priv struct MarkState { look: Decal, until: f64, pieces: Vec<MarkPiece> }
+
+/// A corner while it is being cut. `box` runs from -1 to 1 inside the mark.
+@derive(Copy)
+priv struct MarkCorner { at: Vec3, normal: Vec3, box: Vec3 }
+
+/// Triangles that turn away from the mark by more than 60 degrees stay clean.
+priv const MARK_FACING: f32 = 0.5
+priv const MARK_POINTS: u64 = 1536
+
+/// Whether marks may land here: the scenery, or `on` and its children. Never a
+/// figure, and without `on` nothing that has a moving body above it.
+priv fn takes_marks(w: World, e: Entity, on: Option<Entity>) -> bool {
+    let named = on is .None
+    let at = e
+    while true {
+        for f in w.effects.figures { if f.entity == at { return false } }
+        if on is .Some(x) { if x == at { named = true } }
+        else if w.physics.bodies.get_view(at) is .Some(b) && b.motion != .Static { return false }
+        let .Some(up) = w.parent(at) else { break }
+        at = up
+    }
+    named
+}
+
+priv fn axis_value(v: Vec3, axis: u64) -> f32 { if axis == 0 { v.x } else if axis == 1 { v.y } else { v.z } }
+
+/// Keep the part of a polygon on one side of a plane of the box.
+priv fn cut_corners(corners: [MarkCorner], axis: u64, sign: f32) -> Vec<MarkCorner> {
+    let out: Vec<MarkCorner> = []
+    for i in 0..corners.len() {
+        let a = corners[i]
+        let b = corners[(i+1)%corners.len()]
+        let da = 1.0-sign*axis_value(a.box,axis)
+        let db = 1.0-sign*axis_value(b.box,axis)
+        if da >= 0.0 { out.push(a) }
+        if (da >= 0.0) != (db >= 0.0) {
+            let t = da/(da-db)
+            out.push(MarkCorner { at: a.at.lerp(b.at,t), normal: a.normal.lerp(b.normal,t), box: a.box.lerp(b.box,t) })
+        }
+    }
+    out
+}
+
+/// Leave a mark at a point of a surface, such as the point and normal of a ray
+/// hit. `turn` rotates it. It lands on scenery that has no body or a static one.
+/// To mark something that moves, name it with `on`. False when nothing was there.
+/// Call it after the first frame, because it reads the last propagated poses.
+pub fn World.mark(mut w: World, look: Decal, at: Vec3, normal: Vec3, turn: f32 = 0.0, on: Option<Entity> = .None) -> bool {
+    let n = normal.unit()
+    if n.dot(n) < 0.5 || look.size <= 0.0 || look.reach <= 0.0 || look.life <= 0.0 { return false }
+    let side = (if n.y.abs() < 0.9 { v3(0.0,1.0,0.0) } else { v3(0.0,0.0,1.0) }).cross(n).unit()
+    let (s,c) = std.f32.sin_cos(turn)
+    let x = side.mul(c).add(n.cross(side).mul(s))
+    let y = n.cross(x)
+    let half = look.size*0.5
+    let near = (2.0*half*half+look.reach*look.reach).sqrt()
+    let pieces: Vec<MarkPiece> = []
+    let total: u64 = 0
+    for i in 0..w.renderables.len() {
+        let r = w.renderables.values[i]
+        let e = w.renderables.owners[i]
+        if !r.visible || !w.assets.has_mesh(r.mesh) || !w.assets.has_material(r.material) || !w.visible(e) || w.skins.contains(e) { continue }
+        let m = w.assets.material(r.material)
+        if m.blend != .Opaque || m.alpha_cutoff > 0.0 { continue }
+        let .Some(model) = w.global(e) else { continue }
+        let slot = mesh_slot(w.assets,r.mesh)
+        let ball = bounds_at(w.assets,slot).transformed(model)
+        if ball.center.sub(at).length() > ball.radius+near || !takes_marks(w,e,on) { continue }
+        let mesh: view Mesh = mesh_at(w.assets,slot)
+        let flip: f32 = if model.x.xyz().cross(model.y.xyz()).dot(model.z.xyz()) < 0.0 { -1.0 } else { 1.0 }
+        let points: Vec<MarkPoint> = []
+        for t in 0..(mesh.indices.len()/3) {
+            if total+points.len() >= MARK_POINTS { break }
+            let corners: Vec<MarkCorner> = []
+            for k in 0..3 {
+                let v = mesh.vertices[mesh.indices[t*3+k].to_u64()]
+                let d = model.point(v.position).sub(at)
+                corners.push(MarkCorner { at: v.position, normal: v.normal, box: v3(d.dot(x)/half,d.dot(y)/half,d.dot(n)/look.reach) })
+            }
+            let (a,b,o) = (corners[0].box,corners[1].box,corners[2].box)
+            if a.x.min(b.x).min(o.x) > 1.0 || a.x.max(b.x).max(o.x) < -1.0 || a.y.min(b.y).min(o.y) > 1.0 || a.y.max(b.y).max(o.y) < -1.0
+                || a.z.min(b.z).min(o.z) > 1.0 || a.z.max(b.z).max(o.z) < -1.0 { continue }
+            let scale = v3(half,half,look.reach)
+            let face = b.sub(a).hadamard(scale).cross(o.sub(a).hadamard(scale)).unit()
+            if face.z*flip < MARK_FACING { continue }
+            for axis in 0..3 { for sign in [-1.0f32,1.0] { if !corners.is_empty() { corners = cut_corners(corners,axis,sign) } } }
+            for k in 2..std.num.max(corners.len(),2) {
+                for q in [corners[0],corners[k-1],corners[k]] {
+                    points.push(MarkPoint { at: q.at, normal: q.normal, u: 0.5+0.5*q.box.x, v: 0.5-0.5*q.box.y })
+                }
+            }
+        }
+        if points.is_empty() { continue }
+        total += points.len()
+        let lo = points[0].at
+        let hi = lo
+        for p in points {
+            lo = v3(lo.x.min(p.at.x),lo.y.min(p.at.y),lo.z.min(p.at.z))
+            hi = v3(hi.x.max(p.at.x),hi.y.max(p.at.y),hi.z.max(p.at.z))
+        }
+        pieces.push(MarkPiece { entity: e, points: move points, bounds: Bounds { center: lo.lerp(hi,0.5), radius: hi.sub(lo).length()*0.5 } })
+    }
+    if pieces.is_empty() || w.effects.mark_limit == 0 { return false }
+    while w.effects.marks.len() >= w.effects.mark_limit { let _ = w.effects.marks.remove(0) catch { std.NotFound {} => break } }
+    w.effects.marks.push(MarkState { look, until: w.effects.clock+look.life.to_f64(), pieces: move pieces })
+    true
+}
+
+/// Marks on the walls and floors now.
+pub fn Effects.mark_count(e: Effects) -> u64 { e.marks.len() }
+
+/// This frame's marks as four rows for each corner, oldest first.
+priv fn gather_marks(mut plan: EffectPlan, w: World, camera: Frustum) {
+    let count = w.effects.marks.len()
+    let shown = std.num.min(count,std.num.min(w.quality.level().decals,w.effects.mark_limit))
+    if shown == 0 { return }
+    // The oldest eighth fades with every new mark, so that none disappears at once.
+    let limit = std.num.min(w.quality.level().decals,w.effects.mark_limit)
+    let soft = std.num.max(limit/8,1).to_f32()
+    for i in (count-shown)..count {
+        let m: view MarkState = w.effects.marks[i]
+        let left = (m.until-w.effects.clock).to_f32()
+        let place = (limit-(count-1-i)).to_f32()/soft
+        let opacity = m.look.opacity*(left/m.look.fade.max(0.001)).clamp(0.0,1.0)*place.min(1.0)
+        if opacity <= 0.0 { continue }
+        let texture = map_number(w.assets,m.look.texture)
+        for piece in m.pieces {
+            if !w.visible(piece.entity) { continue }
+            let .Some(model) = w.global(piece.entity) else { continue }
+            if !camera.intersects(piece.bounds.transformed(model)) { continue }
+            let (a,b,c) = (model.x.xyz(),model.y.xyz(),model.z.xyz())
+            let flip: f32 = if a.cross(b).dot(c) < 0.0 { -1.0 } else { 1.0 }
+            let (nx,ny,nz) = (b.cross(c).mul(flip),c.cross(a).mul(flip),a.cross(b).mul(flip))
+            let first = plan.marks.len()/4
+            for p in piece.points {
+                plan.marks.push(model.point(p.at).extend(m.look.roughness))
+                plan.marks.push(nx.mul(p.normal.x).add(ny.mul(p.normal.y)).add(nz.mul(p.normal.z)).unit().extend(m.look.glow))
+                plan.marks.push(v4(p.u,p.v,0.0,0.0))
+                plan.marks.push(m.look.color.extend(opacity))
+            }
+            let last = plan.mark_runs.len()
+            if last > 0 && plan.mark_runs[last-1].texture == texture { plan.mark_runs[last-1].count += piece.points.len() }
+            else { plan.mark_runs.push(EffectRun { first, count: piece.points.len(), texture }) }
+        }
+    }
+}

@@ -124,5 +124,6 @@ pub fn App.step<G: std.Storable>(mut a: App<G>, delta: f64, input: Input = Input
     let frame = Frame { time, input: replay_tape_frame_input(a.tape,input) }
     dispatch(mut a, .Update, frame)
     dispatch(mut a, .PostUpdate, frame)
+    a.world.effects.advance(dt)
     a.frame += 1
 }

@@ -25,12 +25,18 @@ priv enum Shader {
     BlurXFs,
     BlurYFs,
     FinishFs,
+    GlassFs,
+    GlassMappedFs,
+    DecalVs,
+    DecalFs,
+    ParticleVs,
+    ParticleFs,
     HudVs,
     HudFs,
 }
 
-priv const SHADER_COUNT: u64 = 21
-priv const ALL_SHADERS: [Shader; 21] = [.SurfaceVs, .SurfaceSkinnedVs, .SurfaceMappedVs, .SurfaceSkinnedMappedVs, .SurfaceFs, .SurfaceMaskedFs, .SurfaceMappedFs, .SurfaceMaskedMappedFs, .DepthVs, .DepthSkinnedVs, .DepthMaskedVs, .DepthFs, .DepthMaskedFs, .ScreenVs, .SkyFs, .BrightFs, .BlurXFs, .BlurYFs, .FinishFs, .HudVs, .HudFs]
+priv const SHADER_COUNT: u64 = 27
+priv const ALL_SHADERS: [Shader; 27] = [.SurfaceVs, .SurfaceSkinnedVs, .SurfaceMappedVs, .SurfaceSkinnedMappedVs, .SurfaceFs, .SurfaceMaskedFs, .SurfaceMappedFs, .SurfaceMaskedMappedFs, .DepthVs, .DepthSkinnedVs, .DepthMaskedVs, .DepthFs, .DepthMaskedFs, .ScreenVs, .SkyFs, .BrightFs, .BlurXFs, .BlurYFs, .FinishFs, .GlassFs, .GlassMappedFs, .DecalVs, .DecalFs, .ParticleVs, .ParticleFs, .HudVs, .HudFs]
 
 @derive(Copy)
 priv struct ShaderSlots { vertex: bool, textures: u64, buffers: u64, uniforms: u64 }
@@ -56,6 +62,12 @@ priv fn shader_slots(s: Shader) -> ShaderSlots {
         .BlurXFs => ShaderSlots { vertex: false, textures: 1, buffers: 0, uniforms: 0 },
         .BlurYFs => ShaderSlots { vertex: false, textures: 1, buffers: 0, uniforms: 0 },
         .FinishFs => ShaderSlots { vertex: false, textures: 2, buffers: 0, uniforms: 1 },
+        .GlassFs => ShaderSlots { vertex: false, textures: 10, buffers: 4, uniforms: 2 },
+        .GlassMappedFs => ShaderSlots { vertex: false, textures: 10, buffers: 4, uniforms: 2 },
+        .DecalVs => ShaderSlots { vertex: true, textures: 0, buffers: 1, uniforms: 2 },
+        .DecalFs => ShaderSlots { vertex: false, textures: 10, buffers: 4, uniforms: 2 },
+        .ParticleVs => ShaderSlots { vertex: true, textures: 0, buffers: 1, uniforms: 2 },
+        .ParticleFs => ShaderSlots { vertex: false, textures: 10, buffers: 0, uniforms: 2 },
         .HudVs => ShaderSlots { vertex: true, textures: 0, buffers: 1, uniforms: 1 },
         .HudFs => ShaderSlots { vertex: false, textures: 1, buffers: 0, uniforms: 0 },
     }
@@ -82,6 +94,12 @@ priv fn shader_name(s: Shader) -> str {
         .BlurXFs => "blur_x_fs",
         .BlurYFs => "blur_y_fs",
         .FinishFs => "finish_fs",
+        .GlassFs => "glass_fs",
+        .GlassMappedFs => "glass_mapped_fs",
+        .DecalVs => "decal_vs",
+        .DecalFs => "decal_fs",
+        .ParticleVs => "particle_vs",
+        .ParticleFs => "particle_fs",
         .HudVs => "hud_vs",
         .HudFs => "hud_fs",
     }
@@ -115,6 +133,12 @@ priv fn shader_metal(s: Shader) -> str {
         .BlurXFs => msl_blur_x_fs(),
         .BlurYFs => msl_blur_y_fs(),
         .FinishFs => msl_finish_fs(),
+        .GlassFs => msl_glass_fs(),
+        .GlassMappedFs => msl_glass_mapped_fs(),
+        .DecalVs => msl_decal_vs(),
+        .DecalFs => msl_decal_fs(),
+        .ParticleVs => msl_particle_vs(),
+        .ParticleFs => msl_particle_fs(),
         .HudVs => msl_hud_vs(),
         .HudFs => msl_hud_fs(),
     }
@@ -3063,6 +3087,1742 @@ fragment finish_fs_out finish_fs(finish_fs_in in [[stage_in]], constant Frame& u
     float3 param_1 = exposed(param, u);
     float3 param_2 = toneMapped(param_1);
     out.result = float4(displayColor(param_2), 1.0);
+    return out;
+}
+"# }
+
+priv fn msl_glass_fs() -> str { r#"#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct Surface
+{
+    float3 position;
+    float3 normal;
+    float3 view;
+    float _distance;
+    float3 base;
+    float3 f0;
+    float roughness;
+    float metallic;
+    float3 emission;
+    float opacity;
+};
+
+struct View
+{
+    float4x4 clip;
+    float4 eye;
+    float4 right;
+    float4 up;
+    float4 forward;
+    float4 screen;
+};
+
+struct Air
+{
+    float4 horizon;
+    float4 zenith;
+    float4 ground;
+};
+
+struct Sun
+{
+    float4 direction;
+    float4 light;
+};
+
+struct Shadows
+{
+    float4x4 clip[4];
+    float4 splits;
+    float4 sun;
+};
+
+struct Lights
+{
+    float4 count;
+    float4 grid;
+};
+
+struct Picture
+{
+    float4 tone;
+};
+
+struct Effects
+{
+    float4 clock;
+};
+
+struct Frame
+{
+    View view;
+    Air air;
+    Sun sun;
+    Shadows shadows;
+    Lights lights;
+    Picture picture;
+    Effects effects;
+};
+
+struct Lamp
+{
+    float4 place;
+    float4 power;
+};
+
+struct Lamp_1
+{
+    float4 place;
+    float4 power;
+};
+
+struct LightList
+{
+    Lamp_1 lamps[1];
+};
+
+struct Glass
+{
+    float4 params;
+};
+
+struct glass_fs_out
+{
+    float4 result [[color(0)]];
+};
+
+struct glass_fs_in
+{
+    float2 uv [[user(locn0)]];
+    float2 opacity [[user(locn1)]];
+    float3 world [[user(locn2)]];
+    float3 normal [[user(locn3)]];
+    float4 paint [[user(locn4)]];
+    float4 emission [[user(locn5), flat]];
+};
+
+static inline __attribute__((always_inline))
+float sat(thread const float& v)
+{
+    return fast::clamp(v, 0.0, 1.0);
+}
+
+static inline __attribute__((always_inline))
+Surface readMaterial(texture2d<float> colorMap, sampler colorMapSmplr, thread float2& uv, thread float3& world, thread float4& paint, thread float2& opacity, thread float3& normal, thread float4& emission, constant Frame& u)
+{
+    float4 texel = colorMap.sample(colorMapSmplr, uv);
+    Surface s;
+    s.position = world;
+    s.base = paint.xyz * texel.xyz;
+    s.opacity = opacity.y * texel.w;
+    s.normal = fast::normalize(normal);
+    s.emission = emission.xyz;
+    float rough = paint.w;
+    float metal = emission.w;
+    s.roughness = fast::clamp(rough, 0.064999997615814208984375, 1.0);
+    float param = metal;
+    s.metallic = sat(param);
+    s.f0 = mix(float3(0.039999999105930328369140625), s.base, float3(s.metallic));
+    float3 eye = u.view.eye.xyz - world;
+    s._distance = length(eye);
+    float3 _201;
+    if (u.view.forward.w > 0.0)
+    {
+        _201 = -u.view.forward.xyz;
+    }
+    else
+    {
+        _201 = fast::normalize(eye);
+    }
+    s.view = _201;
+    return s;
+}
+
+static inline __attribute__((always_inline))
+float pow5(thread const float& t)
+{
+    float s = t * t;
+    return (s * s) * t;
+}
+
+static inline __attribute__((always_inline))
+float3 shade(thread const Surface& s, thread const float3& l)
+{
+    float param = dot(s.normal, l);
+    float nl = sat(param);
+    float nv = fast::max(0.001000000047497451305389404296875, dot(s.normal, s.view));
+    float3 h = fast::normalize(s.view + l);
+    float param_1 = dot(s.normal, h);
+    float nh = sat(param_1);
+    float a = s.roughness * s.roughness;
+    float a2 = a * a;
+    float d = ((nh * nh) * (a2 - 1.0)) + 1.0;
+    float D = a2 / fast::max((3.1415927410125732421875 * d) * d, 1.0000000116860974230803549289703e-07);
+    float gv = nl * sqrt(((nv * nv) * (1.0 - a2)) + a2);
+    float gl = nv * sqrt(((nl * nl) * (1.0 - a2)) + a2);
+    float vis = 0.5 / fast::max(9.9999997473787516355514526367188e-05, gv + gl);
+    float param_2 = dot(h, s.view);
+    float param_3 = 1.0 - sat(param_2);
+    float3 F = s.f0 + ((float3(1.0) - s.f0) * pow5(param_3));
+    float3 diffuse = (((float3(1.0) - F) * (1.0 - s.metallic)) * s.base) / float3(3.1415927410125732421875);
+    return (diffuse + ((F * D) * vis)) * nl;
+}
+
+static inline __attribute__((always_inline))
+float sunShadow(thread const float3& p, thread const float3& n, constant Frame& u, depth2d<float> sunShadowMap, sampler sunShadowMapSmplr)
+{
+    if (u.shadows.sun.x < 0.5)
+    {
+        return 1.0;
+    }
+    float4 clip = u.shadows.clip[0] * float4(p + (n * 0.00200000009499490261077880859375), 1.0);
+    float3 q = clip.xyz / float3(clip.w);
+    float2 st = (q.xy * float2(0.5, -0.5)) + float2(0.5);
+    bool _387 = any(st < float2(0.0));
+    bool _395;
+    if (!_387)
+    {
+        _395 = any(st > float2(1.0));
+    }
+    else
+    {
+        _395 = _387;
+    }
+    bool _403;
+    if (!_395)
+    {
+        _403 = q.z < 0.0;
+    }
+    else
+    {
+        _403 = _395;
+    }
+    bool _410;
+    if (!_403)
+    {
+        _410 = q.z > 1.0;
+    }
+    else
+    {
+        _410 = _403;
+    }
+    if (_410)
+    {
+        return 1.0;
+    }
+    float inv = 1.35000002384185791015625 / float(int2(sunShadowMap.get_width(), sunShadowMap.get_height()).x);
+    float param = dot(n, u.sun.direction.xyz);
+    float bias0 = 7.999999797903001308441162109375e-05 + ((1.0 - sat(param)) * 0.000349999987520277500152587890625);
+    float value = 0.0;
+    for (int j = -1; j <= 1; j++)
+    {
+        for (int i = -1; i <= 1; i++)
+        {
+            float3 _474 = float3(st + (float2(float(i), float(j)) * inv), q.z - bias0);
+            value += sunShadowMap.sample_compare(sunShadowMapSmplr, _474.xy, _474.z);
+        }
+    }
+    return mix(1.0, value / 9.0, 1.0 - smoothstep(0.920000016689300537109375, 1.0, fast::max(abs(q.x), abs(q.y))));
+}
+
+static inline __attribute__((always_inline))
+float3 sunLight(thread const Surface& s, constant Frame& u, depth2d<float> sunShadowMap, sampler sunShadowMapSmplr)
+{
+    Surface param = s;
+    float3 param_1 = u.sun.direction.xyz;
+    float3 param_2 = s.position;
+    float3 param_3 = s.normal;
+    return (shade(param, param_1) * u.sun.light.xyz) * sunShadow(param_2, param_3, u, sunShadowMap, sunShadowMapSmplr);
+}
+
+static inline __attribute__((always_inline))
+float lampShadow(thread const int& row, thread const float3& p, thread const float3& n)
+{
+    return 1.0;
+}
+
+static inline __attribute__((always_inline))
+float3 lampLight(thread const Surface& s, thread const int& row, const device LightList& v_529)
+{
+    Lamp lamp;
+    lamp.place = v_529.lamps[row].place;
+    lamp.power = v_529.lamps[row].power;
+    float3 delta = lamp.place.xyz - s.position;
+    float range = lamp.place.w;
+    float d2 = fast::max(0.001000000047497451305389404296875, dot(delta, delta));
+    float param = 1.0 - (d2 / (range * range));
+    float fade = sat(param);
+    float3 strength = lamp.power.xyz * ((fade * fade) / (0.119999997317790985107421875 + d2));
+    Surface param_1 = s;
+    float3 param_2 = delta * rsqrt(d2);
+    int param_3 = row;
+    float3 param_4 = s.position;
+    float3 param_5 = s.normal;
+    return (shade(param_1, param_2) * strength) * lampShadow(param_3, param_4, param_5);
+}
+
+static inline __attribute__((always_inline))
+float3 directLight(thread const Surface& s, constant Frame& u, depth2d<float> sunShadowMap, sampler sunShadowMapSmplr, const device LightList& v_529)
+{
+    Surface param = s;
+    float3 color = sunLight(param, u, sunShadowMap, sunShadowMapSmplr);
+    int count = int(u.lights.count.x);
+    for (int i = 0; i < count; i++)
+    {
+        Surface param_1 = s;
+        int param_2 = i;
+        color += lampLight(param_1, param_2, v_529);
+    }
+    return color;
+}
+
+static inline __attribute__((always_inline))
+float3 diffuseLight(thread const float3& n, constant Frame& u)
+{
+    return mix(u.air.ground.xyz, u.air.horizon.xyz, float3(0.5 + (0.5 * n.y)));
+}
+
+static inline __attribute__((always_inline))
+float3 sky(thread const float3& d, constant Frame& u)
+{
+    float3 top = mix(u.air.horizon.xyz, u.air.zenith.xyz, float3(sqrt(fast::clamp(d.y, 0.0, 1.0))));
+    return mix(top, u.air.ground.xyz, float3(smoothstep(0.0, 0.60000002384185791015625, -d.y)));
+}
+
+static inline __attribute__((always_inline))
+float3 reflectedLight(thread const float3& r, thread const float& rough, constant Frame& u)
+{
+    float a = rough * rough;
+    float param = dot(r, float3(-0.672393798828125, 0.66204929351806640625, 0.331024646759033203125));
+    float key = pow(sat(param), 7.0 / (a + 0.070000000298023223876953125));
+    float param_1 = dot(r, float3(0.742428719997406005859375, 0.3761638700962066650390625, -0.5543467998504638671875));
+    float rim = pow(sat(param_1), 9.0 / (a + 0.0599999986588954925537109375));
+    float strip = exp(((-abs(r.y - 0.180000007152557373046875)) * 9.0) / (0.180000007152557373046875 + rough)) * smoothstep(0.25, 0.86000001430511474609375, -r.z);
+    float3 param_2 = r;
+    return sky(param_2, u) + ((((float3(5.0, 4.69999980926513671875, 4.25) * key) + (float3(2.400000095367431640625, 3.7999999523162841796875, 5.19999980926513671875) * rim)) + float3(strip * 2.0)) * (1.0 - a));
+}
+
+static inline __attribute__((always_inline))
+float3 environmentLight(thread const Surface& s, constant Frame& u)
+{
+    float param = dot(s.normal, s.view);
+    float param_1 = 1.0 - sat(param);
+    float3 F = s.f0 + ((fast::max(float3(1.0 - s.roughness), s.f0) - s.f0) * pow5(param_1));
+    float3 param_2 = s.normal;
+    float3 diffuse = (((float3(1.0) - F) * (1.0 - s.metallic)) * s.base) * diffuseLight(param_2, u);
+    float3 param_3 = reflect(-s.view, s.normal);
+    float param_4 = s.roughness;
+    float3 mirror = (F * reflectedLight(param_3, param_4, u)) * (1.0 - (0.5 * s.roughness));
+    return (diffuse + mirror) * u.air.ground.w;
+}
+
+static inline __attribute__((always_inline))
+float3 fogged(thread const float3& color, thread const float& _distance, constant Frame& u)
+{
+    float fog = u.air.horizon.w * _distance;
+    return mix(color, u.air.horizon.xyz, float3(1.0 - exp((-fog) * fog)));
+}
+
+static inline __attribute__((always_inline))
+float4 foggedOver(thread const float3& color, thread const float& cover, thread const float& hides, thread const float& _distance, constant Frame& u)
+{
+    float3 param = float3(0.0);
+    float param_1 = _distance;
+    float3 veil = fogged(param, param_1, u);
+    float3 param_2 = color;
+    float param_3 = _distance;
+    return float4(fast::clamp((fogged(param_2, param_3, u) - veil) + (veil * hides), float3(0.0), float3(2000.0)), hides);
+}
+
+fragment glass_fs_out glass_fs(glass_fs_in in [[stage_in]], const device LightList& v_529 [[buffer(0)]], constant Frame& u [[buffer(16)]], constant Glass& glass [[buffer(17)]], texture2d<float> colorMap [[texture(0)]], depth2d<float> sunShadowMap [[texture(4)]], sampler colorMapSmplr [[sampler(0)]], sampler sunShadowMapSmplr [[sampler(4)]])
+{
+    glass_fs_out out = {};
+    Surface s = readMaterial(colorMap, colorMapSmplr, in.uv, in.world, in.paint, in.opacity, in.normal, in.emission, u);
+    float param = s.opacity;
+    float a = sat(param);
+    if (dot(s.normal, s.view) < 0.0)
+    {
+        s.normal = -s.normal;
+    }
+    float param_1 = a * 8.0;
+    float there = sat(param_1);
+    float param_2 = dot(s.normal, s.view);
+    float param_3 = 1.0 - sat(param_2);
+    float mirror = (0.039999999105930328369140625 + (0.959999978542327880859375 * pow5(param_3))) * (1.0 - s.roughness);
+    s.base *= a;
+    Surface param_4 = s;
+    Surface param_5 = s;
+    float3 color = ((directLight(param_4, u, sunShadowMap, sunShadowMapSmplr, v_529) + environmentLight(param_5, u)) * there) + (s.emission * a);
+    float cover = mix(a, 1.0, mirror * there);
+    float3 param_6 = color;
+    float param_7 = cover;
+    float param_8 = cover * glass.params.x;
+    float param_9 = s._distance;
+    out.result = foggedOver(param_6, param_7, param_8, param_9, u);
+    return out;
+}
+"# }
+
+priv fn msl_glass_mapped_fs() -> str { r#"#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct Surface
+{
+    float3 position;
+    float3 normal;
+    float3 view;
+    float _distance;
+    float3 base;
+    float3 f0;
+    float roughness;
+    float metallic;
+    float3 emission;
+    float opacity;
+};
+
+struct View
+{
+    float4x4 clip;
+    float4 eye;
+    float4 right;
+    float4 up;
+    float4 forward;
+    float4 screen;
+};
+
+struct Air
+{
+    float4 horizon;
+    float4 zenith;
+    float4 ground;
+};
+
+struct Sun
+{
+    float4 direction;
+    float4 light;
+};
+
+struct Shadows
+{
+    float4x4 clip[4];
+    float4 splits;
+    float4 sun;
+};
+
+struct Lights
+{
+    float4 count;
+    float4 grid;
+};
+
+struct Picture
+{
+    float4 tone;
+};
+
+struct Effects
+{
+    float4 clock;
+};
+
+struct Frame
+{
+    View view;
+    Air air;
+    Sun sun;
+    Shadows shadows;
+    Lights lights;
+    Picture picture;
+    Effects effects;
+};
+
+struct Lamp
+{
+    float4 place;
+    float4 power;
+};
+
+struct Lamp_1
+{
+    float4 place;
+    float4 power;
+};
+
+struct LightList
+{
+    Lamp_1 lamps[1];
+};
+
+struct Glass
+{
+    float4 params;
+};
+
+struct glass_mapped_fs_out
+{
+    float4 result [[color(0)]];
+};
+
+struct glass_mapped_fs_in
+{
+    float2 uv [[user(locn0)]];
+    float2 opacity [[user(locn1)]];
+    float3 world [[user(locn2)]];
+    float3 normal [[user(locn3)]];
+    float4 paint [[user(locn4)]];
+    float4 emission [[user(locn5), flat]];
+    float4 tangent [[user(locn6)]];
+    float normalScale [[user(locn7), flat]];
+};
+
+static inline __attribute__((always_inline))
+float3 mappedNormal(thread const float3& n, thread float4& tangent, texture2d<float> normalMap, sampler normalMapSmplr, thread float2& uv, thread float& normalScale)
+{
+    float3 side = tangent.xyz - (n * dot(n, tangent.xyz));
+    float size = dot(side, side);
+    if (size < 9.9999999600419720025001879548654e-13)
+    {
+        return n;
+    }
+    side *= rsqrt(size);
+    float3 bend = (normalMap.sample(normalMapSmplr, uv).xyz * 2.0) - float3(1.0);
+    float3 _146 = bend;
+    float2 _148 = _146.xy * normalScale;
+    bend.x = _148.x;
+    bend.y = _148.y;
+    float3 bent = ((side * bend.x) + (cross(n, side) * (tangent.w * bend.y))) + (n * bend.z);
+    return fast::normalize(bent);
+}
+
+static inline __attribute__((always_inline))
+float sat(thread const float& v)
+{
+    return fast::clamp(v, 0.0, 1.0);
+}
+
+static inline __attribute__((always_inline))
+Surface readMaterial(thread float4& tangent, texture2d<float> normalMap, sampler normalMapSmplr, thread float2& uv, thread float& normalScale, texture2d<float> colorMap, sampler colorMapSmplr, thread float3& world, thread float4& paint, thread float2& opacity, thread float3& normal, thread float4& emission, texture2d<float> surfaceMap, sampler surfaceMapSmplr, texture2d<float> emissionMap, sampler emissionMapSmplr, constant Frame& u)
+{
+    float4 texel = colorMap.sample(colorMapSmplr, uv);
+    Surface s;
+    s.position = world;
+    s.base = paint.xyz * texel.xyz;
+    s.opacity = opacity.y * texel.w;
+    s.normal = fast::normalize(normal);
+    s.emission = emission.xyz;
+    float rough = paint.w;
+    float metal = emission.w;
+    float4 data = surfaceMap.sample(surfaceMapSmplr, uv);
+    rough *= data.y;
+    metal *= data.z;
+    s.emission *= emissionMap.sample(emissionMapSmplr, uv).xyz;
+    float3 param = s.normal;
+    s.normal = mappedNormal(param, tangent, normalMap, normalMapSmplr, uv, normalScale);
+    s.roughness = fast::clamp(rough, 0.064999997615814208984375, 1.0);
+    float param_1 = metal;
+    s.metallic = sat(param_1);
+    s.f0 = mix(float3(0.039999999105930328369140625), s.base, float3(s.metallic));
+    float3 eye = u.view.eye.xyz - world;
+    s._distance = length(eye);
+    float3 _302;
+    if (u.view.forward.w > 0.0)
+    {
+        _302 = -u.view.forward.xyz;
+    }
+    else
+    {
+        _302 = fast::normalize(eye);
+    }
+    s.view = _302;
+    return s;
+}
+
+static inline __attribute__((always_inline))
+float pow5(thread const float& t)
+{
+    float s = t * t;
+    return (s * s) * t;
+}
+
+static inline __attribute__((always_inline))
+float3 shade(thread const Surface& s, thread const float3& l)
+{
+    float param = dot(s.normal, l);
+    float nl = sat(param);
+    float nv = fast::max(0.001000000047497451305389404296875, dot(s.normal, s.view));
+    float3 h = fast::normalize(s.view + l);
+    float param_1 = dot(s.normal, h);
+    float nh = sat(param_1);
+    float a = s.roughness * s.roughness;
+    float a2 = a * a;
+    float d = ((nh * nh) * (a2 - 1.0)) + 1.0;
+    float D = a2 / fast::max((3.1415927410125732421875 * d) * d, 1.0000000116860974230803549289703e-07);
+    float gv = nl * sqrt(((nv * nv) * (1.0 - a2)) + a2);
+    float gl = nv * sqrt(((nl * nl) * (1.0 - a2)) + a2);
+    float vis = 0.5 / fast::max(9.9999997473787516355514526367188e-05, gv + gl);
+    float param_2 = dot(h, s.view);
+    float param_3 = 1.0 - sat(param_2);
+    float3 F = s.f0 + ((float3(1.0) - s.f0) * pow5(param_3));
+    float3 diffuse = (((float3(1.0) - F) * (1.0 - s.metallic)) * s.base) / float3(3.1415927410125732421875);
+    return (diffuse + ((F * D) * vis)) * nl;
+}
+
+static inline __attribute__((always_inline))
+float sunShadow(thread const float3& p, thread const float3& n, constant Frame& u, depth2d<float> sunShadowMap, sampler sunShadowMapSmplr)
+{
+    if (u.shadows.sun.x < 0.5)
+    {
+        return 1.0;
+    }
+    float4 clip = u.shadows.clip[0] * float4(p + (n * 0.00200000009499490261077880859375), 1.0);
+    float3 q = clip.xyz / float3(clip.w);
+    float2 st = (q.xy * float2(0.5, -0.5)) + float2(0.5);
+    bool _487 = any(st < float2(0.0));
+    bool _495;
+    if (!_487)
+    {
+        _495 = any(st > float2(1.0));
+    }
+    else
+    {
+        _495 = _487;
+    }
+    bool _502;
+    if (!_495)
+    {
+        _502 = q.z < 0.0;
+    }
+    else
+    {
+        _502 = _495;
+    }
+    bool _509;
+    if (!_502)
+    {
+        _509 = q.z > 1.0;
+    }
+    else
+    {
+        _509 = _502;
+    }
+    if (_509)
+    {
+        return 1.0;
+    }
+    float inv = 1.35000002384185791015625 / float(int2(sunShadowMap.get_width(), sunShadowMap.get_height()).x);
+    float param = dot(n, u.sun.direction.xyz);
+    float bias0 = 7.999999797903001308441162109375e-05 + ((1.0 - sat(param)) * 0.000349999987520277500152587890625);
+    float value = 0.0;
+    for (int j = -1; j <= 1; j++)
+    {
+        for (int i = -1; i <= 1; i++)
+        {
+            float3 _573 = float3(st + (float2(float(i), float(j)) * inv), q.z - bias0);
+            value += sunShadowMap.sample_compare(sunShadowMapSmplr, _573.xy, _573.z);
+        }
+    }
+    return mix(1.0, value / 9.0, 1.0 - smoothstep(0.920000016689300537109375, 1.0, fast::max(abs(q.x), abs(q.y))));
+}
+
+static inline __attribute__((always_inline))
+float3 sunLight(thread const Surface& s, constant Frame& u, depth2d<float> sunShadowMap, sampler sunShadowMapSmplr)
+{
+    Surface param = s;
+    float3 param_1 = u.sun.direction.xyz;
+    float3 param_2 = s.position;
+    float3 param_3 = s.normal;
+    return (shade(param, param_1) * u.sun.light.xyz) * sunShadow(param_2, param_3, u, sunShadowMap, sunShadowMapSmplr);
+}
+
+static inline __attribute__((always_inline))
+float lampShadow(thread const int& row, thread const float3& p, thread const float3& n)
+{
+    return 1.0;
+}
+
+static inline __attribute__((always_inline))
+float3 lampLight(thread const Surface& s, thread const int& row, const device LightList& v_628)
+{
+    Lamp lamp;
+    lamp.place = v_628.lamps[row].place;
+    lamp.power = v_628.lamps[row].power;
+    float3 delta = lamp.place.xyz - s.position;
+    float range = lamp.place.w;
+    float d2 = fast::max(0.001000000047497451305389404296875, dot(delta, delta));
+    float param = 1.0 - (d2 / (range * range));
+    float fade = sat(param);
+    float3 strength = lamp.power.xyz * ((fade * fade) / (0.119999997317790985107421875 + d2));
+    Surface param_1 = s;
+    float3 param_2 = delta * rsqrt(d2);
+    int param_3 = row;
+    float3 param_4 = s.position;
+    float3 param_5 = s.normal;
+    return (shade(param_1, param_2) * strength) * lampShadow(param_3, param_4, param_5);
+}
+
+static inline __attribute__((always_inline))
+float3 directLight(thread const Surface& s, constant Frame& u, depth2d<float> sunShadowMap, sampler sunShadowMapSmplr, const device LightList& v_628)
+{
+    Surface param = s;
+    float3 color = sunLight(param, u, sunShadowMap, sunShadowMapSmplr);
+    int count = int(u.lights.count.x);
+    for (int i = 0; i < count; i++)
+    {
+        Surface param_1 = s;
+        int param_2 = i;
+        color += lampLight(param_1, param_2, v_628);
+    }
+    return color;
+}
+
+static inline __attribute__((always_inline))
+float3 diffuseLight(thread const float3& n, constant Frame& u)
+{
+    return mix(u.air.ground.xyz, u.air.horizon.xyz, float3(0.5 + (0.5 * n.y)));
+}
+
+static inline __attribute__((always_inline))
+float3 sky(thread const float3& d, constant Frame& u)
+{
+    float3 top = mix(u.air.horizon.xyz, u.air.zenith.xyz, float3(sqrt(fast::clamp(d.y, 0.0, 1.0))));
+    return mix(top, u.air.ground.xyz, float3(smoothstep(0.0, 0.60000002384185791015625, -d.y)));
+}
+
+static inline __attribute__((always_inline))
+float3 reflectedLight(thread const float3& r, thread const float& rough, constant Frame& u)
+{
+    float a = rough * rough;
+    float param = dot(r, float3(-0.672393798828125, 0.66204929351806640625, 0.331024646759033203125));
+    float key = pow(sat(param), 7.0 / (a + 0.070000000298023223876953125));
+    float param_1 = dot(r, float3(0.742428719997406005859375, 0.3761638700962066650390625, -0.5543467998504638671875));
+    float rim = pow(sat(param_1), 9.0 / (a + 0.0599999986588954925537109375));
+    float strip = exp(((-abs(r.y - 0.180000007152557373046875)) * 9.0) / (0.180000007152557373046875 + rough)) * smoothstep(0.25, 0.86000001430511474609375, -r.z);
+    float3 param_2 = r;
+    return sky(param_2, u) + ((((float3(5.0, 4.69999980926513671875, 4.25) * key) + (float3(2.400000095367431640625, 3.7999999523162841796875, 5.19999980926513671875) * rim)) + float3(strip * 2.0)) * (1.0 - a));
+}
+
+static inline __attribute__((always_inline))
+float3 environmentLight(thread const Surface& s, constant Frame& u)
+{
+    float param = dot(s.normal, s.view);
+    float param_1 = 1.0 - sat(param);
+    float3 F = s.f0 + ((fast::max(float3(1.0 - s.roughness), s.f0) - s.f0) * pow5(param_1));
+    float3 param_2 = s.normal;
+    float3 diffuse = (((float3(1.0) - F) * (1.0 - s.metallic)) * s.base) * diffuseLight(param_2, u);
+    float3 param_3 = reflect(-s.view, s.normal);
+    float param_4 = s.roughness;
+    float3 mirror = (F * reflectedLight(param_3, param_4, u)) * (1.0 - (0.5 * s.roughness));
+    return (diffuse + mirror) * u.air.ground.w;
+}
+
+static inline __attribute__((always_inline))
+float3 fogged(thread const float3& color, thread const float& _distance, constant Frame& u)
+{
+    float fog = u.air.horizon.w * _distance;
+    return mix(color, u.air.horizon.xyz, float3(1.0 - exp((-fog) * fog)));
+}
+
+static inline __attribute__((always_inline))
+float4 foggedOver(thread const float3& color, thread const float& cover, thread const float& hides, thread const float& _distance, constant Frame& u)
+{
+    float3 param = float3(0.0);
+    float param_1 = _distance;
+    float3 veil = fogged(param, param_1, u);
+    float3 param_2 = color;
+    float param_3 = _distance;
+    return float4(fast::clamp((fogged(param_2, param_3, u) - veil) + (veil * hides), float3(0.0), float3(2000.0)), hides);
+}
+
+fragment glass_mapped_fs_out glass_mapped_fs(glass_mapped_fs_in in [[stage_in]], const device LightList& v_628 [[buffer(0)]], constant Frame& u [[buffer(16)]], constant Glass& glass [[buffer(17)]], texture2d<float> colorMap [[texture(0)]], texture2d<float> normalMap [[texture(1)]], texture2d<float> surfaceMap [[texture(2)]], texture2d<float> emissionMap [[texture(3)]], depth2d<float> sunShadowMap [[texture(4)]], sampler colorMapSmplr [[sampler(0)]], sampler normalMapSmplr [[sampler(1)]], sampler surfaceMapSmplr [[sampler(2)]], sampler emissionMapSmplr [[sampler(3)]], sampler sunShadowMapSmplr [[sampler(4)]])
+{
+    glass_mapped_fs_out out = {};
+    Surface s = readMaterial(in.tangent, normalMap, normalMapSmplr, in.uv, in.normalScale, colorMap, colorMapSmplr, in.world, in.paint, in.opacity, in.normal, in.emission, surfaceMap, surfaceMapSmplr, emissionMap, emissionMapSmplr, u);
+    float param = s.opacity;
+    float a = sat(param);
+    if (dot(s.normal, s.view) < 0.0)
+    {
+        s.normal = -s.normal;
+    }
+    float param_1 = a * 8.0;
+    float there = sat(param_1);
+    float param_2 = dot(s.normal, s.view);
+    float param_3 = 1.0 - sat(param_2);
+    float mirror = (0.039999999105930328369140625 + (0.959999978542327880859375 * pow5(param_3))) * (1.0 - s.roughness);
+    s.base *= a;
+    Surface param_4 = s;
+    Surface param_5 = s;
+    float3 color = ((directLight(param_4, u, sunShadowMap, sunShadowMapSmplr, v_628) + environmentLight(param_5, u)) * there) + (s.emission * a);
+    float cover = mix(a, 1.0, mirror * there);
+    float3 param_6 = color;
+    float param_7 = cover;
+    float param_8 = cover * glass.params.x;
+    float param_9 = s._distance;
+    out.result = foggedOver(param_6, param_7, param_8, param_9, u);
+    return out;
+}
+"# }
+
+priv fn msl_decal_vs() -> str { r#"#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct Corner
+{
+    float4 place;
+    float4 facing;
+    float4 uv;
+    float4 color;
+};
+
+struct Corner_1
+{
+    float4 place;
+    float4 facing;
+    float4 uv;
+    float4 color;
+};
+
+struct Corners
+{
+    Corner_1 corners[1];
+};
+
+struct Draw
+{
+    float4 params;
+};
+
+struct View
+{
+    float4x4 clip;
+    float4 eye;
+    float4 right;
+    float4 up;
+    float4 forward;
+    float4 screen;
+};
+
+struct Air
+{
+    float4 horizon;
+    float4 zenith;
+    float4 ground;
+};
+
+struct Sun
+{
+    float4 direction;
+    float4 light;
+};
+
+struct Shadows
+{
+    float4x4 clip[4];
+    float4 splits;
+    float4 sun;
+};
+
+struct Lights
+{
+    float4 count;
+    float4 grid;
+};
+
+struct Picture
+{
+    float4 tone;
+};
+
+struct Effects
+{
+    float4 clock;
+};
+
+struct Frame
+{
+    View view;
+    Air air;
+    Sun sun;
+    Shadows shadows;
+    Lights lights;
+    Picture picture;
+    Effects effects;
+};
+
+struct decal_vs_out
+{
+    float2 uv [[user(locn0)]];
+    float2 opacity [[user(locn1)]];
+    float3 world [[user(locn2)]];
+    float3 normal [[user(locn3)]];
+    float4 paint [[user(locn4)]];
+    float4 emission [[user(locn5)]];
+    float4 gl_Position [[position]];
+};
+
+vertex decal_vs_out decal_vs(const device Corners& _15 [[buffer(0)]], constant Frame& u [[buffer(16)]], constant Draw& draw [[buffer(17)]], uint gl_VertexIndex [[vertex_id]])
+{
+    decal_vs_out out = {};
+    uint _31 = uint(draw.params.x) + uint(int(gl_VertexIndex));
+    Corner c;
+    c.place = _15.corners[_31].place;
+    c.facing = _15.corners[_31].facing;
+    c.uv = _15.corners[_31].uv;
+    c.color = _15.corners[_31].color;
+    out.world = c.place.xyz;
+    float3 _75;
+    if (u.view.forward.w > 0.0)
+    {
+        _75 = out.world - (u.view.forward.xyz * 0.0040000001899898052215576171875);
+    }
+    else
+    {
+        _75 = out.world + ((u.view.eye.xyz - out.world) * 0.00150000001303851604461669921875);
+    }
+    float3 near = _75;
+    out.gl_Position = u.view.clip * float4(near + (c.facing.xyz * 0.001000000047497451305389404296875), 1.0);
+    out.uv = c.uv.xy;
+    out.opacity = float2(0.0, c.color.w);
+    out.normal = c.facing.xyz;
+    out.paint = float4(c.color.xyz, c.place.w);
+    out.emission = float4(c.color.xyz * c.facing.w, 0.0);
+    return out;
+}
+"# }
+
+priv fn msl_decal_fs() -> str { r#"#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct Surface
+{
+    float3 position;
+    float3 normal;
+    float3 view;
+    float _distance;
+    float3 base;
+    float3 f0;
+    float roughness;
+    float metallic;
+    float3 emission;
+    float opacity;
+};
+
+struct View
+{
+    float4x4 clip;
+    float4 eye;
+    float4 right;
+    float4 up;
+    float4 forward;
+    float4 screen;
+};
+
+struct Air
+{
+    float4 horizon;
+    float4 zenith;
+    float4 ground;
+};
+
+struct Sun
+{
+    float4 direction;
+    float4 light;
+};
+
+struct Shadows
+{
+    float4x4 clip[4];
+    float4 splits;
+    float4 sun;
+};
+
+struct Lights
+{
+    float4 count;
+    float4 grid;
+};
+
+struct Picture
+{
+    float4 tone;
+};
+
+struct Effects
+{
+    float4 clock;
+};
+
+struct Frame
+{
+    View view;
+    Air air;
+    Sun sun;
+    Shadows shadows;
+    Lights lights;
+    Picture picture;
+    Effects effects;
+};
+
+struct Lamp
+{
+    float4 place;
+    float4 power;
+};
+
+struct Lamp_1
+{
+    float4 place;
+    float4 power;
+};
+
+struct LightList
+{
+    Lamp_1 lamps[1];
+};
+
+struct Glass
+{
+    float4 params;
+};
+
+struct decal_fs_out
+{
+    float4 result [[color(0)]];
+};
+
+struct decal_fs_in
+{
+    float2 uv [[user(locn0)]];
+    float2 opacity [[user(locn1)]];
+    float3 world [[user(locn2)]];
+    float3 normal [[user(locn3)]];
+    float4 paint [[user(locn4)]];
+    float4 emission [[user(locn5), flat]];
+};
+
+static inline __attribute__((always_inline))
+float sat(thread const float& v)
+{
+    return fast::clamp(v, 0.0, 1.0);
+}
+
+static inline __attribute__((always_inline))
+Surface readMaterial(texture2d<float> colorMap, sampler colorMapSmplr, thread float2& uv, thread float3& world, thread float4& paint, thread float2& opacity, thread float3& normal, thread float4& emission, constant Frame& u)
+{
+    float4 texel = colorMap.sample(colorMapSmplr, uv);
+    Surface s;
+    s.position = world;
+    s.base = paint.xyz * texel.xyz;
+    s.opacity = opacity.y * texel.w;
+    s.normal = fast::normalize(normal);
+    s.emission = emission.xyz;
+    float rough = paint.w;
+    float metal = emission.w;
+    s.roughness = fast::clamp(rough, 0.064999997615814208984375, 1.0);
+    float param = metal;
+    s.metallic = sat(param);
+    s.f0 = mix(float3(0.039999999105930328369140625), s.base, float3(s.metallic));
+    float3 eye = u.view.eye.xyz - world;
+    s._distance = length(eye);
+    float3 _201;
+    if (u.view.forward.w > 0.0)
+    {
+        _201 = -u.view.forward.xyz;
+    }
+    else
+    {
+        _201 = fast::normalize(eye);
+    }
+    s.view = _201;
+    return s;
+}
+
+static inline __attribute__((always_inline))
+float pow5(thread const float& t)
+{
+    float s = t * t;
+    return (s * s) * t;
+}
+
+static inline __attribute__((always_inline))
+float3 shade(thread const Surface& s, thread const float3& l)
+{
+    float param = dot(s.normal, l);
+    float nl = sat(param);
+    float nv = fast::max(0.001000000047497451305389404296875, dot(s.normal, s.view));
+    float3 h = fast::normalize(s.view + l);
+    float param_1 = dot(s.normal, h);
+    float nh = sat(param_1);
+    float a = s.roughness * s.roughness;
+    float a2 = a * a;
+    float d = ((nh * nh) * (a2 - 1.0)) + 1.0;
+    float D = a2 / fast::max((3.1415927410125732421875 * d) * d, 1.0000000116860974230803549289703e-07);
+    float gv = nl * sqrt(((nv * nv) * (1.0 - a2)) + a2);
+    float gl = nv * sqrt(((nl * nl) * (1.0 - a2)) + a2);
+    float vis = 0.5 / fast::max(9.9999997473787516355514526367188e-05, gv + gl);
+    float param_2 = dot(h, s.view);
+    float param_3 = 1.0 - sat(param_2);
+    float3 F = s.f0 + ((float3(1.0) - s.f0) * pow5(param_3));
+    float3 diffuse = (((float3(1.0) - F) * (1.0 - s.metallic)) * s.base) / float3(3.1415927410125732421875);
+    return (diffuse + ((F * D) * vis)) * nl;
+}
+
+static inline __attribute__((always_inline))
+float sunShadow(thread const float3& p, thread const float3& n, constant Frame& u, depth2d<float> sunShadowMap, sampler sunShadowMapSmplr)
+{
+    if (u.shadows.sun.x < 0.5)
+    {
+        return 1.0;
+    }
+    float4 clip = u.shadows.clip[0] * float4(p + (n * 0.00200000009499490261077880859375), 1.0);
+    float3 q = clip.xyz / float3(clip.w);
+    float2 st = (q.xy * float2(0.5, -0.5)) + float2(0.5);
+    bool _387 = any(st < float2(0.0));
+    bool _395;
+    if (!_387)
+    {
+        _395 = any(st > float2(1.0));
+    }
+    else
+    {
+        _395 = _387;
+    }
+    bool _403;
+    if (!_395)
+    {
+        _403 = q.z < 0.0;
+    }
+    else
+    {
+        _403 = _395;
+    }
+    bool _410;
+    if (!_403)
+    {
+        _410 = q.z > 1.0;
+    }
+    else
+    {
+        _410 = _403;
+    }
+    if (_410)
+    {
+        return 1.0;
+    }
+    float inv = 1.35000002384185791015625 / float(int2(sunShadowMap.get_width(), sunShadowMap.get_height()).x);
+    float param = dot(n, u.sun.direction.xyz);
+    float bias0 = 7.999999797903001308441162109375e-05 + ((1.0 - sat(param)) * 0.000349999987520277500152587890625);
+    float value = 0.0;
+    for (int j = -1; j <= 1; j++)
+    {
+        for (int i = -1; i <= 1; i++)
+        {
+            float3 _474 = float3(st + (float2(float(i), float(j)) * inv), q.z - bias0);
+            value += sunShadowMap.sample_compare(sunShadowMapSmplr, _474.xy, _474.z);
+        }
+    }
+    return mix(1.0, value / 9.0, 1.0 - smoothstep(0.920000016689300537109375, 1.0, fast::max(abs(q.x), abs(q.y))));
+}
+
+static inline __attribute__((always_inline))
+float3 sunLight(thread const Surface& s, constant Frame& u, depth2d<float> sunShadowMap, sampler sunShadowMapSmplr)
+{
+    Surface param = s;
+    float3 param_1 = u.sun.direction.xyz;
+    float3 param_2 = s.position;
+    float3 param_3 = s.normal;
+    return (shade(param, param_1) * u.sun.light.xyz) * sunShadow(param_2, param_3, u, sunShadowMap, sunShadowMapSmplr);
+}
+
+static inline __attribute__((always_inline))
+float lampShadow(thread const int& row, thread const float3& p, thread const float3& n)
+{
+    return 1.0;
+}
+
+static inline __attribute__((always_inline))
+float3 lampLight(thread const Surface& s, thread const int& row, const device LightList& v_529)
+{
+    Lamp lamp;
+    lamp.place = v_529.lamps[row].place;
+    lamp.power = v_529.lamps[row].power;
+    float3 delta = lamp.place.xyz - s.position;
+    float range = lamp.place.w;
+    float d2 = fast::max(0.001000000047497451305389404296875, dot(delta, delta));
+    float param = 1.0 - (d2 / (range * range));
+    float fade = sat(param);
+    float3 strength = lamp.power.xyz * ((fade * fade) / (0.119999997317790985107421875 + d2));
+    Surface param_1 = s;
+    float3 param_2 = delta * rsqrt(d2);
+    int param_3 = row;
+    float3 param_4 = s.position;
+    float3 param_5 = s.normal;
+    return (shade(param_1, param_2) * strength) * lampShadow(param_3, param_4, param_5);
+}
+
+static inline __attribute__((always_inline))
+float3 directLight(thread const Surface& s, constant Frame& u, depth2d<float> sunShadowMap, sampler sunShadowMapSmplr, const device LightList& v_529)
+{
+    Surface param = s;
+    float3 color = sunLight(param, u, sunShadowMap, sunShadowMapSmplr);
+    int count = int(u.lights.count.x);
+    for (int i = 0; i < count; i++)
+    {
+        Surface param_1 = s;
+        int param_2 = i;
+        color += lampLight(param_1, param_2, v_529);
+    }
+    return color;
+}
+
+static inline __attribute__((always_inline))
+float3 diffuseLight(thread const float3& n, constant Frame& u)
+{
+    return mix(u.air.ground.xyz, u.air.horizon.xyz, float3(0.5 + (0.5 * n.y)));
+}
+
+static inline __attribute__((always_inline))
+float3 sky(thread const float3& d, constant Frame& u)
+{
+    float3 top = mix(u.air.horizon.xyz, u.air.zenith.xyz, float3(sqrt(fast::clamp(d.y, 0.0, 1.0))));
+    return mix(top, u.air.ground.xyz, float3(smoothstep(0.0, 0.60000002384185791015625, -d.y)));
+}
+
+static inline __attribute__((always_inline))
+float3 reflectedLight(thread const float3& r, thread const float& rough, constant Frame& u)
+{
+    float a = rough * rough;
+    float param = dot(r, float3(-0.672393798828125, 0.66204929351806640625, 0.331024646759033203125));
+    float key = pow(sat(param), 7.0 / (a + 0.070000000298023223876953125));
+    float param_1 = dot(r, float3(0.742428719997406005859375, 0.3761638700962066650390625, -0.5543467998504638671875));
+    float rim = pow(sat(param_1), 9.0 / (a + 0.0599999986588954925537109375));
+    float strip = exp(((-abs(r.y - 0.180000007152557373046875)) * 9.0) / (0.180000007152557373046875 + rough)) * smoothstep(0.25, 0.86000001430511474609375, -r.z);
+    float3 param_2 = r;
+    return sky(param_2, u) + ((((float3(5.0, 4.69999980926513671875, 4.25) * key) + (float3(2.400000095367431640625, 3.7999999523162841796875, 5.19999980926513671875) * rim)) + float3(strip * 2.0)) * (1.0 - a));
+}
+
+static inline __attribute__((always_inline))
+float3 environmentLight(thread const Surface& s, constant Frame& u)
+{
+    float param = dot(s.normal, s.view);
+    float param_1 = 1.0 - sat(param);
+    float3 F = s.f0 + ((fast::max(float3(1.0 - s.roughness), s.f0) - s.f0) * pow5(param_1));
+    float3 param_2 = s.normal;
+    float3 diffuse = (((float3(1.0) - F) * (1.0 - s.metallic)) * s.base) * diffuseLight(param_2, u);
+    float3 param_3 = reflect(-s.view, s.normal);
+    float param_4 = s.roughness;
+    float3 mirror = (F * reflectedLight(param_3, param_4, u)) * (1.0 - (0.5 * s.roughness));
+    return (diffuse + mirror) * u.air.ground.w;
+}
+
+static inline __attribute__((always_inline))
+float3 fogged(thread const float3& color, thread const float& _distance, constant Frame& u)
+{
+    float fog = u.air.horizon.w * _distance;
+    return mix(color, u.air.horizon.xyz, float3(1.0 - exp((-fog) * fog)));
+}
+
+static inline __attribute__((always_inline))
+float4 foggedOver(thread const float3& color, thread const float& cover, thread const float& hides, thread const float& _distance, constant Frame& u)
+{
+    float3 param = float3(0.0);
+    float param_1 = _distance;
+    float3 veil = fogged(param, param_1, u);
+    float3 param_2 = color;
+    float param_3 = _distance;
+    return float4(fast::clamp((fogged(param_2, param_3, u) - veil) + (veil * hides), float3(0.0), float3(2000.0)), hides);
+}
+
+fragment decal_fs_out decal_fs(decal_fs_in in [[stage_in]], const device LightList& v_529 [[buffer(0)]], constant Frame& u [[buffer(16)]], constant Glass& glass [[buffer(17)]], texture2d<float> colorMap [[texture(0)]], depth2d<float> sunShadowMap [[texture(4)]], sampler colorMapSmplr [[sampler(0)]], sampler sunShadowMapSmplr [[sampler(4)]])
+{
+    decal_fs_out out = {};
+    Surface s = readMaterial(colorMap, colorMapSmplr, in.uv, in.world, in.paint, in.opacity, in.normal, in.emission, u);
+    float param = s.opacity;
+    float a = sat(param);
+    Surface param_1 = s;
+    Surface param_2 = s;
+    float3 color = ((directLight(param_1, u, sunShadowMap, sunShadowMapSmplr, v_529) + environmentLight(param_2, u)) + s.emission) * a;
+    float cover = a;
+    float3 param_3 = color;
+    float param_4 = cover;
+    float param_5 = cover * glass.params.x;
+    float param_6 = s._distance;
+    out.result = foggedOver(param_3, param_4, param_5, param_6, u);
+    return out;
+}
+"# }
+
+priv fn msl_particle_vs() -> str { r#"#pragma clang diagnostic ignored "-Wmissing-prototypes"
+#pragma clang diagnostic ignored "-Wmissing-braces"
+
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+template<typename T, size_t Num>
+struct spvUnsafeArray
+{
+    T elements[Num ? Num : 1];
+    
+    thread T& operator [] (size_t pos) thread
+    {
+        return elements[pos];
+    }
+    constexpr const thread T& operator [] (size_t pos) const thread
+    {
+        return elements[pos];
+    }
+    
+    device T& operator [] (size_t pos) device
+    {
+        return elements[pos];
+    }
+    constexpr const device T& operator [] (size_t pos) const device
+    {
+        return elements[pos];
+    }
+    
+    constexpr const constant T& operator [] (size_t pos) const constant
+    {
+        return elements[pos];
+    }
+    
+    threadgroup T& operator [] (size_t pos) threadgroup
+    {
+        return elements[pos];
+    }
+    constexpr const threadgroup T& operator [] (size_t pos) const threadgroup
+    {
+        return elements[pos];
+    }
+};
+
+struct Quad
+{
+    float4 a;
+    float4 b;
+    float4 c;
+    float4 d;
+    float4 from;
+    float4 to;
+    float4 uv;
+    float4 lamps;
+};
+
+struct Quad_1
+{
+    float4 a;
+    float4 b;
+    float4 c;
+    float4 d;
+    float4 from;
+    float4 to;
+    float4 uv;
+    float4 lamps;
+};
+
+struct Quads
+{
+    Quad_1 quads[1];
+};
+
+struct Draw
+{
+    float4 params;
+};
+
+struct View
+{
+    float4x4 clip;
+    float4 eye;
+    float4 right;
+    float4 up;
+    float4 forward;
+    float4 screen;
+};
+
+struct Air
+{
+    float4 horizon;
+    float4 zenith;
+    float4 ground;
+};
+
+struct Sun
+{
+    float4 direction;
+    float4 light;
+};
+
+struct Shadows
+{
+    float4x4 clip[4];
+    float4 splits;
+    float4 sun;
+};
+
+struct Lights
+{
+    float4 count;
+    float4 grid;
+};
+
+struct Picture
+{
+    float4 tone;
+};
+
+struct Effects
+{
+    float4 clock;
+};
+
+struct Frame
+{
+    View view;
+    Air air;
+    Sun sun;
+    Shadows shadows;
+    Lights lights;
+    Picture picture;
+    Effects effects;
+};
+
+constant spvUnsafeArray<float2, 6> _19 = spvUnsafeArray<float2, 6>({ float2(0.0), float2(0.0, 1.0), float2(1.0, 0.0), float2(1.0, 0.0), float2(0.0, 1.0), float2(1.0) });
+
+struct particle_vs_out
+{
+    float2 uv [[user(locn0)]];
+    float2 across [[user(locn1)]];
+    float3 world [[user(locn2)]];
+    float4 color [[user(locn3)]];
+    float4 look [[user(locn4)]];
+    float3 lamps [[user(locn5)]];
+    float4 gl_Position [[position]];
+};
+
+vertex particle_vs_out particle_vs(const device Quads& _36 [[buffer(0)]], constant Frame& u [[buffer(16)]], constant Draw& draw [[buffer(17)]], uint gl_VertexIndex [[vertex_id]], uint gl_InstanceIndex [[instance_id]])
+{
+    particle_vs_out out = {};
+    float2 t = _19[int(gl_VertexIndex)];
+    uint _49 = uint(draw.params.x) + uint(int(gl_InstanceIndex));
+    Quad q;
+    q.a = _36.quads[_49].a;
+    q.b = _36.quads[_49].b;
+    q.c = _36.quads[_49].c;
+    q.d = _36.quads[_49].d;
+    q.from = _36.quads[_49].from;
+    q.to = _36.quads[_49].to;
+    q.uv = _36.quads[_49].uv;
+    q.lamps = _36.quads[_49].lamps;
+    out.world = mix(mix(q.a.xyz, q.b.xyz, float3(t.x)), mix(q.c.xyz, q.d.xyz, float3(t.x)), float3(t.y));
+    out.gl_Position = u.view.clip * float4(out.world, 1.0);
+    out.uv = q.uv.xy + (t * q.uv.zw);
+    out.across = (t * 2.0) - float2(1.0);
+    out.color = mix(q.from, q.to, float4(t.x));
+    out.look = float4(q.a.w, q.b.w, q.c.w, q.d.w);
+    out.lamps = q.lamps.xyz;
+    return out;
+}
+"# }
+
+priv fn msl_particle_fs() -> str { r#"#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct View
+{
+    float4x4 clip;
+    float4 eye;
+    float4 right;
+    float4 up;
+    float4 forward;
+    float4 screen;
+};
+
+struct Air
+{
+    float4 horizon;
+    float4 zenith;
+    float4 ground;
+};
+
+struct Sun
+{
+    float4 direction;
+    float4 light;
+};
+
+struct Shadows
+{
+    float4x4 clip[4];
+    float4 splits;
+    float4 sun;
+};
+
+struct Lights
+{
+    float4 count;
+    float4 grid;
+};
+
+struct Picture
+{
+    float4 tone;
+};
+
+struct Effects
+{
+    float4 clock;
+};
+
+struct Frame
+{
+    View view;
+    Air air;
+    Sun sun;
+    Shadows shadows;
+    Lights lights;
+    Picture picture;
+    Effects effects;
+};
+
+struct Effect
+{
+    float4 params;
+    float4 figures[8];
+};
+
+struct particle_fs_out
+{
+    float4 result [[color(0)]];
+};
+
+struct particle_fs_in
+{
+    float2 uv [[user(locn0)]];
+    float2 across [[user(locn1)]];
+    float3 world [[user(locn2)]];
+    float4 color [[user(locn3)]];
+    float4 look [[user(locn4), flat]];
+    float3 lamps [[user(locn5), flat]];
+};
+
+static inline __attribute__((always_inline))
+float sat(thread const float& v)
+{
+    return fast::clamp(v, 0.0, 1.0);
+}
+
+static inline __attribute__((always_inline))
+float spriteShape(thread float2& across, thread float4& look, texture2d<float> noiseMap, sampler noiseMapSmplr)
+{
+    float r = length(across);
+    if (look.x < 0.5)
+    {
+        float param = 1.0 - (r * r);
+        float f = sat(param);
+        return f * f;
+    }
+    if (look.x < 1.5)
+    {
+        float n = noiseMap.sample(noiseMapSmplr, ((across * 0.23000000417232513427734375) + (float2(7.309999942779541015625, 3.1700000762939453125) * look.w))).x;
+        float param_1 = 1.60000002384185791015625 - r;
+        float param_2 = (1.0 - r) * 4.0;
+        return smoothstep(0.0, 0.75, (1.0 - r) + (((n - 0.5) * 1.10000002384185791015625) * sat(param_1))) * sat(param_2);
+    }
+    if (look.x < 2.5)
+    {
+        return smoothstep(0.20000000298023223876953125, 0.0, abs(r - 0.7799999713897705078125));
+    }
+    if (look.x < 3.5)
+    {
+        return 1.0;
+    }
+    float side = 1.0 - (across.y * across.y);
+    return side * side;
+}
+
+static inline __attribute__((always_inline))
+float besideFigures(thread const float3& eye, thread const float3& way, constant Effect& fx, thread float3& world)
+{
+    float left = 1.0;
+    int count = int(fx.params.y);
+    float _454;
+    for (int i = 0; i < count; i++)
+    {
+        float4 foot = fx.figures[2 * i];
+        float4 head = fx.figures[(2 * i) + 1];
+        float3 axis = head.xyz - foot.xyz;
+        float3 off = eye - foot.xyz;
+        float aa = dot(axis, axis);
+        float b = dot(way, axis);
+        float e = dot(axis, off);
+        float c = dot(way, off);
+        if (aa < 9.9999999747524270787835121154785e-07)
+        {
+            _454 = 0.0;
+        }
+        else
+        {
+            float param = (e - (b * c)) / fast::max(aa - (b * b), 9.9999999747524270787835121154785e-07);
+            _454 = sat(param);
+        }
+        float k = _454;
+        float3 p = foot.xyz + (axis * k);
+        float along = dot(p - eye, way);
+        float apart = length((eye + (way * along)) - p);
+        float over = 1.0 - smoothstep(foot.w, foot.w * 1.7000000476837158203125, apart);
+        float before = smoothstep((-0.5) * foot.w, 0.5 * foot.w, along - dot(world - eye, way));
+        left = fast::min(left, mix(1.0, head.w, over * before));
+    }
+    return left;
+}
+
+static inline __attribute__((always_inline))
+float3 diffuseLight(thread const float3& n, constant Frame& u)
+{
+    return mix(u.air.ground.xyz, u.air.horizon.xyz, float3(0.5 + (0.5 * n.y)));
+}
+
+static inline __attribute__((always_inline))
+float sunShadow(thread const float3& p, thread const float3& n, constant Frame& u, depth2d<float> sunShadowMap, sampler sunShadowMapSmplr)
+{
+    if (u.shadows.sun.x < 0.5)
+    {
+        return 1.0;
+    }
+    float4 clip = u.shadows.clip[0] * float4(p + (n * 0.00200000009499490261077880859375), 1.0);
+    float3 q = clip.xyz / float3(clip.w);
+    float2 st = (q.xy * float2(0.5, -0.5)) + float2(0.5);
+    bool _114 = any(st < float2(0.0));
+    bool _122;
+    if (!_114)
+    {
+        _122 = any(st > float2(1.0));
+    }
+    else
+    {
+        _122 = _114;
+    }
+    bool _130;
+    if (!_122)
+    {
+        _130 = q.z < 0.0;
+    }
+    else
+    {
+        _130 = _122;
+    }
+    bool _137;
+    if (!_130)
+    {
+        _137 = q.z > 1.0;
+    }
+    else
+    {
+        _137 = _130;
+    }
+    if (_137)
+    {
+        return 1.0;
+    }
+    float inv = 1.35000002384185791015625 / float(int2(sunShadowMap.get_width(), sunShadowMap.get_height()).x);
+    float param = dot(n, u.sun.direction.xyz);
+    float bias0 = 7.999999797903001308441162109375e-05 + ((1.0 - sat(param)) * 0.000349999987520277500152587890625);
+    float value = 0.0;
+    for (int j = -1; j <= 1; j++)
+    {
+        for (int i = -1; i <= 1; i++)
+        {
+            float3 _204 = float3(st + (float2(float(i), float(j)) * inv), q.z - bias0);
+            value += sunShadowMap.sample_compare(sunShadowMapSmplr, _204.xy, _204.z);
+        }
+    }
+    return mix(1.0, value / 9.0, 1.0 - smoothstep(0.920000016689300537109375, 1.0, fast::max(abs(q.x), abs(q.y))));
+}
+
+static inline __attribute__((always_inline))
+float3 fogged(thread const float3& color, thread const float& _distance, constant Frame& u)
+{
+    float fog = u.air.horizon.w * _distance;
+    return mix(color, u.air.horizon.xyz, float3(1.0 - exp((-fog) * fog)));
+}
+
+static inline __attribute__((always_inline))
+float4 foggedOver(thread const float3& color, thread const float& cover, thread const float& hides, thread const float& _distance, constant Frame& u)
+{
+    float3 param = float3(0.0);
+    float param_1 = _distance;
+    float3 veil = fogged(param, param_1, u);
+    float3 param_2 = color;
+    float param_3 = _distance;
+    return float4(fast::clamp((fogged(param_2, param_3, u) - veil) + (veil * hides), float3(0.0), float3(2000.0)), hides);
+}
+
+fragment particle_fs_out particle_fs(particle_fs_in in [[stage_in]], constant Frame& u [[buffer(16)]], constant Effect& fx [[buffer(17)]], texture2d<float> colorMap [[texture(0)]], texture2d<float> noiseMap [[texture(1)]], depth2d<float> sunShadowMap [[texture(4)]], sampler colorMapSmplr [[sampler(0)]], sampler noiseMapSmplr [[sampler(1)]], sampler sunShadowMapSmplr [[sampler(4)]])
+{
+    particle_fs_out out = {};
+    float4 texel = colorMap.sample(colorMapSmplr, in.uv);
+    float a = (in.color.w * texel.w) * spriteShape(in.across, in.look, noiseMap, noiseMapSmplr);
+    bool flatView = u.view.forward.w > 0.0;
+    float3 off = in.world - u.view.eye.xyz;
+    float _distance = length(off);
+    float3 _567;
+    if (flatView)
+    {
+        _567 = u.view.forward.xyz;
+    }
+    else
+    {
+        _567 = off / float3(fast::max(_distance, 9.9999997473787516355514526367188e-06));
+    }
+    float3 way = _567;
+    if (fx.params.y > 0.5)
+    {
+        float3 _587;
+        if (flatView)
+        {
+            _587 = in.world - (way * dot(off, way));
+        }
+        else
+        {
+            _587 = u.view.eye.xyz;
+        }
+        float3 param = _587;
+        float3 param_1 = way;
+        a *= besideFigures(param, param_1, fx, in.world);
+    }
+    float3 base = in.color.xyz * texel.xyz;
+    float3 shown = base;
+    if (in.look.y < 1.0)
+    {
+        float3 n = fast::normalize(((fast::normalize(u.view.right.xyz) * in.across.x) - (fast::normalize(u.view.up.xyz) * in.across.y)) - (way * 1.2000000476837158203125));
+        float param_2 = 0.5 + (0.5 * dot(n, u.sun.direction.xyz));
+        float wrap = sat(param_2);
+        float3 param_3 = n;
+        float3 param_4 = in.world;
+        float3 param_5 = u.sun.direction.xyz;
+        float3 light = ((diffuseLight(param_3, u) * u.air.ground.w) + in.lamps) + (u.sun.light.xyz * ((wrap * sunShadow(param_4, param_5, u, sunShadowMap, sunShadowMapSmplr)) / 3.1415927410125732421875));
+        shown = mix(base * light, base, float3(in.look.y));
+    }
+    float3 param_6 = shown * a;
+    float param_7 = a;
+    float param_8 = a * (1.0 - in.look.y);
+    float param_9 = _distance;
+    out.result = foggedOver(param_6, param_7, param_8, param_9, u);
     return out;
 }
 "# }

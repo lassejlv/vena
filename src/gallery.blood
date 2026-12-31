@@ -1,7 +1,7 @@
 namespace gallery
 
 @derive(Copy, Eq, Show)
-priv enum Scene { Cube, Wave, Model, Surfaces }
+priv enum Scene { Cube, Wave, Model, Surfaces, Effects, Compare }
 @derive(Copy, Eq)
 priv enum Mode { Window, Snapshot, Cpu, Gpu, Help }
 
@@ -22,13 +22,16 @@ priv struct Config {
     vsync: bool = true,
     no_shadows: bool = false,
     no_bloom: bool = false,
+    /// Frames per second on the way to `time`, for scenes with effects.
+    rate: u64 = 60,
+    no_figures: bool = false,
 }
 
 priv struct Usage { message: str }
 
 priv fn help() -> str {
     r#"Vena | native Metal examples
-  blood run -- [--scene beacon|cube|wave|surfaces] [--count N]
+  blood run -- [--scene beacon|cube|wave|surfaces|effects|compare] [--count N]
   --model FILE       View a binary glTF model and play a clip (--clip N)
   --snapshot FILE    Render a PNG without opening a window
   --time SECONDS     Initial scene time
@@ -38,6 +41,8 @@ priv fn help() -> str {
   --width W --height H --samples 1|4
   --quality low|medium|high
   --no-retina --no-vsync --no-shadows --no-bloom
+  --rate N           Play effects up to --time at N frames per second
+  --no-figures       Let effects cover the figures
 
 Drag to orbit, right drag to pan, scroll to zoom, R to reset.
 Space pauses motion, L toggles shadows, F toggles wireframe,
@@ -66,13 +71,14 @@ priv fn options(args: [str]) -> Config fails { Usage } {
             "--no-vsync" => c.vsync = false,
             "--no-shadows" => c.no_shadows = true,
             "--no-bloom" => c.no_bloom = true,
+            "--no-figures" => c.no_figures = true,
             _ => {
                 if i >= args.len() { fail Usage { message: "Unknown or incomplete option '$flag'" } }
                 let arg: view str = args[i]
                 i += 1
                 match flag {
                     "--scene" => c.scene = match arg {
-                        "beacon" => .Model, "cube" => .Cube, "wave" => .Wave, "surfaces" => .Surfaces,
+                        "beacon" => .Model, "cube" => .Cube, "wave" => .Wave, "surfaces" => .Surfaces, "effects" => .Effects, "compare" => .Compare,
                         _ => fail Usage { message: "Unknown scene '$arg'" },
                     },
                     "--quality" => c.quality = match arg {
@@ -91,6 +97,7 @@ priv fn options(args: [str]) -> Config fails { Usage } {
                     "--count" => c.count = number(arg, 1, 1000000)?,
                     "--width" => c.width = number(arg, 64, 8192)?,
                     "--height" => c.height = number(arg, 64, 8192)?,
+                    "--rate" => c.rate = number(arg, 1, 1000)?,
                     "--frames" => c.frames = number(arg, 1, 1000000)?,
                     "--samples" => {
                         c.samples = number(arg, 1, 4)?
@@ -123,7 +130,7 @@ priv fn run(cfg: Config) -> str needs { vena.Platform, std.sys.Fs } fails { vena
     }
     match cfg.mode {
         .Window => {
-            let name = match cfg.scene { .Cube => "Materials", .Wave => "Wave", .Model => "Model viewer", .Surfaces => "Surfaces" }
+            let name = match cfg.scene { .Cube => "Materials", .Wave => "Wave", .Model => "Model viewer", .Surfaces => "Surfaces", .Effects => "Effects", .Compare => "Before and after" }
             vena.run(mut app, vena.Window {
                 title: "Vena  /  $name", width: cfg.width, height: cfg.height, graphics: samples,
                 vsync: cfg.vsync, retina: cfg.retina, frame_limit: cfg.frames,
