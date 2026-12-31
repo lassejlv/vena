@@ -88,7 +88,7 @@ Games on macOS can already [bring their own renderer](docs/rendering.md#bring-yo
 
 **Exit test** — Review the same camera path on Metal and Vulkan with image-difference tolerances. Bright effects preserve silhouettes, dialogue stays audible, and a player can finish with audio disabled. Record p50, p95 and p99 CPU and GPU timings at declared quality settings.
 
-EXIT_STATUS
+**Exit test status** — The Linux half passes, in [Vigil](examples/vigil/PLAN.md), with software Vulkan. Its camera path has 21 stored frames for each quality setting, and both fighters keep their outlines in all 18 checks at each. The guard's lines are 12 to 16 dB louder than the fight in the final mix. A script finished the game in a window with the sound off, warned only by the subtitles it read from the screen. The processor needs 2.6, 3.0 and 3.4 ms a frame at the median for low, medium and high, on one cloud machine. Still to run on a Mac: the same path on Metal with `make review`, GPU times, and the sound. SDL 3.4 has no GPU timestamps, so Vulkan has no GPU times. No person has played it or heard it yet.
 
 ### 5 · Make a complete, replayable game
 
@@ -150,4 +150,4 @@ EXIT_STATUS
 - `games/starter/src/`, `examples/relay/src/level_tests.blood`, `examples/relay/src/race_tests.blood`, `examples/trail/src/route_tests.blood`, `examples/vigil/src/vigil_tests.blood` and `src/gallery_tests.blood` provide gameplay and asset regression cases.
 
 - `examples/lab/src`, `docs/physics.md` and `docs/desktop.md` show the verified physics stations and the native test environments.
-- `make test` and `blood test --asan --release --offline` pass 438 tests on Linux x64. On an M4 Mac the 270 tests of Phase 2 passed, before its last merge of `main`. Phase 3 has only been compiled for macOS. `Lab --verify` and the recorded runs of Trail and Vigil pass in the Windows binary under Wine and in the Linux binary inside Debian. The windowed checks of Phase 1, custom rendering and Phase 2 pass on an M4 Mac. Hardware-specific validation remains open.
+- `make test` and `blood test --asan --release --offline` pass 551 tests on Linux x64. On an M4 Mac the 270 tests of Phase 2 passed, before its last merge of `main`. Phase 3 has run on a Mac only inside another game, and nothing of Phase 4 has run there. `Lab --verify` and the recorded runs of Trail and Vigil pass in the Windows binary under Wine and in the Linux binary inside Debian. The windowed checks of Phase 1, custom rendering and Phase 2 pass on an M4 Mac. Hardware-specific validation remains open.

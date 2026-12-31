@@ -171,7 +171,4 @@ priv fn stage_room(mut s: ReviewStage, alone: bool) needs { Platform } fails { E
     } else if alone { stage_finish(mut s)? }
 }
 
-priv fn stage_samples(s: ReviewStage) -> u64 {
-    if std.os.target() is .MacOs { s.metal[0].renderer.graphics.samples }
-    else if s.vk[0].renderer.samples == 2 { 4 } else { 1 }
-}
+priv fn stage_samples(s: ReviewStage) -> u64 { if std.os.target() is .MacOs { s.metal[0].renderer.samples } else { s.vk[0].renderer.samples } }

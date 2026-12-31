@@ -102,13 +102,13 @@ Use matching SDL3 releases for both targets and an x86-64 Linux shared object. I
 
 ## What was verified
 
-This applies to the version with Vigil, except for the Mac row. That one is from the version with Trail, before mouse capture, animation, combat and navigation.
+This applies to the version with Vigil's undercroft, except for the Mac row. That one is from the version with Trail. The new renderer, mixer and text have never run on a Mac.
 
 | Target | How | Result |
 |---|---|---|
-| Linux x64, native build | Ubuntu 24.04, Clang 18, SDL 3.4.22 built from source, Xvfb and Mesa lavapipe | Tests, smoke captures, 100 level loads, and Vigil played from start to finish in a window with keyboard and mouse events. That build left out the drawn stones, so that software Vulkan kept up. Trail the same way, and a virtual controller for a short check, in the version before |
-| Linux x64, cross-built package | Extracted in a Debian 12 container with no network and a read-only file system | Lab replays, a full Relay race, 100 level loads, the recorded runs of Trail and Vigil, and Vigil in a window with a key rebound and saved |
-| Windows x64, cross-built package | Wine 9 on Linux with the same software Vulkan | The same, with 20 level loads |
+| Linux x64, native build | Ubuntu 24.04, Clang 18, SDL 3.4.22 built from source, Xvfb and Mesa lavapipe | Tests, smoke captures, `--check-lights`, `--check-picture`, camera paths against stored frames, 100 level loads, and Vigil played from start to finish in a window with keyboard and mouse events, with sound and without. It ran at low quality and 640 x 360, at about 9 frames a second |
+| Linux x64, cross-built package | Extracted in a Debian 12 container with no network and a read-only file system | Lab replays, a full Relay race, 100 level loads, the recorded runs of Trail and Vigil, and Vigil in a window with old settings read, changed and saved |
+| Windows x64, cross-built package | Wine 9 on Linux with the same software Vulkan, no network, read-only | Lab replays, a full Relay race, 20 level loads, the recorded runs of Trail and Vigil, and 20 frames of Vigil in a window |
 | macOS arm64 | MacBook Pro with M4, macOS 27.2.1, Metal, a 144 Hz and a 60 Hz display, neither of them Retina | Tests, smoke captures, 100 level loads, Trail played from start to finish with key and mouse events sent to its window, a key changed and saved, and packaged Relay and Starter with live edits |
 
 On the Mac the GameController code starts and polls, but no physical controller has been used on any system. Wine is a compatibility check, and software Vulkan is not a hardware performance test. `scripts/windows.ps1` was parsed by PowerShell 7.7 and run with a stand-in compiler to check what it copies. A native Windows compile, physical Windows and Linux GPUs, and real audio output remain untested.
