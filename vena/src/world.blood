@@ -50,8 +50,16 @@ pub struct Environment {
     ground: Vec3 = Vec3 { x: 0.15, y: 0.13, z: 0.12 },
     ambient: f32 = 0.65,
     fog: f32 = 0.012,
+    /// Multiplies the light of the whole picture, also when Picture.adapt is on.
     exposure: f32 = 1.0,
     bloom: f32 = 0.12,
+    /// Surfaces reflect this sky and are lit by it, sharp or blurred by their
+    /// roughness. Off, they get the same broad studio lights everywhere.
+    reflections: bool = false,
+    /// An image twice as wide as high instead of the three sky colors, turned
+    /// around Y by `turn`. See Surroundings.
+    panorama: Option<TextureId> = .None,
+    turn: f32 = 0.0,
 }
 
 @derive(Copy)
@@ -95,7 +103,13 @@ pub struct World {
     camera: Camera = Camera {},
     sun: Sun = Sun {},
     environment: Environment = Environment {},
+    /// Rooms and other places with light of their own. A level can bring more.
+    areas: Vec<Area> = [],
     picture: Picture = Picture {},
+    /// See World.cut.
+    priv fresh_view: bool = false,
+    /// Seconds that App.step has run for.
+    priv clock: f64 = 0.0,
     /// How much a frame may cost. It can change at any time.
     quality: Quality = .High,
 }

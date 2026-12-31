@@ -21,6 +21,8 @@ priv struct SceneState {
     serial: u64 = 0,
     files: SceneFiles = SceneFiles {},
     screen: SceneScreen = SceneScreen {},
+    /// The level's own, see look.blood.
+    areas: Vec<Area> = [],
 }
 
 /// Everything that can fail has already happened. Committing one cannot fail.

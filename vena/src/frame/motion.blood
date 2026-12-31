@@ -21,9 +21,9 @@ priv struct Moves {
     clip: Option<Mat4> = .None,
 }
 
-priv fn begin_moves(mut m: Moves, on: bool) {
+priv fn begin_moves(mut m: Moves, on: bool, fresh: bool) {
     // Two steps forget everything, one keeps the last frame.
-    m.frame += if m.on && on { 1 } else { 2 }
+    m.frame += if m.on && on && !fresh { 1 } else { 2 }
     m.on = on
     std.mem.swap(mut m.now,mut m.before)
     if !on { m.before.clear() }

@@ -37,7 +37,8 @@ priv fn renderer_usage(r: Renderer) -> GpuUsage {
     for id in r.color_maps { if id != 0 { used.textures += 1 } }
     for id in r.data_maps { if id != 0 { used.textures += 1 } }
     let i = r.images
-    for id in [r.white,r.flat,r.sun_map,r.atlas,i.color,i.samples,i.depth,i.glow,i.scratch,r.motion.motion,r.motion.depth] { if id != 0 { used.textures += 1 } }
+    for id in [r.white,r.flat,r.sun_map,r.atlas,i.color,i.samples,i.depth,i.glow,i.scratch,r.motion.motion,r.motion.depth,
+        r.surround.image,r.memory.history[0],r.memory.history[1],r.memory.meter,r.memory.eye[0],r.memory.eye[1]] { if id != 0 { used.textures += 1 } }
     used
 }
 

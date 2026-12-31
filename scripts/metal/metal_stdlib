@@ -122,6 +122,7 @@ float distance(float2,float2); float distance(float3,float3);
 }
 namespace precise {
 VENA_EACH(VENA_FAST)
+float atan2(float,float);
 }
 
 struct sampler {};

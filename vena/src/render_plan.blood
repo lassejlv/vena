@@ -128,6 +128,8 @@ pub struct RenderPlan {
     /// The camera of the last frame, or this one's when there is none.
     priv before: Mat4 = Mat4 {},
     priv moves: Moves = Moves {},
+    priv view: ViewPlan = ViewPlan {},
+    priv surround: SurroundPlan = SurroundPlan {},
     /// Set it during extract to have motion_pass draw the depth that shaders read.
     priv wants_depth: bool = false,
     priv light_clip: Mat4 = Mat4 {},
@@ -170,13 +172,13 @@ pub fn RenderPlan.extract(mut plan: RenderPlan, w: World, aspect: f32) {
     plan.palette.push(Mat4 {})
     plan.color.reset(w.assets.mesh_count())
     plan.shadow.reset(w.assets.mesh_count())
-    plan.clip = w.camera.clip(aspect)
+    let still = w.camera.clip(aspect)
+    plan_view(mut plan,w,still)
     plan.wants_depth = w.picture.show == .Depth
-    begin_moves(mut plan.moves,w.picture.show == .Motion)
-    plan.before = if plan.moves.clip is .Some(last) { last } else { plan.clip }
-    plan.moves.clip = .Some(plan.clip)
+    begin_moves(mut plan.moves,w.picture.show == .Motion || plan.view.smooth,plan.view.fresh)
     plan.light_clip = w.sun.clip()
-    let camera = Frustum.from_clip(plan.clip)
+    let camera = Frustum.from_clip(still)
+    plan_surround(mut plan.surround,w,camera)
     let sun = Frustum.from_clip(plan.light_clip)
     let culled: u64 = 0
     for i in 0..w.renderables.len() {
