@@ -88,6 +88,10 @@ priv fn DrawList.reset(mut list: DrawList, meshes: u64) {
     for batch in mut list.batches { batch.instances.clear() }
 }
 
+// A private method can only be called in its own file, so the views get functions.
+priv fn empty_list() -> DrawList { DrawList.new() }
+priv fn reset_list(mut list: DrawList, meshes: u64) { list.reset(meshes) }
+
 priv fn DrawList.push(mut list: DrawList, mesh: u64, maps: Maps, faces: u64, tris: u64, move item: Instance) {
     // One sparse head per mesh, with separate batches for texture and raster state.
     let program: u64 = 0
@@ -114,6 +118,9 @@ priv fn DrawList.push(mut list: DrawList, mesh: u64, maps: Maps, faces: u64, tri
 pub struct Stats {
     visible: u64 = 0, culled: u64 = 0, draws: u64 = 0, triangles: u64 = 0,
     shadow_instances: u64 = 0, shadow_draws: u64 = 0, shadow_triangles: u64 = 0,
+    /// Lamps that reach the view, how many of them cast shadows, and the squares
+    /// of shadow maps drawn for cascades and lamps.
+    lamps: u64 = 0, lamp_shadows: u64 = 0, shadow_views: u64 = 0,
 }
 
 pub struct RenderPlan {
@@ -122,14 +129,16 @@ pub struct RenderPlan {
     priv palette: Vec<Mat4>,
     priv color: DrawList,
     priv shadow: DrawList,
-    /// Two rows for each lamp, see frame/lamps.blood.
-    priv lamps: Vec<Vec4>,
+    /// See frame/lamps.blood and frame/shadows.blood. `shadow` above is the one
+    /// map of a sun without cascades.
+    priv lamps: LampPlan = LampPlan {},
+    priv shadows: ShadowPlan = ShadowPlan {},
     priv clip: Mat4 = Mat4 {},
     priv light_clip: Mat4 = Mat4 {},
     stats: Stats = Stats {},
 }
 
-pub fn RenderPlan.new() -> RenderPlan { RenderPlan { palette: [], lamps: [], color: DrawList.new(), shadow: DrawList.new() } }
+pub fn RenderPlan.new() -> RenderPlan { RenderPlan { palette: [], color: DrawList.new(), shadow: DrawList.new() } }
 
 // Joint matrices transform bind-pose vertices directly into world space.
 // Union their transformed bounds before culling so a bent limb cannot vanish.
@@ -159,6 +168,7 @@ pub fn RenderPlan.extract(mut plan: RenderPlan, w: World, aspect: f32) {
         plan.generation = w.assets.bank.generation
         plan.color = DrawList.new()
         plan.shadow = DrawList.new()
+        plan.shadows.views.clear()
         plan.identity = w.assets.identity
     }
     plan.palette.clear()
@@ -169,6 +179,11 @@ pub fn RenderPlan.extract(mut plan: RenderPlan, w: World, aspect: f32) {
     plan.light_clip = w.sun.clip()
     let camera = Frustum.from_clip(plan.clip)
     let sun = Frustum.from_clip(plan.light_clip)
+    gather_lamps(mut plan,w,camera)
+    fill_cells(mut plan.lamps,w.camera,aspect)
+    plan_cascades(mut plan.shadows,w)
+    open_views(mut plan.shadows,camera,w.assets.mesh_count())
+    let placed = w.sun.shadows && plan.shadows.count == 0
     let culled: u64 = 0
     for i in 0..w.renderables.len() {
         let r = w.renderables.values[i]
@@ -189,9 +204,11 @@ pub fn RenderPlan.extract(mut plan: RenderPlan, w: World, aspect: f32) {
             joint = start.to_f32()
         }
         let visible = camera.intersects(sphere)
-        let casts = w.sun.shadows && r.casts_shadow && sun.intersects(sphere)
+        let casts = placed && r.casts_shadow && sun.intersects(sphere)
+        plan.shadows.hits.clear()
+        if r.casts_shadow && plan.shadows.used > 0 { find_views(mut plan.shadows,camera,w.renderables.owners[i],sphere) }
         if !visible { culled += 1 }
-        if !visible && !casts {
+        if !visible && !casts && plan.shadows.hits.is_empty() {
             if joint > 0.0 { plan.palette.truncate(start) }
             continue
         }
@@ -210,13 +227,24 @@ pub fn RenderPlan.extract(mut plan: RenderPlan, w: World, aspect: f32) {
         if visible {
             plan.color.push(mesh, maps, faces, tris, item)
         }
-        if casts {
-            plan.shadow.push(mesh, Maps { color: if m.alpha_cutoff > 0.0 { maps.color } else { 0 } }, faces, tris, item)
+        let cutout = Maps { color: if m.alpha_cutoff > 0.0 { maps.color } else { 0 } }
+        if casts { plan.shadow.push(mesh, cutout, faces, tris, item) }
+        for v in 0..plan.shadows.hits.len() {
+            let to = plan.shadows.hits[v]
+            plan.shadows.views[to].list.push(mesh, cutout, faces, tris, item)
         }
     }
-    gather_lamps(mut plan.lamps,w)
+    close_views(mut plan.shadows,plan.shadow.count+plan.color.count)
     plan.stats = Stats {
         visible: plan.color.count, culled, draws: plan.color.draws, triangles: plan.color.triangles,
         shadow_instances: plan.shadow.count, shadow_draws: plan.shadow.draws, shadow_triangles: plan.shadow.triangles,
+        lamps: plan.lamps.picks.len(), lamp_shadows: plan.shadows.lamps.len(),
+    }
+    for i in 0..plan.shadows.used {
+        let list: view DrawList = plan.shadows.views[i].list
+        plan.stats.shadow_instances += list.count
+        plan.stats.shadow_draws += list.draws
+        plan.stats.shadow_triangles += list.triangles
+        if list.count > 0 { plan.stats.shadow_views += 1 }
     }
 }

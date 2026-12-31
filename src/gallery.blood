@@ -1,9 +1,9 @@
 namespace gallery
 
 @derive(Copy, Eq, Show)
-priv enum Scene { Cube, Wave, Model, Surfaces }
+priv enum Scene { Cube, Wave, Model, Surfaces, Vault, Court }
 @derive(Copy, Eq)
-priv enum Mode { Window, Snapshot, Cpu, Gpu, Help }
+priv enum Mode { Window, Snapshot, Cpu, Gpu, Lights, Help }
 
 priv struct Config {
     scene: Scene = .Model,
@@ -12,6 +12,7 @@ priv struct Config {
     mode: Mode = .Window,
     path: str = "",
     count: u64 = 10000,
+    view: u64 = 0,
     width: u64 = 1280,
     height: u64 = 720,
     frames: u64 = 0,
@@ -28,10 +29,12 @@ priv struct Usage { message: str }
 
 priv fn help() -> str {
     r#"Vena | native Metal examples
-  blood run -- [--scene beacon|cube|wave|surfaces] [--count N]
+  blood run -- [--scene beacon|cube|wave|surfaces|vault|court] [--count N]
   --model FILE       View a binary glTF model and play a clip (--clip N)
   --snapshot FILE    Render a PNG without opening a window
   --time SECONDS     Initial scene time
+  --view 0|1|2       Where vault and court are seen from
+  --check-lights     Measure lamps and shadows, and fail if one is out of bounds
   --bench            Time rendered frames offscreen
   --bench-cpu        Time the CPU simulation and render plan only
   --frames N         Frame limit (benchmark default 180)
@@ -62,6 +65,7 @@ priv fn options(args: [str]) -> Config fails { Usage } {
             "--help" | "-h" => c.mode = .Help,
             "--bench" => c.mode = .Gpu,
             "--bench-cpu" => c.mode = .Cpu,
+            "--check-lights" => c.mode = .Lights,
             "--no-retina" => c.retina = false,
             "--no-vsync" => c.vsync = false,
             "--no-shadows" => c.no_shadows = true,
@@ -72,7 +76,7 @@ priv fn options(args: [str]) -> Config fails { Usage } {
                 i += 1
                 match flag {
                     "--scene" => c.scene = match arg {
-                        "beacon" => .Model, "cube" => .Cube, "wave" => .Wave, "surfaces" => .Surfaces,
+                        "beacon" => .Model, "cube" => .Cube, "wave" => .Wave, "surfaces" => .Surfaces, "vault" => .Vault, "court" => .Court,
                         _ => fail Usage { message: "Unknown scene '$arg'" },
                     },
                     "--quality" => c.quality = match arg {
@@ -88,6 +92,7 @@ priv fn options(args: [str]) -> Config fails { Usage } {
                         c.path = arg.to_owned()
                         c.mode = .Snapshot
                     },
+                    "--view" => c.view = number(arg,0,2)?,
                     "--count" => c.count = number(arg, 1, 1000000)?,
                     "--width" => c.width = number(arg, 64, 8192)?,
                     "--height" => c.height = number(arg, 64, 8192)?,
@@ -110,11 +115,12 @@ priv fn options(args: [str]) -> Config fails { Usage } {
 
 priv fn fmt(n: f64) -> str { std.text.fmt_f64_fixed(n, 3) }
 priv fn stats(s: vena.Stats) -> str {
-    "${s.visible} visible, ${s.culled} culled, ${s.triangles} triangles, ${s.draws} color draws, ${s.shadow_draws} shadow draws"
+    "${s.visible} visible, ${s.culled} culled, ${s.triangles} triangles, ${s.draws} color draws, ${s.shadow_draws} shadow draws of ${s.shadow_instances} in ${s.shadow_views} squares, ${s.lamps} lamps, ${s.lamp_shadows} with shadows"
 }
 
 priv fn run(cfg: Config) -> str needs { vena.Platform, std.sys.Fs } fails { vena.EngineError, std.sys.IoError } {
     if cfg.mode == .Help { return help() }
+    if cfg.mode == .Lights { return check_lights()? }
     let app = make_app(cfg)?
     let samples = vena.Graphics { samples: cfg.samples }
     let bench = vena.Benchmark {
@@ -123,7 +129,7 @@ priv fn run(cfg: Config) -> str needs { vena.Platform, std.sys.Fs } fails { vena
     }
     match cfg.mode {
         .Window => {
-            let name = match cfg.scene { .Cube => "Materials", .Wave => "Wave", .Model => "Model viewer", .Surfaces => "Surfaces" }
+            let name = match cfg.scene { .Cube => "Materials", .Wave => "Wave", .Model => "Model viewer", .Surfaces => "Surfaces", .Vault => "Vault", .Court => "Court" }
             vena.run(mut app, vena.Window {
                 title: "Vena  /  $name", width: cfg.width, height: cfg.height, graphics: samples,
                 vsync: cfg.vsync, retina: cfg.retina, frame_limit: cfg.frames,
@@ -144,7 +150,7 @@ priv fn run(cfg: Config) -> str needs { vena.Platform, std.sys.Fs } fails { vena
             let gpu_time = if gpu.gpu_ms is .Some(ms) { "${fmt(ms)} ms GPU, " } else { "" }
             "${gpu.gpu} | ${cfg.width} x ${cfg.height} | ${gpu.samples}x MSAA | ${bench.frames} frames after ${bench.warmup} warmup\n${stats(gpu.stats)}\n${fmt(gpu.throughput)} fps offscreen, ${gpu_time}${fmt(gpu.p50_ms)}/${fmt(gpu.p95_ms)} ms submission p50/p95"
         },
-        .Help => help(),
+        .Lights | .Help => help(),
     }
 }
 

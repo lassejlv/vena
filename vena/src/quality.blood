@@ -13,10 +13,12 @@ pub struct QualityLevel {
     sun_shadow: u64,
     /// Lamps drawn in one frame.
     lamps: u64,
-    // Reserved. Whoever builds a feature decides its numbers and says so in docs/rendering.md.
-    /// Lights: parts the sun's shadow is split into, and lamps that cast shadows.
+    /// Parts the sun's shadow is split into when it has a shadow_distance.
     cascades: u64,
+    /// Lamps that cast shadows at once, and pixels across one of their six maps.
     lamp_shadows: u64,
+    lamp_shadow_size: u64,
+    // Reserved. Whoever builds a feature decides its numbers and says so in docs/rendering.md.
     /// Image: width of the reflected environment, and smoothing over several frames.
     reflections: u64,
     temporal: bool,
@@ -28,16 +30,16 @@ pub struct QualityLevel {
 pub fn Quality.level(q: Quality) -> QualityLevel {
     match q {
         .Low => QualityLevel {
-            samples: 1, sun_shadow: 1024, lamps: 16,
-            cascades: 1, lamp_shadows: 0, reflections: 64, temporal: false, particles: 0.35, decals: 32,
+            samples: 1, sun_shadow: 1024, lamps: 64,
+            cascades: 2, lamp_shadows: 1, lamp_shadow_size: 256, reflections: 64, temporal: false, particles: 0.35, decals: 32,
         },
         .Medium => QualityLevel {
-            samples: 4, sun_shadow: 2048, lamps: 32,
-            cascades: 3, lamp_shadows: 2, reflections: 128, temporal: false, particles: 0.7, decals: 64,
+            samples: 4, sun_shadow: 2048, lamps: 128,
+            cascades: 3, lamp_shadows: 3, lamp_shadow_size: 384, reflections: 128, temporal: false, particles: 0.7, decals: 64,
         },
         .High => QualityLevel {
-            samples: 4, sun_shadow: 8192, lamps: 64,
-            cascades: 4, lamp_shadows: 4, reflections: 256, temporal: true, particles: 1.0, decals: 128,
+            samples: 4, sun_shadow: 8192, lamps: 256,
+            cascades: 4, lamp_shadows: 6, lamp_shadow_size: 512, reflections: 256, temporal: true, particles: 1.0, decals: 128,
         },
     }
 }

@@ -47,10 +47,11 @@ priv fn validate_pose(id: str, pos: Vec3, rotation: Option<Quat>, scale: Option<
     }
 }
 
-priv fn scene_color(m: SceneMaterial) -> Vec3 fails { EngineError } {
-    let invalid_color = scene_error(m.id,"color","use #RRGGBB")
-    if m.color.len() != 7 || m.color.byte(0) != '#' { fail invalid_color }
-    let value = std.num.parse_u64_radix(m.color[1..],16) catch {
+priv fn scene_color(m: SceneMaterial) -> Vec3 fails { EngineError } { hex_color(m.id,"color",m.color)? }
+priv fn hex_color(id: str, field: str, color: str) -> Vec3 fails { EngineError } {
+    let invalid_color = scene_error(id,field,"use #RRGGBB")
+    if color.len() != 7 || color.byte(0) != '#' { fail invalid_color }
+    let value = std.num.parse_u64_radix(color[1..],16) catch {
         std.Malformed {..} | std.Overflow {} => fail invalid_color,
     }
     if value > 16777215 { fail invalid_color }
@@ -83,6 +84,13 @@ priv fn scene_body(id: str, b: SceneBody) -> Body fails { EngineError } {
     }
 }
 
+priv fn scene_lamp(id: str, l: SceneLamp) -> PointLight fails { EngineError } {
+    if !l.strength.is_finite() || l.strength < 0.0 || l.strength > 100000.0 { fail scene_error(id,"lamp.strength","expected 0 to 100000") }
+    if !positive(l.range) { fail scene_error(id,"lamp.range","expected a positive distance") }
+    if !l.priority.is_finite() || l.priority < 0.0 || l.priority > 1000.0 { fail scene_error(id,"lamp.priority","expected 0 to 1000") }
+    PointLight { light: hex_color(id,"lamp.color",l.color)?.mul(l.strength), range: l.range, shadows: l.shadows, priority: l.priority }
+}
+
 priv struct SceneNames {
     objects: Map<str,u64>, meshes: Map<str,u64>, materials: Map<str,u64>, prefabs: Map<str,u64>,
 }
@@ -110,6 +118,7 @@ priv fn validate_object(doc: Scene, names: SceneNames, o: SceneObject) fails { E
         if !o.mesh.is_empty() || !o.material.is_empty() { fail scene_error(o.id,"prefab","choose a prefab or a mesh with material") }
     } else if !o.mesh.is_empty() || !o.material.is_empty() { visual_refs(names,o.id,o.mesh,o.material)? }
     if o.body is .Some(b) { let _ = scene_body(o.id,b)? }
+    if o.lamp is .Some(l) { let _ = scene_lamp(o.id,l)? }
     if o.travel is .Some(path) {
         if !(o.body is .Some(k) && k.motion == "kinematic") { fail scene_error(o.id,"travel","requires a kinematic body") }
         if !positive(path.period) || path.period < 0.05 || !path.phase.is_finite() || !valid_position(path.delta) {

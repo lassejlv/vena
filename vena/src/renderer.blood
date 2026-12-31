@@ -36,14 +36,13 @@ priv const SCENE_LAYERS: [SceneLayer; 5] = [.Sky, .Opaque, .Decals, .Transparent
 priv struct Renderer {
     gfx: Gfx,
     graphics: Graphics,
-    /// What the quality and the driver leave of graphics.samples and shadow_size.
+    /// What the quality and the driver leave of graphics.samples.
     samples: u64 = 0,
-    sun_size: u64 = 0,
     /// In the order of ALL_SHADERS.
     shaders: Vec<u64> = [],
     repeat: u64 = 0, clamp: u64 = 0, compare: u64 = 0,
     white: u64 = 0, flat: u64 = 0,
-    sun_map: u64 = 0,
+    sun_map: ShadowMap = ShadowMap {}, lamp_map: ShadowMap = ShadowMap {},
     images: Images = Images {},
     list_pipes: Vec<Pipe> = [],
     picture: PicturePipes = PicturePipes {},
@@ -54,7 +53,7 @@ priv struct Renderer {
     meshes: Vec<MeshBuffers> = [],
     color_maps: Vec<u64> = [], data_maps: Vec<u64> = [],
     // Written every frame.
-    instances: Stream = Stream {}, palette: Stream = Stream {}, lamps: Stream = Stream {}, hud: Stream = Stream {},
+    instances: Stream = Stream {}, palette: Stream = Stream {}, lamps: Stream = Stream {}, cells: Stream = Stream {}, cell_rows: Stream = Stream {}, hud: Stream = Stream {},
     quads: Vec<HudQuad> = [], advances: Vec<f32> = [], atlas: u64 = 0,
     // Metal only: the frames in flight and how long the GPU took.
     flights: Vec<Option<Id>> = [],
@@ -115,13 +114,6 @@ priv fn start_renderer(gfx: Gfx, graphics: Graphics) -> Renderer needs { Platfor
 /// Follow World.quality. Nothing happens while it stays the same.
 priv fn apply_quality(mut r: Renderer, quality: Quality) needs { Platform } fails { EngineError } {
     let level = quality.level()
-    let size = std.num.min(r.graphics.shadow_size,level.sun_shadow)
-    if size != r.sun_size {
-        let map = gfx_target(r.gfx,pixels:.Depth,width:size,height:size)?
-        gfx_free_texture(r.gfx,r.sun_map)
-        r.sun_map = map
-        r.sun_size = size
-    }
     let samples = supported_samples(r.gfx,std.num.min(r.graphics.samples,level.samples))
     if samples == r.samples { return }
     for i in 0..LIST_PIPES {
@@ -146,8 +138,8 @@ priv fn stop_renderer(mut r: Renderer) needs { Platform } {
     for m in r.meshes { free_mesh(r.gfx,m) }
     for id in r.color_maps { gfx_free_texture(r.gfx,id) }
     for id in r.data_maps { gfx_free_texture(r.gfx,id) }
-    for s in [r.instances,r.palette,r.lamps,r.hud] { gfx_free_stream(r.gfx,s) }
-    for id in [r.white,r.flat,r.sun_map,r.atlas] { gfx_free_texture(r.gfx,id) }
+    for s in [r.instances,r.palette,r.lamps,r.cells,r.cell_rows,r.hud] { gfx_free_stream(r.gfx,s) }
+    for id in [r.white,r.flat,r.sun_map.id,r.lamp_map.id,r.atlas] { gfx_free_texture(r.gfx,id) }
     free_images(r.gfx,r.images)
     for pipe in r.list_pipes { gfx_free_pipe(r.gfx,pipe) }
     close_picture(mut r)
@@ -162,12 +154,14 @@ priv fn draw_frame(mut r: Renderer, mut w: World, mut plan: RenderPlan, output: 
     needs { Platform } fails { EngineError } {
     let aspect = width.to_f32() / height.to_f32()
     w.propagate()
+    size_shadows(r,mut plan,w.quality)
+    plan.lamps.split = r.graphics.lamp_cells
     plan.extract(w,aspect)
     let u = uniforms(w,plan,width.to_f32(),height.to_f32())
     apply_quality(mut r,w.quality)?
     resize_images(mut r,width,height)?
     upload_assets(mut r,w.assets)?
-    ready_list(mut r,w.assets,plan.shadow,.Depth)?
+    ready_shadows(mut r,w.assets,plan)?
     ready_list(mut r,w.assets,plan.color,.Surface)?
     draw_scene_notices(mut w,aspect)
     prepare_overlay(mut r,w.hud)?

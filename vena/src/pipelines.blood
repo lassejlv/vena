@@ -14,6 +14,8 @@ pub struct Graphics {
     shadow_size: u64 = 2048,
     wireframe: bool = false,
     backface_culling: bool = true,
+    /// Off makes every pixel go through all the lamps. The picture stays the same.
+    lamp_cells: bool = true,
 }
 
 priv fn open_device() -> Id needs { Platform } fails { EngineError } {

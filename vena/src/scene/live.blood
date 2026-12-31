@@ -146,6 +146,10 @@ priv fn apply_object(mut w: World, e: Entity, before: SceneObject, o: SceneObjec
             }
         }
     }
+    if o.lamp is .Some(l) {
+        // The level was checked, so its lamps are valid.
+        if (change.fresh || change.restore || before.lamp != o.lamp) && (try scene_lamp(o.id,l)) is .Ok(light) { put(mut w.lights,e,light) }
+    } else if before.lamp is .Some(_) { let _ = w.lights.remove(e) }
     if body is .Some(target) {
         if change.fresh || change.restore || before.body != o.body { place_body(mut w,e,target,change) }
         else if change.moved && w.physics.bodies.contains(e) { rest_body(mut w,e) }

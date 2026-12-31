@@ -101,6 +101,8 @@ priv fn make_app(cfg: Config) -> vena.App<Game> needs { std.sys.Fs, vena.Platfor
         .Cube => cube_scene(mut app.world, mut app.game),
         .Wave => wave_scene(mut app.world, mut app.game, cfg.count),
         .Surfaces => surface_scene(mut app.world, mut app.game),
+        .Vault => vault_scene(mut app.world, mut app.game, cfg.view)?,
+        .Court => court_scene(mut app.world, mut app.game, cfg.view)?,
     }
     app.game.initial = app.game.orbit
     app.game.elapsed = cfg.time

@@ -26,7 +26,7 @@
 #define MAP_SURFACE 2
 #define MAP_EMISSION 3
 #define MAP_SUN_SHADOW 4
-#define MAP_LOCAL_SHADOW 5   // Lights: reserved
+#define MAP_LOCAL_SHADOW 5
 #define MAP_REFLECTION 6     // Image: reserved, prefiltered environment
 #define MAP_REFLECTION_SCALE 7 // Image: reserved, split-sum table
 #define MAP_DECAL 8          // Effects: reserved
@@ -35,6 +35,6 @@
 
 // Storage buffers of the surface shaders.
 #define DATA_LIGHTS 0
-#define DATA_CLUSTERS 1      // Lights: reserved, offset and count per cluster
-#define DATA_LIGHT_ROWS 2    // Lights: reserved, rows of DATA_LIGHTS
+#define DATA_CLUSTERS 1      // first row and count for each cell of the view
+#define DATA_LIGHT_ROWS 2    // rows of DATA_LIGHTS, cell by cell
 #define DATA_DECALS 3        // Effects: reserved

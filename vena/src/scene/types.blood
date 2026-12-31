@@ -93,6 +93,16 @@ pub struct SceneHinge {
     force: f32 = 35.0,
 }
 
+/// A lamp in the middle of its object. See PointLight.
+@derive(std.Json, Eq) @std.Json(deny_unknown_fields)
+pub struct SceneLamp {
+    color: str = "#ffffff",
+    strength: f32 = 8.0,
+    range: f32 = 8.0,
+    shadows: bool = false,
+    priority: f32 = 1.0,
+}
+
 @derive(std.Json, Eq) @std.Json(deny_unknown_fields)
 pub struct SceneObject {
     id: str,
@@ -105,6 +115,7 @@ pub struct SceneObject {
     @std.Json(omit_empty:true) mesh: str = "",
     @std.Json(omit_empty:true) material: str = "",
     @std.Json(omit_empty:true) prefab: str = "",
+    @std.Json(omit_empty:true) lamp: Option<SceneLamp> = .None,
     @std.Json(omit_empty:true) body: Option<SceneBody> = .None,
     @std.Json(omit_empty:true) travel: Option<SceneTravel> = .None,
     @std.Json(omit_empty:true) hinge: Option<SceneHinge> = .None,

@@ -36,6 +36,7 @@ Surface readMaterial() {
     s.base = paint.rgb*texel.rgb;
     s.opacity = opacity.y*texel.a;
     s.normal = normalize(normal);
+    s.face = s.normal;
     s.emission = emission.rgb;
     float rough = paint.w;
     float metal = emission.w;

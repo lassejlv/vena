@@ -2,6 +2,7 @@
 struct Surface {
     vec3 position;
     vec3 normal;
+    vec3 face;          // the normal without any map, for shadows
     vec3 view;          // toward the camera
     float distance;     // to the camera
     vec3 base;

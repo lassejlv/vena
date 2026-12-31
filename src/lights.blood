@@ -1,0 +1,165 @@
+namespace gallery
+
+// Two test scenes for lamps and shadows: a dark vault with many lamps, and an
+// open court that is 150 m long.
+
+priv struct Builder { box: vena.MeshId, round: vena.MeshId, stone: vena.MaterialId, dark: vena.MaterialId, iron: vena.MaterialId, grate: vena.MaterialId, plate: vena.MeshId }
+
+priv fn builder(mut w: vena.World) -> Builder {
+    // Bars with holes between them. Only the alpha says where the holes are.
+    let rgba: Vec<u8> = []
+    for y in 0..128u64 {
+        for x in 0..128u64 {
+            let solid = x%32 < 8 || y%32 < 8
+            for v in [150u8,132,110] { rgba.push(v) }
+            rgba.push(if solid { 255 } else { 0 })
+        }
+    }
+    let bars = w.assets.add_texture(vena.Texture { width: 128, height: 128, rgba: move rgba })
+    Builder {
+        box: w.assets.add_mesh(vena.cuboid(vena.splat(1.0),0.012)), round: w.assets.add_mesh(vena.cylinder(0.5,1.0,40,0.02)),
+        stone: w.assets.add_material(vena.Material { color: vena.srgb(0x9a9184), roughness: 0.82 }),
+        dark: w.assets.add_material(vena.Material { color: vena.srgb(0x5d5a58), roughness: 0.7 }),
+        iron: w.assets.add_material(vena.Material { color: vena.srgb(0x3b3835), roughness: 0.42, metallic: 0.8 }),
+        grate: w.assets.add_material(vena.Material { texture: .Some(bars), alpha_cutoff: 0.5, double_sided: true, roughness: 0.6 }),
+        plate: w.assets.add_mesh(plate(false)),
+    }
+}
+
+priv fn block(mut w: vena.World, b: Builder, m: vena.MaterialId, at: vena.Vec3, size: vena.Vec3, turn: f32 = 0.0) -> vena.Entity {
+    w.spawn_mesh(b.box,m,vena.Transform { translation: at, scale: size, rotation: vena.Quat.y_rotation(turn) })
+}
+
+/// A number from 0 to 1 that depends on nothing else.
+priv fn grain(i: u64) -> f32 { std.f32.fract(std.f32.sin(i.to_f32()*12.9898)*4375.85453).abs() }
+
+/// Slabs of slightly different stone, so that a floor is not one flat color.
+priv fn paving(mut w: vena.World, b: Builder, columns: u64, rows: u64, size: f32) {
+    for i in 0..columns*rows {
+        let x = ((i%columns).to_f32()-(columns.to_f32()-1.0)*0.5)*size
+        let e = block(mut w,b,b.stone,vena.v3(x,-0.1,-(i/columns).to_f32()*size),vena.v3(size*0.995,0.2,size*0.995))
+        let _ = w.renderables.edit(e) { r => r.tint = vena.splat(0.78+0.3*grain(i)) }
+    }
+}
+
+/// A figure with a skin, its arm raised by the clip that plays.
+priv fn figure(mut w: vena.World, mut g: Game, at: vena.Vec3, turn: f32) needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let model = vena.load_glb(mut w.assets,vena.asset_path("assets/warden.glb"))?
+    let instance = model.spawn(mut w,vena.Transform { translation: at, rotation: vena.Quat.y_rotation(turn) })
+    g.rigs.push(Rig { model: move model, instance: move instance, clip: 0 })
+}
+
+priv fn look_from(eye: vena.Vec3, target: vena.Vec3) -> vena.Orbit {
+    let away = eye.sub(target)
+    let distance = away.length()
+    vena.Orbit { center: target, distance, yaw: std.f32.atan2(away.x,away.z), pitch: std.f32.asin(away.y/distance), max_distance: 400.0 }
+}
+
+/// 55 lamps in an undercroft without daylight. Those on the nave side of the
+/// pillars and the three hanging ones ask for shadows.
+priv fn vault_scene(mut w: vena.World, mut g: Game, view: u64) needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let b = builder(mut w)
+    paving(mut w,b,12,33,1.5)
+    let middle: f32 = -24.0
+    let _ = block(mut w,b,b.dark,vena.v3(0.0,6.6,middle),vena.v3(18.6,0.4,50.0))
+    for side in [-1.0f32,1.0] {
+        let _ = block(mut w,b,b.dark,vena.v3(side*9.2,3.2,middle),vena.v3(0.5,6.6,50.0))
+        let _ = block(mut w,b,b.dark,vena.v3(0.0,3.2,middle+side*24.9),vena.v3(18.6,6.6,0.5))
+        let _ = block(mut w,b,b.stone,vena.v3(side*4.0,5.9,middle),vena.v3(0.9,0.9,49.0))
+    }
+    let flame = w.assets.add_material(vena.Material { color: vena.srgb(0xffa040), emission: vena.srgb(0xff9a3c).mul(9.0) })
+    let cold = w.assets.add_material(vena.Material { color: vena.srgb(0x7fb8ff), emission: vena.srgb(0x6fb0ff).mul(7.0) })
+    let bulb = w.assets.add_mesh(vena.sphere(0.07,20,12))
+    for i in 0..16 {
+        let side: f32 = if i%2 == 0 { -1.0 } else { 1.0 }
+        let z = -1.5-(i/2).to_f32()*6.0
+        let _ = w.spawn_mesh(b.round,b.stone,vena.Transform { translation: vena.v3(side*4.0,2.75,z), scale: vena.v3(0.75,5.5,0.75) })
+        let _ = block(mut w,b,b.stone,vena.v3(side*4.0,0.15,z),vena.v3(1.15,0.3,1.15))
+        let _ = block(mut w,b,b.stone,vena.v3(side*4.0,5.3,z),vena.v3(1.15,0.35,1.15))
+        for inward in [1.0f32,-1.0] {
+            let at = vena.v3(side*4.0-side*inward*0.62,2.55,z)
+            let e = w.spawn_mesh(bulb,flame,vena.Transform { translation: at })
+            let glow = vena.srgb(0xff9a48).mul(2.6+1.4*grain(i))
+            w.set_light(e,vena.PointLight { light: glow, range: 5.5, shadows: inward > 0.0 })
+            let _ = block(mut w,b,b.iron,at.add(vena.v3(0.0,-0.13,0.0)),vena.v3(0.16,0.05,0.16))
+        }
+    }
+    for i in 0..20 {
+        let side: f32 = if i%2 == 0 { -1.0 } else { 1.0 }
+        let blue = i%5 == 3
+        let e = w.spawn_mesh(bulb,if blue { cold } else { flame },vena.at(side*8.7,2.0,-0.8-(i/2).to_f32()*4.8))
+        w.set_light(e,vena.PointLight { light: vena.srgb(if blue { 0x5c9dff } else { 0xff8a3a }).mul(2.4), range: 4.5 })
+    }
+    for i in 0..3 {
+        let at = vena.v3(0.0,4.0,-6.0-i.to_f32()*15.0)
+        let e = w.spawn_mesh(bulb,flame,vena.Transform { translation: at, scale: vena.splat(1.8) })
+        w.set_light(e,vena.PointLight { light: vena.srgb(0xffb468).mul(17.0), range: 11.0, shadows: true, priority: 3.0 })
+        for k in 0..6 {
+            // A ring of thin bars around the flame.
+            let turn = vena.Quat.y_rotation(k.to_f32()*std.f32.TAU/6.0)
+            let _ = w.spawn_mesh(b.box,b.iron,vena.Transform { translation: at.add(turn.rotate(vena.v3(0.42,0.0,0.0))), scale: vena.v3(0.025,0.9,0.025) })
+        }
+        let _ = block(mut w,b,b.iron,at.add(vena.v3(0.0,1.45,0.0)),vena.v3(0.03,2.0,0.03))
+    }
+    for i in 0..14 {
+        let size = 0.45+0.5*grain(i+40)
+        let _ = block(mut w,b,b.dark,vena.v3(-7.4+14.8*grain(i+70),size*0.5,-3.0-42.0*grain(i+90)),vena.splat(size),6.0*grain(i))
+    }
+    let _ = w.spawn_mesh(b.plate,b.grate,vena.Transform { translation: vena.v3(2.0,1.2,-9.2), scale: vena.v3(1.2,1.2,1.0), rotation: vena.Quat.y_rotation(0.5) })
+    // The same slanted slab twice, once turned inside out by a negative scale.
+    for side in [-1.0f32,1.0] {
+        let _ = w.spawn_mesh(b.box,b.stone,vena.Transform { translation: vena.v3(side*1.9,0.55,-13.0), scale: vena.v3(side*0.35,1.5,0.9), rotation: vena.Quat.z_rotation(-side*0.45) })
+    }
+    figure(mut w,mut g,vena.v3(-0.9,0.0,-8.2),0.5)?
+    w.sun = vena.Sun { light: vena.Vec3 {}, shadows: false }
+    w.environment = vena.Environment {
+        horizon: vena.srgb(0x1a1e26), zenith: vena.srgb(0x0a0c10), ground: vena.srgb(0x14110f), ambient: 0.32, fog: 0.006, bloom: 0.1, exposure: 1.15,
+    }
+    w.camera.fov_y = 0.95
+    g.orbit = match view {
+        1 => look_from(vena.v3(6.9,1.9,-21.0),vena.v3(-2.0,1.4,-34.0)),
+        2 => look_from(vena.v3(1.6,1.7,-5.0),vena.v3(-0.5,0.8,-9.5)),
+        _ => look_from(vena.v3(0.8,2.1,-0.6),vena.v3(-0.4,1.7,-14.0)),
+    }
+}
+
+/// An open court with something to cast a shadow every few meters.
+priv fn court_scene(mut w: vena.World, mut g: Game, view: u64) needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let b = builder(mut w)
+    paving(mut w,b,11,34,5.0)
+    let _ = block(mut w,b,b.dark,vena.v3(0.0,-0.35,-80.0),vena.v3(700.0,0.1,700.0))
+    for i in 0..56 {
+        let side: f32 = if i%2 == 0 { -1.0 } else { 1.0 }
+        let z = 1.0-(i/2).to_f32()*6.0
+        let _ = w.spawn_mesh(b.round,b.stone,vena.Transform { translation: vena.v3(side*13.0,2.6,z), scale: vena.v3(0.8,5.2,0.8) })
+        let _ = block(mut w,b,b.stone,vena.v3(side*13.0,5.4,z-3.0),vena.v3(1.0,0.45,5.95))
+    }
+    for side in [-1.0f32,1.0] {
+        let _ = block(mut w,b,b.dark,vena.v3(side*22.0,4.0,-82.0),vena.v3(1.2,8.0,172.0))
+        let _ = block(mut w,b,b.stone,vena.v3(side*7.0,8.0,-160.0),vena.v3(6.0,16.0,6.0))
+        // Thin poles with a lattice between them, near and far.
+        for i in 0..8 {
+            let z = -5.0-i.to_f32()*19.0
+            let _ = w.spawn_mesh(b.round,b.iron,vena.Transform { translation: vena.v3(side*5.5,1.6,z), scale: vena.v3(0.07,3.2,0.07) })
+            let _ = w.spawn_mesh(b.plate,b.grate,vena.Transform { translation: vena.v3(side*6.5,1.0,z), scale: vena.v3(0.95,0.95,1.0), rotation: vena.Quat.y_rotation(side*0.35) })
+        }
+        let _ = w.spawn_mesh(b.box,b.stone,vena.Transform { translation: vena.v3(side*2.6,0.5,-7.5), scale: vena.v3(side*0.4,1.6,1.1), rotation: vena.Quat.z_rotation(-side*0.5) })
+    }
+    let _ = block(mut w,b,b.stone,vena.v3(0.0,12.5,-160.0),vena.v3(8.5,4.0,4.0))
+    for i in 0..5 { let _ = block(mut w,b,b.stone,vena.v3(-8.5,0.12+0.24*i.to_f32(),-14.0-0.45*i.to_f32()),vena.v3(4.0,0.24,3.6-0.9*i.to_f32())) }
+    let _ = w.spawn_mesh(b.box,b.stone,vena.Transform { translation: vena.v3(8.6,0.65,-15.0), scale: vena.v3(3.0,0.15,6.5), rotation: vena.Quat.x_rotation(0.32) })
+    for i in 0..26 {
+        let size = 0.6+1.5*grain(i+11)
+        let _ = block(mut w,b,b.dark,vena.v3(-10.0+20.0*grain(i+31),size*0.5,-22.0-125.0*grain(i+57)),vena.splat(size),6.0*grain(i))
+    }
+    figure(mut w,mut g,vena.v3(-1.0,0.0,-5.6),0.4)?
+    w.sun = vena.Sun { direction: vena.v3(-0.52,0.55,0.3), light: vena.v3(4.2,3.7,3.0), shadow_distance: 150.0 }
+    w.environment = vena.Environment { ambient: 0.75, fog: 0.0022, bloom: 0.06 }
+    w.camera.fov_y = 0.85
+    w.camera.far = 600.0
+    g.orbit = match view {
+        1 => look_from(vena.v3(1.4,1.1,-2.6),vena.v3(-0.9,0.5,-5.8)),
+        2 => look_from(vena.v3(-9.0,15.0,8.0),vena.v3(2.0,0.0,-45.0)),
+        _ => look_from(vena.v3(2.2,2.3,1.5),vena.v3(-1.0,1.6,-24.0)),
+    }
+}
