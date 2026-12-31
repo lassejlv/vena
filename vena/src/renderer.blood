@@ -11,7 +11,7 @@ priv enum FramePass {
     Reflections,
     /// frame/shadows.blood
     SunShadow,
-    /// frame/shadows.blood, reserved: maps of single lamps.
+    /// frame/shadows.blood: six squares for each lamp with a shadow.
     LampShadows,
     /// frame/picture.blood, reserved: motion vectors and readable depth.
     Motion,

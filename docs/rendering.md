@@ -97,15 +97,52 @@ If your game also ships as an app, use `vena.asset_path("assets/beacon.glb")` in
 |---|---|---|---|---|
 | Samples per pixel | 1 | 4 | 4 | yes |
 | Widest sun shadow map | 1024 | 2048 | 8192 | yes. `Graphics.shadow_size` is 2048 unless you raise it |
-| Lamps in a frame | 16 | 32 | 64 | yes |
-| Sun shadow cascades | 1 | 3 | 4 | reserved |
-| Lamps with shadows | 0 | 2 | 4 | reserved |
+| Lamps in a frame | 64 | 128 | 256 | yes |
+| Sun shadow cascades | 2 | 3 | 4 | yes, once the sun has a `shadow_distance` |
+| Lamps with shadows | 1 | 3 | 6 | yes, for lamps that ask |
+| Pixels across one of a lamp's six maps | 256 | 384 | 512 | yes |
 | Width of the reflected environment | 64 | 128 | 256 | reserved |
 | Temporal anti-aliasing | off | off | on | reserved |
 | Share of particles | 0.35 | 0.7 | 1 | reserved |
 | Decals in view | 32 | 64 | 128 | reserved |
 
 Reserved numbers are proposals. Whoever builds the feature sets them.
+
+## Lamps and shadows
+
+A game that sets nothing here looks as it did before. Everything below can be turned on by itself.
+
+| To get | Set |
+|---|---|
+| Sun shadows that follow the camera, sharp up close and present far away | `world.sun.shadow_distance = 150.0` |
+| The sun's shadow in one area you choose, as before | `shadow_center` and `shadow_extent`, with `shadow_distance` at 0 |
+| A lamp with a shadow | `shadows: true` in its `PointLight`, or `"shadows": true` in a [level's](levels.md#the-file) `lamp` |
+| A lamp that keeps its shadow when others compete | `priority` above 1 |
+| A lamp on an entity you already have | `world.set_light(entity, vena.PointLight { .. })` |
+
+**Lamps.** The view is split into 16 × 9 × 24 cells, and a pixel reads only the lamps of its cell. The result is the same light as from all of them. When more lamps reach the view than the quality allows, the least important fade out. Small ranges keep cells short, so give a lamp only the range it needs.
+
+**Sun.** Each cascade is a square map around the camera, about 2.7 times wider than the one before at 150 m. The first covers 8 m. They blend over the last fifth of their reach, and the last one fades into full light. The maps are `Graphics.shadow_size` pixels across, within the limit of the quality. In an orthographic view they are centered on `camera.target`.
+
+**Lamp shadows.** Importance is priority × range ÷ distance to the camera. It falls to zero for a lamp that leaves the view or goes dark. A lamp about to lose its shadow fades it first, so two lamps trade places without a jump. A few lamps of the same importance at the limit therefore all have weak shadows. Give one a higher priority.
+
+- A lamp's own mesh does not block its light. Set `casts_shadow` to false on other parts of a lantern.
+- Nothing closer to a lamp than 5 cm casts a shadow.
+- A shadow is at best as fine as one texel. At 4 m from a lamp that is 16 mm on High.
+
+What it costs, besides one depth draw for each caster in each map:
+
+| | Low | Medium | High |
+|---|---|---|---|
+| Sun maps with cascades | 2 × 1024², 8 MB | 3 × 2048², 48 MB | 4 × 2048², 64 MB |
+| Lamp maps, from the first lamp that asks | 6 × 256², 1.5 MB | 18 × 384², 10 MB | 36 × 512², 36 MB |
+| Shadow reads for a pixel, at most | 18 for the sun and 9 for each shadowed lamp in reach | same | same |
+
+The sun takes 9 reads, and 18 only where two cascades blend. Surfaces that face away from a light read none. Casters are drawn only into maps where their shadow could show in the picture, and a side of a lamp that the camera cannot see is skipped.
+
+In the test vault, 53 lamps reach the view and a pixel goes through 6.4 of them on average, 13 at most. High draws 31 lamp maps with 118 draw calls there, and the 150 m court draws 4 sun maps with 31.
+
+`vena --scene vault` and `--scene court` show both, with `--view 0`, `1` or `2`. **`vena --check-lights` measures them** on whatever GPU it runs on and fails if a number is out of bounds: cells against the loop over all lamps, edges while the camera moves, gaps, speckles, seams, thin bars and the shadow budget. `Graphics { lamp_cells: false }` turns the cells off to compare.
 
 ## The frame
 
@@ -114,8 +151,8 @@ Reserved numbers are proposals. Whoever builds the feature sets them.
 | Pass | File in `vena/src/frame` | What it does |
 |---|---|---|
 | `Reflections` | `picture.blood` | reserved: image-based light |
-| `SunShadow` | `shadows.blood` | one map, room for four cascades |
-| `LampShadows` | `shadows.blood` | reserved |
+| `SunShadow` | `shadows.blood` | the one map that a game places, or up to four cascades in one image |
+| `LampShadows` | `shadows.blood` | six squares for each lamp with a shadow, in one image |
 | `Motion` | `picture.blood` | reserved: motion vectors and readable depth |
 | `Scene` | `surfaces.blood` | the layers `Sky`, `Opaque`, `Decals`, `Transparent` and `Particles` in one multisampled pass. The last three are in `effects.blood`, reserved |
 | `Exposure`, `Temporal` | `picture.blood` | reserved |
@@ -235,7 +272,7 @@ if studio.start() {
 
 ## Other limits
 
-- One camera, one directional shadow map and as many lamps as the [quality](#quality) allows. Every pixel reads the whole list of lamps, so many large ones are slow. Tune `shadow_center` and `shadow_extent` for the region that needs detail.
+- One camera, one sun and as many lamps as the [quality](#quality) allows. Lamps shine in every direction. There are no spotlights.
 - Reflections use a procedural environment. The renderer does not trace reflected geometry.
 - Meshes and textures you add yourself are append-only for the lifetime of the asset store. Assets that belong to a [level](levels.md) are released when it closes or is replaced. The renderer detects a new asset store on the next frame.
 - The packaged targets are macOS arm64, Windows x64 and Linux x86-64. Shader changes require a rebuild. The Vulkan path requires the SDL3 Vulkan feature set.
