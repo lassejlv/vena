@@ -135,7 +135,7 @@ priv fn run_lookups(mut s: Shaper, mut glyphs: Vec<Glyph>, script: u64, tags: [u
         while i < glyphs.len() && s.budget > 0 {
             let next: u64 = 0
             let id = glyphs[i].id
-            if (starts[(id >> 6) & 3] >> (id & 63)) & 1 == 0 {
+            if (starts[(id >> 6) & 15] >> (id & 63)) & 1 == 0 {
                 i += 1
                 continue
             }
@@ -154,13 +154,13 @@ priv fn places_marks(s: Shaper, index: u64) -> bool {
     kind >= 4 && kind <= 6
 }
 
-/// A quick filter for lookups with many parts: one bit for each low byte of a
-/// glyph number that may start a match.
-priv fn lookup_starts(s: Shaper, index: u64) -> [u64;4] {
+/// A quick filter for lookups with many parts: one bit for each of the low
+/// 1024 glyph numbers that may start a match.
+priv fn lookup_starts(s: Shaper, index: u64) -> [u64;16] {
     let d = s.face.data
     let at = s.lookups+be16(d,s.lookups+2+index*2)
-    let bits: [u64;4] = [0;4]
-    let every: [u64;4] = [std.u64.MAX;4]
+    let bits: [u64;16] = [0;16]
+    let every: [u64;16] = [std.u64.MAX;16]
     let kind = be16(d,at)
     if be16(d,at+4) < 8 || s.places || kind == 7 { return every }
     for k in 0..be16(d,at+4) {
@@ -172,7 +172,7 @@ priv fn lookup_starts(s: Shaper, index: u64) -> [u64;4] {
             let first = be16(d,list+4+n*(if ranges { 6u64 } else { 2 }))
             let last = if ranges { be16(d,list+6+n*6) } else { first }
             if last < first || last-first > 255 { return every }
-            for id in first..=last { bits[(id >> 6) & 3] |= 1u64 << (id & 63) }
+            for id in first..=last { bits[(id >> 6) & 15] |= 1u64 << (id & 63) }
         }
     }
     bits
