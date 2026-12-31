@@ -1,6 +1,6 @@
 namespace vigil
 
-priv const VIEWS: str = "examples/vigil/assets/views/vigil.views"
+priv const PATH: str = "examples/vigil/review/ruin.path"
 
 test "nobody leaves the undercroft in the dark, and the lamp lifts the grille for good" {
     provide { std.sys.SystemFs, vena.Platform } {
@@ -182,18 +182,17 @@ test "with the sound off, the picture still says what the guard says and where i
     }
 }
 
-test "the views run forward through both areas, and a broken line is named" {
+test "the camera path goes through both areas while the recorded run lasts" {
     provide { std.sys.SystemFs, vena.Platform } {
-        let views = read_views(std.sys.Fs.read_text(VIEWS)?)?
+        let path = vena.CameraPath.load(PATH)?
         let run = vena.Replay.load(ROUTE)?
         let c = open()?.game.course.clone()
         let (indoors,outdoors): (u64,u64) = (0,0)
-        for x in views {
-            assert x.key.at*60.0 < run.ticks.to_f32() && x.key.fov > 0.3 && x.key.eye.sub(x.key.target).length() > 0.5
-            if c.areas.any({ a => a.id == "undercroft" && within(a,x.key.eye) }) { indoors += 1 } else { outdoors += 1 }
+        for f in path.frames {
+            let .Some(key) = path.view(f.at) else { assert false; return }
+            assert f.at*60.0 < run.ticks.to_f32() && key.at == f.at
+            if c.areas.any({ a => a.id == "undercroft" && within(a,key.eye) }) { indoors += 1 } else { outdoors += 1 }
         }
         assert indoors >= 6 && outdoors >= 10
-        assert (try read_views("a 1 2 3")) is .Err(_) && (try read_views("b 0 0 0 0 1 1 1 x")) is .Err(_)
-        assert (try read_views("a 2 0 0 0 1 1 1 1\nb 1 0 0 0 1 1 1 1")) is .Err(_)
     }
 }

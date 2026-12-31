@@ -36,6 +36,8 @@ pub struct Area {
     shadows: f32,
     /// How loud the wind and the room are.
     wind: f32, room: f32,
+    /// How bright the staff burns by itself here, so the player stands out.
+    staff: f32,
 }
 
 @derive(Copy, Eq)
@@ -148,7 +150,8 @@ priv fn read_area(doc: vena.Scene, o: vena.SceneObject) -> Area fails { vena.Eng
         at: o.position, half: sensor(o)?,
         ambient: number(doc,"$id.ambient",0.0,10.0)?, fog: number(doc,"$id.fog",0.0,1.0)?,
         exposure: number(doc,"$id.exposure",0.05,20.0)?, bloom: number(doc,"$id.bloom",0.0,1.0)?,
-        shadows: number(doc,"$id.shadows",1.0,200.0)?, wind: number(doc,"$id.wind",0.0,1.0)?, room: number(doc,"$id.room",0.0,1.0)?, id,
+        shadows: number(doc,"$id.shadows",1.0,200.0)?, wind: number(doc,"$id.wind",0.0,1.0)?, room: number(doc,"$id.room",0.0,1.0)?,
+        staff: number(doc,"$id.staff",0.0,20.0)?, id,
     }
 }
 

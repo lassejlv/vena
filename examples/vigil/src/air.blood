@@ -7,7 +7,7 @@ namespace vigil
 priv const SHOWN: u64 = 15
 
 @derive(Copy)
-priv struct Air { ambient: f32 = 0.44, fog: f32 = 0.0062, exposure: f32 = 0.95, bloom: f32 = 0.06, shadows: f32 = 17.0, wind: f32 = 0.0, room: f32 = 0.0, set: bool = false }
+priv struct Air { ambient: f32 = 0.44, fog: f32 = 0.0062, exposure: f32 = 0.95, bloom: f32 = 0.06, shadows: f32 = 17.0, wind: f32 = 0.0, room: f32 = 0.0, staff: f32 = 0.0, set: bool = false }
 
 priv fn within(a: Area, p: vena.Vec3) -> bool {
     let d = p.sub(a.at).abs()
@@ -17,12 +17,12 @@ priv fn within(a: Area, p: vena.Vec3) -> bool {
 /// Take on the air of the area that the camera is in, over a second or so.
 priv fn breathe(mut w: vena.World, mut air: Air, c: Course, dt: f32) {
     let goal = air
-    for a in c.areas { if within(a,w.camera.eye) { goal = Air { ambient: a.ambient, fog: a.fog, exposure: a.exposure, bloom: a.bloom, shadows: a.shadows, wind: a.wind, room: a.room } } }
+    for a in c.areas { if within(a,w.camera.eye) { goal = Air { ambient: a.ambient, fog: a.fog, exposure: a.exposure, bloom: a.bloom, shadows: a.shadows, wind: a.wind, room: a.room, staff: a.staff } } }
     let k = if air.set { 1.0-std.f32.exp(-2.0*dt) } else { 1.0 }
     air = Air {
         ambient: std.f32.lerp(air.ambient,goal.ambient,k), fog: std.f32.lerp(air.fog,goal.fog,k), exposure: std.f32.lerp(air.exposure,goal.exposure,k),
         bloom: std.f32.lerp(air.bloom,goal.bloom,k), shadows: std.f32.lerp(air.shadows,goal.shadows,k),
-        wind: std.f32.lerp(air.wind,goal.wind,k), room: std.f32.lerp(air.room,goal.room,k), set: true,
+        wind: std.f32.lerp(air.wind,goal.wind,k), room: std.f32.lerp(air.room,goal.room,k), staff: std.f32.lerp(air.staff,goal.staff,k), set: true,
     }
     w.environment.ambient = air.ambient
     w.environment.fog = air.fog

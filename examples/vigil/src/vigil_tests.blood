@@ -515,11 +515,21 @@ test "choices survive a restart, and a file with a mistake changes nothing" {
     }
 }
 
+/// The level names its maps, so a copy of it needs them beside it.
+priv fn copy_maps(level: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = std.path.join(std.path.parent(level) catch { std.NotFound {} => "." },"textures")
+    std.sys.Fs.make_dir_all(folder)?
+    for entry in std.sys.Fs.list("$LEVELS/textures")? {
+        std.sys.Fs.write_atomic(std.path.join(folder,entry.name),std.sys.Fs.read("$LEVELS/textures/${entry.name}")?)?
+    }
+}
+
 test "an edit while playing keeps the encounter, and a broken one keeps the last good level" {
     provide { std.sys.Host, vena.Platform } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close(move dir)?
         let path = dir.join(LEVEL)?
+        copy_maps(path)?
         let doc = vena.Scene.load("$LEVELS/$LEVEL")?
         doc.save(path)?
         let app = simulation(path)?
@@ -550,6 +560,7 @@ test "two save cycles keep the shipped level byte for byte" {
         defer std.r#test.TempDir.close(move dir)?
         let shipped = std.sys.Fs.read_text("$LEVELS/$LEVEL")?
         let path = dir.join(LEVEL)?
+        copy_maps(path)?
         std.sys.Fs.write_atomic(path,shipped)?
         let app = simulation(path)?
         for _i in 0..2 {
