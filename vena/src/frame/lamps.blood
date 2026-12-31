@@ -3,8 +3,8 @@ namespace vena
 // Lights: the list of lamps. GLSL side: lights.glsl.
 //
 // Clusters: sort plan.lamps into cells of the view here, on the CPU, send the
-// cells and rows like r.lamps in send_frame, and bind them as DATA_CLUSTERS and
-// DATA_LIGHT_ROWS in bind_frame. Then lift the numbers in quality.blood.
+// cells and rows in send_lamps, and return them from the two functions below.
+// Then lift the numbers in quality.blood.
 
 @repr(C) @derive(Copy)
 priv struct LampPart { count: Vec4, grid: Vec4 }
@@ -28,3 +28,10 @@ priv fn gather_lamps(mut rows: Vec<Vec4>, w: World) {
         rows.push(point.light.extend(0.0))
     }
 }
+
+priv fn send_lamps(mut r: Renderer, plan: RenderPlan) needs { Platform } fails { EngineError } {
+    send_rows(r.gfx,mut r.lamps,plan.lamps)?
+}
+// Slots that no shader reads yet still need a buffer.
+priv fn cluster_buffer(r: Renderer) -> u64 { gfx_stream(r.gfx,r.lamps) }
+priv fn lamp_row_buffer(r: Renderer) -> u64 { gfx_stream(r.gfx,r.lamps) }

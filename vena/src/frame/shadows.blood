@@ -5,7 +5,7 @@ namespace vena
 // Cascades: put several squares into the one sun map with gfx_viewport, one
 // matrix for each into `clip`, and choose between them in sunShadow. That needs
 // no texture arrays. Lamps that cast shadows can share an atlas in the same way,
-// in lamp_shadow_pass, with the map in slot MAP_LOCAL_SHADOW.
+// in lamp_shadow_pass, with the map in lamp_shadow_image and r.compare to read it.
 
 priv const CASCADES: u64 = 4
 
@@ -26,5 +26,8 @@ priv fn sun_shadow_pass(r: Renderer, plan: RenderPlan) needs { Platform } {
     gfx_end(d)
 }
 
+priv fn sun_shadow_image(r: Renderer) -> SamplerBinding { SamplerBinding {texture:r.sun_map,sampler:r.compare} }
+priv fn lamp_shadow_image(r: Renderer) -> SamplerBinding { unused_image(r) }
+
 /// Reserved: the maps of single lamps.
-priv fn lamp_shadow_pass(_r: Renderer, _plan: RenderPlan) {}
+priv fn lamp_shadow_pass(_r: Renderer, _plan: RenderPlan) needs { Platform } {}

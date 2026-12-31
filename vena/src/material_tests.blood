@@ -1,0 +1,81 @@
+namespace vena
+
+/// One triangle with normals and tangents, whose last tangent is mirrored.
+priv fn tangent_file() -> Vec<u8> {
+    let doc = r#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":144}],"bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":36},{"buffer":0,"byteOffset":72,"byteLength":48},{"buffer":0,"byteOffset":120,"byteLength":24}],"accessors":[{"bufferView":0,"componentType":5126,"type":"VEC3","count":3},{"bufferView":1,"componentType":5126,"type":"VEC3","count":3},{"bufferView":2,"componentType":5126,"type":"VEC4","count":3},{"bufferView":3,"componentType":5126,"type":"VEC2","count":3}],"meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TANGENT":2,"TEXCOORD_0":3}}]}],"nodes":[{"mesh":0}]}"#
+    while doc.len()%4 != 0 { doc.push(" ") }
+    let out: Vec<u8> = []
+    out.push_u32_le(0x46546c67)
+    out.push_u32_le(2)
+    out.push_u32_le((28+doc.len()+144).to_u32())
+    out.push_u32_le(doc.len().to_u32())
+    out.push_u32_le(0x4e4f534a)
+    out.push_str(doc)
+    out.push_u32_le(144)
+    out.push_u32_le(0x004e4942)
+    for x in [0.0f32,0.0,0.0, 1.0,0.0,0.0, 0.0,1.0,0.0] { out.push_u32_le(x.to_bits()) }
+    for x in [0.0f32,0.0,1.0, 0.0,0.0,1.0, 0.0,0.0,1.0] { out.push_u32_le(x.to_bits()) }
+    for x in [0.0f32,1.0,0.0,1.0, 0.0,1.0,0.0,1.0, 0.0,1.0,0.0,-1.0] { out.push_u32_le(x.to_bits()) }
+    for x in [0.0f32,0.0, 1.0,0.0, 0.0,1.0] { out.push_u32_le(x.to_bits()) }
+    out
+}
+
+test "tangents in a GLB are used as they are" {
+    let a = Assets.new()
+    let model = import_glb(mut a,tangent_file())?
+    let mesh: view Mesh = a.mesh(model.node_parts(0)[0].mesh)
+    assert mesh.tangents.len() == 3
+    for i in 0..3 { assert same_row(mesh.tangents[i],v4(0.0,1.0,0.0,if i == 2 { -1.0 } else { 1.0 })) }
+}
+
+test "a GLB with a normal map and no tangents gets them, and its emission map" {
+    let a = Assets.new()
+    let material = r#"{"normalTexture":{"index":0},"emissiveTexture":{"index":1},"emissiveFactor":[1,1,1]}"#
+    let part = import_glb(mut a,mapped_file(material,[[128,128,255],[9,8,7]]))?.node_parts(0)[0]
+    let m = a.material(part.material)
+    assert m.emission_texture is .Some(t) && a.texture(t).rgba == [9,8,7,255] && m.emission == splat(1.0)
+    let mesh: view Mesh = a.mesh(part.mesh)
+    assert mesh.tangents.len() == mesh.vertices.len() && mesh.valid()
+    let bare = import_glb(mut a,mapped_file(r#"{"emissiveTexture":{"index":1}}"#,[[1,1,1],[9,8,7]]))?.node_parts(0)[0]
+    assert a.mesh(bare.mesh).tangents.is_empty()
+}
+
+priv fn mapped_level() -> Scene {
+    Scene {id:"maps",name:"Maps",meshes:[SceneMesh {id:"cube",primitive:"box"}],materials:[SceneMaterial {
+        id:"stone",texture:"a.png",normal_texture:"n.png",normal_scale:0.5,surface_texture:"s.png",emission:2.0,emission_texture:"a.png",
+    }],objects:[SceneObject {id:"block",mesh:"cube",material:"stone"}]}
+}
+
+test "a level file gives a material its maps, and one image can serve twice" {
+    provide { std.sys.MemFs } {
+        for name in ["a","n","s"] { std.sys.Fs.write_atomic("$name.png",png_bgra(1,1,[name.byte(0),2,3,255]))? }
+        mapped_level().save("maps.level.json")?
+        assert Scene.load("maps.level.json")? == mapped_level()
+        let w = World.new()
+        w.load_scene("maps.level.json",any_scene)?
+        assert w.assets.texture_count() == 3
+        let m = w.assets.bank.materials[0]
+        assert m.normal_scale == 0.5 && m.texture == m.emission_texture
+        assert m.normal_texture is .Some(n) && w.assets.texture(n).rgba[2] == 'n'
+        assert m.surface_texture is .Some(s) && w.assets.texture(s).rgba[2] == 's'
+        assert m.emission_texture is .Some(e) && w.assets.texture(e).rgba[2] == 'a'
+    }
+}
+
+test "wrong material maps in a level name the material and the field" {
+    let doc = mapped_level()
+    doc.materials[0].emission = 0.0
+    assert (try doc.validate()) is .Err(e) && e.message.contains("stone") && e.message.contains("emission_texture")
+    doc = mapped_level()
+    doc.materials[0].normal_texture = "../n.png"
+    assert (try doc.validate()) is .Err(e) && e.message.contains("normal_texture")
+    doc = mapped_level()
+    doc.materials[0].normal_scale = std.f32.NAN
+    assert (try doc.validate()) is .Err(e) && e.message.contains("normal_scale")
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_atomic("a.png",tile(9))?
+        mapped_level().save("maps.level.json")?
+        let w = World.new()
+        assert (try w.load_scene("maps.level.json",any_scene)) is .Err(e) && e.message.contains("normal_texture") && e.message.contains("n.png")
+    }
+}

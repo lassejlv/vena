@@ -47,6 +47,7 @@ priv struct Renderer {
     images: Images = Images {},
     list_pipes: Vec<Pipe> = [],
     picture: PicturePipes = PicturePipes {},
+    effects: EffectState = EffectState {},
     hud_pipe: Pipe = Pipe {},
     // Assets, in the order of the store that `identity` names.
     identity: u64 = 0, generation: u64 = 0, base_meshes: u64 = 0, base_images: u64 = 0,
@@ -128,10 +129,12 @@ priv fn apply_quality(mut r: Renderer, quality: Quality) needs { Platform } fail
         r.list_pipes[i] = Pipe {}
     }
     close_picture(mut r)
+    close_effects(mut r)
     free_images(r.gfx,r.images)
     r.images = Images {}
     r.samples = samples
     open_picture(mut r)?
+    open_effects(mut r)?
 }
 
 priv fn supported_samples(g: Gfx, wanted: u64) -> u64 needs { Platform } {
@@ -148,6 +151,7 @@ priv fn stop_renderer(mut r: Renderer) needs { Platform } {
     free_images(r.gfx,r.images)
     for pipe in r.list_pipes { gfx_free_pipe(r.gfx,pipe) }
     close_picture(mut r)
+    close_effects(mut r)
     gfx_free_pipe(r.gfx,r.hud_pipe)
     for id in [r.repeat,r.clamp,r.compare] { gfx_free_sampler(r.gfx,id) }
     for id in r.shaders { gfx_free_shader(r.gfx,id) }

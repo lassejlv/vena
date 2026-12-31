@@ -1,0 +1,70 @@
+namespace vena
+
+/// A square facing +Z with U to the right and V down, as image tools draw it.
+priv fn facing_square(mirrored: bool) -> Mesh {
+    let m = Mesh.new()
+    for at in [(-1.0f32,-1.0f32),(1.0,-1.0),(-1.0,1.0),(1.0,1.0)] {
+        let u = 0.5+0.5*at.0
+        m.vertices.push(Vertex {position:v3(at.0,at.1,0.0),normal:v3(0.0,0.0,1.0),u:if mirrored { 1.0-u } else { u },v:0.5-0.5*at.1})
+    }
+    m.triangle(0,1,2)
+    m.triangle(2,1,3)
+    m
+}
+
+priv fn same_row(a: Vec4, b: Vec4) -> bool {
+    let d = a.add(b.mul(-1.0))
+    d.xyz().length() < 0.0001 && d.w == 0.0
+}
+
+test "tangents follow U, and the sign says where the texture is mirrored" {
+    for t in mesh_tangents(facing_square(false)) { assert same_row(t,v4(1.0,0.0,0.0,1.0)) }
+    for t in mesh_tangents(facing_square(true)) { assert same_row(t,v4(-1.0,0.0,0.0,-1.0)) }
+}
+
+test "built-in shapes get unit tangents square to their normals" {
+    for m in [cuboid(v3(1.0,2.0,3.0),0.1),sphere(1.0),cylinder(0.5,1.5),torus(1.0,0.2)] {
+        let tangents = mesh_tangents(m)
+        assert tangents.len() == m.vertices.len()
+        for i in 0..tangents.len() {
+            let t = tangents[i]
+            assert (t.xyz().length()-1.0).abs() < 0.001 && t.xyz().dot(m.vertices[i].normal).abs() < 0.001
+            assert t.w.abs() == 1.0
+        }
+    }
+}
+
+test "a vertex on a mirror line is doubled with everything that belongs to it" {
+    // Two squares side by side. U runs outward from the shared edge in both.
+    let m = Mesh.new()
+    for x in [-1.0f32,0.0,1.0] {
+        for y in [0.0f32,1.0] { m.vertices.push(Vertex {position:v3(x,y,0.0),normal:v3(0.0,0.0,1.0),u:x.abs(),v:1.0-y}) }
+    }
+    for x in 0..2 {
+        let a = (x*2).to_u32()
+        m.triangle(a,a+2,a+1)
+        m.triangle(a+1,a+2,a+3)
+    }
+    for i in 0..6 {
+        m.influences.push(Influence {a:i.to_u16(),b:0,c:0,d:0,weights:v4(1.0,0.0,0.0,0.0)})
+        m.uv1.push(i.to_f32())
+        m.uv1.push(0.5)
+    }
+    m.generate_tangents()
+    assert m.valid() && m.vertices.len() == 8 && m.tangents.len() == 8 && m.influences.len() == 8 && m.uv1.len() == 16
+    for i in 0..m.indices.len() {
+        let k = m.indices[i].to_u64()
+        let left = i < 6
+        assert same_row(m.tangents[k],if left { v4(-1.0,0.0,0.0,-1.0) } else { v4(1.0,0.0,0.0,1.0) })
+        // Copies still are the vertex they came from.
+        assert m.uv1[k*2] == m.influences[k].a.to_f32()
+    }
+}
+
+test "triangles without a UV area still give usable tangents" {
+    let m = Mesh.new()
+    for x in 0..3 { m.vertices.push(Vertex {position:v3(x.to_f32(),(x*x).to_f32(),0.0),normal:v3(0.0,0.0,1.0)}) }
+    m.triangle(0,1,2)
+    m.generate_tangents()
+    for t in m.tangents { assert same_row(t,v4(1.0,0.0,0.0,1.0)) }
+}

@@ -1,5 +1,6 @@
-// What every pass can read about the frame. Each part has its own struct and
-// its own function in vena/src/frame/data.blood. Use only mat4 and vec4, so the
+// What every pass can read about the frame. Each part has a struct of its own,
+// repeated and filled by the file in vena/src that owns the feature. Uniforms in
+// vena/src/uniforms.blood puts them together. Use only mat4 and vec4, so the
 // host struct and both backends agree on the layout. Metal takes at most 4096
 // bytes this way. Anything longer belongs in a storage buffer.
 
