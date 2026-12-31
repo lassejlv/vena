@@ -57,7 +57,9 @@ priv fn summary(g: Hike) -> str {
 }
 
 priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env } fails { vena.EngineError, std.sys.IoError } {
-    let cfg = parse(args)?
+    let own_args = [arg.clone() for arg in args]
+    let film = vena.review_options(mut own_args)?
+    let cfg = parse(own_args)?
     let path = if cfg.level.is_empty() { vena.level_path(LEVEL,name: "trail",source: LEVELS)? } else { cfg.level.clone() }
     let app = game(path,cfg.demo)?
     app.world.audio.muted = cfg.mute
@@ -69,6 +71,7 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env }
     app.game.free_look = !cfg.demo && cfg.record.is_empty() && cfg.replay.is_empty() && load_free_look(bindings)
     if !cfg.record.is_empty() { app.record()? }
     if !cfg.replay.is_empty() { app.play(vena.Replay.load(cfg.replay)?)? }
+    if film is .Some(r) { return vena.review(mut app,r) { g => [vena.ReviewSubject { name: "player", body: g.player }] }? }
     let input = vena.Input.new()
     input.aspect = cfg.width.to_f32()/cfg.height.to_f32()
     app.step(0.0,input)

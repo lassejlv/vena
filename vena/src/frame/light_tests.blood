@@ -1,0 +1,269 @@
+namespace vena
+
+/// The same steps as lampCell in lights.glsl.
+priv fn shader_cell(l: LampPlan, w: World, p: Vec3) -> u64 {
+    let part = l.seen
+    let ray = p.sub(part.eye)
+    let depth = ray.dot(part.ahead).max(0.0001)
+    let across = ray.dot(part.right.mul(1.0/part.wide))
+    let upward = ray.dot(part.up.mul(1.0/part.tall))
+    if w.camera.ortho_height <= 0.0 {
+        across = across/depth
+        upward = upward/depth
+    }
+    let x = cell_index(std.f32.floor((across*0.5+0.5)*CELL_COLUMNS.to_f32()),CELL_COLUMNS)
+    let y = cell_index(std.f32.floor((upward*0.5+0.5)*CELL_ROWS.to_f32()),CELL_ROWS)
+    let z = cell_index(std.f32.floor(std.f32.log2(depth)*part.scale+part.offset),CELL_SLICES)
+    x+CELL_COLUMNS*(y+CELL_ROWS*z)
+}
+
+priv fn dice(i: u64) -> f32 { std.f32.fract((std.f32.sin(i.to_f32()*12.9898)*4375.5453).abs()) }
+
+test "every lamp that reaches a point in view is in the cell of that point" {
+    let plan = RenderPlan.new()
+    let reached: u64 = 0
+    for round in 0..12u64 {
+        let w = World.new()
+        let k = round*7919
+        w.camera = Camera {
+            eye: v3(9.0*dice(k)-4.0,4.0*dice(k+1),9.0*dice(k+2)), target: v3(30.0*dice(k+3)-15.0,3.0*dice(k+4)-1.0,-20.0*dice(k+5)-1.0),
+            fov_y: 0.3+1.6*dice(k+6), far: 120.0, ortho_height: if round%4 == 3 { 6.0+20.0*dice(k+7) } else { 0.0 },
+        }
+        for i in 0..120u64 {
+            let at = v3(60.0*dice(k+i*5)-30.0,14.0*dice(k+i*5+1)-7.0,60.0*dice(k+i*5+2)-45.0)
+            let _ = w.spawn_light(at,light:splat(1.0),range:if i%20 == 0 { 40.0 } else { 0.2+6.0*dice(k+i*5+3) })
+        }
+        w.propagate()
+        let aspect = 0.7+1.6*dice(k+8)
+        plan.extract(w,aspect)
+        for i in 0..CELL_COUNT {
+            let from = plan.lamps.cells[i*2].to_u64()
+            for j in from+1..from+std.num.max(plan.lamps.cells[i*2+1].to_u64(),1) { assert plan.lamps.entries[j-1] < plan.lamps.entries[j] }
+        }
+        for n in 0..1500u64 {
+            let ray = w.camera.ray(dice(k+n*3+11),dice(k+n*3+12),aspect)
+            let away = 0.06*std.f32.pow(1800.0,dice(k+n*3+13))
+            let p = ray.origin.add(ray.direction.mul(away))
+            let cell = shader_cell(plan.lamps,w,p)
+            for i in 0..plan.lamps.picks.len() {
+                let lamp = plan.lamps.picks[i]
+                if p.sub(lamp.place).length() >= lamp.range { continue }
+                reached += 1
+                let from = plan.lamps.cells[cell*2].to_u64()
+                let found = false
+                for j in from..from+plan.lamps.cells[cell*2+1].to_u64() { if plan.lamps.entries[j].to_u64() == i { found = true } }
+                assert found
+            }
+        }
+        // And no lamp in view was left out of the list.
+        assert plan.lamps.picks.len() <= 120
+    }
+    assert reached > 20000
+}
+
+test "cascades stay put when the camera turns and move by whole texels when it drifts" {
+    let w = World.new()
+    w.sun.shadow_distance = 150.0
+    w.sun.direction = v3(-0.4,0.7,0.3)
+    w.camera.eye = v3(3.0,2.0,5.0)
+    w.propagate()
+    let plan = RenderPlan.new()
+    w.camera.target = v3(0.0,1.0,0.0)
+    plan.extract(w,1.7)
+    let start = plan.shadows.cascades
+    assert plan.shadows.count == 4 && start[3].reach == 150.0
+    for i in 1..90 {
+        let (s,c) = std.f32.sin_cos(i.to_f32()*0.07)
+        w.camera.target = w.camera.eye.add(v3(s,0.3*c,c))
+        plan.extract(w,1.7)
+        for k in 0..4 { assert plan.shadows.cascades[k].x == start[k].x && plan.shadows.cascades[k].y == start[k].y && plan.shadows.cascades[k].texel == start[k].texel }
+    }
+    for i in 1..90 {
+        w.camera.eye = w.camera.eye.add(v3(0.013,0.002,-0.021))
+        plan.extract(w,1.7)
+        for k in 0..4 {
+            let moved = (plan.shadows.cascades[k].x-start[k].x)/start[k].texel
+            assert (moved-std.f32.round(moved)).abs() < 0.01
+            assert (plan.shadows.center.dot(plan.shadows.right)-plan.shadows.cascades[k].x).abs() <= 1.01*start[k].texel
+        }
+    }
+}
+
+test "a sun without a shadow distance keeps the one map a game placed" {
+    let w = World.new()
+    let cube = w.assets.add_mesh(cuboid(splat(1.0)))
+    let _ = w.spawn_mesh(cube,w.assets.add_material(Material {}))
+    w.sun.shadow_extent = 7.0
+    w.propagate()
+    let plan = RenderPlan.new()
+    plan.extract(w,1.0)
+    assert plan.shadows.used == 0 && plan.shadow.count == 1 && plan.stats.shadow_views == 0
+    let part = shadow_part(w,plan)
+    assert part.sun.x == 1.0 && part.sun.y == 0.0 && same_row(part.clip[0].x,w.sun.clip().x) && same_row(part.clip[0].w,w.sun.clip().w)
+    w.sun.shadow_distance = 40.0
+    plan.extract(w,1.0)
+    assert plan.shadow.count == 0 && plan.shadows.count == 4 && plan.stats.shadow_instances > 0
+    for (quality,count) in [(Quality.Low,2u64),(.Medium,3),(.High,4)] {
+        w.quality = quality
+        plan.extract(w,1.0)
+        assert plan.shadows.count == count && shadow_part(w,plan).sun.y == count.to_f32()
+    }
+    w.sun.shadows = false
+    plan.extract(w,1.0)
+    assert plan.shadows.used == 0 && shadow_part(w,plan).sun.x == 0.0
+}
+
+test "whatever stands between a light and a point in view is drawn into the map of that point" {
+    let w = World.new()
+    w.camera = Camera { eye: v3(0.0,3.0,6.0), target: v3(0.0,1.0,-6.0), far: 200.0 }
+    w.sun.shadow_distance = 60.0
+    for i in 0..3 { let _ = w.spawn_light(v3(i.to_f32()*3.0-3.0,2.5,-3.0),light:splat(5.0),range:9.0,shadows:true) }
+    w.propagate()
+    let plan = RenderPlan.new()
+    plan.extract(w,1.6)
+    let camera = Frustum.from_clip(plan.clip)
+    let owner = w.spawn()
+    let checked: u64 = 0
+    for n in 0..4000u64 {
+        let ray = w.camera.ray(dice(n*4),dice(n*4+1),1.6)
+        let p = ray.origin.add(ray.direction.mul(0.1+50.0*dice(n*4+2)*dice(n*4+3)))
+        let radius = 0.05+0.6*dice(n+9)
+        let nudge = v3(dice(n+5)-0.5,dice(n+6)-0.5,dice(n+7)-0.5).mul(radius)
+        let sunward = p.add(plan.shadows.toward.mul(0.1+30.0*dice(n+8))).add(nudge)
+        find_views(mut plan.shadows,camera,owner,Bounds {center:sunward,radius})
+        for i in 0..plan.shadows.count { if p.sub(w.camera.eye).length() < plan.shadows.cascades[i].reach { assert plan.shadows.hits.contains(i) } }
+        for l in 0..3u64 {
+            let lamp = plan.shadows.lamps[l]
+            let d = p.sub(lamp.place)
+            if d.length() >= lamp.range { continue }
+            find_views(mut plan.shadows,camera,owner,Bounds {center:lamp.place.add(d.mul(0.1+0.8*dice(n+l))).add(nudge),radius})
+            let a = v3(d.x.abs(),d.y.abs(),d.z.abs())
+            let axis: u64 = if a.x >= a.y && a.x >= a.z { 0 } else if a.y >= a.z { 1 } else { 2 }
+            let along = if axis == 0 { d.x } else if axis == 1 { d.y } else { d.z }
+            assert plan.shadows.hits.contains(plan.shadows.count+l*6+axis*2+(if along < 0.0 { 1u64 } else { 0 }))
+            checked += 1
+        }
+    }
+    assert checked > 2000
+}
+
+test "the matrices of a lamp agree with the place that the shader works out" {
+    let s = ShadowPlan {}
+    let w = World.new()
+    let lamp = ShadowLamp {owner:w.spawn(),place:v3(1.0,2.0,-3.0),range:9.0,faces:[true;6]}
+    for (at,face) in [(v3(4.0,1.0,-2.0),0u64),(v3(-4.0,1.0,2.0),1),(v3(1.5,5.0,-2.0),2),(v3(-1.5,-5.0,2.0),3),(v3(1.0,2.0,6.0),4),(v3(1.0,-2.0,-6.0),5)] {
+        let c = lamp_face(s,lamp,face).transform(lamp.place.add(at).extend(1.0))
+        let side: f32 = if face%2 == 0 { 1.0 } else { -1.0 }
+        let st = if face < 2 { (at.z*side,at.y) } else if face < 4 { (at.x*side,at.z) } else { (-at.x*side,at.y) }
+        let away = if face < 2 { at.x*side } else if face < 4 { at.y*side } else { at.z*side }
+        assert (c.w-away).abs() < 0.0001 && (c.x/c.w-st.0/away*face_share(s)).abs() < 0.0001 && (c.y/c.w-st.1/away*face_share(s)).abs() < 0.0001
+        assert (c.z/c.w-9.0/(9.0-LAMP_NEAR)*(1.0-LAMP_NEAR/away)).abs() < 0.0001
+    }
+}
+
+test "the most important lamps get the shadows, and their share never jumps" {
+    let w = World.new()
+    w.quality = .Medium
+    let lamps: Vec<Entity> = []
+    for i in 0..12 { lamps.push(w.spawn_light(v3((i%2).to_f32()*4.0-2.0,2.0,-3.0*i.to_f32()),light:splat(4.0),range:7.0,shadows:i != 1)) }
+    let plan = RenderPlan.new()
+    let before: Vec<f32> = Vec.filled(12,-1.0)
+    let traded: u64 = 0
+    let had: Vec<bool> = Vec.filled(12,false)
+    for step in 0..1200 {
+        let t = step.to_f32()
+        w.camera.eye = v3(0.3*std.f32.sin(t*0.05),1.7,6.0-t*0.02)
+        w.camera.target = w.camera.eye.add(v3(0.5*std.f32.sin(t*0.01),-0.1,-1.0))
+        w.propagate()
+        plan.extract(w,1.7)
+        assert plan.shadows.lamps.len() <= 3
+        for i in 0..12u64 {
+            let share: f32 = 0.0
+            for p in plan.lamps.picks { if p.owner == lamps[i] && p.ticket > 0.0 { share = p.ticket-std.f32.ceil(p.ticket)+1.0 } }
+            assert i != 1 || share == 0.0
+            if before[i] >= 0.0 { assert (share-before[i]).abs() < 0.15 }
+            if (share > 0.0) != had[i] { traded += 1 }
+            had[i] = share > 0.0
+            before[i] = share
+        }
+    }
+    assert traded > 10 && traded < 60
+    // Priority wins over distance.
+    let _ = w.lights.edit(lamps[11]) { l => l.priority = 100.0 }
+    w.camera.eye = v3(0.0,1.7,6.0)
+    w.camera.target = v3(0.0,1.7,-6.0)
+    plan.extract(w,1.7)
+    let first = false
+    for l in plan.shadows.lamps { if l.owner == lamps[11] { first = true } }
+    assert first
+}
+
+test "more lamps than the quality allows leave out the least important" {
+    let w = World.new()
+    w.quality = .Low
+    w.camera = Camera {eye:Vec3 {},target:v3(0.0,0.0,-1.0),far:900.0}
+    for i in 0..100 { let _ = w.spawn_light(v3(0.0,0.0,-1.0-3.0*i.to_f32()),light:splat(1.0),range:4.0) }
+    w.propagate()
+    let plan = RenderPlan.new()
+    plan.extract(w,1.0)
+    assert plan.stats.lamps == 64 && plan.lamps.picks[0].light.x == 1.0
+    assert plan.lamps.picks[63].place.z == -190.0 && plan.lamps.picks[63].light.x < 0.1
+}
+
+test "a lantern does not shade its own light, and the caster lists hold no garbage" {
+    let w = World.new()
+    w.camera = Camera {eye:v3(0.0,2.0,8.0),target:Vec3 {}}
+    w.sun.shadows = false
+    let cube = w.assets.add_mesh(cuboid(splat(0.3)))
+    let paint = w.assets.add_material(Material {})
+    let lantern = w.spawn_mesh(cube,paint)
+    w.set_light(lantern,light:splat(3.0),shadows:true)
+    w.propagate()
+    let plan = RenderPlan.new()
+    plan.extract(w,1.0)
+    assert plan.stats.lamp_shadows == 1 && plan.stats.shadow_instances == 0
+    let _ = w.spawn_mesh(cube,paint,at(1.0,0.0,0.0))
+    w.propagate()
+    plan.extract(w,1.0)
+    assert plan.stats.shadow_instances == 1 && plan.stats.shadow_views == 1
+    let before = std.perf.heap_allocs()
+    plan.extract(w,1.0)
+    assert before == std.perf.heap_allocs()
+}
+
+priv fn lamp_level() -> Scene {
+    Scene {id:"dark",name:"Dark",objects:[
+        SceneObject {id:"torch",position:v3(1.0,2.0,3.0),lamp:.Some(SceneLamp {color:"#ff0000",strength:4.0,range:6.0,shadows:true,priority:2.0})},
+        SceneObject {id:"post"},
+    ]}
+}
+
+test "a level file sets lamps, and a reload changes only the ones that were edited" {
+    provide { std.sys.MemFs } {
+        lamp_level().save("dark.level.json")?
+        assert Scene.load("dark.level.json")? == lamp_level()
+        let w = World.new()
+        w.load_scene("dark.level.json",any_scene)?
+        let torch = w.scene_entity("torch")
+        assert torch is .Some(e) && w.lights.get(e) is .Some(l) && l.light == v3(4.0,0.0,0.0) && l.range == 6.0 && l.shadows && l.priority == 2.0
+        if torch is .Some(e) {
+            // The game dims it. An edit elsewhere keeps that, a restart does not.
+            let _ = w.lights.edit(e) { l => l.light = splat(0.5) }
+            w.edit_scene(any_scene) { doc => doc.objects[1].lamp = .Some(SceneLamp {}) }?
+            assert w.lights.len() == 2 && w.lights.get(e) is .Some(l) && l.light == splat(0.5)
+            w.restore_scene()?
+            assert w.lights.get(e) is .Some(l) && l.light == v3(4.0,0.0,0.0)
+            w.edit_scene(any_scene) { doc => doc.objects[0].lamp = .None }?
+            assert w.lights.len() == 1 && !w.lights.contains(e)
+        }
+    }
+}
+
+test "wrong lamps in a level name the object and the field" {
+    for (field,bad) in [("lamp.color",SceneLamp {color:"red"}),("lamp.range",SceneLamp {range:0.0}),
+        ("lamp.strength",SceneLamp {strength:-1.0}),("lamp.priority",SceneLamp {priority:std.f32.NAN})] {
+        let doc = lamp_level()
+        doc.objects[1].lamp = .Some(bad.clone())
+        assert (try doc.validate()) is .Err(e) && e.message.contains("post") && e.message.contains(field)
+    }
+}

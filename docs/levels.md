@@ -44,12 +44,16 @@ Both games accept `--level FILE`.
 |---|---|
 | `settings` | Numbers for the game's own rules, read with `doc.setting("speed", 5.2)` |
 | `meshes` | `box`, `sphere`, `cylinder` or `torus` with sizes in metres |
-| `materials` | `#RRGGBB` color, `metallic`, `roughness`, `emission` and an optional PNG `texture` |
+| `materials` | `#RRGGBB` color, `metallic`, `roughness`, `emission`, `opacity` below 1 for [see-through](effects.md#see-through-meshes) ones, and optional PNGs: `texture`, `normal_texture` with `normal_scale`, `surface_texture` and `emission_texture`. See [maps](rendering.md#maps) |
 | `prefabs` | A `.glb` model, or a `.prefab.json` list of mesh parts |
+| `areas` | Rooms with light of their own from all sides, so that they don't reflect the sky: a box (`center`, `half`, `turn`, `fade`), three colors (`horizon`, `zenith`, `ground`) or a `panorama` PNG, and `light`. See [areas](rendering.md#light-from-all-sides) |
 | `objects` | Everything placed in the level |
 
-Every object needs a unique `id`. The rest is optional: `role` and `target` are for the game's own rules, `parent` attaches to another object, and `rotation` is a quaternion. A `body` has a `shape` (`box`, `sphere`, `capsule`, `plane`), a `motion` (`static`, `kinematic`, `dynamic`) and the usual [physics](physics.md) settings. Objects with a body must be roots.
+An area, for example: `{"id": "vault", "center": {"x":0,"y":1.6,"z":-5}, "half": {"x":4,"y":1.6,"z":5}, "fade": {"x":0.3,"y":0.3,"z":0.3}, "horizon": "#5a4632", "zenith": "#1c1815", "ground": "#4a3a28", "light": 0.6}`.
 
+Every object needs a unique `id`. The rest is optional: `role` and `target` are for the game's own rules, `parent` attaches to another object, and `rotation` is a quaternion. A `lamp` shines from the middle of its object. A `body` has a `shape` (`box`, `sphere`, `capsule`, `plane`), a `motion` (`static`, `kinematic`, `dynamic`) and the usual [physics](physics.md) settings. Objects with a body must be roots.
+
+- `lamp` has a `color`, a `strength`, a `range` in metres, `shadows` (off by default) and a `priority` for when more lamps ask for a shadow than the [quality](rendering.md#lamps-and-shadows) allows: `"lamp": {"color": "#ff9a48", "strength": 6.0, "range": 7.0, "shadows": true}`.
 - `travel` moves a kinematic body along `delta` and back, once per `period` seconds, on the fixed simulation clock.
 - `hinge` joins a dynamic body to the `anchor` object. `anchor_a` and `anchor_b` are the pivot measured from each body's center and must meet. `min` and `max` are radians, `speed` and `force` drive the motor.
 
@@ -64,8 +68,10 @@ Objects are matched by `id`.
 | Nothing about this object | Same entity, pose, velocity, visibility and joint |
 | Position, rotation, scale or travel | Moved to the new pose, at rest |
 | Body settings | New collider and mass. Velocity stays if the motion type and pose did not change |
+| Lamp | New light, nothing else. A lamp that the game changed keeps that until its record changes |
 | Mesh, material, texture or color | New look, nothing else |
 | Prefab contents | Its parts are rebuilt under the same entity |
+| Areas | New light at once |
 | Hinge, or the pose of either side | New joint. The door keeps its current angle |
 | Object added or removed | Spawned or despawned |
 

@@ -1,0 +1,72 @@
+namespace vena
+
+test "a Metal compiler report names the shader, the line and its text" {
+    let source = "#include <metal_stdlib>\nusing namespace metal;\nfloat3 broken = nothing;\n"
+    let e = shader_problem("sky_fs",source,"program_source:3:17: error: use of undeclared identifier 'nothing'\nfloat3 broken = nothing;\n                ^\n")
+    assert e.message == "Metal shader sky_fs, line 3 of msl_sky_fs in vena/src/shaders.blood: use of undeclared identifier 'nothing'\n    float3 broken = nothing;"
+    // Reports that look different are passed on whole.
+    assert shader_problem("sky_fs",source,"out of memory").message == "Metal shader sky_fs: out of memory"
+    assert shader_problem("sky_fs",source,"link: error: no main").message == "Metal shader sky_fs: link: error: no main"
+}
+
+test "every shader is embedded for both backends under its own name" {
+    for s in ALL_SHADERS {
+        let name = shader_name(s)
+        let text = shader_metal(s)
+        assert text.contains(" $name(") && text.contains("using namespace metal;")
+        let code = std.enc.base64_decode_vec(shader_spirv(s),.Standard)?
+        assert code.len()%4 == 0 && std.bytes.load_u32_le(code,0) == 0x07230203
+    }
+}
+
+test "maps split batches and choose the mapped shaders, plain materials do not" {
+    let w = World.new()
+    w.camera.eye = v3(0.0,0.0,6.0)
+    let ball = w.assets.add_mesh(sphere(0.5))
+    let image = w.assets.add_texture(Texture {width:1,height:1,rgba:[128,128,255,255]})
+    let _ = w.spawn_mesh(ball,w.assets.add_material(Material {}))
+    let _ = w.spawn_mesh(ball,w.assets.add_material(Material {texture:.Some(image)}))
+    let _ = w.spawn_mesh(ball,w.assets.add_material(Material {normal_texture:.Some(image),normal_scale:0.5}))
+    let _ = w.spawn_mesh(ball,w.assets.add_material(Material {surface_texture:.Some(image),alpha_cutoff:0.5}))
+    let _ = w.spawn_mesh(ball,w.assets.add_material(Material {emission_texture:.Some(image)}))
+    w.propagate()
+    let plan = RenderPlan.new()
+    plan.extract(w,1.0)
+    let programs = [b.program for b in plan.color.batches]
+    assert programs == [0,0,MAPPED,MASKED+MAPPED,MAPPED]
+    assert plan.color.batches[2].instances[0].maps.x == 0.5
+    // A light only cares about cutouts, so the other four share one draw.
+    assert plan.stats.shadow_draws == 2
+}
+
+test "lamps go beyond four, up to what the quality allows" {
+    let w = World.new()
+    for i in 0..300 { let _ = w.spawn_light(v3((i%10).to_f32()*0.1,0.0,0.0),light:splat(1.0)) }
+    let _ = w.spawn_light(Vec3 {},light:splat(1.0),range:0.0)
+    w.propagate()
+    let plan = RenderPlan.new()
+    for (quality,count) in [(Quality.Low,64u64),(.Medium,128),(.High,256)] {
+        w.quality = quality
+        plan.extract(w,1.0)
+        assert plan.lamps.rows.len() == count*2 && lamp_part(plan).count.x == count.to_f32()
+    }
+    let few = World.new()
+    for i in 0..10 { let _ = few.spawn_light(v3(i.to_f32(),0.0,0.0),light:splat(1.0)) }
+    few.propagate()
+    plan.extract(few,1.0)
+    assert plan.lamps.rows.len() == 20 && same_row(plan.lamps.rows[10],v4(5.0,0.0,0.0,8.0))
+}
+
+test "each quality costs no more than the next" {
+    let a = Quality.Low.level()
+    let b = Quality.Medium.level()
+    let c = Quality.High.level()
+    for (low,high) in [(a,b),(b,c)] {
+        assert low.samples <= high.samples && low.sun_shadow <= high.sun_shadow && low.lamps <= high.lamps
+        assert low.cascades <= high.cascades && low.lamp_shadows <= high.lamp_shadows && low.lamp_shadow_size <= high.lamp_shadow_size && low.reflections <= high.reflections
+        assert low.particles <= high.particles && low.decals <= high.decals
+    }
+    // High leaves the defaults of Graphics as they are.
+    assert c.samples >= Graphics {}.samples && c.sun_shadow >= Graphics {}.shadow_size && c.cascades <= CASCADES
+    assert World.new().quality == .High
+}

@@ -1,0 +1,112 @@
+namespace vena
+
+// Pictures of a running app without a window. One renderer draws all of them, so
+// whatever carries over from frame to frame is in them: smoothing, and an eye that
+// gets used to the light. The clock is the app's own, so the same app and the same
+// steps give the same pictures every time.
+
+@derive(Copy)
+pub struct Film {
+    width: u64 = 1280,
+    height: u64 = 720,
+    graphics: Graphics = Graphics {},
+    /// Seconds between two frames.
+    step: f64 = 0.016666666666666666,
+}
+
+/// Four bytes for each pixel, from the top left: blue, green, red and 255.
+pub struct Shot { width: u64, height: u64, bgra: Vec<u8> }
+pub fn Shot.png(s: Shot) -> Vec<u8> { png_bgra(s.width,s.height,s.bgra) }
+
+/// Step the app once for each frame and draw it. `each` gets the pictures whose
+/// number is a multiple of `every`, starting with the first, which has number 0.
+pub fn film<G: std.Storable>(mut app: App<G>, f: Film, frames: u64, every: u64, each: (mut App<G>, u64, Shot) -> () from {})
+    needs { Platform } fails { EngineError } {
+    if frames == 0 || every == 0 || f.width == 0 || f.height == 0 || f.width > 8192 || f.height > 8192 {
+        fail EngineError { message: "A film needs frames and a size of at most 8192 pixels" }
+    }
+    let input = Input { aspect: f.width.to_f32()/f.height.to_f32() }
+    app.start()
+    if std.os.target() is .MacOs {
+        let session = pool()
+        defer Platform.drain(session)
+        let device = open_device()?
+        let r = open_renderer(device,f.graphics)?
+        defer close_renderer(mut r)
+        let dst = Platform.auto(new_texture(device,width:f.width,height:f.height,format:SRGB_BGRA,shared:true,usage:4)?)
+        let plan = RenderPlan.new()
+        for i in 0..frames {
+            let p = pool()
+            defer Platform.drain(p)
+            app.step(f.step,input)
+            render_frame(mut r,mut app.world,mut plan,dst,.None)?
+            if i%every != 0 { continue }
+            flush_renderer(mut r)?
+            each(mut app,i,metal_shot(dst,f.width,f.height))
+        }
+    } else {
+        if !Platform.init_sdl(32) { fail sdl_failure("Initialize SDL") }
+        defer Platform.quit_sdl()
+        let device = vk_need(Platform.create_gpu(2,false,c"vulkan"),"Open Vulkan")?
+        defer Platform.destroy_gpu(device)
+        let r = open_vk(device,VK_RGBA,f.graphics)?
+        defer close_vk(mut r)
+        let s = open_shots(device,f.width,f.height)?
+        defer close_shots(s)
+        let plan = RenderPlan.new()
+        for i in 0..frames {
+            app.step(f.step,input)
+            vk_draw(s,mut r,mut app.world,mut plan,i%every == 0)?
+            if i%every == 0 { each(mut app,i,vk_shot(s)?) }
+        }
+    }
+}
+
+priv fn metal_shot(dst: Id, width: u64, height: u64) -> Shot needs { Platform } {
+    let bgra = Vec.zeroed_u8(width*height*4)
+    Platform.read_pixels(dst,mut bgra,width*4,Region { width, height },0)
+    Shot { width, height, bgra: move bgra }
+}
+
+@derive(Copy)
+priv struct VkShots { device: u64, width: u64, height: u64, dst: u64, buffer: u64 }
+
+priv fn open_shots(device: u64, width: u64, height: u64) -> VkShots needs { Platform } fails { EngineError } {
+    let dst = vk_texture(device,width:width.to_u32(),height:height.to_u32(),format:VK_RGBA,usage:2)?
+    errdefer Platform.free_texture(device,dst)
+    let buffer = vk_need(Platform.transfer_buffer(device,BufferInfo {usage:1,size:(width*height*4).to_u32()}),"Allocate readback")?
+    VkShots { device, width, height, dst, buffer }
+}
+priv fn close_shots(s: VkShots) needs { Platform } {
+    Platform.free_transfer(s.device,s.buffer)
+    Platform.free_texture(s.device,s.dst)
+}
+
+/// Draw one frame, and bring it back to the CPU if `keep` says so.
+priv fn vk_draw(s: VkShots, mut r: Renderer, mut w: World, mut plan: RenderPlan, keep: bool) needs { Platform } fails { EngineError } {
+    let cmd = vk_need(Platform.begin_gpu(s.device),"Begin capture")?
+    vk_frame(mut r,mut w,mut plan,cmd,s.dst,s.width.to_u32(),s.height.to_u32()) catch {
+        e => {
+            let _ = Platform.cancel(cmd)
+            fail e
+        },
+    }
+    if keep {
+        let pass = Platform.begin_copy(cmd)
+        let src = TextureRegion {texture:s.dst,width:s.width.to_u32(),height:s.height.to_u32()}
+        Platform.download_texture(pass,src,ImageTransfer {buffer:s.buffer,pitch:s.width.to_u32(),rows:s.height.to_u32()})
+        Platform.end_copy(pass)
+    }
+    if !Platform.submit(cmd) || (keep && !Platform.wait_idle(s.device)) { fail sdl_failure("Complete readback") }
+}
+
+/// What the last vk_draw kept.
+priv fn vk_shot(s: VkShots) -> Shot needs { Platform } fails { EngineError } {
+    let size = s.width*s.height*4
+    let address = vk_need(Platform.map_transfer(s.device,s.buffer,false),"Map readback")?
+    let pixels = Vec.zeroed_u8(size)
+    let _ = Platform.copy_pixels(mut pixels,address,size)
+    Platform.unmap_transfer(s.device,s.buffer)
+    for i in 0..(s.width*s.height) { pixels.swap(i*4,i*4+2) }
+    Shot { width: s.width, height: s.height, bgra: move pixels }
+}

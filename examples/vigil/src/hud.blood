@@ -1,12 +1,7 @@
 namespace vigil
 
 priv const EDGE: f32 = 32.0
-priv const PAD: f32 = 20.0
 priv const METER: f32 = 260.0
-
-priv fn quiet(mut hud: vena.Hud, x: f32, y: f32, text: str, align: vena.Align = .Left) {
-    hud.text(x,y,text,size: 15.0,opacity: 0.62,align: align)
-}
 
 /// Health as one line. What a hit took stays for a moment.
 priv fn meter(mut hud: vena.Hud, x: f32, y: f32, width: f32, share: f32, trail: f32, opacity: f32) {
@@ -15,37 +10,22 @@ priv fn meter(mut hud: vena.Hud, x: f32, y: f32, width: f32, share: f32, trail: 
     hud.rect(x,y,width*share.clamp(0.0,1.0),6.0,color: vena.splat(1.0),opacity: opacity,radius: 3.0)
 }
 
-// About how wide a label is. The faces of the two hosts differ by a tenth.
-priv fn width_of(text: str, size: f32) -> f32 { text.len().to_f32()*size*0.6 }
-
-/// One key and what it does, in the middle at the bottom.
-priv fn prompt(mut hud: vena.Hud, canvas: f32, key: str, text: str, opacity: f32) {
-    if text.is_empty() || opacity <= 0.0 { return }
-    let chip = if key.is_empty() { 0.0 } else { width_of(key,15.0)+20.0 }
-    let total = chip+width_of(text,18.0)+(if chip > 0.0 { 12.0 } else { 0.0 })
-    let x = (canvas-total)*0.5
-    let y = hud.height-84.0
-    hud.rect(x-14.0,y-13.0,total+28.0,50.0,color: vena.srgb(0x0a0a0a),opacity: 0.62*opacity,radius: 14.0)
-    if chip > 0.0 {
-        hud.rect(x,y-2.0,chip,28.0,color: vena.splat(1.0),opacity: 0.94*opacity,radius: 7.0)
-        hud.text(x+chip*0.5,y+17.5,key,size: 15.0,color: vena.srgb(0x0a0a0a),opacity: opacity,align: .Center)
-    }
-    hud.text(x+total,y+18.5,text,size: 18.0,opacity: opacity,align: .Right)
-}
-
 /// What to say now: something to use first, then the next thing to learn.
-priv fn advice(w: vena.World, g: Vigil, pad: bool) -> (str,str) {
-    let key = labels(g.actions,pad)
+priv fn advice(w: vena.World, g: Vigil, device: vena.InputDevice) -> (str,str) {
+    let key = labels(g.actions,device)
     if g.now.phase == .Won { return if g.now.since > 3.0 { (key.restart.clone(),"Play again") } else { ("","") } }
     if g.now.phase == .Defeated { return ("","") }
     if g.now.player.act == .Use { return ("","") }
     if g.usable(w) is .Some(u) {
         if u == .Lever { return (key.use.clone(),"Pull the lever") }
+        if u == .Lamp { return (key.use.clone(),"Light the lamp") }
         return if g.now.guard.up() { ("","The guard still stands") } else { (key.use.clone(),"Light the fire") }
     }
     let did = g.now.learned
+    if g.now.looked < 0.35 && !did.pull { return (key.look.clone(),"Look around") }
     if !did.walk { return (key.go.clone(),"Run") }
     let at = middle(w,g.now.player.body)
+    if !g.now.kindled && at.y < g.course.wick.y && flat(g.course.grille.at.sub(at)).length() < 3.0 { return ("","The grille lifts when the lamp burns") }
     for p in g.course.route {
         if p.step != .Leap || flat(p.at.sub(at)).length() > 3.6 { continue }
         // Short of the far side, a wall is all there is to see from below.
@@ -66,11 +46,11 @@ priv fn advice(w: vena.World, g: Vigil, pad: bool) -> (str,str) {
     ("","")
 }
 
-priv struct Labels { go: str, jump: str, attack: str, aim: str, use: str, restart: str }
-priv fn labels(a: vena.Actions, pad: bool) -> Labels {
+priv struct Labels { look: str, go: str, jump: str, attack: str, aim: str, use: str, restart: str }
+priv fn labels(a: vena.Actions, device: vena.InputDevice) -> Labels {
     Labels {
-        go: move_label(a,pad), jump: slot_label(a,"jump",pad), attack: slot_label(a,"attack",pad),
-        aim: slot_label(a,"aim",pad), use: slot_label(a,"use",pad), restart: slot_label(a,"restart",pad),
+        look: if device == .Gamepad { "Right stick" } else { "Mouse" }, go: a.label("move",device), jump: a.label("jump",device),
+        attack: a.label("attack",device), aim: a.label("aim",device), use: a.label("use",device), restart: a.label("restart",device),
     }
 }
 
@@ -78,39 +58,6 @@ priv fn in_view(w: vena.World, g: Vigil) -> bool {
     let from = middle(w,g.now.player.body).add(v(0.0,0.6,0.0))
     let away = middle(w,g.now.guard.body).add(v(0.0,0.4,0.0)).sub(from)
     w.cast(vena.Ray { origin: from, direction: away },distance: 20.0,ignore: .Some(g.now.player.body)) is .Some(hit) && hit.entity == g.now.guard.body
-}
-
-priv const SHEET: f32 = 620.0
-priv const LINE: f32 = 30.0
-
-priv fn controls_screen(mut hud: vena.Hud, g: Vigil, pad: bool, canvas: f32) {
-    let height = 150.0+ROWS.len().to_f32()*LINE
-    let x = (canvas-SHEET)*0.5
-    let y = (hud.height-height)*0.5
-    let (first,second) = (x+318.0,x+460.0)
-    hud.rect(x,y,SHEET,height,color: vena.srgb(0x161616),opacity: 0.94,radius: 16.0)
-    hud.text(x+PAD+8.0,y+44.0,"Controls",size: 22.0)
-    quiet(mut hud,first,y+44.0,"Keyboard")
-    quiet(mut hud,second,y+44.0,"Controller")
-    for i in 0..ROWS.len() {
-        let top = y+64.0+i.to_f32()*LINE
-        let base = top+20.0
-        let here = i == g.menu.row
-        if here { hud.rect(x+8.0,top,SHEET-16.0,LINE,color: vena.splat(1.0),opacity: 0.1,radius: 8.0) }
-        hud.text(x+PAD+8.0,base,ROWS[i].1,size: 15.0,opacity: if here { 1.0 } else { 0.82 })
-        if ROWS[i].0 == SHAKE { hud.text(first,base,if g.menu.shake { "On" } else { "Off" },size: 15.0) }
-        else if here && g.menu.listening { hud.text(first,base,"Press a key or a button",size: 15.0,color: vena.srgb(0xff8a6b)) }
-        else {
-            hud.text(first,base,slot_label(g.actions,ROWS[i].0,false),size: 15.0)
-            hud.text(second,base,slot_label(g.actions,ROWS[i].0,true),size: 15.0)
-        }
-    }
-    let foot = y+height-50.0
-    hud.text(x+PAD+8.0,foot,g.menu.note,size: 15.0)
-    let hint = if g.menu.listening { if pad { "Menu cancels" } else { "Esc cancels" } }
-        else if pad { "A / Cross changes,  X / Square resets,  B / Circle closes" }
-        else { "Enter changes,  Backspace resets,  Esc closes" }
-    quiet(mut hud,x+PAD+8.0,foot+26.0,hint)
 }
 
 /// Red at the edges for a moment, so a hit reads without sound.
@@ -126,11 +73,14 @@ priv fn edges(mut hud: vena.Hud, canvas: f32, rgb: u32, strength: f32) {
 
 priv fn interface(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     let dt = frame.time.delta
-    let aspect = frame.input.aspect.max(0.1)
-    w.hud.clear()
-    w.hud.height = (800.0/aspect).max(720.0)
-    let canvas = w.hud.height*aspect
-    let pad = frame.input.device == .Gamepad
+    let s = g.settings
+    w.quality = s.quality
+    w.audio.volume = s.volume.to_f32()/100.0
+    w.audio.buses = vena.BusVolumes { effects: s.level(.Effects), voice: s.level(.Voice), music: s.level(.Music), interface: s.level(.Interface) }
+    let screen = s.screen(frame.input.aspect)
+    screen.begin(mut w.hud)
+    let canvas = screen.width()
+    let device = frame.input.device
     let (mine,his) = (g.now.health(g.now.player.body),g.now.health(g.now.guard.body))
     let slow = 1.0-std.f32.exp(-3.5*dt)
     g.look.mine = if mine > g.look.mine { mine } else { g.look.mine+(mine-g.look.mine)*slow }
@@ -140,15 +90,17 @@ priv fn interface(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     let dark = if g.now.phase == .Defeated { ((g.now.since-g.tuning.defeat+0.7)/0.6).clamp(0.0,1.0) } else { g.look.wake }
     if dark > 0.0 { w.hud.rect(0.0,0.0,canvas,w.hud.height,color: vena.splat(0.0),opacity: dark) }
     if g.menu.open {
-        controls_screen(mut w.hud,g,pad,canvas)
+        g.menu.draw(mut w.hud,g.actions,screen,device)
         return
     }
-    if g.now.phase != .Won { meter(mut w.hud,EDGE,w.hud.height-EDGE-6.0,METER,mine,g.look.mine,1.0-dark) }
+    // Larger text needs the whole width at the bottom, so the line moves up.
+    let low = if s.text == 100 { w.hud.height-EDGE-6.0 } else { EDGE }
+    if g.now.phase != .Won { meter(mut w.hud,EDGE,low,METER.min((canvas-1.3*METER)*0.5-2.0*EDGE),mine,g.look.mine,1.0-dark) }
     // The guard's line is there once the two have met.
     let met = g.now.guard.up() && (g.now.foe.state != .Patrol || his < 1.0)
     g.look.met += ((if met { 1.0f32 } else { 0.0 })-g.look.met)*(1.0-std.f32.exp(-7.0*dt))
     if g.look.met > 0.02 { meter(mut w.hud,(canvas-1.3*METER)*0.5,EDGE,1.3*METER,his,g.look.his,g.look.met*(1.0-dark)) }
-    let (key,text) = advice(w,g,pad)
+    let (key,text) = advice(w,g,device)
     if text != g.look.said || key != g.look.key {
         // Gone first, then the next one.
         g.look.saying = (g.look.saying-8.0*dt).max(0.0)
@@ -157,5 +109,10 @@ priv fn interface(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
             g.look.said = text.clone()
         }
     } else { g.look.saying = (g.look.saying+6.0*dt).min(1.0) }
-    prompt(mut w.hud,canvas,g.look.key,g.look.said,g.look.saying*(1.0-dark))
+    let top = w.hud.prompt(screen,g.look.key,g.look.said,g.look.saying*(1.0-dark))
+    let camera = w.camera
+    g.look.subtitles.speech = s.subtitles
+    g.look.subtitles.captions = s.captions
+    g.look.subtitles.tick(dt,camera)
+    g.look.subtitles.draw(mut w.hud,screen,camera,top)
 }

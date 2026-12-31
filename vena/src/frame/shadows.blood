@@ -1,0 +1,309 @@
+namespace vena
+
+// Lights: every shadow map. GLSL side: shadow.glsl, depth.vert and depth.frag.
+//
+// The sun draws either the one map a game places itself, or cascades: squares
+// around the eye, each wider and coarser than the last, side by side in one
+// image. Lamps share a second image with six square faces in a row for each.
+// Every square is a ShadowView with a draw list of its own.
+
+priv const CASCADES: u64 = 4
+/// Texels at the edge of a cascade that only the filter reads.
+priv const CASCADE_MARGIN: f32 = 7.0
+/// The same for the face of a lamp.
+priv const FACE_MARGIN: f32 = 8.0
+priv const LAMP_NEAR: f32 = 0.05
+
+@repr(C) @derive(Copy)
+priv struct ShadowPart { clip: [Mat4; 4], splits: Vec4, sun: Vec4, center: Vec4, texels: Vec4, lamps: Vec4 }
+
+/// One square of a shadow map, and what is drawn into it.
+priv struct ShadowView {
+    list: DrawList,
+    clip: Mat4 = Mat4 {},
+    /// Which square of the image.
+    column: u64 = 0,
+    row: u64 = 0,
+    /// Where its instances begin in the instance buffer.
+    start: u64 = 0,
+}
+
+@derive(Copy)
+priv struct Cascade {
+    /// How far from the center it is read, and how far it is drawn.
+    reach: f32 = 0.0, half: f32 = 0.0, texel: f32 = 0.0,
+    /// The middle in the sun's own axes, and the caster nearest to the sun.
+    x: f32 = 0.0, y: f32 = 0.0, top: f32 = 0.0, bottom: f32 = 0.0,
+}
+
+@derive(Copy)
+priv struct ShadowLamp { owner: Entity, place: Vec3, range: f32, faces: [bool; 6] }
+
+/// What the shadows of one frame look like, before and after the casters are known.
+priv struct ShadowPlan {
+    /// Pixels across one square. The renderer sets both from Graphics and Quality.
+    sun_tile: u64 = 2048, lamp_tile: u64 = 512,
+    /// Rows in the lamp image, which stay the same while lamps come and go.
+    lamp_rows: u64 = 0,
+    count: u64 = 0,
+    center: Vec3 = Vec3 {},
+    toward: Vec3 = Vec3 {}, right: Vec3 = Vec3 {}, up: Vec3 = Vec3 {},
+    cascades: [Cascade; 4] = [Cascade {}; 4],
+    lamps: Vec<ShadowLamp> = [],
+    /// First the cascades, then six for each lamp. Kept between frames for their memory.
+    views: Vec<ShadowView> = [],
+    used: u64 = 0,
+    instances: u64 = 0,
+    /// Views that the caster in hand is drawn into.
+    hits: Vec<u64> = [],
+}
+
+/// The point that detail gathers around.
+priv fn view_center(c: Camera) -> Vec3 { if c.ortho_height > 0.0 { c.target } else { c.eye } }
+
+/// Each cascade reaches the same number of times farther than the one before.
+priv fn cascade_reach(i: u64, count: u64, distance: f32) -> f32 {
+    if i+1 >= count { return distance }
+    let first = std.f32.min(8.0,distance*0.2)
+    first*std.f32.pow(distance/first,i.to_f32()/(count-1).to_f32())
+}
+
+/// A cascade is centered on the eye, so turning the camera changes nothing in
+/// it. It moves by whole texels, so a shadow edge falls on the same texels again.
+priv fn plan_cascades(mut s: ShadowPlan, w: World) {
+    s.count = 0
+    let sun = w.sun
+    if !sun.shadows || !sun.shadow_distance.is_finite() || sun.shadow_distance <= 0.0 { return }
+    s.count = std.num.min(w.quality.level().cascades,CASCADES)
+    s.center = view_center(w.camera)
+    s.toward = sun.direction.unit()
+    let axes = look_at(s.toward,Vec3 {},v3(0.0,1.0,0.0))
+    s.right = v3(axes.x.x,axes.y.x,axes.z.x)
+    s.up = v3(axes.x.y,axes.y.y,axes.z.y)
+    let tile = s.sun_tile.to_f32()
+    for i in 0..s.count {
+        let reach = cascade_reach(i,s.count,sun.shadow_distance)
+        let half = reach*tile/(tile-2.0*CASCADE_MARGIN)
+        let texel = 2.0*half/tile
+        let height = s.center.dot(s.toward)
+        s.cascades[i] = Cascade {
+            reach, half, texel, top: height+half, bottom: height-half,
+            x: std.f32.floor(s.center.dot(s.right)/texel)*texel, y: std.f32.floor(s.center.dot(s.up)/texel)*texel,
+        }
+    }
+}
+
+priv fn cascade_clip(s: ShadowPlan, i: u64) -> Mat4 {
+    let c = s.cascades[i]
+    let depth = c.top-c.bottom
+    let x = s.right.mul(1.0/c.half)
+    let y = s.up.mul(1.0/c.half)
+    let z = s.toward.mul(-1.0/depth)
+    Mat4 {
+        x: v4(x.x,y.x,z.x,0.0), y: v4(x.y,y.y,z.y,0.0), z: v4(x.z,y.z,z.z,0.0),
+        w: v4(-c.x/c.half,-c.y/c.half,c.top/depth,1.0),
+    }
+}
+
+priv fn face_direction(face: u64) -> Vec3 {
+    let side: f32 = if face%2 == 0 { 1.0 } else { -1.0 }
+    if face < 2 { v3(side,0.0,0.0) } else if face < 4 { v3(0.0,side,0.0) } else { v3(0.0,0.0,side) }
+}
+priv fn face_share(s: ShadowPlan) -> f32 { 1.0-2.0*FACE_MARGIN/s.lamp_tile.to_f32() }
+
+/// lampShadow in shadow.glsl works out the same place without the matrix.
+priv fn lamp_face(s: ShadowPlan, lamp: ShadowLamp, face: u64) -> Mat4 {
+    let share = face_share(s)
+    let sz = lamp.range/(LAMP_NEAR-lamp.range)
+    let lens = Mat4 { x: v4(share,0.0,0.0,0.0), y: v4(0.0,share,0.0,0.0), z: v4(0.0,0.0,sz,-1.0), w: v4(0.0,0.0,sz*LAMP_NEAR,0.0) }
+    let up = if face == 2 || face == 3 { v3(0.0,0.0,1.0) } else { v3(0.0,1.0,0.0) }
+    lens.mul(look_at(lamp.place,lamp.place.add(face_direction(face)),up))
+}
+
+/// Does any part of what a face covers show in the picture? If not, nobody can
+/// see its shadows, and it is not drawn.
+priv fn face_shows(camera: Frustum, lamp: ShadowLamp, face: u64) -> bool {
+    let ahead = face_direction(face).mul(lamp.range)
+    let a = v3(ahead.y.abs(),ahead.z.abs(),ahead.x.abs())
+    let b = v3(ahead.z.abs(),ahead.x.abs(),ahead.y.abs())
+    let points = [
+        lamp.place, lamp.place.add(ahead).add(a).add(b), lamp.place.add(ahead).add(a).sub(b),
+        lamp.place.add(ahead).sub(a).add(b), lamp.place.add(ahead).sub(a).sub(b),
+    ]
+    for plane in [camera.left,camera.right,camera.top,camera.bottom,camera.near,camera.far] {
+        let seen = false
+        for p in points { if plane.xyz().dot(p)+plane.w >= -0.01 { seen = true } }
+        if !seen { return false }
+    }
+    true
+}
+
+/// Call after the lamps are chosen and before the casters.
+priv fn open_views(mut s: ShadowPlan, camera: Frustum, meshes: u64) {
+    s.used = s.count+6*s.lamps.len()
+    s.instances = 0
+    while s.views.len() < s.used { s.views.push(ShadowView { list: empty_list() }) }
+    for i in 0..s.used {
+        reset_list(mut s.views[i].list,meshes)
+        if i < s.count {
+            let columns = cascade_columns(s.count)
+            s.views[i].column = i%columns
+            s.views[i].row = i/columns
+            continue
+        }
+        let row = (i-s.count)/6
+        let face = (i-s.count)%6
+        s.lamps[row].faces[face] = face_shows(camera,s.lamps[row],face)
+        s.views[i].column = face
+        s.views[i].row = row
+        s.views[i].clip = lamp_face(s,s.lamps[row],face)
+    }
+}
+
+priv fn cascade_columns(count: u64) -> u64 { if count == 4 { 2 } else { std.num.max(count,1) } }
+priv fn cascade_rows(count: u64) -> u64 { if count == 4 { 2 } else { 1 } }
+
+/// A shadow falls away from the sun without end. It can be seen unless it
+/// starts outside one side of the picture and never comes back in.
+priv fn shadow_shows(camera: Frustum, b: Bounds, toward: Vec3) -> bool {
+    for p in [camera.left,camera.right,camera.top,camera.bottom,camera.near,camera.far] {
+        if !inside(p,b) && p.xyz().dot(toward) >= 0.0 { return false }
+    }
+    true
+}
+
+/// Find the views that a caster belongs in, and remember them in `hits`.
+priv fn find_views(mut s: ShadowPlan, camera: Frustum, owner: Entity, b: Bounds) {
+    s.hits.clear()
+    if s.count > 0 && shadow_shows(camera,b,s.toward) {
+        let height = b.center.dot(s.toward)
+        let from = b.center.sub(s.center)
+        let along = from.dot(s.toward)
+        let aside = from.sub(s.toward.mul(along)).length()
+        for i in 0..s.count {
+            let half = s.cascades[i].half
+            if aside > half+b.radius || along+b.radius < -half { continue }
+            s.cascades[i].top = s.cascades[i].top.max(height+b.radius)
+            s.hits.push(i)
+        }
+    }
+    for l in 0..s.lamps.len() {
+        let lamp = s.lamps[l]
+        // The glass of a lantern would keep all of its light inside.
+        if lamp.owner == owner { continue }
+        let d = b.center.sub(lamp.place)
+        if d.length() > lamp.range+b.radius { continue }
+        for face in 0..6 {
+            if !lamp.faces[face] { continue }
+            let ahead = d.dot(face_direction(face))
+            // The three parts along the axes, without the one that is ahead.
+            let u = if face < 2 { d.y.abs() } else { d.x.abs() }
+            let v = if face < 4 { d.z.abs() } else { d.y.abs() }
+            if u.max(v) <= 1.12*ahead.max(0.0)+1.5*b.radius && ahead+b.radius > 0.0 { s.hits.push(s.count+l*6+face) }
+        }
+    }
+}
+
+/// Every caster is known. `first` is where the first instance goes in the buffer.
+priv fn close_views(mut s: ShadowPlan, first: u64) {
+    for i in 0..s.count { s.views[i].clip = cascade_clip(s,i) }
+    for i in 0..s.used {
+        s.views[i].start = first+s.instances
+        s.instances += s.views[i].list.count
+    }
+}
+
+priv fn shadow_part(w: World, plan: RenderPlan) -> ShadowPart {
+    let s: view ShadowPlan = plan.shadows
+    let part = ShadowPart {
+        clip: [plan.light_clip; 4], splits: Vec4 {}, sun: Vec4 {}, center: s.center.extend(0.0), texels: Vec4 {},
+        lamps: v4(face_share(s),2.0/(s.lamp_tile.to_f32()-2.0*FACE_MARGIN),std.num.max(s.lamp_rows,1).to_f32(),LAMP_NEAR),
+    }
+    if s.count == 0 {
+        part.sun.x = if w.sun.shadows && plan.shadow.count > 0 { 1.0 } else { 0.0 }
+        return part
+    }
+    part.sun = v4(1.0,s.count.to_f32(),0.0,0.0)
+    let across = 1.0/cascade_columns(s.count).to_f32()
+    let down = 1.0/cascade_rows(s.count).to_f32()
+    for i in 0..s.count {
+        let v: view ShadowView = s.views[i]
+        // From clip space to this square of the image.
+        let place = Mat4 {
+            x: v4(0.5*across,0.0,0.0,0.0), y: v4(0.0,-0.5*down,0.0,0.0),
+            w: v4((v.column.to_f32()+0.5)*across,(v.row.to_f32()+0.5)*down,0.0,1.0),
+        }
+        part.clip[i] = place.mul(v.clip)
+    }
+    let c = s.cascades
+    part.splits = v4(c[0].reach,c[1].reach,c[2].reach,c[3].reach)
+    part.texels = v4(c[0].texel,c[1].texel,c[2].texel,c[3].texel)
+    part
+}
+
+/// An image of depth that is made again when its size changes.
+@derive(Copy)
+priv struct ShadowMap { id: u64 = 0, width: u64 = 0, height: u64 = 0 }
+
+priv fn fit_map(g: Gfx, mut m: ShadowMap, width: u64, height: u64) needs { Platform } fails { EngineError } {
+    if m.width == width && m.height == height { return }
+    let id = gfx_target(g,pixels:.Depth,width:width,height:height)?
+    gfx_free_texture(g,m.id)
+    m = ShadowMap { id, width, height }
+}
+
+/// Before extract, because a cascade has to know how large its texels are.
+priv fn size_shadows(r: Renderer, mut plan: RenderPlan, quality: Quality) {
+    let level = quality.level()
+    plan.shadows.sun_tile = std.num.min(r.graphics.shadow_size,level.sun_shadow)
+    plan.shadows.lamp_tile = level.lamp_shadow_size
+}
+
+/// Make the images and pipelines that this frame needs. The lamps' image costs
+/// nothing until a lamp first asks for a shadow.
+priv fn ready_shadows(mut r: Renderer, assets: Assets, plan: RenderPlan) needs { Platform } fails { EngineError } {
+    let s: view ShadowPlan = plan.shadows
+    let tile = s.sun_tile
+    fit_map(r.gfx,mut r.sun_map,tile*cascade_columns(s.count),tile*cascade_rows(s.count))?
+    if !s.lamps.is_empty() { fit_map(r.gfx,mut r.lamp_map,s.lamp_tile*6,s.lamp_tile*s.lamp_rows)? }
+    ready_list(mut r,assets,plan.shadow,.Depth)?
+    for i in 0..s.used { ready_list(mut r,assets,s.views[i].list,.Depth)? }
+}
+
+priv fn sun_shadow_pass(r: Renderer, plan: RenderPlan) needs { Platform } {
+    if plan.shadows.count > 0 {
+        draw_views(r,plan,r.sun_map.id,plan.shadows.sun_tile,0,plan.shadows.count)
+        return
+    }
+    if plan.shadow.count == 0 { return }
+    let d = gfx_begin(r.gfx,depth:r.sun_map.id,keep_depth:true)
+    let m = plan.light_clip
+    gfx_vertex_rows(d,0,[m.x,m.y,m.z,m.w])
+    draw_list(r,d,plan.shadow,.Depth,0)
+    gfx_end(d)
+}
+
+priv fn lamp_shadow_pass(r: Renderer, plan: RenderPlan) needs { Platform } {
+    let s: view ShadowPlan = plan.shadows
+    if !s.lamps.is_empty() { draw_views(r,plan,r.lamp_map.id,s.lamp_tile,s.count,s.used) }
+}
+
+/// Several squares of one image in one pass.
+priv fn draw_views(r: Renderer, plan: RenderPlan, map: u64, tile: u64, first: u64, end: u64) needs { Platform } {
+    let d = gfx_begin(r.gfx,depth:map,keep_depth:true)
+    let size = tile.to_f32()
+    for i in first..end {
+        let v: view ShadowView = plan.shadows.views[i]
+        if v.list.count == 0 { continue }
+        gfx_viewport(d,v.column.to_f32()*size,v.row.to_f32()*size,size,size)
+        gfx_vertex_rows(d,0,[v.clip.x,v.clip.y,v.clip.z,v.clip.w])
+        draw_list(r,d,v.list,.Depth,v.start)
+    }
+    gfx_end(d)
+}
+
+priv fn sun_shadow_image(r: Renderer) -> SamplerBinding { SamplerBinding {texture:r.sun_map.id,sampler:r.compare} }
+/// The slot needs an image of depth even while no lamp has a shadow.
+priv fn lamp_shadow_image(r: Renderer) -> SamplerBinding {
+    SamplerBinding {texture:if r.lamp_map.id != 0 { r.lamp_map.id } else { r.sun_map.id },sampler:r.compare}
+}

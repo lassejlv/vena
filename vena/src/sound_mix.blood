@@ -1,0 +1,454 @@
+namespace vena
+
+// One mixer in Blood for every system. It turns the requests in Audio into
+// interleaved stereo at 48 kHz, and the host only passes the result on. All
+// smoothing counts samples, so the size of a block does not change the sound.
+priv const MIX_GRID: u64 = 240
+priv const MIX_ONE: u64 = 4294967296
+// Ramp lengths in samples: start and stop, movement, giving way, and walls.
+priv const RAMP_EDGE: u32 = 96
+priv const RAMP_MOVE: u32 = 960
+priv const RAMP_YIELD: u32 = 480
+priv const RAMP_WALL: u32 = 7200
+
+@derive(Copy)
+priv struct PlaybackCursor {
+    serial: u64 = 0,
+    /// Position in source frames, with 32 bits of fraction.
+    pos: u64 = 0,
+    live: bool = false,
+    /// live as of the last grid line, so the choice of voices ignores block sizes.
+    counted: bool = false,
+    heard: bool = false,
+    left: f32 = 0.0, right: f32 = 0.0,
+    to_left: f32 = 0.0, to_right: f32 = 0.0,
+    step: u32 = 0, length: u32 = 0,
+    // Behind a wall: low-pass share and volume.
+    tone: f32 = 1.0, dull: f32 = 1.0,
+    to_tone: f32 = 1.0, to_dull: f32 = 1.0,
+    wall_step: u32 = 0, blocked: f32 = 0.0,
+    low_left: f32 = 0.0, low_right: f32 = 0.0,
+    // The last output, and what is left of a sound that was cut off.
+    last_left: f32 = 0.0, last_right: f32 = 0.0,
+    rest_left: f32 = 0.0, rest_right: f32 = 0.0,
+}
+
+@derive(Copy)
+priv struct MixRank { voice: u64, score: f32 }
+
+@derive(Copy)
+priv struct MixTarget { left: f32 = 0.0, right: f32 = 0.0, on: bool = false }
+
+/// How far Effects and Music have stepped back for speech.
+@derive(Copy)
+priv struct DuckState { level: f32 = 0.0, hold: u32 = 0, amount: f32 = 0.0 }
+
+priv struct PortableMixer {
+    stream: u64 = 0, attempted: bool = false, bank: u64 = 0,
+    metadata: Vec<SampleInfo> = [],
+    /// Sounds in a format the mixer cannot read, after conversion. Usually empty.
+    converted: Vec<Vec<u8>> = [],
+    streams: Vec<SoundStream> = [],
+    voices: Vec<PlaybackCursor> = [],
+    targets: Vec<MixTarget> = [],
+    ranks: Vec<MixRank> = [],
+    clock: u64 = 0,
+    raw: Vec<f32> = [],
+    lanes: Vec<f32> = [],
+    used: [bool; 4] = [false; 4],
+    duck: DuckState = DuckState {},
+    ceiling: f32 = 1.0,
+    scratch: Vec<f32> = [],
+    metered: bool = false,
+    meters: [f64; 4] = [0.0; 4],
+}
+
+priv fn bus_index(bus: Bus) -> u64 { match bus { .Effects => 0, .Voice => 1, .Music => 2, .Interface => 3 } }
+
+priv fn PlaybackCursor.aim(mut c: PlaybackCursor, left: f32, right: f32, length: u32) {
+    if left == c.to_left && right == c.to_right { return }
+    if c.step < c.length {
+        let t = c.step.to_f32()/c.length.to_f32()
+        c.left += (c.to_left-c.left)*t
+        c.right += (c.to_right-c.right)*t
+    } else {
+        c.left = c.to_left
+        c.right = c.to_right
+    }
+    c.to_left = left
+    c.to_right = right
+    c.step = 0
+    c.length = length
+}
+
+/// The sound has ended. Its last sample fades out on its own.
+priv fn PlaybackCursor.end(mut c: PlaybackCursor) {
+    c.rest_left += c.last_left
+    c.rest_right += c.last_right
+    c.last_left = 0.0
+    c.last_right = 0.0
+    c.step = c.length
+}
+
+/// The sound breaks off in the middle. What follows starts from silence.
+priv fn PlaybackCursor.cut(mut c: PlaybackCursor) {
+    c.end()
+    c.left = 0.0
+    c.right = 0.0
+    c.step = 0
+}
+
+priv fn PlaybackCursor.wall(mut c: PlaybackCursor, blocked: f32, at_once: bool) {
+    let amount = if blocked > 0.0 { blocked.min(1.0) } else { 0.0 }
+    if !at_once && amount == c.blocked { return }
+    let t = c.wall_step.to_f32()/RAMP_WALL.to_f32()
+    c.tone += (c.to_tone-c.tone)*t
+    c.dull += (c.to_dull-c.dull)*t
+    c.blocked = amount
+    c.to_tone = std.f32.pow(WALL_TONE,amount)
+    c.to_dull = std.f32.pow(WALL_LEVEL,amount)
+    c.wall_step = 0
+    if at_once {
+        c.tone = c.to_tone
+        c.dull = c.to_dull
+        c.low_left = 0.0
+        c.low_right = 0.0
+    }
+}
+
+priv fn load_bank(mut m: PortableMixer, a: Audio) fails { EngineError } {
+    if a.identity != m.bank {
+        m.voices.clear()
+        m.targets.clear()
+        m.metadata.clear()
+        m.converted.clear()
+        m.bank = a.identity
+    }
+    if m.lanes.is_empty() {
+        m.lanes = Vec.filled(8*MIX_GRID,0.0)
+        m.raw = Vec.filled(2*MIX_GRID,0.0)
+    }
+    while m.converted.len() < a.sounds.len() { m.converted.push([]) }
+    for i in m.metadata.len()..a.sounds.len() {
+        let sound: view Sound = a.sounds[i]
+        let info = if sound.file is .Some(file) { file.info }
+            else if m.converted[i].is_empty() { read_pcm(sound.data)? } else { read_pcm(m.converted[i])? }
+        m.metadata.push(info)
+        for _k in 0..sound.count {
+            m.voices.push(PlaybackCursor {})
+            m.targets.push(MixTarget {})
+        }
+        m.ranks.reserve(m.voices.len())
+    }
+}
+
+/// Decide what every voice should sound like now. Doing it twice changes nothing.
+priv fn steer_voices(mut m: PortableMixer, a: Audio, audible: bool, grid: bool) {
+    let master = if !audible || a.muted { 0.0 } else { a.volume.clamp(0.0,1.0) }
+    let levels = [a.buses.effects,a.buses.voice,a.buses.music,a.buses.interface]
+    m.ranks.clear()
+    for i in 0..m.voices.len() {
+        let state = a.voices[i]
+        let request = state.request
+        let fresh = state.serial != m.voices[i].serial
+        if fresh {
+            let c = m.voices[i]
+            // A sound without a place that follows one that ran to its end keeps
+            // its attack as recorded. Every other start fades in over 2 ms.
+            if c.live || request.at is .Some(_) {
+                c.cut()
+                c.to_left = 0.0
+                c.to_right = 0.0
+            }
+            c.serial = state.serial
+            c.pos = 0
+            c.live = state.on
+            c.counted = state.on
+            c.heard = false
+            c.wall(request.blocked,true)
+            m.voices[i] = c
+        } else if grid { m.voices[i].counted = m.voices[i].live }
+        if !m.voices[i].live && !m.voices[i].counted { continue }
+        let target = MixTarget {}
+        if state.on {
+            let volume = request.volume.clamp(0.0,1.0)*master*levels[bus_index(request.bus)].clamp(0.0,1.0)
+            let (left,right) = sound_ears(a.listener,request,volume)
+            target = MixTarget { left,right,on: true }
+            if !fresh { m.voices[i].wall(request.blocked,false) }
+            if m.voices[i].counted && left+right > 0.0 {
+                let loud = (left.max(right)*m.voices[i].to_dull*0.5).min(1.0)
+                // A sound already playing keeps its place against one just as loud.
+                let score = 4.0*request.priority.to_f32()+(if request.bus == .Effects { 0.0 } else { 2.0 })+loud+(if m.voices[i].heard { 0.05 } else { 0.0 })
+                m.ranks.push(MixRank { voice: i,score })
+            }
+        }
+        m.targets[i] = target
+    }
+    if m.ranks.len() > a.limit {
+        m.ranks.sort_unstable_by { x,y => if x.score > y.score || (x.score == y.score && x.voice < y.voice) { .Less } else { .Greater } }
+        for k in a.limit..m.ranks.len() { m.targets[m.ranks[k].voice].on = false }
+    }
+    for i in 0..m.voices.len() {
+        let state = a.voices[i]
+        if !m.voices[i].live { continue }
+        let target = m.targets[i]
+        let fresh = m.voices[i].length == 0 || (!m.voices[i].heard && m.voices[i].pos == 0)
+        let length = if state.on && !fresh && target.on != m.voices[i].heard { RAMP_YIELD }
+            else if state.on && !fresh && state.request.at is .Some(_) { RAMP_MOVE } else { RAMP_EDGE }
+        if target.on { m.voices[i].aim(target.left,target.right,length) } else { m.voices[i].aim(0.0,0.0,length) }
+        m.voices[i].heard = target.on
+    }
+}
+
+@derive(Copy)
+priv struct MixSource { offset: u64, channels: u64, size: u64 }
+
+/// Resample frames before `stop` into out, as one or two channels. After the
+/// last frame comes the first one again, or the last one when `hold` is set.
+priv fn read_frames(data: [u8], s: MixSource, pos: u64, step: u64, stop: u64, hold: bool, wide: bool, mut out: [f32], from: u64, count: u64) -> u64 {
+    let limit = stop*MIX_ONE
+    if pos >= limit { return 0 }
+    let n = std.num.min(count,(limit-pos-1)/step+1)
+    let both = s.channels == 2
+    let p = pos
+    let straight = step == MIX_ONE && pos%MIX_ONE == 0
+    for k in from..from+n {
+        let i = p >> 32
+        let j = i+1
+        if j == stop && hold { j = i }
+        if i >= s.size { i -= s.size }
+        if j >= s.size { j -= s.size }
+        let t = (p & (MIX_ONE-1)).to_f32()*0.00000000023283064
+        let x = std.bytes.load_i16_le(data,s.offset+2*i*s.channels).to_f32()
+        if !straight { x += (std.bytes.load_i16_le(data,s.offset+2*j*s.channels).to_f32()-x)*t }
+        if both {
+            let y = std.bytes.load_i16_le(data,s.offset+4*i+2).to_f32()
+            if !straight { y += (std.bytes.load_i16_le(data,s.offset+4*j+2).to_f32()-y)*t }
+            if wide {
+                out[2*k] = x/32768.0
+                out[2*k+1] = y/32768.0
+            } else { out[k] = (x+y)/65536.0 }
+        } else { out[k] = x/32768.0 }
+        p += step
+    }
+    n
+}
+
+/// Fill raw with the next frames of one voice. Fewer come back when the sound
+/// ends, or when a file could not be read in time.
+priv fn read_voice(mut m: PortableMixer, a: Audio, s: u64, mut c: PlaybackCursor, step: u64, looping: bool, wide: bool, n: u64) -> u64 {
+    let info = m.metadata[s]
+    if a.sounds[s].file is .Some(_) {
+        let .Some(at) = m.streams.find_index({ x => x.sound == s && x.bank == a.identity }) else { return 0 }
+        return stream_frames(mut m.streams[at],mut c,info.channels,step,looping,wide,mut m.raw,n)
+    }
+    let source = MixSource { offset: info.offset,channels: info.channels,size: info.frames }
+    let data: [u8] = if m.converted[s].is_empty() { a.sounds[s].data } else { m.converted[s] }
+    let got: u64 = 0
+    while got < n {
+        let k = read_frames(data,source,c.pos,step,info.frames,!looping,wide,mut m.raw,got,n-got)
+        c.pos += k*step
+        got += k
+        if c.pos >= info.frames*MIX_ONE {
+            if !looping {
+                c.live = false
+                break
+            }
+            c.pos = c.pos%(info.frames*MIX_ONE)
+        }
+    }
+    got
+}
+
+/// Let time pass for a voice nobody hears.
+priv fn skip_voice(mut m: PortableMixer, a: Audio, s: u64, mut c: PlaybackCursor, step: u64, looping: bool, n: u64) {
+    if a.sounds[s].file is .Some(_) {
+        let _ = read_voice(mut m,a,s,mut c,step,looping,false,n)
+        return
+    }
+    let end = m.metadata[s].frames*MIX_ONE
+    c.pos += n*step
+    if c.pos >= end { if looping { c.pos = c.pos%end } else { c.live = false } }
+}
+
+priv fn fade_rest(mut lanes: [f32], at: u64, mut c: PlaybackCursor, from: u64, to: u64) {
+    if c.rest_left == 0.0 && c.rest_right == 0.0 { return }
+    for k in from..to {
+        lanes[at+2*k] += c.rest_left
+        lanes[at+2*k+1] += c.rest_right
+        c.rest_left = if c.rest_left.abs() > 0.000001 { c.rest_left*0.98 } else { 0.0 }
+        c.rest_right = if c.rest_right.abs() > 0.000001 { c.rest_right*0.98 } else { 0.0 }
+    }
+}
+
+/// Low-pass and quieten what comes through a wall.
+priv fn dull_voice(mut raw: [f32], mut c: PlaybackCursor, wide: bool, n: u64) {
+    for k in 0..n {
+        if c.wall_step < RAMP_WALL { c.wall_step += 1 }
+        let t = c.wall_step.to_f32()/RAMP_WALL.to_f32()
+        let tone = c.tone+(c.to_tone-c.tone)*t
+        let level = c.dull+(c.to_dull-c.dull)*t
+        if wide {
+            c.low_left += (raw[2*k]-c.low_left)*tone
+            c.low_right += (raw[2*k+1]-c.low_right)*tone
+            raw[2*k] = c.low_left*level
+            raw[2*k+1] = c.low_right*level
+        } else {
+            c.low_left += (raw[k]-c.low_left)*tone
+            raw[k] = c.low_left*level
+        }
+    }
+}
+
+priv fn mix_voice(mut m: PortableMixer, a: Audio, s: u64, i: u64, n: u64) {
+    let c = m.voices[i]
+    if !c.live && c.rest_left == 0.0 && c.rest_right == 0.0 { return }
+    let state = a.voices[i]
+    let request = state.request
+    let step = (request.rate.clamp(0.5,2.0).to_f64()*m.metadata[s].rate.to_f64()/48000.0*MIX_ONE.to_f64()).to_u64()
+    let quiet = c.to_left == 0.0 && c.to_right == 0.0 && (c.step >= c.length || (c.left == 0.0 && c.right == 0.0))
+    if c.live && quiet && c.last_left == 0.0 && c.last_right == 0.0 && c.rest_left == 0.0 && c.rest_right == 0.0 {
+        if state.on { skip_voice(mut m,a,s,mut c,step,request.looping,n) } else { c.live = false }
+        m.voices[i] = c
+        return
+    }
+    let lane = bus_index(request.bus)
+    let at = lane*2*MIX_GRID
+    m.used[lane] = true
+    if !c.live {
+        fade_rest(mut m.lanes,at,mut c,0,n)
+        m.voices[i] = c
+        return
+    }
+    let wide = m.metadata[s].channels == 2 && request.at is .None
+    let got = read_voice(mut m,a,s,mut c,step,request.looping,wide,n)
+    let walled = c.to_tone != 1.0 || (c.tone != 1.0 && c.wall_step < RAMP_WALL)
+    if walled { dull_voice(mut m.raw,mut c,wide,got) }
+    else if got > 0 {
+        c.low_left = if wide { m.raw[2*got-2] } else { m.raw[got-1] }
+        c.low_right = m.raw[if wide { 2*got-1 } else { got-1 }]
+    }
+    let raw: [f32] = m.raw
+    let left = c.to_left
+    let right = c.to_right
+    for k in 0..got {
+        if c.step < c.length {
+            c.step += 1
+            let t = c.step.to_f32()/c.length.to_f32()
+            left = c.left+(c.to_left-c.left)*t
+            right = c.right+(c.to_right-c.right)*t
+        }
+        c.last_left = (if wide { raw[2*k] } else { raw[k] })*left
+        c.last_right = (if wide { raw[2*k+1] } else { raw[k] })*right
+        m.lanes[at+2*k] += c.last_left
+        m.lanes[at+2*k+1] += c.last_right
+    }
+    fade_rest(mut m.lanes,at,mut c,0,got)
+    if got < n || !c.live {
+        if c.live { c.cut() } else { c.end() }
+        fade_rest(mut m.lanes,at,mut c,got,n)
+    }
+    m.voices[i] = c
+}
+
+/// Follow the loudness of speech. It holds through the gaps between words, then
+/// lets go over half a second.
+priv fn DuckState.hear(mut d: DuckState, left: f32, right: f32) -> f32 {
+    let level = left.abs().max(right.abs())
+    if level >= d.level {
+        d.level = level
+        d.hold = 12000
+    } else if d.hold > 0 { d.hold -= 1 } else { d.level *= 0.9995 }
+    let want = ((d.level-0.01)*20.0).clamp(0.0,1.0)
+    if d.amount < want { d.amount = (d.amount+0.00035).min(want) } else if d.amount > want { d.amount = (d.amount-0.00004).max(want) }
+    if d.level < 0.0001 { d.level = 0.0 }
+    d.amount
+}
+
+priv fn mix_buses(mut m: PortableMixer, ducking: Ducking, from: u64, n: u64) {
+    let effects = 1.0-ducking.effects.clamp(0.0,1.0)
+    let music = 1.0-ducking.music.clamp(0.0,1.0)
+    let speech = m.used[1] || m.duck.level != 0.0 || m.duck.amount != 0.0
+    for k in 0..n {
+        if speech {
+            let amount = m.duck.hear(m.lanes[2*MIX_GRID+2*k],m.lanes[2*MIX_GRID+2*k+1])
+            for ear in 0u64..2 {
+                m.lanes[2*k+ear] *= 1.0-amount*effects
+                m.lanes[4*MIX_GRID+2*k+ear] *= 1.0-amount*music
+            }
+        }
+        let left: f32 = 0.0
+        let right: f32 = 0.0
+        for b in 0u64..4 {
+            if !m.used[b] { continue }
+            left += m.lanes[b*2*MIX_GRID+2*k]
+            right += m.lanes[b*2*MIX_GRID+2*k+1]
+        }
+        // Turn the whole mix down where it would clip, and slowly back up.
+        let peak = left.abs().max(right.abs())
+        if m.ceiling < 1.0 { m.ceiling = (m.ceiling+0.00004).min(1.0) }
+        if peak*m.ceiling > 1.0 { m.ceiling = 1.0/peak }
+        m.scratch[2*(from+k)] = (left*m.ceiling).clamp(-1.0,1.0)
+        m.scratch[2*(from+k)+1] = (right*m.ceiling).clamp(-1.0,1.0)
+        if m.metered {
+            for b in 0u64..4 {
+                let l = (m.lanes[b*2*MIX_GRID+2*k]*m.ceiling).to_f64()
+                let r = (m.lanes[b*2*MIX_GRID+2*k+1]*m.ceiling).to_f64()
+                m.meters[b] += l*l+r*r
+            }
+        }
+    }
+}
+
+priv fn mix_frames(mut m: PortableMixer, a: Audio, frames: u64, audible: bool) fails { EngineError } {
+    load_bank(mut m,a)?
+    m.scratch.clear()
+    m.scratch.reserve(2*frames)
+    for _i in 0..(2*frames) { m.scratch.push(0.0) }
+    let done: u64 = 0
+    while done < frames {
+        let phase = m.clock%MIX_GRID
+        if done == 0 || phase == 0 { steer_voices(mut m,a,audible,phase == 0) }
+        let n = std.num.min(frames-done,MIX_GRID-phase)
+        for b in 0u64..4 {
+            if !m.used[b] { continue }
+            for k in b*2*MIX_GRID..(b+1)*2*MIX_GRID { m.lanes[k] = 0.0 }
+            m.used[b] = false
+        }
+        for s in 0..a.sounds.len() {
+            for i in a.sounds[s].first..a.sounds[s].first+a.sounds[s].count { mix_voice(mut m,a,s,i,n) }
+        }
+        mix_buses(mut m,a.ducking,done,n)
+        done += n
+        m.clock += n
+    }
+}
+
+/// The mix without a sound device, sample for sample what the speakers get. For
+/// tests and measurements, for example of speech against a fight.
+pub struct Mixdown { priv mixer: PortableMixer, priv frames: u64 = 0 }
+
+pub fn Mixdown.new() -> Mixdown { Mixdown { mixer: PortableMixer { metered: true } } }
+
+/// The next frames as interleaved stereo at 48 kHz.
+pub fn Mixdown.next(mut m: Mixdown, a: Audio, frames: u64) -> Vec<f32> needs { Platform } fails { EngineError } {
+    m.mixer.meters = [0.0; 4]
+    m.frames = frames
+    let out: Vec<f32> = Vec.with_capacity(2*frames)
+    while out.len() < 2*frames {
+        // Files are read ahead between blocks, as a window does between frames.
+        feed_streams(mut m.mixer,a)?
+        mix_frames(mut m.mixer,a,std.num.min(frames-out.len()/2,2048),true)?
+        out.append_copy(m.mixer.scratch)
+    }
+    out
+}
+
+/// How loud a bus was in the last `next`, in dB below full scale, after ducking.
+pub fn Mixdown.loudness(m: Mixdown, bus: Bus) -> f32 {
+    let mean = m.mixer.meters[bus_index(bus)]/(2*std.num.max(m.frames,1)).to_f64()
+    if mean < 0.000000000001 { -120.0 } else { (10.0*std.f64.log10(mean)).to_f32() }
+}
+
+/// Close any streamed files.
+pub fn Mixdown.close(mut m: Mixdown) needs { Platform } { close_streams(mut m.mixer) }

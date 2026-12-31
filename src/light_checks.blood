@@ -1,0 +1,513 @@
+namespace gallery
+
+// `vena --check-lights` measures lamps and shadows on the real renderer and
+// fails when a number is out of bounds. It needs a GPU or a software Vulkan.
+
+priv const WIDE: u64 = 640
+priv const HIGH: u64 = 360
+priv const ASPECT: f32 = 1.7777778
+
+priv struct Findings { text: str = "", missed: u64 = 0 }
+
+priv fn note(mut f: Findings, what: str, value: f32, limit: f32, unit: str) {
+    let good = value <= limit
+    if !good { f.missed += 1 }
+    let mark = if good { "ok  " } else { "FAIL" }
+    f.text.push("$mark $what: ${fmt(value.to_f64())} $unit, at most ${fmt(limit.to_f64())}\n")
+}
+/// The other way round: proof that a test can see what it looks for.
+priv fn need(mut f: Findings, what: str, value: f32, least: f32, unit: str) {
+    let good = value >= least
+    if !good { f.missed += 1 }
+    let mark = if good { "ok  " } else { "FAIL" }
+    f.text.push("$mark $what: ${fmt(value.to_f64())} $unit, at least ${fmt(least.to_f64())}\n")
+}
+
+priv fn shot(mut w: vena.World, samples: u64 = 1, cells: bool = true) -> vena.Texture needs { vena.Platform } fails { vena.EngineError } {
+    let png = vena.snapshot(mut w,WIDE,HIGH,vena.Graphics { samples, lamp_cells: cells })?
+    vena.decode_png(png)?
+}
+
+/// Largest difference in any channel, and pixels that differ by more than `slack`.
+priv fn compare(a: vena.Texture, b: vena.Texture, slack: u64, right: i64 = 0, down: i64 = 0) -> (u64,u64) {
+    let most: u64 = 0
+    let count: u64 = 0
+    for y in 0..HIGH.to_i64() {
+        for x in 0..WIDE.to_i64() {
+            let i = x+right
+            let j = y+down
+            if i < 0 || j < 0 || i >= WIDE.to_i64() || j >= HIGH.to_i64() { continue }
+            let p = (y*WIDE.to_i64()+x).to_u64()*4
+            let q = (j*WIDE.to_i64()+i).to_u64()*4
+            let off: u64 = 0
+            for c in 0..3u64 {
+                let u = a.rgba[p+c].to_u64()
+                let v = b.rgba[q+c].to_u64()
+                off = std.num.max(off,if u > v { u-v } else { v-u })
+            }
+            most = std.num.max(most,off)
+            if off > slack { count += 1 }
+        }
+    }
+    (most,count)
+}
+
+/// Turns a byte of the picture back into light, by undoing sRGB and tone mapping.
+priv fn light_table() -> Vec<f32> {
+    let out: Vec<f32> = []
+    for b in 0..256u64 {
+        let s = b.to_f32()/255.0
+        let shown = if s <= 0.04045 { s/12.92 } else { std.f32.pow((s+0.055)/1.055,2.4) }
+        let low: f32 = 0.0
+        let high: f32 = 40.0
+        for _i in 0..40 {
+            let c = (low+high)*0.5
+            if (c*(2.51*c+0.03))/(c*(2.43*c+0.59)+0.14) < shown { low = c } else { high = c }
+        }
+        out.push(low)
+    }
+    out
+}
+
+/// A white floor in a world where only direct light counts.
+priv fn bare_world(floor: bool) -> (vena.World,vena.MeshId,vena.MaterialId) {
+    let w = vena.World.new()
+    let chalk = w.assets.add_material(vena.Material { roughness: 1.0, color: vena.splat(0.6) })
+    let cube = w.assets.add_mesh(vena.cuboid(vena.splat(1.0)))
+    if floor { let _ = w.spawn_mesh(cube,chalk,vena.Transform { translation: vena.v3(0.0,-0.5,0.0), scale: vena.v3(800.0,1.0,800.0) }) }
+    w.environment = vena.Environment { ambient: 0.0, fog: 0.0, bloom: 0.0, horizon: vena.Vec3 {}, zenith: vena.Vec3 {}, ground: vena.Vec3 {} }
+    w.sun = vena.Sun { direction: vena.v3(-0.52,0.55,0.3), light: vena.splat(3.0), shadow_distance: 150.0 }
+    w.camera.far = 900.0
+    (w,cube,chalk)
+}
+
+priv fn check_cells(mut f: Findings) needs { vena.Platform, std.sys.Fs } fails { vena.EngineError } {
+    let most: u64 = 0
+    let shown: u64 = 0
+    for view in 0..3u64 {
+        let app = make_app(Config { scene: .Vault, view })?
+        for flat in [false,true] {
+            if flat { app.world.camera.ortho_height = 9.0 }
+            let (d,_) = compare(shot(mut app.world,4)?,shot(mut app.world,4,false)?,0)
+            most = std.num.max(most,d)
+            shown += 1
+        }
+    }
+    // Small and huge lamps in random places, some behind the eye.
+    for seed in 0..6u64 {
+        let (w,_,_) = bare_world(true)
+        w.sun.shadows = false
+        w.sun.light = vena.Vec3 {}
+        w.camera = vena.Camera { eye: vena.v3(0.0,4.0+seed.to_f32()*3.0,8.0), target: vena.v3(4.0-seed.to_f32()*2.0,0.0,-10.0), far: 300.0 }
+        if seed == 5 { w.camera.ortho_height = 30.0 }
+        for i in 0..250u64 {
+            let k = i+seed*1000
+            let at = vena.v3(80.0*grain(k)-40.0,0.2+5.0*grain(k+7),20.0-100.0*grain(k+13))
+            let glow = vena.v3(grain(k+3),grain(k+4),grain(k+5)).mul(if i%25 == 0 { 8.0 } else { 1.5 })
+            let _ = w.spawn_light(at,light: glow,range: if i%25 == 0 { 45.0 } else { 0.5+7.0*grain(k+19) })
+        }
+        let a = shot(mut w,4)?
+        let (d,_) = compare(a,shot(mut w,4,false)?,0)
+        most = std.num.max(most,d)
+        shown += 1
+    }
+    note(mut f,"cells against the loop over every lamp, $shown pictures",most.to_f32(),0.0,"of 255")
+}
+
+/// Bars high above the floor, and nothing else in the picture but their shadows.
+priv fn bars_world() -> vena.World {
+    let (w,cube,chalk) = bare_world(true)
+    for i in 0..60 {
+        let turn = vena.Quat.y_rotation(0.3+(i%2).to_f32()*1.1)
+        let at = vena.v3(-9.0+(i%6).to_f32()*2.6,26.0,16.0-(i/6).to_f32()*4.3)
+        let _ = w.spawn_mesh(cube,chalk,vena.Transform { translation: at, rotation: turn, scale: vena.v3(0.35,0.2,7.0) })
+    }
+    w
+}
+
+priv fn check_drift(mut f: Findings) needs { vena.Platform } fails { vena.EngineError } {
+    // Seen straight from above, a camera that moves by whole pixels shifts the
+    // picture and must change nothing else. The old map, moved along with the
+    // camera, shows what crawling looks like.
+    let pixel: f32 = 12.0/HIGH.to_f32()
+    for own in [false,true] {
+        let w = bars_world()
+        if own {
+            w.sun.shadow_distance = 0.0
+            w.sun.shadow_extent = 30.0
+        }
+        let (last,most,wide): (Option<vena.Texture>,u64,u64) = (.None,0,0)
+        for i in 0..24u64 {
+            let at = vena.v3(24.0+pixel*i.to_f32(),0.0,-14.0-pixel*(i/2).to_f32())
+            w.camera = vena.Camera { eye: at.add(vena.v3(0.0,20.0,0.0)), target: at, up: vena.v3(0.0,0.0,-1.0), ortho_height: 12.0, far: 900.0 }
+            w.sun.shadow_center = at
+            let next = shot(mut w)?
+            if last is .Some(a) {
+                let (d,n) = compare(next,a,4,1,if i%2 == 0 { -1 } else { 0 })
+                most = std.num.max(most,d)
+                wide = std.num.max(wide,n)
+            }
+            last = .Some(move next)
+        }
+        let share = wide.to_f32()*100.0/(WIDE*HIGH).to_f32()
+        if own { need(mut f,"  the same with one map that follows the camera",share,1.0,"% of pixels") }
+        else {
+            note(mut f,"camera drifts by a pixel a frame, shadows change by more than 4 of 255",share,0.6,"% of pixels")
+            note(mut f,"  largest change",most.to_f32(),40.0,"of 255")
+        }
+    }
+}
+
+/// The light at a place between pixel centers.
+priv fn light_at(t: vena.Texture, table: [f32], x: f32, y: f32) -> Option<f32> {
+    if x < 0.0 || y < 0.0 || x >= WIDE.to_f32()-1.0 || y >= HIGH.to_f32()-1.0 { return .None }
+    let u = x.to_u64()
+    let v = y.to_u64()
+    let s = x-u.to_f32()
+    let r = y-v.to_f32()
+    let sum: f32 = 0.0
+    for (i,j,part) in [(0u64,0u64,(1.0-s)*(1.0-r)),(1,0,s*(1.0-r)),(0,1,(1.0-s)*r),(1,1,s*r)] {
+        sum += part*table[t.rgba[((v+j)*WIDE+u+i)*4].to_u64()]
+    }
+    .Some(sum)
+}
+priv fn light_on(w: vena.World, t: vena.Texture, table: [f32], point: vena.Vec3) -> Option<f32> {
+    let .Some(p) = w.camera.project(point,ASPECT) else { return .None }
+    light_at(t,table,p.x*WIDE.to_f32()-0.5,p.y*HIGH.to_f32()-0.5)
+}
+
+/// Follow fixed points of the floor while the camera moves. Returns the largest
+/// and the mean change from one frame to the next, as a share of full light.
+priv fn follow_points(mut w: vena.World, frames: u64, turning: bool) -> (f32,f32) needs { vena.Platform } fails { vena.EngineError } {
+    let table = light_table()
+    let points: Vec<vena.Vec3> = []
+    let before: Vec<Option<f32>> = []
+    let full: f32 = 0.0
+    let most: f32 = 0.0
+    let sum: f32 = 0.0
+    let n: f32 = 0.0
+    for k in 0..frames {
+        let t = k.to_f32()
+        let eye = if turning { vena.v3(24.0,4.0,-8.0) } else { vena.v3(24.0+0.004*t,4.0,-8.0-0.009*t) }
+        let yaw = if turning { 0.0013*t } else { 0.0 }
+        w.camera.eye = eye
+        w.camera.target = eye.add(vena.v3(std.f32.sin(yaw),-0.62,-std.f32.cos(yaw)))
+        if k == 0 {
+            for j in 1..36u64 {
+                for i in 1..64u64 {
+                    let ray = w.camera.ray(i.to_f32()/64.0,j.to_f32()/36.0,ASPECT)
+                    if ray.direction.y < -0.2 { points.push(ray.origin.add(ray.direction.mul(-ray.origin.y/ray.direction.y))) }
+                }
+            }
+            before = Vec.filled(points.len(),.None)
+        }
+        let picture = shot(mut w,4)?
+        for i in 0..points.len() {
+            let now = light_on(w,picture,table,points[i])
+            if now is .Some(a) {
+                full = full.max(a)
+                if before[i] is .Some(b) {
+                    most = most.max((a-b).abs())
+                    sum += (a-b).abs()
+                    n += 1.0
+                }
+            }
+            before[i] = now
+        }
+    }
+    (100.0*most/full,100.0*sum/n/full)
+}
+
+priv fn check_motion(mut f: Findings) needs { vena.Platform } fails { vena.EngineError } {
+    for turning in [true,false] {
+        let name = if turning { "camera turns 0.074 degrees a frame" } else { "camera drifts 1 cm a frame" }
+        let w = bars_world()
+        w.camera.fov_y = 0.8
+        let (most,mean) = follow_points(mut w,30,turning)?
+        note(mut f,"$name, points on the floor change by",most,12.0,"% of full light")
+        note(mut f,"  on average",mean,0.25,"%")
+    }
+}
+
+/// One long beam along the court. Its shadow has a straight edge that passes
+/// through every cascade, and we know exactly where it belongs.
+priv fn check_seams(mut f: Findings) needs { vena.Platform } fails { vena.EngineError } {
+    let table = light_table()
+    let (w,cube,chalk) = bare_world(true)
+    let _ = w.spawn_mesh(cube,chalk,vena.Transform { translation: vena.v3(-6.0,8.0,-80.0), scale: vena.v3(3.0,3.0,260.0) })
+    let d = w.sun.direction
+    // The top edge toward +x limits the shadow on its far side.
+    let edge = -4.5-9.5*d.x/d.y
+    let worst: f32 = 0.0
+    let step: f32 = 0.0
+    let rows: u64 = 0
+    let last: Option<f32> = .None
+    let (lit_low,lit_high,dark_high): (f32,f32,f32) = (99.0,0.0,0.0)
+    for far in [4.0f32,6.0,8.0,10.0,14.0,18.0,22.0,28.0,36.0,46.0,56.0,68.0,82.0,98.0,112.0,120.0] {
+        w.camera.eye = vena.v3(edge,7.0,0.0)
+        w.camera.target = vena.v3(edge,0.0,-far)
+        w.camera.fov_y = (2.2/far).max(0.05)
+        let t = shot(mut w)?
+        w.sun.shadows = false
+        let clear = shot(mut w)?
+        w.sun.shadows = true
+        last = .None
+        for y in 20..340u64 {
+            // The last fifth of the distance fades, so stop before it.
+            let middle = w.camera.ray(0.5,(y.to_f32()+0.5)/HIGH.to_f32(),ASPECT).direction
+            if 7.0/-middle.y > 118.0 { continue }
+            // Where the row crosses the edge, in meters from where it should.
+            let previous: f32 = -1.0
+            let full = table[t.rgba[(y*WIDE+WIDE-4)*4].to_u64()]
+            let dark = table[t.rgba[(y*WIDE+4)*4].to_u64()]
+            lit_low = lit_low.min(full/table[clear.rgba[(y*WIDE+WIDE-4)*4].to_u64()])
+            lit_high = lit_high.max(full)
+            dark_high = dark_high.max(dark)
+            for x in 1..WIDE {
+                let a = table[t.rgba[(y*WIDE+x-1)*4].to_u64()]/full
+                let b = table[t.rgba[(y*WIDE+x)*4].to_u64()]/full
+                if a < 0.5 && b >= 0.5 && previous < 0.0 {
+                    previous = x.to_f32()-0.5+(0.5-a)/(b-a)
+                }
+            }
+            if previous < 0.0 { continue }
+            let ray = w.camera.ray(previous/WIDE.to_f32(),(y.to_f32()+0.5)/HIGH.to_f32(),ASPECT)
+            let hit = ray.origin.add(ray.direction.mul(-ray.origin.y/ray.direction.y))
+            // Texels grow with the distance, so measure in shares of it.
+            let off = (hit.x-edge)/hit.sub(w.camera.eye).length()
+            worst = worst.max(off.abs())
+            if last is .Some(l) { step = step.max((off-l).abs()) }
+            last = .Some(off)
+            rows += 1
+        }
+    }
+    need(mut f,"rows of a straight shadow edge found from 4 to 120 m",rows.to_f32(),4500.0,"rows")
+    note(mut f,"  distance from its true place",worst*1000.0,3.0,"mm for each meter from the eye")
+    note(mut f,"  largest step between two rows, seams included",step*1000.0,0.8,"mm for each meter")
+    note(mut f,"  light lost where nothing is in the way",100.0-100.0*lit_low,0.0,"%")
+    note(mut f,"  light left in full shadow",100.0*dark_high/lit_high,0.2,"%")
+}
+
+/// Light that leaks in between a block and its shadow.
+priv fn check_feet(mut f: Findings) needs { vena.Platform } fails { vena.EngineError } {
+    let table = light_table()
+    let eye = vena.v3(6.0,3.0,0.0)
+    for far in [4.0f32,14.0,40.0,100.0] {
+        let (w,cube,chalk) = bare_world(true)
+        let _ = w.spawn_mesh(cube,chalk,vena.at(0.0,0.5,-far))
+        w.camera.eye = eye
+        w.camera.target = vena.v3(0.6,0.0,-far)
+        w.camera.fov_y = 1.3/w.camera.target.sub(eye).length()
+        let t = shot(mut w,4)?
+        let full = light_on(w,t,table,vena.v3(1.0,0.0,-far+0.72)) ?? 0.0
+        let gap: f32 = 0.0
+        for z in 0..7u64 {
+            for i in 1..60u64 {
+                let x = i.to_f32()*0.005
+                let point = vena.v3(0.5+x,0.0,-far-0.48+z.to_f32()*0.05)
+                if light_on(w,t,table,point) is .Some(v) && v > 0.5*full { gap = gap.max(x) }
+            }
+        }
+        need(mut f,"block at ${fmt(far.to_f64())} m, light beside its shadow",full,0.05,"units")
+        note(mut f,"  widest gap at its foot",gap*1000.0,1.0,"mm")
+    }
+}
+
+/// Faces at every angle to the light, alone in the world. A shadow map may not
+/// darken any of them, so the picture has to stay as it is without shadows.
+priv fn check_slopes(mut f: Findings) needs { vena.Platform } fails { vena.EngineError } {
+    for lamp in [false,true] {
+        for far in [4.0f32,20.0,60.0,130.0] {
+            if lamp && far > 20.0 { continue }
+            let (w,cube,chalk) = bare_world(false)
+            let scale = far*0.055
+            let center = vena.v3(0.0,0.0,-far)
+            for i in 0..60 {
+                let row = (i/10).to_f32()-2.5
+                let column = (i%10).to_f32()-4.5
+                let turn = vena.Quat.axis(vena.v3(grain(i)-0.5,grain(i+5)-0.5,grain(i+9)-0.5),0.4+3.0*grain(i+3))
+                let _ = w.spawn_mesh(cube,chalk,vena.Transform {
+                    translation: center.add(vena.v3(column*2.0,row*1.9,0.0).mul(scale)), rotation: turn, scale: vena.splat(scale*0.75),
+                })
+            }
+            w.camera.eye = vena.Vec3 {}
+            w.camera.target = center
+            w.camera.fov_y = 0.62
+            if lamp {
+                w.sun.light = vena.Vec3 {}
+                w.sun.shadows = false
+                let _ = w.spawn_light(vena.v3(far*0.03,far*0.03,-far*0.05),light: vena.splat(far*far*4.0),range: far*4.0,shadows: true)
+            } else { w.sun.direction = vena.v3(-0.4,0.3,0.9) }
+            let on = shot(mut w)?
+            w.sun.shadows = false
+            for i in 0..w.lights.len() {
+                let e = w.lights.entity(i)
+                let _ = w.lights.edit(e) { l => l.shadows = false }
+            }
+            let (_,n) = compare(on,shot(mut w)?,3)
+            note(mut f,"60 turned blocks at ${fmt(far.to_f64())} m under ${if lamp { "a lamp" } else { "the sun" }}, darkened pixels",n.to_f32(),0.0,"of 230400")
+        }
+    }
+}
+
+/// A lamp passes a bar 2 cm thin. The shadow on the wall behind it has to stay
+/// whole and move evenly, also where it crosses from one face of the map to the next.
+priv fn check_thin(mut f: Findings) needs { vena.Platform } fails { vena.EngineError } {
+    let table = light_table()
+    let (w,cube,chalk) = bare_world(false)
+    w.sun.light = vena.Vec3 {}
+    w.sun.shadows = false
+    let _ = w.spawn_mesh(cube,chalk,vena.Transform { translation: vena.v3(0.0,0.0,-4.5), scale: vena.v3(40.0,20.0,1.0) })
+    let _ = w.spawn_mesh(cube,chalk,vena.Transform { translation: vena.v3(0.0,0.0,-1.5), scale: vena.v3(0.02,20.0,0.02) })
+    let e = w.spawn_light(vena.Vec3 {},light: vena.splat(30.0),range: 14.0,shadows: true)
+    // The camera stands between the bar and the wall, so it sees only shadow.
+    let (width_low,width_high,off,step,thin): (f32,f32,f32,f32,f32) = (99.0,0.0,0.0,0.0,1.0)
+    let last: Option<f32> = .None
+    for k in 0..70u64 {
+        let x = 0.55+0.02*k.to_f32()
+        let _ = w.transforms.edit(e) { t => t.translation = vena.v3(x,0.3,0.0) }
+        let wall = x-x*4.0/1.5
+        w.camera.eye = vena.v3(wall,0.0,-3.0)
+        w.camera.target = vena.v3(wall,0.0,-4.0)
+        w.camera.fov_y = 0.3
+        let _ = w.lights.edit(e) { l => l.shadows = true }
+        let on = shot(mut w)?
+        let _ = w.lights.edit(e) { l => l.shadows = false }
+        let clear = shot(mut w)?
+        let (area,middle,least): (f32,f32,f32) = (0.0,0.0,1.0)
+        for i in 0..WIDE {
+            let p = (180*WIDE+i)*4
+            let missing = 1.0-table[on.rgba[p].to_u64()]/table[clear.rgba[p].to_u64()].max(0.001)
+            let ray = w.camera.ray((i.to_f32()+0.5)/WIDE.to_f32(),0.5,ASPECT)
+            let at = ray.origin.x-ray.direction.x/ray.direction.z
+            area += missing
+            middle += missing*at
+            least = least.min(1.0-missing)
+        }
+        let pixel = 2.0*std.f32.tan(0.15)*ASPECT/WIDE.to_f32()
+        // Seen from the lamp, the bar is as wide as its two faces together.
+        let expected = 0.02*(1.0+x/1.5)*4.0/1.5
+        let wide = area*pixel/expected
+        width_low = width_low.min(wide)
+        width_high = width_high.max(wide)
+        if last is .Some(l) { step = step.max((wide-l).abs()) }
+        last = .Some(wide)
+        off = off.max((middle/area.max(0.001)-wall).abs())
+        thin = thin.min(1.0-least)
+    }
+    need(mut f,"lamp passes a bar 2 cm thin, its shadow is as wide as it should be, at least",width_low*100.0,75.0,"%")
+    note(mut f,"  and at most",width_high*100.0,120.0,"%")
+    note(mut f,"  width changes from one frame to the next by",step*100.0,25.0,"%")
+    note(mut f,"  middle of the shadow is off by",off*1000.0,25.0,"mm at 4 m")
+    need(mut f,"  darkest point keeps back",thin*100.0,60.0,"% of the light")
+}
+
+/// Four lamps and three shadows. The fourth becomes important and unimportant again.
+priv fn check_budget(mut f: Findings) needs { vena.Platform } fails { vena.EngineError } {
+    let (w,cube,chalk) = bare_world(true)
+    w.sun.light = vena.Vec3 {}
+    w.sun.shadows = false
+    w.quality = .Medium
+    let lamps: Vec<vena.Entity> = []
+    for i in 0..4 {
+        let x = i.to_f32()*4.0-6.0
+        lamps.push(w.spawn_light(vena.v3(x,2.5,-9.0),light: vena.splat(5.0),range: 6.0,shadows: true))
+        let _ = w.spawn_mesh(cube,chalk,vena.at(x+0.7,0.5,-8.4))
+    }
+    w.camera = vena.Camera { eye: vena.v3(0.0,6.0,1.0), target: vena.v3(0.0,0.0,-9.0) }
+    let first: Option<vena.Texture> = .None
+    let last: Option<vena.Texture> = .None
+    let most: u64 = 0
+    let whole: u64 = 0
+    for k in 0..81u64 {
+        let up = if k <= 40 { k.to_f32() } else { 80.0-k.to_f32() }
+        let _ = w.lights.edit(lamps[3]) { l => l.priority = 0.5+up*0.025 }
+        let next = shot(mut w)?
+        if last is .Some(l) {
+            let (d,_) = compare(next,l,0)
+            most = std.num.max(most,d)
+        }
+        if first is .Some(a) {
+            let (d,_) = compare(next,a,0)
+            whole = std.num.max(whole,d)
+            if k == 80 { note(mut f,"lamp enters and leaves the shadow budget, picture ends as it began",d.to_f32(),0.0,"of 255") }
+        } else { first = .Some(next.clone()) }
+        last = .Some(move next)
+    }
+    need(mut f,"  its shadow makes a difference of",whole.to_f32(),60.0,"of 255")
+    note(mut f,"  largest change in one of 80 frames",most.to_f32(),20.0,"of 255")
+}
+
+/// Seen from the light itself, every shadow hides behind what casts it. One that
+/// peeks out would belong to the wrong pose, the wrong side or a missing hole.
+priv fn check_casters(mut f: Findings) needs { vena.Platform, std.sys.Fs } fails { vena.EngineError } {
+    for lamp in [false,true] {
+        for kind in ["skinned","cutout","mirrored"] {
+            let app = vena.App.new(Game { spins: vena.Components.new(), waves: vena.Components.new() })
+            let b = builder(mut app.world)
+            let _ = block(mut app.world,b,b.stone,vena.v3(0.0,-0.5,0.0),vena.v3(60.0,1.0,60.0))
+            if kind == "skinned" {
+                figure(mut app.world,mut app.game,vena.Vec3 {},0.7)?
+                let rig: view Rig = app.game.rigs[0]
+                rig.model.clips[0].apply(mut app.world,rig.instance.nodes,0.7)
+            } else if kind == "cutout" {
+                let _ = app.world.spawn_mesh(b.plate,b.grate,vena.at(0.0,1.2,0.0))
+            } else {
+                for i in 0..3u64 {
+                    let size = vena.v3(-0.4,0.9,0.6)
+                    let _ = app.world.spawn_mesh(b.box,b.stone,vena.Transform {
+                        translation: vena.v3(i.to_f32()*1.2-1.2,0.8,0.0), scale: if i == 2 { size.mul(-1.0) } else { size },
+                        rotation: vena.Quat.axis(vena.v3(1.0,0.4,grain(i)),0.6+i.to_f32()),
+                    })
+                }
+            }
+            app.world.environment = vena.Environment { ambient: 0.4, fog: 0.0, bloom: 0.0 }
+            let from = vena.v3(1.6,4.2,3.4)
+            app.world.sun = vena.Sun { direction: from.sub(vena.v3(0.0,1.0,0.0)), light: vena.splat(3.0), shadow_distance: 40.0 }
+            app.world.camera = vena.Camera { eye: from, target: vena.v3(0.0,0.9,0.0), fov_y: 0.75 }
+            if lamp {
+                app.world.sun.light = vena.Vec3 {}
+                app.world.sun.shadows = false
+                let _ = app.world.spawn_light(from,light: vena.splat(60.0),range: 20.0,shadows: true)
+            } else {
+                app.world.camera.eye = app.world.camera.target.add(app.world.sun.direction.unit().mul(6.0))
+                app.world.camera.ortho_height = 4.2
+            }
+            let seen: [u64; 2] = [0,0]
+            for side in 0..2u64 {
+                if side == 1 {
+                    app.world.camera.eye = vena.v3(-4.0,3.0,1.5)
+                    app.world.camera.ortho_height = 0.0
+                }
+                let on = shot(mut app.world)?
+                app.world.sun.shadows = false
+                for i in 0..app.world.lights.len() {
+                    let e = app.world.lights.entity(i)
+                    let _ = app.world.lights.edit(e) { l => l.shadows = false }
+                }
+                let off = shot(mut app.world)?
+                let (_,n) = compare(on,off,24)
+                seen[side] = n
+                if lamp { let _ = app.world.lights.edit(app.world.lights.entity(0)) { l => l.shadows = true } } else { app.world.sun.shadows = true }
+            }
+            let light = if lamp { "a lamp" } else { "the sun" }
+            note(mut f,"$kind under $light, shadow that peeks out toward the light",seen[0].to_f32(),700.0,"pixels")
+            need(mut f,"  shadow seen from the side",seen[1].to_f32(),3000.0,"pixels")
+        }
+    }
+}
+
+priv fn check_lights() -> str needs { vena.Platform, std.sys.Fs } fails { vena.EngineError } {
+    let f = Findings {}
+    check_cells(mut f)?
+    check_drift(mut f)?
+    check_motion(mut f)?
+    check_seams(mut f)?
+    check_feet(mut f)?
+    check_slopes(mut f)?
+    check_thin(mut f)?
+    check_budget(mut f)?
+    check_casters(mut f)?
+    if f.missed > 0 { fail vena.EngineError { message: "${f.missed} light checks failed\n${f.text}" } }
+    "${f.text}Lamps and shadows are within bounds"
+}

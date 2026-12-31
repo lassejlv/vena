@@ -8,20 +8,26 @@ Package {
             // Studio device changes. The AudioObject calls and the ones after them are for its test.
             "AudioUnitGetProperty", "NSMutableArray", "NSNotificationCenter", "addObserver:selector:name:object:", "count", "defaultCenter", "dlsym", "outputNode", "removeObserver:", "sel_registerName",
             "AudioObjectGetPropertyData", "AudioObjectGetPropertyDataSize", "AudioUnitGetParameter", "AudioUnitSetProperty", "inputConnectionPointForNode:inputBus:", "node",
+            // The frame layer
+            "MTLSamplerDescriptor", "SDL_BindGPUFragmentStorageBuffers", "SDL_SetGPUViewport", "newSamplerStateWithDescriptor:",
+            "setCompareFunction:", "setFragmentSamplerState:atIndex:", "setMagFilter:", "setMinFilter:", "setMipFilter:",
+            "setSAddressMode:", "setTAddressMode:",
             // Custom renderers
             "setArrayLength:", "replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:", "setViewport:", "setClearColor:", "setFragmentBuffer:offset:atIndex:", "CGColorSpaceCreateWithName", "setColorspace:", "CGAssociateMouseAndMouseCursorPosition", "NSCursor", "hide", "unhide", "CGImageGetDataProvider", "CGDataProviderCopyData", "CGImageGetAlphaInfo", "CGImageGetBitmapInfo", "CGImageGetBitsPerPixel", "CGImageGetColorSpace", "CGColorSpaceGetModel", "CGImageGetBytesPerRow", "CGDataProviderCreateWithCFData", "CGFontCreateWithDataProvider", "CTFontCreateWithGraphicsFont", "CTFontCopyGraphicsFont",
             "AVAudioEngine", "AVAudioFile", "AVAudioFormat", "AVAudioMixerNode", "AVAudioPCMBuffer", "AVAudioPlayerNode", "AVAudioUnitEffect", "AudioUnitSetParameter", "CFAttributedStringCreate", "CGContextSetTextPosition", "CTFontCopyFontDescriptor", "CTFontCreateWithFontDescriptor", "CTFontDescriptorCreateCopyWithFeature", "CTLineCreateWithAttributedString", "CTLineDraw", "CTLineGetTypographicBounds", "NSMutableDictionary", "NSNumber", "NSURL", "arrowCursor", "attachNode:", "audioUnit", "channelCount", "connect:to:format:", "fileURLWithPath:", "floatChannelData", "frameLength", "initForReading:error:", "initStandardFormatWithSampleRate:channels:", "initWithAudioComponentDescription:", "initWithPCMFormat:frameCapacity:", "isRunning", "mainMixerNode", "numberWithDouble:", "numberWithInt:", "pointingHandCursor", "processingFormat", "readIntoBuffer:error:", "sampleRate", "scheduleBuffer:atTime:options:completionHandler:", "set", "setFrameLength:", "setObject:forKey:", "setOutputVolume:", "startAndReturnError:",
             // Pointer capture
             "CGDisplayBounds", "CGMainDisplayID", "CGWarpMouseCursorPosition", "NSEvent", "convertPointToScreen:", "pressedMouseButtons",
             "SDL_GetGlobalMouseState", "SDL_SetWindowRelativeMouseMode", "SDL_WarpMouseInWindow",
+            // Names of the hardware and driver for the review tools
+            "NSProcessInfo", "SDL_GetGPUDeviceProperties", "SDL_GetStringProperty", "operatingSystemVersionString", "processInfo",
             // Quit from the Dock
             "NSAppleEventManager", "setEventHandler:andSelector:forEventClass:andEventID:", "sharedAppleEventManager",
-            // Sound calls made away from the drawing thread
-            "NSInvocation", "NSInvocationOperation", "NSOperationQueue", "NSSelectorFromString",
-            "addOperation:", "initWithInvocation:", "invocationWithMethodSignature:",
-            "methodSignatureForSelector:", "setArgument:atIndex:", "setMaxConcurrentOperationCount:",
-            "setQualityOfService:", "setSelector:", "setTarget:", "waitUntilAllOperationsAreFinished",
-            "AVAudioPlayer", "CAMetalLayer", "CFRelease", "CGBitmapContextCreate",
+            // Sound: the Mac's output and streamed files
+            "AudioQueueAllocateBuffer", "AudioQueueDispose", "AudioQueueEnqueueBuffer", "AudioQueueNewOutput", "AudioQueueStart",
+            "NSSelectorFromString", "NSTemporaryDirectory", "dispatch_semaphore_create", "dispatch_semaphore_wait", "writeToFile:atomically:",
+            "fclose", "fopen", "fread", "fseeko", "ftello", "remove",
+            "SDL_CloseIO", "SDL_GetIOSize", "SDL_IOFromFile", "SDL_ReadIO", "SDL_SeekIO",
+            "CAMetalLayer", "CFRelease", "CGBitmapContextCreate",
             "CGBitmapContextGetData", "CGColorSpaceCreateDeviceGray", "CGColorSpaceCreateDeviceRGB",
             "CGColorSpaceRelease", "CGContextDrawImage", "CGContextFlush", "CGContextRelease",
             "CGContextSetGrayFillColor", "CGContextSetShouldSmoothFonts", "CGImageGetHeight",
@@ -76,7 +82,7 @@ Package {
             "newLibraryWithSource:options:error:", "newRenderPipelineStateWithDescriptor:error:",
             "newTextureWithDescriptor:", "nextDrawable",
             "nextEventMatchingMask:untilDate:inMode:dequeue:", "objectAtIndexedSubscript:",
-            "pathForResource:ofType:", "pause", "play", "prepareToPlay", "presentDrawable:",
+            "pathForResource:ofType:", "pause", "play", "presentDrawable:",
             "release", "renderCommandEncoderWithDescriptor:", "renderPassDescriptor",
             "replaceRegion:mipmapLevel:withBytes:bytesPerRow:", "retain", "right", "rightShoulder",
             "rightThumbstick", "rightThumbstickButton", "rightTrigger", "scrollingDeltaY",
@@ -86,7 +92,7 @@ Package {
             "setDepthBias:slopeScale:clamp:", "setDepthCompareFunction:", "setDepthStencilState:",
             "setDepthWriteEnabled:", "setDestinationAlphaBlendFactor:",
             "setDestinationRGBBlendFactor:", "setDevice:", "setDisplaySyncEnabled:",
-            "setDrawableSize:", "setEnableRate:", "setFragmentBytes:length:atIndex:",
+            "setDrawableSize:", "setFragmentBytes:length:atIndex:",
             "setFragmentFunction:", "setFragmentTexture:atIndex:", "setFramebufferOnly:",
             "setFrontFacingWinding:", "setLayer:", "setLoadAction:", "setMaximumDrawableCount:",
             "setPixelFormat:", "setRasterSampleCount:",

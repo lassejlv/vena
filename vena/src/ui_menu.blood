@@ -1,0 +1,297 @@
+namespace vena
+
+pub enum MenuKind {
+    /// Does something when it is chosen.
+    Action,
+    /// One of several, in a circle. Two make a switch.
+    Choice { options: Vec<str>, at: u64 },
+    /// 0 to 100 in steps.
+    Slider { percent: u64, step: u64 },
+    /// The controls of the slot that the row's id names.
+    Binding,
+}
+
+pub struct MenuRow {
+    /// What the game calls the row. For a binding, a slot such as move.up.
+    id: str,
+    /// What the player reads.
+    label: str,
+    kind: MenuKind = .Action,
+    /// A heading above the row, for the first one of its group.
+    section: str = "",
+}
+
+/// The menu's own words, in the player's language. $ stands for a name.
+pub struct MenuWords {
+    keyboard: str = "Keyboard",
+    controller: str = "Controller",
+    choose: str = "Choose",
+    change: str = "Change",
+    reset: str = "Reset",
+    close: str = "Close",
+    cancel: str = "Cancel",
+    arrows: str = "Arrow keys",
+    dpad: str = "D-pad",
+    press: str = "Press a key or a button",
+    in_use: str = "$$ is already in use. Choose another.",
+    swapped: str = "Swapped with $$.",
+    no_key: str = "$$ has no key now.",
+    no_button: str = "$$ has no button now.",
+    was_reset: str = "Back to the defaults.",
+}
+
+@derive(Eq, Show)
+pub enum MenuEvent {
+    None,
+    /// An action row, by its id.
+    Chosen(str),
+    /// A choice, a slider or a binding, by its id.
+    Changed(str),
+    /// Put the defaults back, and the rows with them.
+    Reset,
+    Closed,
+}
+
+/// A list of rows with one focus, which the keyboard, the mouse and the
+/// controller share. The controls of the menu itself are fixed, so no binding
+/// can lock a player out of it. Plain data: call tick once per fixed tick and a
+/// recording that opens it plays back the same.
+pub struct Menu {
+    title: str = "",
+    rows: Vec<MenuRow> = [],
+    open: bool = false,
+    /// The row with the focus.
+    row: u64 = 0,
+    /// Waiting for the control that the focused binding will get.
+    listening: bool = false,
+    /// The player changed something. It stays true until the game sets it back.
+    changed: bool = false,
+    note: str = "",
+    /// The slot that opens this menu. It closes it too.
+    toggle: str = "",
+    /// Keys the game or its host needs, which cannot be bound here.
+    reserved: Vec<Key> = [],
+    /// Offer Reset.
+    resets: bool = true,
+    words: MenuWords = MenuWords {},
+    /// First visible row.
+    priv top: u64 = 0,
+    /// Ticks a direction has been held.
+    priv held: u64 = 0,
+    /// The mouse holds the focused slider.
+    priv dragging: bool = false,
+    priv pointer: Option<Stick> = .None,
+}
+
+priv const MENU_WAIT: u64 = 24
+priv const MENU_AGAIN: u64 = 5
+
+@derive(Copy)
+priv struct MenuKeys { keys: [Key;2], buttons: [PadButton;2] }
+priv const MENU_UP: MenuKeys = MenuKeys { keys: [.Up,.W], buttons: [.DpadUp,.LeftStickUp] }
+priv const MENU_DOWN: MenuKeys = MenuKeys { keys: [.Down,.S], buttons: [.DpadDown,.LeftStickDown] }
+priv const MENU_LEFT: MenuKeys = MenuKeys { keys: [.Left,.A], buttons: [.DpadLeft,.LeftStickLeft] }
+priv const MENU_RIGHT: MenuKeys = MenuKeys { keys: [.Right,.D], buttons: [.DpadRight,.LeftStickRight] }
+
+pub fn Menu.new(title: str, move rows: Vec<MenuRow>) -> Menu { Menu { title: title.clone(), rows: move rows } }
+
+/// Open with the focus where it was. A key that is still down does nothing.
+pub fn Menu.show(mut m: Menu) {
+    m.open = true
+    m.listening = false
+    m.dragging = false
+    m.held = 0
+    m.pointer = .None
+    m.note = ""
+}
+
+priv fn menu_find(m: Menu, id: str) -> Option<u64> { m.rows.find_index { r => r.id == id } }
+
+/// Which option a choice is on, or the percentage of a slider.
+pub fn Menu.value(m: Menu, id: str) -> u64 {
+    let .Some(i) = menu_find(m,id) else { return 0 }
+    match m.rows[i].kind { .Choice { at, .. } => at, .Slider { percent, .. } => percent, .Action | .Binding => 0 }
+}
+
+/// Edges count at once. A direction that stays down repeats.
+priv fn menu_step(k: MenuKeys, input: Input, again: bool) -> i64 {
+    for key in k.keys { if input.just_pressed(key) || (again && input.down(key)) { return 1 } }
+    for b in k.buttons { if input.pad.just_pressed(b) || (again && input.pad.down(b)) { return 1 } }
+    0
+}
+
+priv fn menu_holds(k: MenuKeys, input: Input) -> bool {
+    (k.keys.any { key => input.down(key) }) || (k.buttons.any { b => input.pad.down(b) })
+}
+
+/// Turn a choice or push a slider. True if that changed something.
+priv fn menu_turn(mut row: MenuRow, by: i64) -> bool {
+    match row.kind {
+        .Choice { options, at } => {
+            let n = options.len()
+            if n < 2 || by == 0 { return false }
+            let next = if by > 0 { (at+1)%n } else { (std.num.min(at,n)+n-1)%n }
+            row.kind = .Choice { options: options.clone(), at: next }
+            true
+        },
+        .Slider { percent, step } => {
+            let next = std.num.clamp(percent.to_i64()+by*step.to_i64(),0,100).to_u64()
+            if next == percent { return false }
+            row.kind = .Slider { percent: next, step }
+            true
+        },
+        .Action | .Binding => false,
+    }
+}
+
+priv fn menu_changed(mut m: Menu) -> MenuEvent {
+    m.changed = true
+    m.note = ""
+    .Changed(m.rows[m.row].id.clone())
+}
+
+priv fn menu_choose(mut m: Menu) -> MenuEvent {
+    match m.rows[m.row].kind {
+        .Action => .Chosen(m.rows[m.row].id.clone()),
+        .Choice { .. } => if menu_turn(mut m.rows[m.row],1) { menu_changed(mut m) } else { .None },
+        .Slider { .. } => .None,
+        .Binding => {
+            m.listening = true
+            m.note = ""
+            .None
+        },
+    }
+}
+
+priv fn menu_reset(mut m: Menu) -> MenuEvent {
+    m.changed = true
+    m.note = m.words.was_reset.clone()
+    .Reset
+}
+
+priv fn menu_close(mut m: Menu) -> MenuEvent {
+    m.open = false
+    m.listening = false
+    m.dragging = false
+    .Closed
+}
+
+priv fn menu_bind(mut m: Menu, mut actions: Actions, control: Control) -> MenuEvent {
+    let slot = m.rows[m.row].id.clone()
+    let others = actions.clashes(slot,control)
+    let taken = control is .Key(k) && m.reserved.contains(k)
+    // A slot that is not on this menu could not be given another control.
+    for other in others { if menu_find(m,other) is .None { taken = true } }
+    if taken {
+        m.note = std.text.replace(m.words.in_use,"$$",control.label())
+        return .None
+    }
+    let _ = actions.rebind(slot,control,.Swap)
+    m.listening = false
+    m.changed = true
+    m.note = ""
+    if !others.is_empty() && menu_find(m,others[0]) is .Some(i) {
+        let pad = control is .Pad(_)
+        let left = actions.controls(others[0]).any { c => (c is .Pad(_)) == pad }
+        let words = if left { m.words.swapped.clone() } else if pad { m.words.no_button.clone() } else { m.words.no_key.clone() }
+        m.note = std.text.replace(words,"$$",m.rows[i].label)
+    }
+    .Changed(slot)
+}
+
+/// Everything the player did in one tick. The hud only measures text here.
+pub fn Menu.tick(mut m: Menu, input: Input, mut actions: Actions, hud: Hud, screen: Screen) -> MenuEvent {
+    if !m.open { return .None }
+    let cancel = input.just_pressed(.Escape) || input.pad.just_pressed(.Start) || (!m.toggle.is_empty() && actions.pressed(input,m.toggle))
+    if m.rows.is_empty() { return if cancel || input.pad.just_pressed(.East) { menu_close(mut m) } else { .None } }
+    // The game may have changed the rows.
+    if m.row >= m.rows.len() {
+        m.row = m.rows.len()-1
+        m.listening = false
+        m.dragging = false
+    }
+    let now = Stick { x: input.x*screen.width(), y: input.y*screen.height() }
+    let moved = m.pointer is .Some(p) && p != now
+    m.pointer = .Some(now)
+    if m.listening && !(m.rows[m.row].kind is .Binding) { m.listening = false }
+    if m.listening {
+        if cancel {
+            m.listening = false
+            m.note = ""
+        } else if input.capture() is .Some(control) { return menu_bind(mut m,mut actions,control) }
+        return .None
+    }
+    if cancel || input.pad.just_pressed(.East) { return menu_close(mut m) }
+
+    // What the player saw when they moved the mouse.
+    let place = menu_layout(m,actions,hud,screen,input.device)
+    m.top = place.top
+    let vertical = menu_step(MENU_DOWN,input,false)-menu_step(MENU_UP,input,false)
+    if m.dragging {
+        if input.down(.MouseLeft) || input.just_pressed(.MouseLeft) { return menu_drag(mut m,place,now.x) }
+        m.dragging = false
+    }
+    let over = place.rows.find_index { r => ui_inside(r.rect,now.x,now.y) }
+    let click = input.just_pressed(.MouseLeft)
+    if over is .Some(i) && (click || (moved && vertical == 0)) { m.row = place.rows[i].row }
+    if click {
+        for h in place.hints {
+            if !ui_inside(h.rect,now.x,now.y) { continue }
+            match h.does {
+                .Use => return menu_choose(mut m),
+                .Reset => return menu_reset(mut m),
+                .Close => return menu_close(mut m),
+                .Cancel => {},
+            }
+        }
+        if over is .Some(_) {
+            if m.rows[m.row].kind is .Slider { .. } {
+                m.dragging = now.x >= place.value-place.screen.size(MENU_TEXT)*0.5
+                return if m.dragging { menu_drag(mut m,place,now.x) } else { .None }
+            }
+            let back = m.rows[m.row].kind is .Choice { .. } && now.x >= place.value && now.x < place.value+place.screen.size(MENU_TEXT)
+            if !back { return menu_choose(mut m) }
+            return if menu_turn(mut m.rows[m.row],-1) { menu_changed(mut m) } else { .None }
+        }
+    }
+    menu_keys(mut m,input,vertical)
+}
+
+priv fn menu_drag(mut m: Menu, place: MenuLayout, x: f32) -> MenuEvent {
+    let row = m.row
+    let .Slider { percent, step } = m.rows[row].kind else { return .None }
+    let share = ((x-place.value)/place.track).clamp(0.0,1.0)
+    let steps = (share*100.0/step.to_f32().max(1.0)).round()
+    let next = (steps*step.to_f32().max(1.0)).clamp(0.0,100.0).to_u64()
+    if next == percent { return .None }
+    m.rows[row].kind = .Slider { percent: next, step }
+    menu_changed(mut m)
+}
+
+priv fn menu_keys(mut m: Menu, input: Input, vertical: i64) -> MenuEvent {
+    let sideways = menu_step(MENU_RIGHT,input,false)-menu_step(MENU_LEFT,input,false)
+    let wheel: i64 = if input.scroll > 0.0 { -1 } else if input.scroll < 0.0 { 1 } else { 0 }
+    let holds = menu_holds(MENU_UP,input) || menu_holds(MENU_DOWN,input) || menu_holds(MENU_LEFT,input) || menu_holds(MENU_RIGHT,input)
+    let fresh = vertical != 0 || sideways != 0
+    // Only a direction that was pressed in here repeats.
+    m.held = if fresh { 1 } else if holds && m.held > 0 { m.held+1 } else { 0 }
+    let last = m.rows.len()-1
+    if m.held > MENU_WAIT && (m.held-MENU_WAIT)%MENU_AGAIN == 0 {
+        let by = menu_step(MENU_DOWN,input,true)-menu_step(MENU_UP,input,true)
+        // Going round is for a new press. A held key stops at the end.
+        if by > 0 && m.row < last { m.row += 1 }
+        if by < 0 && m.row > 0 { m.row -= 1 }
+        if by == 0 && m.rows[m.row].kind is .Slider { .. } {
+            sideways = menu_step(MENU_RIGHT,input,true)-menu_step(MENU_LEFT,input,true)
+        }
+    }
+    if vertical > 0 { m.row = if m.row == last { 0 } else { m.row+1 } }
+    else if vertical < 0 { m.row = if m.row == 0 { last } else { m.row-1 } }
+    else if wheel > 0 && m.row < last { m.row += 1 }
+    else if wheel < 0 && m.row > 0 { m.row -= 1 }
+    // A stick pushed down and a little to the side only moves down.
+    if vertical == 0 && sideways != 0 && menu_turn(mut m.rows[m.row],sideways) { return menu_changed(mut m) }
+    if m.resets && (input.just_pressed(.Backspace) || input.pad.just_pressed(.West)) { return menu_reset(mut m) }
+    if input.just_pressed(.Return) || input.just_pressed(.Space) || input.pad.just_pressed(.South) { return menu_choose(mut m) }
+    .None
+}

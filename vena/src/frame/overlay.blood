@@ -1,0 +1,25 @@
+namespace vena
+
+// Text: the HUD on top of the finished picture. The layout is in hud.blood, the
+// shaders are hud.vert and hud.frag, and text_cache.blood draws the glyphs.
+
+priv fn open_overlay(mut r: Renderer) needs { Platform } fails { EngineError } {
+    r.hud_pipe = make_pipe(r,vertex:.HudVs,fragment:.HudFs,output:.Display,blend:.Alpha)?
+}
+
+/// Lay out this frame's HUD, and send the glyphs that are new in it.
+priv fn prepare_overlay(mut r: Renderer, hud: Hud, height: u64) needs { Platform } fails { EngineError } {
+    r.quads.clear()
+    if hud_empty(hud) { return }
+    layout_overlay(mut r.quads,mut r.glyphs,hud,height)
+    send_glyphs(mut r)?
+}
+
+priv fn draw_hud(r: Renderer, d: Drawing, canvas: Vec4) needs { Platform } {
+    if r.quads.is_empty() { return }
+    gfx_use(d,r.hud_pipe)
+    gfx_vertex_buffers(d,[gfx_stream(r.gfx,r.hud)])
+    gfx_vertex_rows(d,0,[canvas])
+    gfx_images(d,0,[clamped(r,r.atlas)])
+    gfx_draw(d,6,r.quads.len())
+}

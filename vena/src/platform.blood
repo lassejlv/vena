@@ -219,27 +219,8 @@ pub extern service Platform {
     @objc("mainBundle") fn bundle(cls: Id) -> Id
     @objc("pathForResource:ofType:") fn resource(bundle: Id, name: Id, kind: Option<Id>) -> Option<Id>
 
-    @objc_class("AVAudioPlayer") fn player_class() -> Id
     @objc_class("NSData") fn data_class() -> Id
     @objc("dataWithBytes:length:") fn data_copy(cls: Id, @ptr data: [u8], length: u64) -> Id
-    @objc("initWithData:error:") fn init_player(obj: Id, data: Id, mut error: u64) -> Option<Id>
-    @objc("setEnableRate:") fn enable_rate(player: Id, enabled: bool)
-    @objc("prepareToPlay") fn prepare_audio(player: Id) -> bool
-    @objc_class("NSOperationQueue") fn queue_class() -> Id
-    @objc_class("NSInvocation") fn invocation_class() -> Id
-    @objc_class("NSInvocationOperation") fn operation_class() -> Id
-    @objc("setMaxConcurrentOperationCount:") fn queue_width(queue: Id, count: i64)
-    @objc("setQualityOfService:") fn queue_quality(queue: Id, value: i64)
-    @objc("addOperation:") fn enqueue(queue: Id, operation: Id)
-    @objc("waitUntilAllOperationsAreFinished") fn finish_queue(queue: Id)
-    @objc("initWithInvocation:") fn init_operation(obj: Id, invocation: Id) -> Id
-    @objc("methodSignatureForSelector:") fn signature(obj: Id, selector: Id) -> Id
-    @objc("invocationWithMethodSignature:") fn invocation(cls: Id, signature: Id) -> Id
-    @objc("setTarget:") fn invocation_target(invocation: Id, target: Id)
-    @objc("setSelector:") fn invocation_selector(invocation: Id, selector: Id)
-    @objc("setArgument:atIndex:") fn argument_f32(invocation: Id, mut value: f32, index: i64)
-    @objc("setArgument:atIndex:") fn argument_f64(invocation: Id, mut value: f64, index: i64)
-    @objc("setArgument:atIndex:") fn argument_i64(invocation: Id, mut value: i64, index: i64)
     fn named_selector(name: Id) -> Id = "NSSelectorFromString"
 
     fn image_source(data: Id, options: u64) -> Option<Id> = "CGImageSourceCreateWithData"
@@ -433,6 +414,54 @@ pub extern service Platform {
     fn driver_name(device: u64) -> u64 = "SDL_GetGPUDeviceDriver"
     fn init_sdl_part(flags: u32) -> bool = "SDL_InitSubSystem"
     fn set_minimum(win: u64, w: i32, h: i32) -> bool = "SDL_SetWindowMinimumSize"
+
+    // The frame layer in frame/gfx.blood
+    @objc_class("MTLSamplerDescriptor") fn sampler_class() -> Id
+    @objc("setMinFilter:") fn sampler_min(desc: Id, filter: u64)
+    @objc("setMagFilter:") fn sampler_mag(desc: Id, filter: u64)
+    @objc("setMipFilter:") fn sampler_mip(desc: Id, filter: u64)
+    @objc("setSAddressMode:") fn sampler_s(desc: Id, mode: u64)
+    @objc("setTAddressMode:") fn sampler_t(desc: Id, mode: u64)
+    @objc("setCompareFunction:") fn sampler_compare(desc: Id, op: u64)
+    @objc("newSamplerStateWithDescriptor:") fn sampler_state(device: Id, desc: Id) -> Option<Id>
+    @objc("setFragmentSamplerState:atIndex:") fn fragment_sampler(enc: Id, state: Id, slot: u64)
+    @objc("setVertexBytes:length:atIndex:") fn vertex_rows(enc: Id, @ptr data: [Vec4], size: u64, slot: u64)
+    @objc("setFragmentBytes:length:atIndex:") fn fragment_rows(enc: Id, @ptr data: [Vec4], size: u64, slot: u64)
+    @objc("newBufferWithBytes:length:options:") fn rows(device: Id, @ptr data: [Vec4], size: u64, options: u64) -> Option<Id>
+    fn copy_rows(dst: u64, @ptr data: [Vec4], size: u64) -> u64 = "memcpy"
+    fn push_vertex_rows(cmd: u64, slot: u32, @ptr data: [Vec4], size: u32) = "SDL_PushGPUVertexUniformData"
+    fn push_fragment_rows(cmd: u64, slot: u32, @ptr data: [Vec4], size: u32) = "SDL_PushGPUFragmentUniformData"
+    fn bind_fragment_storage(enc: u64, first: u32, @ptr buffers: [u64], count: u32) = "SDL_BindGPUFragmentStorageBuffers"
+    fn sdl_viewport(enc: u64, area: VkViewport) = "SDL_SetGPUViewport"
+
+    // Names of the hardware and driver for the review tools
+    fn gpu_properties(device: u64) -> u32 = "SDL_GetGPUDeviceProperties"
+    fn property_text(props: u32, name: std.ffi.CStr, fallback: u64) -> u64 = "SDL_GetStringProperty"
+    @objc_class("NSProcessInfo") fn process_class() -> Id
+    @objc("processInfo") fn process(cls: Id) -> Id
+    @objc("operatingSystemVersionString") fn system_version(process: Id) -> Id
+
+    // Sound: the Mac's output, and files that are read while they play.
+    fn new_queue(format: SoundFormat, done: u64, context: u64, runloop: u64, mode: u64, flags: u32, mut queue: u64) -> i32 = "AudioQueueNewOutput"
+    fn queue_buffer(queue: u64, size: u32, mut buffer: u64) -> i32 = "AudioQueueAllocateBuffer"
+    fn queue_block(queue: u64, buffer: u64, packets: u32, descriptions: u64) -> i32 = "AudioQueueEnqueueBuffer"
+    fn start_queue(queue: u64, time: u64) -> i32 = "AudioQueueStart"
+    fn close_queue(queue: u64, at_once: bool) -> i32 = "AudioQueueDispose"
+    fn semaphore(count: i64) -> u64 = "dispatch_semaphore_create"
+    fn take_signal(semaphore: u64, timeout: u64) -> i64 = "dispatch_semaphore_wait"
+    fn temporary_folder() -> Id = "NSTemporaryDirectory"
+    @objc("writeToFile:atomically:") fn write_data(data: Id, path: Id, atomically: bool) -> bool
+    fn open_file(@ptr path: [u8], mode: std.ffi.CStr) -> u64 = "fopen"
+    fn close_file(file: u64) -> i32 = "fclose"
+    fn seek_file(file: u64, offset: i64, from: i32) -> i32 = "fseeko"
+    fn tell_file(file: u64) -> i64 = "ftello"
+    fn read_file(@ptr mut into: [u8], size: u64, count: u64, file: u64) -> u64 = "fread"
+    fn remove_file(@ptr path: [u8]) -> i32 = "remove"
+    fn open_io(@ptr path: [u8], mode: std.ffi.CStr) -> u64 = "SDL_IOFromFile"
+    fn close_io(file: u64) -> bool = "SDL_CloseIO"
+    fn io_size(file: u64) -> i64 = "SDL_GetIOSize"
+    fn seek_io(file: u64, offset: i64, from: i32) -> i64 = "SDL_SeekIO"
+    fn read_io(file: u64, @ptr mut into: [u8], size: u64) -> u64 = "SDL_ReadIO"
 }
 
 priv fn pool() -> Id needs { Platform } { Platform.create(Platform.pool_class()) }

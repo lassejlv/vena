@@ -425,3 +425,50 @@ test "the controls screen gives the pointer back, and its choice of mouse look i
         assert load_free_look(path)
     }
 }
+
+test "the mouse and a controller work the controls screen too, and a recording of it plays back the same" {
+    provide { std.sys.SystemFs } {
+        let app = open()?
+        app.game.free_look = true
+        app.record()?
+        let input = vena.Input.new()
+        input.aspect = 16.0/9.0
+        input.pad.connected = true
+        let press = [vena.PadButton.Start,.DpadUp,.DpadLeft,.DpadUp,.South]
+        for b in press {
+            input.pad.set(b,true)
+            app.step(TICK,input)
+            input.clear_edges()
+            input.pad.set(b,false)
+            app.step(TICK,input)
+            input.clear_edges()
+        }
+        assert app.game.menu.open && app.game.menu.listening && ROWS[app.game.menu.row].0 == "restart" && !app.game.free_look
+        input.pad.set(.RightShoulder,true)
+        app.step(TICK,input)
+        input.clear_edges()
+        assert app.game.actions.label("restart",.Gamepad) == "RB"
+        // Down the middle of the screen, until the pointer is on Jump.
+        let y: f32 = 0.0
+        while app.game.menu.row != 4 && y < 1.0 {
+            y += 0.01
+            input.y = y
+            app.step(TICK,input)
+        }
+        assert ROWS[app.game.menu.row].0 == "jump"
+        for button in [vena.Key.MouseLeft,.MouseMiddle] {
+            input.set(button,true)
+            app.step(TICK,input)
+            input.clear_edges()
+            input.set(button,false)
+            app.step(TICK,input)
+            input.clear_edges()
+        }
+        assert app.game.actions.label("jump",.Mouse) == "Middle click"
+        let again = open()?
+        again.game.free_look = true
+        again.replay(app.stop_recording()?,[1.0/144.0])?
+        assert again.game.actions.save() == app.game.actions.save() && again.game.menu.row == app.game.menu.row
+        assert !again.game.free_look && again.game.menu.open
+    }
+}

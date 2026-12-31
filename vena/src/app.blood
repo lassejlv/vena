@@ -121,8 +121,10 @@ pub fn App.step<G: std.Storable>(mut a: App<G>, delta: f64, input: Input = Input
         alpha: if holding { 1.0 } else { (a.carry / a.fixed_dt).to_f32() },
     }
     a.world.blend = time.alpha
+    a.world.clock = a.clock
     let frame = Frame { time, input: replay_tape_frame_input(a.tape,input) }
     dispatch(mut a, .Update, frame)
     dispatch(mut a, .PostUpdate, frame)
+    a.world.effects.advance(dt)
     a.frame += 1
 }

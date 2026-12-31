@@ -6,16 +6,17 @@ This is a proposed sequence. Each phase ends with something playable and a test 
 
 ## What works today
 
-Vena is an early, code-first engine. The Blood workspace includes a reusable library, a generated game template, an interactive physics lab, a model viewer, Relay, a hover racer with a complete win and loss loop, Trail, a third-person traversal course, and Vigil, a third-person fight with one guard.
+Vena is an early, code-first engine. The Blood workspace includes a reusable library, a generated game template, an interactive physics lab, a model viewer, Relay, a hover racer with a complete win and loss loop, Trail, a third-person traversal course, and Vigil, a dark undercroft that leads up to a fight with one guard.
 
 | Area | Working baseline | Current constraint |
 |---|---|---|
 | Runtime | Generational entities, dense component stores, typed game resources, plugins, queued changes and fixed ticks | Systems execute serially. Custom stores need explicit cleanup |
 | Physics | Rigid bodies, mesh and compound colliders, multi-point contacts, joints, motors, sensors, sleeping, sweeps, contact traces and a walking character | Finite iteration budgets. Queries test every body in turn. Walkers do not push crates or each other |
 | Characters | Blended clips with layers, root motion, markers and bone sockets, foot placement and aiming, melee and bolts, sight and hearing, and navigation around gates that move | One worked-out opponent. Cloth is baked into the clips. No jumps or drops in navigation |
-| Graphics | Metal on macOS, SDL3 GPU with Vulkan on Windows and Linux, instancing, shadows, HDR, bloom and GPU skinning | One camera, one directional shadow map and four point lights |
+| Graphics | Metal on macOS, SDL3 GPU with Vulkan on Windows and Linux, from one set of passes and shaders. Material maps, many lamps, shadow cascades and lamp shadows, reflections, an adapting eye, smoothing over frames, particles, trails, marks and three quality settings | Nothing since Phase 3 has run on a Mac. One camera and one sun, no spotlights, no traced reflections |
+| Sound and text | One mixer in Blood on every system, with places, walls, buses, ducking, priorities and streaming. Open fonts at any size, with right-to-left scripts | No reverb. No Chinese, Japanese, Korean, Thai or Indic scripts |
 | Content | Level files with live reload and saving, binary glTF meshes, skeletons, textures, animation clips and a Blender source asset | Levels load on the main thread. The loader implements a glTF subset |
-| Player experience | Keyboard, mouse and controllers through rebindable actions, a follow camera, mouse capture, input replays, sound effects, a HUD, a playable race, a traversal course and a fight with checkpoints | No physical controller tested. No rumble, save system or accessibility menu |
+| Player experience | Keyboard, mouse and controllers through rebindable actions, a follow camera, mouse capture, input replays, a menu with settings, subtitles and sound captions, a playable race, a traversal course and a fight with checkpoints | No physical controller tested. No rumble or save system |
 | Distribution | Native desktop executables, offline tests and a local game generator | Signed public releases, installer upgrades and physical device coverage are future work |
 
 ## Start here — A level that survives an edit
@@ -78,14 +79,16 @@ Before this, Relay's course, spawn rules, and visuals lived in separate function
 
 **Outcome** — One indoor and one outdoor area with a consistent look and clear feedback. The encounter in phase 3 supplies real camera movement, effects and audio loads for comparison.
 
-Games on macOS can already [bring their own renderer](docs/rendering.md#bring-your-own-renderer), with imported normal and roughness maps, shaped text and a low-latency mixer. The built-in renderer uses none of it and Windows and Linux lack it, so every item below is still open.
+Games on macOS can already [bring their own renderer](docs/rendering.md#bring-your-own-renderer), with shaped text and a low-latency mixer. The items below are for the built-in renderer on all three systems. Each is built and verified on Linux with software Vulkan, and stays open until it has run on a Mac.
 
-- [ ] Add tangent-space normal maps, metallic and roughness textures, emissive maps, decals, transparent sorting, particles and trails.
-- [ ] Introduce light culling, image-based lighting, cascaded directional shadows, local shadows and exposure controls. Add temporal anti-aliasing only with motion-vector and ghosting tests.
-- [ ] Add spatial sources, listener transforms, audio buses, voice priority, streaming, ducking, occlusion and independent volume settings.
-- [ ] Expand the HUD to scalable glyphs, Unicode shaping, safe areas, input prompts, navigation and subtitles. Test legibility at small resolutions.
+- [ ] Add tangent-space normal maps, metallic and roughness textures, emissive maps, decals, transparent sorting, particles and trails. Built. See [rendering](docs/rendering.md#maps) and [effects](docs/effects.md).
+- [ ] Introduce light culling, image-based lighting, cascaded directional shadows, local shadows and exposure controls. Add temporal anti-aliasing only with motion-vector and ghosting tests. Built, with `vena --check-lights` and `vena --check-picture` to measure them on any GPU.
+- [ ] Add spatial sources, listener transforms, audio buses, voice priority, streaming, ducking, occlusion and independent volume settings. Built, but never heard through a real sound device. See [sound](docs/sound.md).
+- [ ] Expand the HUD to scalable glyphs, Unicode shaping, safe areas, input prompts, navigation and subtitles. Test legibility at small resolutions. Built and measured from 640 x 360 up. See [text](docs/text.md) and [interface](docs/interface.md).
 
 **Exit test** — Review the same camera path on Metal and Vulkan with image-difference tolerances. Bright effects preserve silhouettes, dialogue stays audible, and a player can finish with audio disabled. Record p50, p95 and p99 CPU and GPU timings at declared quality settings.
+
+**Exit test status** — The Linux half passes, in [Vigil](examples/vigil/PLAN.md), with software Vulkan. Its camera path has 21 stored frames for each quality setting, and both fighters keep their outlines in all 18 checks at each. The guard's lines are 12 to 16 dB louder than the fight in the final mix. A script finished the game in a window with the sound off, warned only by the subtitles it read from the screen. The processor needs 2.6, 3.0 and 3.4 ms a frame at the median for low, medium and high, on one cloud machine. Still to run on a Mac: the same path on Metal with `make review`, GPU times, and the sound. SDL 3.4 has no GPU timestamps, so Vulkan has no GPU times. No person has played it or heard it yet.
 
 ### 5 · Make a complete, replayable game
 
@@ -147,4 +150,4 @@ Games on macOS can already [bring their own renderer](docs/rendering.md#bring-yo
 - `games/starter/src/`, `examples/relay/src/level_tests.blood`, `examples/relay/src/race_tests.blood`, `examples/trail/src/route_tests.blood`, `examples/vigil/src/vigil_tests.blood` and `src/gallery_tests.blood` provide gameplay and asset regression cases.
 
 - `examples/lab/src`, `docs/physics.md` and `docs/desktop.md` show the verified physics stations and the native test environments.
-- `make test` and `blood test --asan --release --offline` pass 438 tests on Linux x64. On an M4 Mac the 270 tests of Phase 2 passed, before its last merge of `main`. Phase 3 has only been compiled for macOS. `Lab --verify` and the recorded runs of Trail and Vigil pass in the Windows binary under Wine and in the Linux binary inside Debian. The windowed checks of Phase 1, custom rendering and Phase 2 pass on an M4 Mac. Hardware-specific validation remains open.
+- `make test` and `blood test --asan --release --offline` pass 551 tests on Linux x64. On an M4 Mac the 270 tests of Phase 2 passed, before its last merge of `main`. Phase 3 has run on a Mac only inside another game, and nothing of Phase 4 has run there. `Lab --verify` and the recorded runs of Trail and Vigil pass in the Windows binary under Wine and in the Linux binary inside Debian. The windowed checks of Phase 1, custom rendering and Phase 2 pass on an M4 Mac. Hardware-specific validation remains open.

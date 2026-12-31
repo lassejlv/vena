@@ -1,0 +1,218 @@
+namespace vena
+
+// Image: everything that turns the lit scene into the final picture. GLSL side:
+// sky.frag, meter.frag, temporal.frag, bloom.frag, finish.frag and post.glsl.
+// Motion vectors are in motion.blood, and light from all sides in surround.blood.
+
+/// What the picture remembers about the frames before it.
+@derive(Copy)
+priv struct ViewPlan {
+    /// Size and samples of the image, which the renderer sets before RenderPlan.extract.
+    width: u64 = 0, height: u64 = 0, samples: u64 = 1,
+    frames: u64 = 0,
+    /// Frames blended so far, and whether this one blends at all.
+    smoothed: u64 = 0, smooth: bool = false,
+    /// This frame has nothing to do with the last one.
+    fresh: bool = true,
+    /// Seconds of the world since the last frame, and when that was.
+    passed: f32 = 0.0, clock: f64 = 0.0,
+    camera: Camera = Camera {},
+    jitter: Vec4 = Vec4 {},
+}
+
+priv fn smoothing(w: World) -> bool { w.picture.smooth && w.quality.level().temporal }
+/// Frames that a snapshot draws, so that smoothing has something to blend.
+priv fn settling_frames(w: World) -> u64 { if smoothing(w) { 16 } else { 1 } }
+
+/// Point `index` of Halton's sequence, from 0 to 1. It fills a pixel evenly.
+priv fn halton(index: u64, base: u64) -> f32 {
+    let i = index
+    let part: f32 = 1.0
+    let sum: f32 = 0.0
+    while i > 0 {
+        part /= base.to_f32()
+        sum += part*(i%base).to_f32()
+        i /= base
+    }
+    sum
+}
+
+/// Compare this frame's camera and clock with the last, and choose the jitter.
+/// `still` is the camera without it.
+priv fn plan_view(mut plan: RenderPlan, w: World, still: Mat4) {
+    let v = plan.view
+    v.passed = (w.clock-v.clock).clamp(0.0,0.25).to_f32()
+    v.clock = w.clock
+    v.fresh = w.fresh_view || plan.moves.clip is .None
+    let was = v.camera.target.sub(v.camera.eye).unit()
+    let is_now = w.camera.target.sub(w.camera.eye).unit()
+    let jump = w.camera.eye.sub(v.camera.eye).length() > 3.0 || was.dot(is_now) < 0.7
+    v.camera = w.camera
+    let smooth = smoothing(w) && v.width > 0
+    if v.fresh || jump || !smooth || !v.smooth { v.smoothed = 0 } else { v.smoothed += 1 }
+    v.smooth = smooth
+    v.jitter = Vec4 {}
+    if smooth {
+        // Several samples already cover the pixel, so a wide jitter only blurs.
+        // Measured against a picture with 64 samples in each pixel.
+        let reach: f32 = if v.samples > 1 { 0.5 } else { 0.75 }
+        let at = v.frames%8+1
+        v.jitter = v4(reach*(2.0*halton(at,2)-1.0)/v.width.to_f32(),reach*(2.0*halton(at,3)-1.0)/v.height.to_f32(),0.0,0.0)
+    }
+    v.frames += 1
+    plan.before = if plan.moves.clip is .Some(last) && !v.fresh { last } else { still }
+    plan.moves.clip = .Some(still)
+    // Clip space moves aside by a share of w, so that the picture moves evenly.
+    plan.clip = if smooth { Mat4 { w: v4(v.jitter.x,v.jitter.y,0.0,1.0) }.mul(still) } else { still }
+    plan.view = v
+}
+
+@repr(C) @derive(Copy)
+priv struct PicturePart {
+    before: Mat4, tone: Vec4, shift: Vec4, grade: Vec4, sky: Vec4, around: Vec4,
+    areas: [AreaPart; 5],
+}
+
+priv fn picture_part(w: World, plan: RenderPlan) -> PicturePart {
+    let p = w.picture
+    let e = w.environment
+    let view: f32 = match p.show { .Final => 0.0, .Motion => 1.0, .Depth => 2.0 }
+    let share: f32 = if !plan.view.smooth { 0.0 } else { (1.0/(plan.view.smoothed+1).to_f32()).max(0.1) }
+    let graded: f32 = if p.contrast != 1.0 || p.saturation != 1.0 || p.warmth != 0.0 { 1.0 } else { 0.0 }
+    let image: f32 = if e.panorama is .Some(t) && w.assets.has_texture(t) { 1.0 } else { 0.0 }
+    let areas = [AreaPart {}; 5]
+    for i in 0..plan.surround.areas.len() { areas[i] = area_part(plan.surround.areas[i]) }
+    let (sky,row): (f32,u64) = if plan.surround.sky is .Some(n) { (1.0,n) } else { (0.0,0) }
+    PicturePart {
+        before: plan.before, tone: v4(e.exposure,e.bloom,view,if p.adapt.on { 1.0 } else { 0.0 }),
+        shift: v4(plan.view.jitter.x,plan.view.jitter.y,share,0.0),
+        grade: v4(p.contrast.clamp(0.25,4.0),p.saturation.clamp(0.0,4.0),p.warmth.clamp(-1.0,1.0),graded),
+        sky: v4(image,std.f32.cos(e.turn),std.f32.sin(e.turn),0.0),
+        around: v4(sky,plan.surround.areas.len().to_f32(),w.quality.level().reflections.to_f32(),row.to_f32()),
+        areas,
+    }
+}
+
+@derive(Copy)
+priv struct PicturePipes {
+    sky: Pipe = Pipe {}, bright: Pipe = Pipe {}, blur_x: Pipe = Pipe {}, blur_y: Pipe = Pipe {}, finish: Pipe = Pipe {},
+    surround: Pipe = Pipe {}, meter: Pipe = Pipe {}, eye: Pipe = Pipe {}, temporal: Pipe = Pipe {},
+}
+
+priv fn open_picture(mut r: Renderer) needs { Platform } fails { EngineError } {
+    r.picture.sky = make_pipe(r,vertex:.ScreenVs,fragment:.SkyFs,samples:r.samples,depth:.Ignored)?
+    r.picture.bright = make_pipe(r,vertex:.ScreenVs,fragment:.BrightFs)?
+    r.picture.blur_x = make_pipe(r,vertex:.ScreenVs,fragment:.BlurXFs)?
+    r.picture.blur_y = make_pipe(r,vertex:.ScreenVs,fragment:.BlurYFs)?
+    r.picture.finish = make_pipe(r,vertex:.ScreenVs,fragment:.FinishFs,output:.Display)?
+    r.picture.surround = make_pipe(r,vertex:.ScreenVs,fragment:.SurroundFs)?
+    r.picture.meter = make_pipe(r,vertex:.ScreenVs,fragment:.MeterFs)?
+    r.picture.eye = make_pipe(r,vertex:.ScreenVs,fragment:.EyeFs,output:.Number)?
+    r.picture.temporal = make_pipe(r,vertex:.ScreenVs,fragment:.TemporalFs)?
+}
+priv fn close_picture(mut r: Renderer) needs { Platform } {
+    let p = r.picture
+    for pipe in [p.sky,p.bright,p.blur_x,p.blur_y,p.finish,p.surround,p.meter,p.eye,p.temporal] { gfx_free_pipe(r.gfx,pipe) }
+    r.picture = PicturePipes {}
+}
+
+/// Images that outlive a frame. Of each pair, one is read and the other written.
+@derive(Copy)
+priv struct ImageMemory {
+    width: u64 = 0, height: u64 = 0, history: [u64; 2] = [0; 2],
+    meter: u64 = 0, eye: [u64; 2] = [0; 2],
+    /// Which of a pair this frame writes, and what the eye has to know.
+    turn: u64 = 0, range: Vec4 = Vec4 {}, pace: Vec4 = Vec4 {},
+}
+
+priv fn free_memory(g: Gfx, m: ImageMemory) needs { Platform } {
+    for id in [m.history[0],m.history[1],m.meter,m.eye[0],m.eye[1]] { gfx_free_texture(g,id) }
+}
+
+priv const METER_WIDTH: u64 = 64
+priv const METER_HEIGHT: u64 = 36
+
+/// Room for earlier frames and for the eye, or none when a game uses neither.
+priv fn ready_memory(mut r: Renderer, w: World, mut plan: RenderPlan) needs { Platform } fails { EngineError } {
+    let width = if plan.view.smooth { r.images.width } else { 0u64 }
+    let height = if plan.view.smooth { r.images.height } else { 0u64 }
+    if width != r.memory.width || height != r.memory.height {
+        for id in r.memory.history { gfx_free_texture(r.gfx,id) }
+        r.memory.history = [0; 2]
+        r.memory.width = 0
+        r.memory.height = 0
+        plan.view.smoothed = 0
+        if width > 0 { for i in 0..2 { r.memory.history[i] = gfx_target(r.gfx,pixels:.Hdr,width:width,height:height)? } }
+        r.memory.width = width
+        r.memory.height = height
+    }
+    r.memory.turn = plan.view.frames%2
+    let eye = w.picture.adapt
+    let fresh = plan.view.fresh
+    if eye.on != (r.memory.meter != 0) {
+        for id in [r.memory.meter,r.memory.eye[0],r.memory.eye[1]] { gfx_free_texture(r.gfx,id) }
+        r.memory.meter = 0
+        r.memory.eye = [0; 2]
+        if eye.on {
+            for i in 0..2 { r.memory.eye[i] = gfx_target(r.gfx,pixels:.Number,width:1,height:1)? }
+            r.memory.meter = gfx_target(r.gfx,pixels:.Hdr,width:METER_WIDTH,height:METER_HEIGHT)?
+            fresh = true
+        }
+    }
+    let least = eye.least.clamp(0.001,1000.0)
+    r.memory.range = v4(std.f32.log2(least),std.f32.log2(eye.most.clamp(least,1000.0)),0.0,0.0)
+    r.memory.pace = v4(plan.view.passed,eye.to_light,eye.to_dark,if fresh { 1.0 } else { 0.0 })
+}
+
+/// How many times brighter the eye makes the picture. White, which is 1, without it.
+priv fn eye_image(r: Renderer) -> SamplerBinding { if r.memory.meter != 0 { clamped(r,r.memory.eye[r.memory.turn]) } else { unused_image(r) } }
+
+/// Measure the scene's brightness, and move the eye toward it.
+priv fn exposure_pass(r: Renderer) needs { Platform } {
+    if r.memory.meter == 0 { return }
+    gfx_fullscreen(r.gfx,r.picture.meter,r.memory.meter,[clamped(r,r.images.color)])
+    let d = gfx_begin(r.gfx,color:r.memory.eye[r.memory.turn])
+    gfx_use(d,r.picture.eye)
+    gfx_images(d,0,[clamped(r,r.memory.meter),clamped(r,r.memory.eye[1-r.memory.turn])])
+    gfx_fragment_rows(d,0,[r.memory.range,r.memory.pace])
+    gfx_draw(d,3)
+    gfx_end(d)
+}
+
+/// Blend with earlier frames. Returns the image to go on with.
+priv fn temporal_pass(r: Renderer, u: Uniforms) -> u64 needs { Platform } {
+    if r.memory.width == 0 { return r.images.color }
+    let result = r.memory.history[r.memory.turn]
+    let d = gfx_begin(r.gfx,color:result)
+    gfx_frame(d,u)
+    gfx_use(d,r.picture.temporal)
+    gfx_images(d,0,[clamped(r,r.images.color),clamped(r,r.memory.history[1-r.memory.turn]),motion_image(r),depth_image(r)])
+    gfx_draw(d,3)
+    gfx_end(d)
+    result
+}
+
+priv fn sky_layer(r: Renderer, d: Drawing) needs { Platform } {
+    gfx_use(d,r.picture.sky)
+    gfx_images(d,0,[panorama_image(r,r.surround.sky)])
+    gfx_draw(d,3)
+}
+
+priv fn bloom_pass(r: Renderer, scene: u64, u: Uniforms) needs { Platform } {
+    if u.picture.tone.y <= 0.0 { return }
+    gfx_fullscreen(r.gfx,r.picture.bright,r.images.glow,[clamped(r,scene),eye_image(r)])
+    gfx_fullscreen(r.gfx,r.picture.blur_x,r.images.scratch,[clamped(r,r.images.glow)])
+    gfx_fullscreen(r.gfx,r.picture.blur_y,r.images.glow,[clamped(r,r.images.scratch)])
+}
+
+/// Tone mapping and the HUD, straight into the window or capture.
+priv fn finish_pass(r: Renderer, scene: u64, u: Uniforms, output: u64, canvas: Vec4) needs { Platform } {
+    let d = gfx_begin(r.gfx,color:output)
+    gfx_frame(d,u)
+    gfx_use(d,r.picture.finish)
+    let glow = if u.picture.tone.y > 0.0 { r.images.glow } else { scene }
+    gfx_images(d,0,[clamped(r,scene),clamped(r,glow),motion_image(r),depth_image(r),eye_image(r)])
+    gfx_draw(d,3)
+    draw_hud(r,d,canvas)
+    gfx_end(d)
+}

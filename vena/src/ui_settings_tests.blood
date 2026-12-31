@@ -1,0 +1,38 @@
+namespace vena
+
+test "settings survive as text, and a mistake changes nothing" {
+    let mine = Settings { volume: 85, effects: 0, voice: 100, music: 35, interface: 5, subtitles: false, captions: true, text: 150, quality: .Low, shake: 50 }
+    let next = Settings {}
+    assert next.load(mine.save())?.is_empty() && next == mine
+    assert next.load("# mine\nvena-settings 1\nmusic_box = 3\nshake = 0\n")? == ["music_box"]
+    assert next == Settings { shake: 0, ..mine }
+    for (text,why) in [
+        ("","empty"), ("volume = 3","Settings line 1"), ("vena-settings 1\nvolume = 101","line 2: expected 0 to 100"),
+        ("vena-settings 1\nshake = 1\ntext = 110","line 3"), ("vena-settings 1\nquality = best","low, medium or high"),
+        ("vena-settings 1\nsubtitles = yes","on or off"), ("vena-settings 1\nvolume","NAME = VALUE"),
+    ] {
+        assert (try next.load(text)) is .Err(e) && e.message.contains(why)
+        assert next == Settings { shake: 0, ..mine }
+    }
+}
+
+test "every row of the settings screen changes its own setting" {
+    let settings = Settings {}
+    let m = settings.menu()
+    m.show()
+    let actions = Actions.new()
+    let input = Input {}
+    let before = settings
+    for i in 0..m.rows.len() {
+        m.row = i
+        input.set(.Left,true)
+        let event = m.tick(input,mut actions,Hud.new(),settings.screen(1.6))
+        input.set(.Left,false)
+        input.clear_edges()
+        assert event is .Changed(id) && settings.take(m,id)
+        assert settings != before && settings.rows()[i].id == m.rows[i].id && settings.menu().value(m.rows[i].id) == m.value(m.rows[i].id)
+        before = settings
+    }
+    assert settings == Settings { volume: 95, effects: 95, voice: 95, music: 95, interface: 95, subtitles: false, captions: false, text: 200, quality: .Medium, shake: 95 }
+    assert settings.level(.Music) == 0.95 && settings.screen(2.0).text == 2.0 && !settings.take(m,"resume")
+}

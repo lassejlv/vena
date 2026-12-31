@@ -90,6 +90,8 @@ priv struct DepthTarget {
 }
 
 @repr(C) @derive(Copy)
+priv struct VkViewport { x: f32, y: f32, width: f32, height: f32, near: f32 = 0.0, far: f32 = 1.0 }
+@repr(C) @derive(Copy)
 priv struct SamplerBinding { texture: u64, sampler: u64 }
 @repr(C) @derive(Copy)
 priv struct AudioSpec { format: u32 = 0x8120, channels: i32 = 2, rate: i32 = 48000 }

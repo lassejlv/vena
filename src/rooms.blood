@@ -1,0 +1,72 @@
+namespace gallery
+
+// A dark vault with one lamp and a door to a sunny court, for reflections, areas
+// and the adapting eye. Both places have the same row of balls.
+
+/// Sky, sun and hills as a painter might deliver them: an image, twice as wide as high.
+priv fn painted_sky() -> vena.Texture {
+    let (width,height) = (1024u64,512u64)
+    let rgba: Vec<u8> = Vec.with_capacity(width*height*4)
+    for y in 0..height {
+        for x in 0..width {
+            let turn = (x.to_f32()+0.5)/width.to_f32()*std.f32.TAU
+            let up = 1.0-2.0*(y.to_f32()+0.5)/height.to_f32()
+            let hill = 0.05+0.035*std.f32.sin(turn*3.0+1.0)+0.02*std.f32.sin(turn*11.0)
+            let band = std.f32.smoothstep(0.1,0.9,std.f32.sin(turn*2.0+up*9.0)*0.5+0.5)*std.f32.smoothstep(0.1,0.4,up)*(1.0-std.f32.smoothstep(0.5,0.8,up))
+            let air = v(0.95,0.62,0.38).lerp(v(0.16,0.3,0.55),std.f32.smoothstep(0.0,0.6,up)).lerp(v(1.0,0.9,0.8),0.6*band)
+            let c = if up < -0.02 { v(0.32,0.27,0.2) } else if up < hill { v(0.16,0.2,0.18) } else { air }
+            for part in [c.x,c.y,c.z] { rgba.push(std.f32.round(part.clamp(0.0,1.0)*255.0).to_u8()) }
+            rgba.push(255)
+        }
+    }
+    vena.Texture { width, height, rgba: move rgba }
+}
+
+priv fn room_scene(mut w: vena.World, mut g: Game, cfg: Config) {
+    let block = w.assets.add_mesh(vena.cuboid(vena.splat(1.0)))
+    let stone = w.assets.add_material(vena.Material { color: vena.srgb(0x8f8a80), roughness: 0.85 })
+    let paving = w.assets.add_material(vena.Material { color: vena.srgb(0xa89f8d), roughness: 0.6 })
+    // Floor and roof, three walls, and the wall with the door.
+    for (at,size) in [
+        (v(0.0,-0.25,-5.0),v(9.0,0.5,11.0)), (v(0.0,3.45,-5.0),v(9.0,0.5,11.0)),
+        (v(-4.25,1.6,-5.0),v(0.5,3.2,11.0)), (v(4.25,1.6,-5.0),v(0.5,3.2,11.0)), (v(0.0,1.6,-10.25),v(9.0,3.2,0.5)),
+        (v(-2.6,1.6,0.25),v(3.4,3.2,0.5)), (v(2.6,1.6,0.25),v(3.4,3.2,0.5)), (v(0.0,2.8,0.25),v(1.8,0.8,0.5)),
+        (v(-5.0,2.0,9.0),v(1.0,4.0,1.0)), (v(5.0,2.0,9.0),v(1.0,4.0,1.0)), (v(-5.0,2.0,14.0),v(1.0,4.0,1.0)), (v(5.0,2.0,14.0),v(1.0,4.0,1.0)),
+    ] { let _ = w.spawn_mesh(block,stone,vena.Transform { translation: at, scale: size }) }
+    let _ = w.spawn_mesh(block,paving,vena.Transform { translation: v(0.0,-0.35,30.0), scale: v(120.0,0.5,59.0) })
+    let ball = w.assets.add_mesh(vena.sphere(0.3,64,32))
+    for i in 0..10 {
+        let metal = i >= 5
+        let paint = w.assets.add_material(vena.Material {
+            color: if metal { vena.srgb(0xf2d3a0) } else { vena.srgb(0x3e7fa8) }, metallic: if metal { 1.0 } else { 0.0 }, roughness: (i%5).to_f32()/4.0,
+        })
+        let place = v((i%5).to_f32()*0.72-1.44,if metal { 1.75 } else { 1.0 },0.0)
+        let _ = w.spawn_mesh(ball,paint,vena.at(place.x,place.y,-7.6))
+        let _ = w.spawn_mesh(ball,paint,vena.at(place.x+2.2,place.y,9.0))
+    }
+    let _ = w.spawn_light(v(-2.8,2.4,-6.4),light: v(7.0,4.2,2.0),range: 9.0)
+    w.sun = vena.Sun { direction: v(0.45,0.8,0.55), light: v(4.2,3.9,3.4), shadow_center: v(0.0,0.0,2.0), shadow_extent: 17.0 }
+    w.environment = vena.Environment { horizon: vena.srgb(0xc9d6e2), zenith: vena.srgb(0x4f83bd), ground: vena.srgb(0x8b8374), ambient: 0.8, fog: 0.002, bloom: 0.06 }
+    w.environment.reflections = cfg.reflections
+    if cfg.painted { w.environment.panorama = .Some(w.assets.add_texture(painted_sky())) }
+    if cfg.areas {
+        let vault = vena.Surroundings { horizon: vena.srgb(0x5a4632), zenith: vena.srgb(0x1c1815), ground: vena.srgb(0x4a3a28), light: 0.6 }
+        w.areas = [
+            vena.Area { center: v(0.0,1.6,-5.0), half: v(4.0,1.6,5.0), around: vault },
+            // Through the door, narrow and with a long fade.
+            vena.Area { center: v(0.0,1.2,-0.5), half: v(0.9,1.2,0.75), fade: v(0.1,0.1,2.0), around: vault },
+        ]
+    }
+    g.walk = true
+    w.camera.fov_y = 1.0
+}
+
+/// From the far end of the vault through the door and into the court, in 8 seconds.
+priv fn walk(mut w: vena.World, mut g: Game, _frame: vena.Frame) {
+    if !g.walk { return }
+    let t = std.f32.smoothstep(0.0,1.0,(g.elapsed/8.0).clamp(0.0,1.0))
+    w.camera.eye = v(0.0,1.6,-4.6+10.6*t)
+    let back = 1.0-std.f32.smoothstep(0.0,0.25,t)
+    let aside = std.f32.smoothstep(0.75,1.0,t)
+    w.camera.target = w.camera.eye.add(if back > 0.5 { v(0.0,-0.1,-1.0) } else { v(0.72*aside,-0.08,1.0) })
+}

@@ -9,60 +9,111 @@ pub struct Benchmark {
     graphics: Graphics = Graphics {},
 }
 
+/// Milliseconds that 50, 95 and 99 of 100 frames stay within.
+@derive(Copy, Eq, Show)
+pub struct Percentiles { p50: f64, p95: f64, p99: f64 }
+
+pub fn Percentiles.of(samples: [f64]) -> Option<Percentiles> {
+    if samples.is_empty() { return .None }
+    let sorted = [x for x in samples]
+    sorted.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let n = sorted.len()
+    .Some(Percentiles { p50: sorted[(n*50-1)/100], p95: sorted[(n*95-1)/100], p99: sorted[(n*99-1)/100] })
+}
+
 pub struct Timing {
     gpu: str,
+    driver: str = "",
+    /// Drawn on the processor, so the times say nothing about real speed.
+    software: bool = false,
     stats: Stats,
     throughput: f64,
+    /// Mean time per frame. None where the platform has no GPU timestamps.
     gpu_ms: Option<f64>,
     samples: u64,
+    /// One frame of simulation and submission, waits for the GPU included.
     p50_ms: f64,
     p95_ms: f64,
+    p99_ms: f64 = 0.0,
+    /// The same without the waits: what the frame costs the processor.
+    cpu: Percentiles,
+    gpu_times: Option<Percentiles>,
+    /// What the renderer had to do in each frame, for a camera path.
+    work: Vec<Stats> = [],
+}
+
+/// The mean or the most of each kind of work over some frames.
+priv fn work_line(work: [Stats], most: bool) -> str {
+    let kinds: [(str,fn(Stats) -> u64); 9] = [
+        ("objects",{ s => s.visible }), ("draws",{ s => s.draws }), ("triangles",{ s => s.triangles }), ("shadow draws",{ s => s.shadow_draws }),
+        ("shadow maps",{ s => s.shadow_views }), ("lamps",{ s => s.lamps }), ("lamps with shadows",{ s => s.lamp_shadows }),
+        ("particles and trail pieces",{ s => s.quads }), ("effect draws",{ s => s.effect_draws }),
+    ]
+    let parts: Vec<str> = []
+    for k in kinds {
+        let count = k.1
+        let (sum,top): (u64,u64) = (0,0)
+        for s in work {
+            let n = count(s)
+            sum += n
+            top = std.num.max(top,n)
+        }
+        parts.push("${if most { top } else { (sum+work.len()/2)/std.num.max(work.len(),1) }} ${k.0}")
+    }
+    std.text.join(parts,", ")
 }
 
 /// Steady-state throughput, including simulation, submission and GPU drain.
-/// The sample distribution measures CPU frame submission including queue waits.
-/// GPU time comes from completed MTLCommandBuffers, never a wall-clock estimate.
-priv fn metal_benchmark<G: std.Storable>(mut app: App<G>, cfg: Benchmark) -> Timing needs { Platform } fails { EngineError } {
-    if cfg.frames == 0 || cfg.frames > 1000000 { fail EngineError { message: "Invalid benchmark frame count" } }
-    let session = pool()
-    defer Platform.drain(session)
-    let device = open_device()?
-    let r = open_renderer(device, cfg.graphics)?
-    defer close_renderer(mut r)
-    let dst = Platform.auto(new_texture(device, width: cfg.width, height: cfg.height, format: SRGB_BGRA, usage: 4)?)
-    let plan = RenderPlan.new()
+/// GPU time comes from completed Metal command buffers, never a wall-clock
+/// estimate. `around` runs right before each frame is drawn and, with true, right
+/// after it, warmup included. It is not timed.
+/// `alone` lets the GPU finish between frames where that is the only way to keep
+/// it from disturbing the processor times.
+priv fn measure<G: std.Storable>(mut app: App<G>, cfg: Benchmark, alone: bool, around: (mut World, u64, bool) -> () from {}) -> Timing
+    needs { Platform } fails { EngineError } {
+    if cfg.frames == 0 || cfg.frames > 1000000 || cfg.warmup > 1000000 { fail EngineError { message: "Invalid benchmark frame count" } }
+    let stage = open_stage(cfg.width,cfg.height,cfg.graphics,false)?
+    defer close_stage(mut stage)
     let input = Input {}
-    input.aspect = cfg.width.to_f32() / cfg.height.to_f32()
+    input.aspect = cfg.width.to_f32()/cfg.height.to_f32()
     app.start()
-    for _i in 0..cfg.warmup {
-        let p = pool()
-        defer Platform.drain(p)
-        app.step(1.0/60.0, input)
-        render_frame(mut r, mut app.world, mut plan, dst, .None)?
+    let whole: Vec<f64> = Vec.with_capacity(cfg.frames)
+    let cpu: Vec<f64> = Vec.with_capacity(cfg.frames)
+    let work: Vec<Stats> = []
+    let start: u64 = 0
+    for i in 0..cfg.warmup+cfg.frames {
+        if i == cfg.warmup {
+            stage_finish(mut stage)?
+            stage.gpu_ms.clear()
+            start = std.perf.now_ns()
+        }
+        let t0 = std.perf.now_ns()
+        stage_room(mut stage,alone)?
+        let t1 = std.perf.now_ns()
+        app.step(1.0/60.0,input)
+        let t2 = std.perf.now_ns()
+        around(mut app.world,i,false)
+        let t3 = std.perf.now_ns()
+        stage_draw(mut stage,mut app.world)?
+        let end = std.perf.now_ns()
+        around(mut app.world,i,true)
+        if i < cfg.warmup { continue }
+        whole.push((end-t0-(t3-t2)).to_f64()/1000000.0)
+        cpu.push((end-t3+(t2-t1)).to_f64()/1000000.0)
+        if alone { work.push(stage.plan.stats) }
     }
-    flush_renderer(mut r)?
-    r.gpu_ms = 0.0
-    r.gpu_frames = 0
-    let ns: Vec<u64> = Vec.with_capacity(cfg.frames)
-    let start = std.perf.now_ns()
-    for _i in 0..cfg.frames {
-        let before = std.perf.now_ns()
-        let p = pool()
-        defer Platform.drain(p)
-        app.step(1.0/60.0, input)
-        render_frame(mut r, mut app.world, mut plan, dst, .None)?
-        ns.push(std.perf.now_ns() - before)
-    }
-    flush_renderer(mut r)?
-    let elapsed = std.perf.now_ns() - start
-    ns.sort_by { a, b => a.cmp(b) }
+    stage_finish(mut stage)?
+    let elapsed = std.perf.now_ns()-start
+    let none = Percentiles { p50: 0.0, p95: 0.0, p99: 0.0 }
+    let all = Percentiles.of(whole) ?? none
+    let total: f64 = 0.0
+    for ms in stage.gpu_ms { total += ms }
+    let name = stage_name(stage)
     Timing {
-        gpu: text(Platform.name(device)),
-        throughput: cfg.frames.to_f64() * 1000000000.0 / elapsed.to_f64().max(1.0),
-        gpu_ms: .Some(r.gpu_ms / r.gpu_frames.to_f64().max(1.0)), samples: cfg.graphics.samples,
-        p50_ms: ns[(cfg.frames-1)/2].to_f64() / 1000000.0,
-        p95_ms: ns[(cfg.frames*95-1)/100].to_f64() / 1000000.0,
-        stats: plan.stats,
+        software: name.software(), gpu: name.gpu.clone(), driver: name.driver.clone(), stats: stage.plan.stats,
+        throughput: cfg.frames.to_f64()*1000000000.0/elapsed.to_f64().max(1.0),
+        gpu_ms: if stage.gpu_ms.is_empty() { .None } else { .Some(total/stage.gpu_ms.len().to_f64()) }, samples: stage_samples(stage),
+        p50_ms: all.p50, p95_ms: all.p95, p99_ms: all.p99, cpu: Percentiles.of(cpu) ?? none, gpu_times: Percentiles.of(stage.gpu_ms), work: move work,
     }
 }
 

@@ -13,6 +13,8 @@ pub struct Scene {
     meshes: Vec<SceneMesh> = [],
     materials: Vec<SceneMaterial> = [],
     prefabs: Vec<ScenePrefab> = [],
+    /// Places with light of their own from all sides, see Area in look.blood.
+    areas: Vec<SceneArea> = [],
     objects: Vec<SceneObject> = [],
 }
 
@@ -37,7 +39,38 @@ pub struct SceneMaterial {
     metallic: f32 = 0.0,
     roughness: f32 = 0.5,
     emission: f32 = 0.0,
+    /// Below one, things show through.
+    opacity: f32 = 1.0,
     @std.Json(omit_empty:true) texture: str = "",
+    @std.Json(omit_empty:true) normal_texture: str = "",
+    normal_scale: f32 = 1.0,
+    /// Roughness in green and metal in blue, multiplied by the numbers above.
+    @std.Json(omit_empty:true) surface_texture: str = "",
+    /// Multiplied by color and emission, so set emission above zero.
+    @std.Json(omit_empty:true) emission_texture: str = "",
+}
+
+/// A box with surroundings of its own. The later one counts where two overlap.
+@derive(std.Json, Eq) @std.Json(deny_unknown_fields)
+pub struct SceneArea {
+    id: str,
+    center: Vec3 = Vec3 {},
+    half: Vec3 = Vec3 {x:1.0,y:1.0,z:1.0},
+    turn: f32 = 0.0,
+    fade: Vec3 = Vec3 {x:0.3,y:0.3,z:0.3},
+    horizon: str = "#595959",
+    zenith: str = "#595959",
+    ground: str = "#595959",
+    light: f32 = 1.0,
+    /// A PNG twice as wide as high instead of the three colors.
+    @std.Json(omit_empty:true) panorama: str = "",
+    panorama_turn: f32 = 0.0,
+}
+
+/// The images of a material, with the field each one comes from.
+priv fn material_images(m: SceneMaterial) -> [(str,str);4] {
+    [("texture",m.texture.clone()),("normal_texture",m.normal_texture.clone()),
+        ("surface_texture",m.surface_texture.clone()),("emission_texture",m.emission_texture.clone())]
 }
 
 @derive(std.Json, Eq) @std.Json(deny_unknown_fields)
@@ -81,6 +114,16 @@ pub struct SceneHinge {
     force: f32 = 35.0,
 }
 
+/// A lamp in the middle of its object. See PointLight.
+@derive(std.Json, Eq) @std.Json(deny_unknown_fields)
+pub struct SceneLamp {
+    color: str = "#ffffff",
+    strength: f32 = 8.0,
+    range: f32 = 8.0,
+    shadows: bool = false,
+    priority: f32 = 1.0,
+}
+
 @derive(std.Json, Eq) @std.Json(deny_unknown_fields)
 pub struct SceneObject {
     id: str,
@@ -93,6 +136,7 @@ pub struct SceneObject {
     @std.Json(omit_empty:true) mesh: str = "",
     @std.Json(omit_empty:true) material: str = "",
     @std.Json(omit_empty:true) prefab: str = "",
+    @std.Json(omit_empty:true) lamp: Option<SceneLamp> = .None,
     @std.Json(omit_empty:true) body: Option<SceneBody> = .None,
     @std.Json(omit_empty:true) travel: Option<SceneTravel> = .None,
     @std.Json(omit_empty:true) hinge: Option<SceneHinge> = .None,

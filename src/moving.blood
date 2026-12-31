@@ -1,0 +1,57 @@
+namespace gallery
+
+// Thin things that stand still and fast things that do not, for smoothing over
+// several frames. Every movement is a formula, so the right vector is known.
+
+priv struct Movers {
+    staff: Option<vena.Entity> = .None,
+    gate: Option<vena.Entity> = .None,
+    sled: Option<vena.Entity> = .None,
+    pan: bool = false,
+}
+
+priv fn moving_scene(mut w: vena.World, mut g: Game, cfg: Config) needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let block = w.assets.add_mesh(vena.cuboid(vena.splat(1.0)))
+    let wall = w.assets.add_material(vena.Material { color: vena.srgb(0x5d6a74), roughness: 0.95 })
+    let pale = w.assets.add_material(vena.Material { color: vena.srgb(0xf0e6d2), roughness: 0.5 })
+    let red = w.assets.add_material(vena.Material { color: vena.srgb(0xc8401f), roughness: 0.6 })
+    let steel = w.assets.add_material(vena.Material { color: vena.srgb(0xd8dde2), metallic: 1.0, roughness: 0.12 })
+    let _ = w.spawn_mesh(block,wall,vena.Transform { translation: v(0.0,1.5,-3.5), scale: v(24.0,9.0,0.4) })
+    let _ = w.spawn_mesh(block,wall,vena.Transform { translation: v(0.0,-0.1,0.0), scale: v(24.0,0.2,7.0) })
+    // A fence of wires 8 mm thick, and leaning ones that show steps on their edges.
+    let wire = w.assets.add_mesh(vena.cylinder(0.004,2.0,8))
+    for i in 0..14 { let _ = w.spawn_mesh(wire,pale,vena.at(2.2+i.to_f32()*0.11,1.0,-1.0)) }
+    for i in 0..5 {
+        let _ = w.spawn_mesh(wire,pale,vena.Transform { translation: v(2.9,2.3+i.to_f32()*0.1,-1.0), rotation: vena.Quat.z_rotation(1.45+0.02*i.to_f32()), scale: v(1.0,0.8,1.0) })
+    }
+    let ball = w.assets.add_mesh(vena.sphere(0.03,16,10))
+    for i in 0..60 { let _ = w.spawn_mesh(ball,steel,vena.at(-3.6+(i%10).to_f32()*0.09,2.2+(i/10).to_f32()*0.09,-1.0)) }
+    let staff = w.spawn_mesh(block,red,vena.Transform { translation: v(-1.0,1.5,0.4), scale: v(2.0,0.06,0.06) })
+    let gate = w.spawn_mesh(block,pale,vena.Transform { translation: v(1.2,1.0,-2.0), scale: v(0.9,1.6,0.12) })
+    let sled = w.spawn_mesh(block,red,vena.Transform { translation: v(0.0,2.9,-1.0), scale: v(0.5,0.35,0.3) })
+    g.movers = Movers { staff: .Some(staff), gate: .Some(gate), sled: .Some(sled), pan: cfg.pan }
+    let model = vena.load_glb(mut w.assets,vena.asset_path("assets/warden.glb"))?
+    let clip: u64 = 0
+    for i in 0..model.clips.len() { if model.clips[i].name == "run" { clip = i } }
+    let instance = model.spawn(mut w,vena.Transform { rotation: vena.Quat.y_rotation(std.f32.PI*0.5) })
+    g.rigs.push(Rig { model: move model, instance: move instance, clip })
+    w.sun = vena.Sun { direction: v(-0.3,0.7,0.8), light: v(2.6,2.5,2.3), shadow_extent: 7.0, shadows: false }
+    w.environment.bloom = 0.0
+    w.environment.fog = 0.0
+    w.environment.reflections = cfg.reflections
+    w.camera.fov_y = 0.8
+    g.moving = true
+}
+
+priv fn move_things(mut w: vena.World, mut g: Game, _frame: vena.Frame) {
+    if !g.moving { return }
+    let t = g.elapsed
+    if g.movers.staff is .Some(e) { let _ = w.transforms.edit(e) { p => p.rotation = vena.Quat.z_rotation(-t*12.0) } }
+    if g.movers.gate is .Some(e) { let _ = w.transforms.edit(e) { p => p.translation.y = 1.0+std.f32.sin(t*2.0) } }
+    if g.movers.sled is .Some(e) { let _ = w.transforms.edit(e) { p => p.translation.x = 3.0*std.f32.sin(t*2.2) } }
+    // Five metres a second, back to the start after each lane.
+    for rig in g.rigs { let _ = w.transforms.edit(rig.instance.root) { p => p.translation = v(std.f32.fract((t*5.0+3.0)/8.0)*8.0-4.0,0.0,0.8) } }
+    let swing: f32 = if g.movers.pan { std.f32.sin(t*1.5) } else { 0.0 }
+    w.camera.eye = v(1.2*swing,1.5,6.0)
+    w.camera.target = v(0.5*swing,1.4,0.0)
+}

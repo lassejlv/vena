@@ -36,11 +36,102 @@ In five later 10,000-cube runs, mean GPU times ranged from 3.75 to 4.32 ms and s
 
 Specializing the rigid opaque pipelines removed joint reads and fragment discard from those draws. In alternating builds the median 10,000-cube GPU time went from 2.49 ms to 0.65 ms. Matching PNGs from the robot, wave and race scenes were byte-identical before and after the change.
 
+## Timing each quality setting
+
+```sh
+./build/vigil --demo --review examples/vigil/review/ruin.path --review-timing --review-quality high --review-size 1920x1080
+SIZE=1920x1080 ./scripts/review.sh timing
+```
+
+The first command plays the game along a [camera path](#review-frames) and writes `timing-high.txt`. The second does it for every game at `low`, `medium` and `high`, and puts the commit on top. Every line is one fact in a fixed order, so `diff` compares two commits. Keep the files of one machine together, because a different GPU, driver or size gives different numbers.
+
+```text
+vena-timing 1
+scene    examples/vigil/review/ruin.path
+gpu      llvmpipe (LLVM 20.1.2, 256 bits)
+driver   vulkan, llvmpipe Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)
+size     640 x 360
+quality  high: 4x MSAA, 2048 px shadow map
+frames   1200, 1/60 s apart, after 30 to warm up
+note     NOT A PERFORMANCE RESULT: drawn on the processor, without a GPU
+cpu ms   p50 1.868  p95 2.496  p99 2.690
+gpu ms   not available: SDL 3.4 has no GPU timestamps
+last     885 objects, 59 draws, 72613 triangles, 115 shadow draws
+```
+
+- **cpu** is the simulation, the draw lists and the submission of one frame. Waiting for the GPU is left out.
+- **gpu** is the time that Metal reports for each command buffer. SDL 3.4's GPU layer has no timestamps, so Windows and Linux say `not available`. SDL's main branch adds them for 3.6 (`SDL_GPUTimestampInfo`). Until then, use the GPU maker's profiler.
+- The driver line comes from the driver itself. On a Mac it is the macOS version, which the Metal driver ships with.
+- **mean** and **most** count the work of one frame over the path. The counts depend on the scene and the setting and not on the hardware, so they compare settings where there is no GPU to time.
+- A path needs at least 100 frames. For p99, take 10 seconds or more.
+- The sample above was drawn by Mesa on a processor. It shows the format and says nothing about speed.
+
+## Review frames
+
+A camera path is a text file next to the game that uses it.
+
+```text
+vena-path 1
+size 480 270
+tolerance mean=0.03 patch=0.1
+key 20 eye=3.2,3.4,9.5 target=2.65,3.14,8.76 fov=0.98
+key 24 eye=1.6,3.3,13.6 target=1.2,3,12.7 fov=0.98
+frame 20 lever outline=player
+```
+
+| Line | Meaning |
+|---|---|
+| `key SECONDS eye= target= fov=` | A `vena.ViewKey`. The camera moves in straight lines between keys. Without keys the game's own camera is used |
+| `frame SECONDS NAME outline=` | Save this frame, and check the outline of the characters named |
+| `size`, `settle` | Pixels, and the frames drawn before each saved one for effects that build up (8) |
+| `hud on` | Keep the overlay. It is off so that a changed word does not count as a changed picture |
+| `tolerance`, `outline` | What this set has to stay within |
+
+Seconds count simulation from the first tick, which runs at the game's own fixed step. The autopilot or a recording plays the game and the path only looks, so nothing in the simulation changes. The same command works with Metal and Vulkan:
+
+```sh
+./build/vigil --demo --review examples/vigil/review/ruin.path --review-out build/frames
+./build/vena-review compare examples/vigil/review/ruin.path build/frames          # with the stored references
+./build/vena-review compare examples/vigil/review/ruin.path mac-frames linux-frames
+./build/vena-review outline examples/vigil/review/ruin.path build/frames
+./scripts/review.sh          # all of it for every game, and for Vigil at each quality
+./scripts/review.sh update   # store new references after a wanted change
+./scripts/review.sh prove    # break frames on purpose and see that the checks notice
+```
+
+The capture prints where the camera was as a `key` line. Leave the keys out once to get the game's own views, then copy and change them.
+
+A game takes part with two lines, as in [Vigil](../examples/vigil/src/main.blood): `vena.review_options` before it reads its own arguments, and `vena.review` before its first step.
+
+### Comparing
+
+Both numbers run from 0 to 1 and follow NVIDIA's [FLIP](https://research.nvidia.com/publication/2020-07_flip-difference-evaluator-alternating-images): blur what an eye cannot resolve, then compare color, edges and points. They are not equal to FLIP's own, because an edge may move by less than a pixel here.
+
+- **mean**, over the frame, finds a wrong exposure or color space.
+- **patch**, the worst square of a twentieth of the height, finds a missing shadow or object.
+
+| Change | mean | patch |
+|---|---:|---:|
+| Everything one step of 255 brighter | 0.013–0.019 | 0.03–0.04 |
+| Everything two steps brighter | 0.028–0.035 | 0.05–0.06 |
+| Five percent brighter | 0.11–0.13 | 0.16–0.20 |
+| Everything moved by a fifth of a pixel (`edges`) | 0.001–0.003 | 0.02–0.08 |
+| Shadows missing (`shadows`) | 0.02–0.16 | 0.79–0.97 |
+| One object missing (`object`) | 0.001–0.010 | 0.16–0.98 |
+| Texture moved by a quarter (`texture`) | 0.004 | 0.60 |
+| Encoded for the screen twice (`color`) | 0.43–0.56 | 0.66–0.84 |
+
+The defaults are a mean of 0.03 and a patch of 0.16. Set the patch of a new path at about twice what `--review-fault edges` gives. It cannot see a texture that moved by a single pixel or less, or an object only a few pixels wide.
+
+### Outlines
+
+The mask is drawn by the game's renderer with the character white and everything else black, so what stands in front of the character cuts into it. Along its edge the check compares the color just inside with the color just outside. A pixel counts as visible at a distance of 10 in L*a*b*. By default 60 percent of the outline has to be visible, and 15 percent of every side.
+
 ## What the timer includes
 
 - `--bench-cpu` runs the application schedule, transform propagation, frustum tests, and draw list construction. Allocation counters come from Blood and exclude graphics-driver allocations.
 - `--bench` also uploads any new resources, encodes the render passes, submits work and drains the command queue at the end. Shaders are compiled before warmup. There is no display presentation or audio playback. Each simulation step uses 1/60 s.
-- On Metal, GPU time is the mean of `GPUEndTime - GPUStartTime` from completed Metal command buffers. Work can overlap across the three in-flight slots. Measure throughput separately from GPU duration. The SDL backend reports CPU submission and total throughput only.
+- On Metal, GPU time is the mean of `GPUEndTime - GPUStartTime` from completed Metal command buffers. Work can overlap across the three in-flight slots. Measure throughput separately from GPU duration. The SDL backend reports CPU submission and total throughput only, because SDL 3.4's GPU layer has no timestamps.
 - Submission p50 and p95 include queue backpressure. Offscreen throughput divides completed frames by total wall time. Neither number is a promise of displayed fps.
 - Tab in a live window shows frame rate, visible instances and color geometry draws. Metal includes command time. The window uses the display's backing scale and vsync by default.
 
@@ -50,6 +141,7 @@ Specializing the rigid opaque pipelines removed joint reads and fragment discard
 make test
 blood test --release --asan
 make smoke
+./scripts/review.sh
 ```
 
 The smoke test renders real GPU frames. On a Mac it enables Metal API validation. It loads Relay's two levels 100 times through one renderer and checks that live GPU handles repeat exactly. It compares two animated poses, checks the winning state of the automated race and confirms that a missing GLB fails. Examine the images in `build/review/` after any visual change.

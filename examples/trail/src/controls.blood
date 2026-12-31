@@ -16,11 +16,6 @@ priv fn default_actions() -> vena.Actions {
         down: [.Motion(.MouseMoveDown)],up: [.Motion(.MouseMoveUp)],group: "play")
     a.button("controls",[.Key(.C),.Pad(.Start)])
     a.button("back",[.Key(.Escape)])
-    a.button("above",[.Key(.Up),.Key(.W),.Pad(.DpadUp),.Pad(.LeftStickUp)],group: "menu")
-    a.button("below",[.Key(.Down),.Key(.S),.Pad(.DpadDown),.Pad(.LeftStickDown)],group: "menu")
-    a.button("choose",[.Key(.Return),.Key(.Space),.Pad(.South)],group: "menu")
-    a.button("reset",[.Key(.Backspace),.Pad(.West)],group: "menu")
-    a.button("leave",[.Pad(.East)],group: "menu")
     a
 }
 
@@ -33,113 +28,39 @@ priv const ROWS: [(str,str); 8] = [
 /// The row after them switches between free look and dragging.
 priv const LOOK_ROW: u64 = 8
 
-// The window uses these for the level panel, the wireframe and the frame rate.
-priv const TAKEN: [vena.Key; 6] = [.H,.J,.K,.L,.F,.Tab]
-
-priv struct Menu {
-    open: bool = false,
-    /// Waiting for the key or button that the selected row will get.
-    listening: bool = false,
-    row: u64 = 0,
-    note: str = "",
-    /// The player changed something that is not in the file yet.
-    changed: bool = false,
+/// The controls screen. It runs in ticks like the rest of the game, so a
+/// recording that opens it plays back the same.
+priv fn controls_menu(free_look: bool) -> vena.Menu {
+    let rows = [vena.MenuRow { id: r.0.clone(), label: r.1.clone(), kind: .Binding } for r in ROWS]
+    rows.push(vena.MenuRow {
+        id: "mouse_look", label: "Mouse look",
+        kind: .Choice { options: ["Hold a button and drag","Free"], at: if free_look { 1 } else { 0 } },
+    })
+    // The window uses these keys for the level panel, the wireframe and the frame rate.
+    let menu = vena.Menu.new("Controls",move rows)
+    menu.toggle = "controls"
+    menu.reserved = [.H,.J,.K,.L,.F,.Tab]
+    menu
 }
 
-priv fn row_name(slot: str) -> str {
-    for r in ROWS { if r.0 == slot { return r.1.clone() } }
-    ""
+priv fn open_controls(mut g: Hike) {
+    // What is not in the file yet stays marked.
+    let changed = g.menu.changed
+    g.menu = controls_menu(g.free_look)
+    g.menu.changed = changed
+    g.menu.show()
 }
 
-priv fn side(c: vena.Control, pad: bool) -> bool { (c is .Pad(_)) == pad }
-
-priv fn bind(mut menu: Menu, mut actions: vena.Actions, control: vena.Control) {
-    let slot = ROWS[menu.row].0
-    let label = control_label(control)
-    let others = actions.clashes(slot,control)
-    let taken = control is .Key(k) && TAKEN.any { t => t == k }
-    for other in others { if row_name(other).is_empty() { taken = true } }
-    if taken {
-        menu.note = "$label is already in use. Choose another."
-        return
-    }
-    let _ = actions.rebind(slot,control,.Swap)
-    menu.listening = false
-    menu.changed = true
-    menu.note = ""
-    if !others.is_empty() {
-        let name = row_name(others[0])
-        let pad = control is .Pad(_)
-        let left = actions.controls(others[0]).any { c => side(c,pad) }
-        menu.note = if left { "Swapped with $name." } else { "$name has no ${if pad { "button" } else { "key" }} now." }
-    }
-}
-
-/// One tick of the controls screen. It runs in ticks like the rest of the game,
-/// so a recording that opens it plays back the same.
-priv fn navigate(mut menu: Menu, mut actions: vena.Actions, mut free_look: bool, input: vena.Input) {
-    let back = actions.pressed(input,"back")
-    if menu.listening {
-        if back || actions.pressed(input,"controls") {
-            menu.listening = false
-            menu.note = ""
-        } else if input.capture() is .Some(control) { bind(mut menu,mut actions,control) }
-        return
-    }
-    if back || actions.pressed(input,"controls") || actions.pressed(input,"leave") {
-        menu.open = false
-        return
-    }
-    let count = ROWS.len()+1
-    if actions.pressed(input,"above") { menu.row = (menu.row+count-1)%count }
-    if actions.pressed(input,"below") { menu.row = (menu.row+1)%count }
-    if actions.pressed(input,"reset") {
-        actions = default_actions()
-        free_look = true
-        menu.changed = true
-        menu.note = "Back to the defaults."
-    } else if actions.pressed(input,"choose") && menu.row == LOOK_ROW {
-        free_look = !free_look
-        menu.changed = true
-        menu.note = ""
-    } else if actions.pressed(input,"choose") {
-        menu.listening = true
-        menu.note = ""
-    }
-}
-
-priv fn control_label(c: vena.Control) -> str {
-    let name = match c {
-        .Pad(b) => match b {
-            .South => "A / Cross", .East => "B / Circle", .West => "X / Square", .North => "Y / Triangle",
-            .Back => "View", .Start => "Menu", .LeftShoulder => "LB", .RightShoulder => "RB",
-            .LeftTrigger => "LT", .RightTrigger => "RT", .LeftStickClick => "L3", .RightStickClick => "R3",
-            .DpadUp => "D-pad up", .DpadDown => "D-pad down", .DpadLeft => "D-pad left", .DpadRight => "D-pad right",
-            .LeftStickUp => "L stick up", .LeftStickDown => "L stick down",
-            .LeftStickLeft => "L stick left", .LeftStickRight => "L stick right",
-            .RightStickUp => "R stick up", .RightStickDown => "R stick down",
-            .RightStickLeft => "R stick left", .RightStickRight => "R stick right",
+priv fn navigate(mut g: Hike, hud: vena.Hud, input: vena.Input, screen: vena.Screen) {
+    match g.menu.tick(input,mut g.actions,hud,screen) {
+        .Reset => {
+            g.actions = default_actions()
+            g.free_look = true
+            g.menu.rows = controls_menu(true).rows
         },
-        .Key(k) => match k {
-            .Left => "Left arrow", .Right => "Right arrow", .Up => "Up arrow", .Down => "Down arrow",
-            .MouseLeft => "Left click", .MouseRight => "Right click", .MouseMiddle => "Middle click",
-            .Return => "Enter", _ => "",
-        },
-        .Motion(_) => "",
+        .Changed(id) => if id == "mouse_look" { g.free_look = g.menu.value(id) == 1 },
+        .None | .Chosen(_) | .Closed => {},
     }
-    if name.is_empty() { c.name() } else { name }
-}
-
-/// The first control a slot has on one side, keyboard and mouse or controller.
-priv fn slot_label(actions: vena.Actions, slot: str, pad: bool) -> str {
-    for c in actions.controls(slot) { if side(c,pad) { return control_label(c) } }
-    "-"
-}
-
-priv fn run_label(actions: vena.Actions, pad: bool) -> str {
-    if pad && actions.controls("move.up").contains(.Pad(.LeftStickUp)) { return "Left stick" }
-    let names = [slot_label(actions,slot,pad) for slot in ["move.up","move.left","move.down","move.right"]]
-    std.text.join(names," ")
 }
 
 /// Bindings as the player left them. A file with a mistake is reported and left

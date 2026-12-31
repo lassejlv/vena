@@ -1,0 +1,57 @@
+namespace vigil
+
+/// Lights that can burn at the same time. One more goes with the staff.
+priv const LAMPS: u64 = 31
+
+@derive(Copy)
+priv struct Air { fog: f32 = 0.0, bloom: f32 = 0.0, wind: f32 = 0.0, room: f32 = 0.0, staff: f32 = 0.0, set: bool = false }
+
+priv fn within(a: Area, p: vena.Vec3) -> bool {
+    let d = p.sub(a.at).abs()
+    d.x <= a.half.x && d.y <= a.half.y && d.z <= a.half.z
+}
+
+/// Take on the air of the area that the camera is in, over a second or so. The
+/// light from all sides is not in here: the areas of the level bring their own,
+/// and the eye gets used to it.
+priv fn breathe(mut w: vena.World, mut air: Air, c: Course, dt: f32) {
+    let goal = air
+    for a in c.areas { if within(a,w.camera.eye) { goal = Air { fog: a.fog, bloom: a.bloom, wind: a.wind, room: a.room, staff: a.staff } } }
+    let k = if air.set { 1.0-std.f32.exp(-2.0*dt) } else { 1.0 }
+    air = Air {
+        fog: std.f32.lerp(air.fog,goal.fog,k), bloom: std.f32.lerp(air.bloom,goal.bloom,k),
+        wind: std.f32.lerp(air.wind,goal.wind,k), room: std.f32.lerp(air.room,goal.room,k), staff: std.f32.lerp(air.staff,goal.staff,k), set: true,
+    }
+    w.environment.ambient = c.ambient
+    w.environment.exposure = c.exposure
+    w.environment.fog = air.fog
+    w.environment.bloom = air.bloom
+    w.sun = c.sun
+}
+
+/// A light as it is in this frame.
+@derive(Copy)
+priv struct Burning { at: vena.Vec3, color: vena.Vec3, range: f32, shadow: bool, priority: f32 }
+
+/// What the lights of the level give now. Flames move, and the lamp under the
+/// court is dark until it is lit.
+priv fn burning(c: Course, kindled: f32, now: f32) -> Vec<Burning> {
+    let all: Vec<Burning> = []
+    for i in 0..c.lights.len() {
+        let l: view Light = c.lights[i]
+        let t = now+7.3*i.to_f32()
+        let beat = 1.0+l.flicker*(0.6*std.f32.sin(t*9.1)+0.4*std.f32.sin(t*14.7+1.3))
+        let share = if l.waits { kindled } else { 1.0 }
+        if share > 0.0 { all.push(Burning { at: l.at, color: l.color.mul(beat*share), range: l.range, shadow: l.shadow, priority: if l.waits { 3.0 } else { 1.0 } }) }
+    }
+    all
+}
+
+/// Hand the lights of this frame to the renderer, which draws each where it reaches.
+priv fn light_up(mut w: vena.World, lamps: [vena.Entity], all: [Burning]) {
+    for i in 0..LAMPS {
+        let b = if i < all.len() { all[i] } else { Burning { at: v(0.0,-50.0,0.0), color: vena.Vec3 {}, range: 0.0, shadow: false, priority: 1.0 } }
+        let _ = w.transforms.edit(lamps[i]) { t => t.translation = b.at }
+        let _ = w.lights.edit(lamps[i]) { l => l = vena.PointLight { light: b.color, range: b.range, shadows: b.shadow, priority: b.priority } }
+    }
+}

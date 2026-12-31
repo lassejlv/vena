@@ -1,0 +1,311 @@
+namespace vena
+
+// 640x360 and 1280x720, 4:3, upright, 21:9, 32:9.
+priv const UI_SHAPES: [f32;5] = [1.7777778,1.3333334,0.75,2.3703704,3.5555556]
+priv const UI_SCENES: [u32;8] = [0xffffff,0x000000,0x808080,0xff0000,0x00ff00,0x0000ff,0xffff00,0xffc080]
+
+priv fn ui_box(hud: Hud, x: f32, baseline: f32, text: str, style: Label) -> Vec4 {
+    let width = hud.measure(text,style)
+    let left = match style.align { .Left => x, .Center => x-width*0.5, .Right => x-width }
+    v4(left,baseline-style.size*0.83,width,style.size)
+}
+
+/// Every piece of text is inside the area, and none touches another.
+priv fn ui_tidy(hud: Hud, area: Vec4) {
+    let boxes: Vec<Vec4> = []
+    for op in hud.ops {
+        let .Text { x, y, text, style } = op else { continue }
+        let b = ui_box(hud,x,y,text,style)
+        assert b.x >= area.x-0.1 && b.x+b.z <= area.x+area.z+0.1
+        assert b.y >= area.y-0.1 && b.y+b.w <= area.y+area.w+0.1
+        for o in boxes { assert b.x >= o.x+o.z || o.x >= b.x+b.z || b.y >= o.y+o.w || o.y >= b.y+b.w }
+        boxes.push(b)
+    }
+    assert !boxes.is_empty()
+}
+
+priv fn ui_encoded(c: Vec3) -> Vec3 {
+    let e = [if x <= 0.0031308 { x*12.92 } else { 1.055*std.f32.pow(x,1.0/2.4)-0.055 } for x in [c.x,c.y,c.z]]
+    v3(e[0],e[1],e[2])
+}
+
+priv fn ui_luminance(encoded: Vec3) -> f32 {
+    let l = [if x <= 0.04045 { x/12.92 } else { std.f32.pow((x+0.055)/1.055,2.4) } for x in [encoded.x,encoded.y,encoded.z]]
+    0.2126*l[0]+0.7152*l[1]+0.0722*l[2]
+}
+
+/// The least contrast of any text over a scene of one colour, by the WCAG
+/// formula. The HUD blends encoded colours, so this does too.
+priv fn ui_contrast(hud: Hud, scene: u32) -> f32 {
+    let least: f32 = 21.0
+    for i in 0..hud.ops.len() {
+        let .Text { x, y, text, style } = hud.ops[i] else { continue }
+        let b = ui_box(hud,x,y,text,style)
+        let behind = ui_encoded(srgb(scene))
+        for j in 0..i {
+            let .Rect { rect, fill } = hud.ops[j] else { continue }
+            if ui_inside(rect,b.x+b.z*0.5,b.y+b.w*0.5) { behind = behind.lerp(ui_encoded(fill.color),fill.opacity) }
+        }
+        let front = behind.lerp(ui_encoded(style.color),style.opacity)
+        let (p,q) = (ui_luminance(front),ui_luminance(behind))
+        least = least.min((p.max(q)+0.05)/(p.min(q)+0.05))
+    }
+    least
+}
+
+test "the safe area is inside every window, 5% in, and no wider than 16:9" {
+    for aspect in UI_SHAPES {
+        let screen = Screen { aspect }
+        let hud = Hud.new()
+        screen.begin(mut hud)
+        let safe = hud.safe(aspect)
+        let own = screen.safe()
+        assert [safe.x,safe.y,safe.z,safe.w] == [own.x,own.y,own.z,own.w] && hud.height == screen.height() && screen.width() >= 799.9
+        assert safe.x >= screen.width()*0.0499 && (safe.x*2.0+safe.z-screen.width()).abs() < 0.01
+        assert safe.y >= hud.height*0.0499 && (safe.y*2.0+safe.w-hud.height).abs() < 0.01
+        assert safe.z <= safe.w*16.0/9.0+0.01
+    }
+    for aspect in [0.0f32,-1.0,std.f32.INFINITY,std.f32.NAN] { assert Screen { aspect,text: std.f32.NAN }.safe().z > 0.0 }
+    assert Screen { text: 9.0 }.size(10.0) == 20.0 && Screen { text: 0.1 }.size(10.0) == 10.0
+}
+
+test "wrapped text keeps every character and stays in its width" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let hud = Hud.new()
+    for _i in 0..40 {
+        let words: Vec<str> = []
+        for _w in 0..random.pick(12) {
+            let word = ""
+            for _c in 0..(1+random.pick(30)) { word.push(["a","W","\u{e5}","\u{4e2d}","-"][random.pick(5)]) }
+            words.push(word)
+        }
+        let text = std.text.join(words," ")
+        let style = Label { size: 20.0 }
+        let width = 60.0+random.pick(500).to_f32()
+        let lines = ui_wrap(hud,text,style,width)
+        for line in lines { assert hud.measure(line,style) <= width }
+        assert std.text.replace(std.text.join(lines,"")," ","") == std.text.replace(text," ","")
+    }
+}
+
+test "a prompt names the control of the device used last, as the player bound it" {
+    let a = Actions.new()
+    a.stick("move",left: [.Key(.A),.Pad(.LeftStickLeft)],right: [.Key(.D),.Pad(.LeftStickRight)],
+        down: [.Key(.S),.Key(.Down),.Pad(.LeftStickDown)],up: [.Key(.W),.Key(.Up),.Pad(.LeftStickUp)])
+    a.stick("look",left: [.Motion(.MouseMoveLeft)],right: [.Motion(.MouseMoveRight)],down: [.Motion(.MouseMoveDown)],up: [.Motion(.MouseMoveUp)])
+    a.axis("zoom",negative: [.Key(.Minus)],positive: [.Key(.Equals)])
+    a.button("jump",[.Key(.Space),.Pad(.South)])
+    a.button("map",[.Key(.M)])
+    a.button("nothing",[])
+    assert a.label("move",.Keyboard) == "W A S D" && a.label("move",.Gamepad) == "Left stick"
+    assert a.label("move.up",.Mouse) == "W" && a.label("look",.Mouse) == "Mouse" && a.label("zoom",.Keyboard) == "- ="
+    assert a.label("jump",.Keyboard) == "Space" && a.label("jump",.Gamepad) == "A / Cross"
+    // Only a key does it, so name the key to a player with a controller too.
+    assert a.label("map",.Gamepad) == "M" && a.label("nothing",.Keyboard).is_empty()
+    let _ = a.rebind("jump",.Key(.MouseLeft))
+    let _ = a.rebind("jump",.Pad(.RightTrigger))
+    let _ = a.rebind("move.up",.Pad(.DpadUp))
+    assert a.label("jump",.Mouse) == "Left click" && a.label("jump",.Gamepad) == "RT"
+    assert a.label("move",.Gamepad) == "D-pad up L stick left L stick down L stick right"
+    a.set_controls("move.up",[.Key(.Up)])
+    a.set_controls("move.left",[.Key(.Left)])
+    a.set_controls("move.right",[.Key(.Right)])
+    assert a.label("move",.Keyboard) == "Arrow keys"
+    for k in ALL_KEYS { assert !Control.Key(k).label().is_empty() }
+}
+
+test "a prompt stays in the safe area at every size and says where its top is" {
+    for aspect in UI_SHAPES {
+        for text in [1.0f32,1.5,2.0] {
+            let screen = Screen { aspect, text }
+            let hud = Hud.new()
+            screen.begin(mut hud)
+            assert hud.prompt(screen,"","") == screen.safe().y+screen.safe().w
+            let top = hud.prompt(screen,"R stick click","Den schweren Verriegelungsmechanismus des Fallgatters herunterziehen")
+            ui_tidy(hud,screen.safe())
+            assert top >= screen.safe().y && top < screen.safe().y+screen.safe().w
+        }
+    }
+}
+
+priv fn speech_shown(s: Subtitles) -> str {
+    let hud = Hud.new()
+    let screen = Screen {}
+    screen.begin(mut hud)
+    let shown = s.clone()
+    shown.draw(mut hud,screen,Camera {})
+    let texts: Vec<str> = []
+    for op in hud.ops { if op is .Text { text, .. } { texts.push(text.clone()) } }
+    std.text.join(texts," ")
+}
+
+test "lines wait for each other, last as long as the voice, and are never too short to read" {
+    let s = Subtitles.new()
+    let camera = Camera {}
+    assert s.wait() == 0.0
+    s.say("Guard","Halt!",0.0)
+    s.say("Guard","Who goes there?",4.0)
+    s.say("Kaya","  ",4.0)
+    assert (s.wait()-1.2-4.0-2.0*SPEECH_PAUSE).abs() < 0.001
+    let up = [0.0f32,0.0]
+    let blank: f32 = 0.0
+    for _i in 0..400 {
+        let now = speech_shown(s)
+        let first = now.contains("Halt!")
+        let second = now.contains("Who goes there?")
+        assert !(first && second)
+        if first { up[0] += 1.0/60.0 } else if second { up[1] += 1.0/60.0 } else if up[1] == 0.0 { blank += 1.0/60.0 }
+        s.tick(1.0/60.0,camera)
+    }
+    assert (up[0]-1.2).abs() < 0.04 && (up[1]-4.0).abs() < 0.04 && blank > 0.08 && blank < 0.2
+    assert s.wait() == 0.0 && speech_shown(s).is_empty()
+    // Hidden speech keeps its place in time.
+    s.say("Guard","Halt!",2.0)
+    s.speech = false
+    assert speech_shown(s).is_empty() && s.wait() > 2.0
+    s.clear()
+    assert s.wait() == 0.0
+}
+
+test "a long line comes in parts of two rows that each have time to be read" {
+    let line = "Nobody goes down to the undercroft after dark, and nobody has come back up from it since the bell stopped, so put that lantern away and go home before she hears you talking."
+    for aspect in UI_SHAPES {
+        for text in [1.0f32,1.25,1.5,2.0] {
+            let screen = Screen { aspect, text }
+            let hud = Hud.new()
+            let s = Subtitles.new()
+            s.say("Guard",line,1.0)
+            let size = screen.size(SPEECH_SIZE)
+            let parts = speech_parts(hud,line,Label { size },speech_width(screen,size))
+            let up = [0.0f32 for _p in parts]
+            while s.queue.len() > 0 {
+                if s.shown >= 0.0 { up[speech_part(parts,s.shown/s.queue[0].seconds)] += 1.0/60.0 }
+                s.tick(1.0/60.0,Camera {})
+            }
+            assert std.text.join([std.text.join(p," ") for p in parts]," ") == line
+            for i in 0..parts.len() {
+                assert parts[i].len() <= 2
+                let letters = ui_count(std.text.join(parts[i]," "))
+                assert letters/up[i] < 19.0 && up[i] > 0.5
+            }
+        }
+    }
+}
+
+test "speech, sounds and a prompt never cover each other at any size" {
+    for aspect in UI_SHAPES {
+        for text in [1.0f32,1.5,2.0] {
+            let screen = Screen { aspect, text }
+            let camera = Camera { eye: v3(0.0,2.0,5.0), target: v3(0.0,1.0,0.0) }
+            let s = Subtitles.new()
+            s.say("The keeper of the lower gate","Halt! Nobody enters the undercroft without the written permission of the sisterhood.",6.0)
+            for what in ["Stone grinds","A blade scrapes","Something heavy falls down the stairs"] { s.hear(what,.Some(v3(-3.0,0.0,9.0))) }
+            for use in ["Pull the lever","Den schweren Verriegelungsmechanismus des Fallgatters herunterziehen"] {
+                let hud = Hud.new()
+                screen.begin(mut hud)
+                let above = hud.prompt(screen,"X / Square",use)
+                s.draw(mut hud,screen,camera,above)
+                ui_tidy(hud,screen.safe())
+                // The newest sound is always there.
+                let texts = std.text.join([if op is .Text { text, .. } { text.clone() } else { "" } for op in hud.ops]," ")
+                assert texts.contains("Something heavy")
+            }
+        }
+    }
+}
+
+test "a caption says and shows where a sound is, and follows the camera" {
+    let camera = Camera { eye: v3(0.0,2.0,0.0), target: v3(0.0,2.0,-5.0) }
+    let s = Subtitles.new()
+    for (from,side) in [(v3(0.0,0.0,-9.0),HeardSide.Ahead),(v3(9.0,0.0,0.0),.Right),(v3(1.0,0.0,9.0),.Behind),(v3(-9.0,5.0,1.0),.Left)] {
+        assert heard_side(camera,from,.None) == .Some(side)
+    }
+    s.hear("Stone grinds",.Some(v3(0.0,0.0,9.0)))
+    assert speech_shown(s).contains("Stone grinds")
+    s.tick(0.01,camera)
+    let hud = Hud.new()
+    let screen = Screen {}
+    screen.begin(mut hud)
+    s.draw(mut hud,screen,camera)
+    // The first line is the shaft of the arrow. It points down for behind.
+    let shaft: Option<Vec4> = .None
+    let said = ""
+    for op in hud.ops {
+        if op is .Line { ends, .. } && shaft is .None { shaft = .Some(ends) }
+        if op is .Text { text, .. } { said = text.clone() }
+    }
+    assert said == "Stone grinds behind you" && shaft is .Some(e) && e.w > e.y+10.0 && (e.x-e.z).abs() < 0.1
+    // Turned round, it is ahead.
+    s.tick(0.01,Camera { eye: camera.eye, target: v3(0.0,2.0,5.0) })
+    assert s.heard[0].side == .Some(.Ahead)
+    // On a diagonal the words stay as they are.
+    assert heard_side(camera,v3(5.0,0.0,5.2),.Some(.Right)) == .Some(.Right)
+    assert heard_side(camera,v3(5.0,0.0,5.2),.Some(.Behind)) == .Some(.Behind)
+    // Straight down, where the camera is, and without a place.
+    assert heard_side(Camera { eye: v3(0.0,9.0,0.0), target: Vec3 {}, up: v3(0.0,0.0,-1.0) },v3(4.0,0.0,0.0),.None) == .Some(.Right)
+    assert heard_side(camera,camera.eye,.None) is .None
+    // The same sound renews its caption, and only the latest three stay.
+    s.hear("Stone grinds",.None)
+    assert s.heard.len() == 1
+    for what in ["One","Two","Three"] { s.hear(what,.None) }
+    assert s.heard.len() == 3 && s.heard[0].what == "One"
+    s.captions = false
+    assert speech_shown(s).is_empty()
+    for _i in 0..300 { s.tick(1.0/60.0,camera) }
+    assert s.heard.is_empty()
+}
+
+test "text keeps its contrast over white, black and every strong colour" {
+    let screen = Screen {}
+    let speech = Hud.new()
+    let s = Subtitles.new()
+    s.say("Guard","Who goes there?",3.0)
+    s.hear("Stone grinds",.Some(v3(0.0,0.0,9.0)))
+    let above = speech.prompt(screen,"E","Pull the lever")
+    s.draw(mut speech,screen,Camera {},above)
+    let panel = Hud.new()
+    let menu = Settings {}.menu()
+    menu.show()
+    menu.note = "Swapped with Jump."
+    menu.draw(mut panel,Actions.new(),screen,.Keyboard)
+    for scene in UI_SCENES {
+        assert ui_contrast(speech,scene) >= 7.0
+        assert ui_contrast(panel,scene) >= 7.0
+    }
+}
+
+test "wrapped subtitles stay until something about them changes, and speech can be cut alone" {
+    let screen = Screen {}
+    let camera = Camera { eye: v3(0.0,2.0,0.0), target: v3(0.0,2.0,-5.0) }
+    let s = Subtitles.new()
+    s.say("Guard","The gate is shut until the bell has rung twice, and nobody opens it before that.",4.0)
+    s.hear("Stone grinds",.Some(v3(0.0,0.0,9.0)),9.0)
+    s.tick(0.1,camera)
+    let fresh = speech_shown(s)
+    let hud = Hud.new()
+    screen.begin(mut hud)
+    s.draw(mut hud,screen,camera)
+    assert speech_shown(s) == fresh && s.line().starts_with("The gate") && s.sounds() == ["Stone grinds behind you"]
+    // Rows that are kept are not measured again.
+    let .Some(kept) = s.laid.clone() else { assert false; return }
+    kept.names = ["Kept"]
+    s.laid = .Some(move kept)
+    assert speech_shown(s).contains("Kept")
+    for change in 0..3 {
+        let t = s.clone()
+        let other = screen
+        if change == 0 { other.text = 1.5 } else if change == 1 { other.aspect = 1.0 } else { t.queue[0].speaker = "Kaya" }
+        let next = Hud.new()
+        other.begin(mut next)
+        t.draw(mut next,other,camera)
+        let names = [if op is .Text { text, .. } { text.clone() } else { "" } for op in next.ops]
+        assert !names.contains("Kept") || (change == 1 && speech_width(other,30.0) == speech_width(screen,30.0))
+    }
+    // Turned round, the caption says so at once.
+    s.tick(0.01,Camera { eye: camera.eye, target: v3(0.0,2.0,5.0) })
+    assert speech_shown(s).contains("Stone grinds ahead")
+    s.say("Guard","Wait!",1.0)
+    s.hush()
+    s.say("Guard","Get back!",1.0)
+    assert s.line() == "Get back!" && speech_shown(s).contains("Get back!") && s.sounds().len() == 1
+}

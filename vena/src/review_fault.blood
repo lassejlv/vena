@@ -1,0 +1,108 @@
+namespace vena
+
+// Deliberate faults, to prove that the review tools find what they have to find
+// and let through what they have to let through.
+
+@derive(Copy, Eq, Show)
+pub enum ReviewFault {
+    None,
+    /// Shift the picture by a fifth of a pixel. Must pass, like another GPU.
+    Edges,
+    Shadows, Object, Texture, Color,
+    /// A bright ball in front of the first character. Must lose the outline.
+    Glare,
+    /// The same ball behind the character. Must keep it.
+    Backlight,
+}
+
+priv fn review_fault(name: str) -> ReviewFault fails { EngineError } {
+    match name {
+        "edges" => .Edges, "shadows" => .Shadows, "object" => .Object, "texture" => .Texture, "color" => .Color,
+        "glare" => .Glare, "backlight" => .Backlight,
+        _ => fail EngineError { message: "Choose the fault edges, shadows, object, texture, color, glare or backlight" },
+    }
+}
+
+/// Every texture starts a quarter of its width later. Runs before the upload.
+priv fn shift_textures(mut w: World) fails { EngineError } {
+    if w.assets.texture_count() == 0 { fail EngineError { message: "This game has no texture to shift" } }
+    for t in mut w.assets.textures { t.rgba = shift_rows(t) }
+    for t in mut w.assets.bank.textures { t.rgba = shift_rows(t) }
+}
+priv fn shift_rows(t: Texture) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(t.rgba.len())
+    for y in 0..t.height {
+        for x in 0..t.width {
+            let i = (y*t.width+(x+t.width/4)%t.width)*4
+            out.push_bytes(t.rgba[i..i+4])
+        }
+    }
+    out
+}
+
+/// What a texture in the wrong format looks like: encoded for the screen twice.
+priv fn encode_twice(mut pixels: Vec<u8>) {
+    for i in 0..pixels.len() {
+        if i%4 == 3 { continue }
+        let v = pixels[i].to_f32()/255.0
+        let e = if v <= 0.0031308 { 12.92*v } else { 1.055*std.f32.pow(v,1.0/2.4)-0.055 }
+        pixels[i] = (e*255.0+0.5).to_u8()
+    }
+}
+
+/// Put the fault into the world for one frame. Returns what fault_end undoes.
+priv fn fault_begin(mut w: World, mut stage: ReviewStage, fault: ReviewFault, found: Vec<ReviewSubject>) -> Option<Entity>
+    needs { Platform } fails { EngineError } {
+    match fault {
+        .None | .Edges | .Shadows | .Texture | .Color => .None,
+        .Object => .Some(hide_object(mut w,mut stage)?),
+        .Glare | .Backlight => {
+            if found.is_empty() { fail EngineError { message: "This game names no character to put a light at" } }
+            w.propagate()
+            let at = (w.global(found[0].body) ?? Mat4 {}).w.xyz()
+            let toward = w.camera.eye.sub(at).unit()
+            let mesh = w.assets.add_mesh(sphere(1.0))
+            let paint = w.assets.add_material(Material { color: Vec3 {}, emission: v3(30.0,22.0,10.0) })
+            let place = if fault == .Glare { at.add(toward.mul(1.3)) } else { at.sub(toward.mul(2.2)) }
+            .Some(w.spawn_mesh(mesh,paint,Transform { translation: place, scale: splat(1.1) }))
+        },
+    }
+}
+
+priv fn fault_end(mut w: World, changed: Option<Entity>) {
+    let .Some(e) = changed else { return }
+    let row = w.renderables.row(e) ?? 0
+    if !w.renderables.values[row].visible { w.renderables.values[row].visible = true } else { let _ = w.despawn(e) }
+}
+
+/// Hide one object that is small in the picture but can be seen in it: the one
+/// nearest the middle that clearly changes between 0.1 and 3 percent of the pixels.
+priv fn hide_object(mut w: World, mut stage: ReviewStage) -> Entity needs { Platform } fails { EngineError } {
+    w.propagate()
+    let aspect = stage.width.to_f32()/stage.height.to_f32()
+    let near: Vec<(f32,u64)> = []
+    for row in 0..w.renderables.len() {
+        let r = w.renderables.values[row]
+        if !r.visible || !w.visible(w.renderables.owners[row]) || !w.assets.has_mesh(r.mesh) { continue }
+        let .Some(m) = w.global(w.renderables.owners[row]) else { continue }
+        let b = bounds_at(w.assets,mesh_slot(w.assets,r.mesh)).transformed(m)
+        let away = b.center.sub(w.camera.eye).length()
+        let size = b.radius/(away*std.f32.tan(0.5*w.camera.fov())).max(0.001)
+        let .Some(p) = w.camera.project(b.center,aspect) else { continue }
+        if size > 0.02 && size < 0.4 && p.x > 0.05 && p.x < 0.95 && p.y > 0.05 && p.y < 0.95 { near.push(((p.x-0.5).abs()+(p.y-0.5).abs(),row)) }
+    }
+    near.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { a.1.cmp(b.1) } }
+    stage_draw(mut stage,mut w)?
+    let whole = stage_pixels(mut stage)?
+    for i in 0..near.len() {
+        let row = near[i].1
+        w.renderables.values[row].visible = false
+        stage_draw(mut stage,mut w)?
+        let left = stage_pixels(mut stage)?
+        let changed: u64 = 0
+        for k in 0..left.len()/4 { if (left[k*4+1].to_i32()-whole[k*4+1].to_i32()).abs() > 24 { changed += 1 } }
+        if changed*4000 > left.len() && changed*400 < left.len()*3 { return w.renderables.owners[row] }
+        w.renderables.values[row].visible = true
+    }
+    fail EngineError { message: "No object of a fitting size to hide in this frame" }
+}

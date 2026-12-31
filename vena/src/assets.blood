@@ -12,6 +12,9 @@ pub struct Vertex {
 pub struct Mesh { vertices: Vec<Vertex>, indices: Vec<u32>, influences: Vec<Influence> = [],
     /// Optional second UV set, two floats per vertex. Custom renderers only.
     uv1: Vec<f32> = [],
+    /// Direction of the texture's U for each vertex, for normal maps. The fourth
+    /// component is -1 where the texture is mirrored. See Mesh.generate_tangents.
+    tangents: Vec<Vec4> = [],
 }
 
 pub fn Mesh.new() -> Mesh { Mesh { vertices: [], indices: [] } }
@@ -25,6 +28,7 @@ pub fn Mesh.triangle(mut m: Mesh, a: u32, b: u32, c: u32) {
 pub fn Mesh.valid(m: Mesh) -> bool {
     if m.vertices.is_empty() || m.indices.is_empty() || m.indices.len() % 3 != 0 { return false }
     if !m.influences.is_empty() && m.influences.len() != m.vertices.len() { return false }
+    if !m.tangents.is_empty() && m.tangents.len() != m.vertices.len() { return false }
     for i in m.indices { if i.to_u64() >= m.vertices.len() { return false } }
     for v in m.vertices {
         if !v.position.dot(v.position).is_finite() || !v.normal.dot(v.normal).is_finite() { return false }
@@ -39,7 +43,8 @@ pub struct MaterialId { priv index: u64, priv generation: u64 = 0 }
 @derive(Copy, Eq, Show)
 pub struct TextureId { priv index: u64, priv generation: u64 = 0 }
 
-/// Linear RGB. Emission may exceed one. Texture data is RGBA8 sRGB.
+/// Linear RGB. Emission may exceed one. Textures are RGBA8. How a material uses
+/// one decides whether its bytes are sRGB colors or data.
 @derive(Copy)
 pub struct Material {
     color: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 },
@@ -50,11 +55,17 @@ pub struct Material {
     double_sided: bool = false,
     alpha_cutoff: f32 = 0.0,
     opacity: f32 = 1.0,
-    // The built-in renderer ignores the fields below. Custom renderers can use them.
-    /// Tangent-space normals and metallic-roughness data, both stored as linear color.
+    /// Tangent-space normals as in glTF, where green points up the texture.
     normal_texture: Option<TextureId> = .None,
     normal_scale: f32 = 1.0,
+    /// Roughness in green and metal in blue. Each is multiplied by its number above.
     surface_texture: Option<TextureId> = .None,
+    /// Multiplied by `emission`, which is black unless you set it.
+    emission_texture: Option<TextureId> = .None,
+    /// .Alpha lets things show through by `opacity` and the alpha of the texture.
+    /// .Additive only adds light. Neither casts a shadow.
+    blend: Blend = .Opaque,
+    // The built-in renderer ignores the fields below. Custom renderers can use them.
     clearcoat: f32 = 0.0,
     clearcoat_roughness: f32 = 0.0,
 }

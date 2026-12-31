@@ -32,6 +32,9 @@ pub struct Sun {
     shadow_extent: f32 = 12.0,
     shadows: bool = true,
     disk_radius: f32 = 0.0,
+    /// Above zero, shadows follow the camera and reach this far, sharp up close.
+    /// They then ignore shadow_center and shadow_extent.
+    shadow_distance: f32 = 0.0,
 }
 
 pub fn Sun.clip(sun: Sun) -> Mat4 {
@@ -41,7 +44,15 @@ pub fn Sun.clip(sun: Sun) -> Mat4 {
 }
 
 @derive(Copy)
-pub struct PointLight { light: Vec3, range: f32 = 8.0 }
+pub struct PointLight {
+    light: Vec3,
+    range: f32 = 8.0,
+    /// Ask for a shadow. When more lamps ask than Quality allows, the ones that
+    /// matter most in the picture get one. The lamp's own mesh casts none.
+    shadows: bool = false,
+    /// Two counts twice as much as one when lamps compete.
+    priority: f32 = 1.0,
+}
 
 @derive(Copy)
 pub struct Environment {
@@ -50,8 +61,16 @@ pub struct Environment {
     ground: Vec3 = Vec3 { x: 0.15, y: 0.13, z: 0.12 },
     ambient: f32 = 0.65,
     fog: f32 = 0.012,
+    /// Multiplies the light of the whole picture, also when Picture.adapt is on.
     exposure: f32 = 1.0,
     bloom: f32 = 0.12,
+    /// Surfaces reflect this sky and are lit by it, sharp or blurred by their
+    /// roughness. Off, they get the same broad studio lights everywhere.
+    reflections: bool = false,
+    /// An image twice as wide as high instead of the three sky colors, turned
+    /// around Y by `turn`. See Surroundings.
+    panorama: Option<TextureId> = .None,
+    turn: f32 = 0.0,
 }
 
 @derive(Copy)
@@ -95,6 +114,17 @@ pub struct World {
     camera: Camera = Camera {},
     sun: Sun = Sun {},
     environment: Environment = Environment {},
+    /// Rooms and other places with light of their own. A level can bring more.
+    areas: Vec<Area> = [],
+    picture: Picture = Picture {},
+    /// See World.cut.
+    priv fresh_view: bool = false,
+    /// Seconds that App.step has run for.
+    priv clock: f64 = 0.0,
+    /// How much a frame may cost. It can change at any time.
+    quality: Quality = .High,
+    /// Particles, trails and marks. Only for the eyes.
+    effects: Effects = Effects {},
 }
 
 pub fn World.new() -> World {
@@ -124,6 +154,11 @@ pub fn World.spawn_light(mut w: World, pos: Vec3, light: PointLight) -> Entity {
     let e = w.spawn(Transform { translation: pos })
     put(mut w.lights, e, light)
     e
+}
+/// Give an entity a lamp, or change the one it has. A lamp on a lantern's own
+/// mesh shines out of it, because that mesh casts no shadow from its own light.
+pub fn World.set_light(mut w: World, e: Entity, light: PointLight) {
+    if w.alive(e) { put(mut w.lights, e, light) }
 }
 
 pub fn World.despawn(mut w: World, e: Entity) -> bool {

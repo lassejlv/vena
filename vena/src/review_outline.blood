@@ -1,0 +1,85 @@
+namespace vena
+
+/// How much of an outline has to stay visible.
+@derive(Copy, Show)
+pub struct OutlineLimit {
+    /// Share of the whole outline.
+    visible: f32 = 0.6,
+    /// Share of the worst eighth of it, seen from the middle of the character.
+    side: f32 = 0.15,
+}
+
+@derive(Copy, Show)
+pub struct OutlineReport {
+    visible: f32,
+    side: f32,
+    /// Outline pixels measured. A character out of the picture has none.
+    length: u64,
+}
+
+pub fn OutlineReport.within(r: OutlineReport, limit: OutlineLimit) -> bool {
+    r.length > 0 && r.visible >= limit.visible && r.side >= limit.side
+}
+
+/// Lightness and color together have to change this much across an outline. One
+/// step of L* out of 100 is about the least that an eye can tell apart, so this
+/// is a clear step and not a trace.
+priv const OUTLINE_STEP: f32 = 10.0
+
+/// Measure whether a character still stands out from what is around it. The mask
+/// is white where the character is and black elsewhere, in the size of the
+/// frame. The picture shows the frame darkened, the visible outline in green and
+/// the lost outline in red.
+pub fn check_outline(frame: Texture, mask: Texture) -> (OutlineReport,Vec<u8>) fails { EngineError } {
+    if frame.width != mask.width || frame.height != mask.height {
+        fail EngineError { message: "The mask is ${mask.width} x ${mask.height}, but the frame is ${frame.width} x ${frame.height}" }
+    }
+    let (w,h) = (frame.width,frame.height)
+    let inside = [mask.rgba[i*4] >= 128 for i in 0..w*h]
+    let linear = [linear_channel(i) for i in 0u32..256]
+    let picture: Vec<u8> = Vec.with_capacity(w*h*4)
+    for i in 0..w*h { picture.push_bytes([frame.rgba[i*4+2]/2,frame.rgba[i*4+1]/2,frame.rgba[i*4]/2,255]) }
+    let (sum_x,sum_y,area): (u64,u64,u64) = (0,0,0)
+    for i in 0..w*h { if inside[i] { sum_x += i%w; sum_y += i/w; area += 1 } }
+    let length: u64 = 0
+    let seen: u64 = 0
+    let sides: Vec<(u64,u64)> = Vec.filled(8,(0,0))
+    let reach = std.num.max(h/120,3).to_i64()
+    if area > 0 {
+        let (cx,cy) = (sum_x.to_f32()/area.to_f32(),sum_y.to_f32()/area.to_f32())
+        for y in 1..h-1 {
+            for x in 1..w-1 {
+                let i = y*w+x
+                if !inside[i] || (inside[i-1] && inside[i+1] && inside[i-w] && inside[i+w]) { continue }
+                // The middle color of each side of a small disc. The pixels on the
+                // outline itself mix both and are left out.
+                let (within,beyond) = (Vec3 {},Vec3 {})
+                let (n,m): (u64,u64) = (0,0)
+                for dy in -reach..reach+1 {
+                    for dx in -reach..reach+1 {
+                        let (px,py) = (x.to_i64()+dx,y.to_i64()+dy)
+                        if dx*dx+dy*dy > reach*reach || px < 1 || py < 1 || px >= w.to_i64()-1 || py >= h.to_i64()-1 { continue }
+                        let j = py.to_u64()*w+px.to_u64()
+                        let own = inside[j]
+                        if inside[j-1] != own || inside[j+1] != own || inside[j-w] != own || inside[j+w] != own { continue }
+                        let c = v3(linear[frame.rgba[j*4].to_u64()],linear[frame.rgba[j*4+1].to_u64()],linear[frame.rgba[j*4+2].to_u64()])
+                        if own { within = within.add(c); n += 1 } else { beyond = beyond.add(c); m += 1 }
+                    }
+                }
+                if n == 0 || m == 0 { continue }
+                let clear = lab_gap(seen_lab(within.mul(1.0/n.to_f32())),seen_lab(beyond.mul(1.0/m.to_f32()))) >= OUTLINE_STEP
+                let angle = std.f32.atan2(y.to_f32()-cy,x.to_f32()-cx)
+                let side = ((angle/std.f32.PI+1.0)*4.0).to_u64()%8
+                length += 1
+                sides[side].1 += 1
+                if clear { seen += 1; sides[side].0 += 1 }
+                let color: [u8; 4] = if clear { [80,230,60,255] } else { [40,40,255,255] }
+                for c in 0u64..4 { picture[i*4+c] = color[c] }
+            }
+        }
+    }
+    let report = OutlineReport { visible: if length == 0 { 0.0 } else { seen.to_f32()/length.to_f32() }, side: if length == 0 { 0.0 } else { 1.0 }, length }
+    // A side with a few pixels says nothing.
+    for s in sides { if s.1*16 >= length && s.1 > 0 { report.side = report.side.min(s.0.to_f32()/s.1.to_f32()) } }
+    (report,png_bgra(w,h,picture))
+}

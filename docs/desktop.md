@@ -23,6 +23,7 @@ Every game contains parts of Blood's standard library. The package scripts copy 
 | `BLOOD-LICENSE.txt` | Blood's runtime and standard library | All |
 | `BLOOD-THIRD-PARTY-NOTICES.md` | Work the standard library derives from, including FDLIBM math, Zstandard and libdeflate compression, and number formatting | All |
 | `UNICODE-LICENSE.txt` | Unicode tables in the standard library | All |
+| `FONT-LICENSES.md` | The HUD fonts inside every program: Inter, Geist Mono and Noto, under the SIL Open Font License | All |
 | `SDL-LICENSE.txt` | The bundled SDL3 runtime | Windows, cross-built Linux |
 | `MINGW-W64-LICENSE.txt`, `ZIG-LICENSE.txt` | The runtime code Zig links into the programs | Cross-built Windows |
 
@@ -93,21 +94,21 @@ Use matching SDL3 releases for both targets and an x86-64 Linux shared object. I
 
 ## Platform details
 
-- The macOS host renders HUD text with Core Text. The Vulkan host uses a built-in pixel face for printable ASCII. The [Vulkan shaders](../vena/shaders) follow [SDL's shader resource layout](https://wiki.libsdl.org/SDL3/SDL_CreateGPUShader). Run `./scripts/shaders.sh` with `glslc` available after editing GLSL. The generated SPIR-V is checked in so normal builds do not need a shader compiler.
+- Both hosts draw HUD text with the fonts inside the program. See [text](text.md). All shaders come from [one set of GLSL files](rendering.md#shaders), which follow [SDL's shader resource layout](https://wiki.libsdl.org/SDL3/SDL_CreateGPUShader). What is generated from them is checked in, so normal builds need no shader compiler.
 - Use noninterlaced 8-bit PNG base-color images in GLBs for portability. The Mac file loader additionally supports JPEG via ImageIO. The pure Blood in-memory GLB path expects PNG.
-- Use mono or stereo 16-bit PCM WAV on every platform. The SDL host mixes in Blood at 48 kHz. A missing output device is allowed. The Apple host plays through AVAudioPlayer on a background queue, because starting a sound there can take 10 to 25 ms.
+- Use mono or stereo 16-bit PCM WAV on every platform. One [mixer in Blood](sound.md) makes 48 kHz stereo everywhere. SDL3 plays it on Windows and Linux, and an audio queue on the Mac. A missing output device is allowed. On the Mac a frame that hangs for more than about 50 ms leaves a gap in the sound.
 - Use `vena.asset_path` for resources copied into a bundle or installed beside a binary. It needs `vena.Platform` and `std.sys.Fs`. A CLI game falls back to relative paths. For generated games run from the directory containing your own `assets` folder, or use the bundle script.
 - Vulkan uses 4× MSAA when the adapter supports the requested color and depth textures. Otherwise it falls back to one sample. Vulkan benchmarks report throughput and submission latency. Metal additionally reports measured GPU command time.
 
 ## What was verified
 
-This applies to the version with Vigil, except for the Mac row. That one is from the version with Trail, before mouse capture, animation, combat and navigation.
+This applies to the version with Vigil's undercroft, except for the Mac row. That one is from the version with Trail. The new renderer, mixer and text have never run on a Mac.
 
 | Target | How | Result |
 |---|---|---|
-| Linux x64, native build | Ubuntu 24.04, Clang 18, SDL 3.4.22 built from source, Xvfb and Mesa lavapipe | Tests, smoke captures, 100 level loads, and Vigil played from start to finish in a window with keyboard and mouse events. That build left out the drawn stones, so that software Vulkan kept up. Trail the same way, and a virtual controller for a short check, in the version before |
-| Linux x64, cross-built package | Extracted in a Debian 12 container with no network and a read-only file system | Lab replays, a full Relay race, 100 level loads, the recorded runs of Trail and Vigil, and Vigil in a window with a key rebound and saved |
-| Windows x64, cross-built package | Wine 9 on Linux with the same software Vulkan | The same, with 20 level loads |
+| Linux x64, native build | Ubuntu 24.04, Clang 18, SDL 3.4.22 built from source, Xvfb and Mesa lavapipe | Tests, smoke captures, `--check-lights`, `--check-picture`, camera paths against stored frames, 100 level loads, and Vigil played from start to finish in a window with keyboard and mouse events, with sound and without. It ran at low quality and 640 x 360, at about 9 frames a second |
+| Linux x64, cross-built package | Extracted in a Debian 12 container with no network and a read-only file system | Lab replays, a full Relay race, 100 level loads, the recorded runs of Trail and Vigil, and Vigil in a window with old settings read, changed and saved |
+| Windows x64, cross-built package | Wine 9 on Linux with the same software Vulkan, no network, read-only | Lab replays, a full Relay race, 20 level loads, the recorded runs of Trail and Vigil, and 20 frames of Vigil in a window |
 | macOS arm64 | MacBook Pro with M4, macOS 27.2.1, Metal, a 144 Hz and a 60 Hz display, neither of them Retina | Tests, smoke captures, 100 level loads, Trail played from start to finish with key and mouse events sent to its window, a key changed and saved, and packaged Relay and Starter with live edits |
 
 On the Mac the GameController code starts and polls, but no physical controller has been used on any system. Wine is a compatibility check, and software Vulkan is not a hardware performance test. `scripts/windows.ps1` was parsed by PowerShell 7.7 and run with a stand-in compiler to check what it copies. A native Windows compile, physical Windows and Linux GPUs, and real audio output remain untested.

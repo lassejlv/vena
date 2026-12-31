@@ -1,0 +1,56 @@
+namespace vena
+
+priv fn font_problem(bytes: [u8]) -> str {
+    let hud = Hud.new()
+    let result = try hud.use_font(.Sans,bytes.to_vec())
+    if result is .Err(e) { e.message.clone() } else { "" }
+}
+
+test "a font that cannot be read is refused with a reason and changes nothing" {
+    assert font_problem([]) == "This is not a TrueType font"
+    assert std.text.contains(font_problem(b"OTTO\x00\x01\x00\x00\x00\x00\x00\x00"),"PostScript")
+    let whole: [u8] = SANS_FACE[..]
+    assert font_problem(whole) == ""
+    for part in 1u64..64 { assert !font_problem(whole[0..(whole.len()*part/64)]).is_empty() }
+    let hud = Hud.new()
+    let wide = hud.measure("Trail",Label {})
+    assert (try hud.use_font(.Sans,whole[0..5000].to_vec())) is .Err(_)
+    assert hud.measure("Trail",Label {}) == wide
+}
+
+test "a game can bring its own font, and what it lacks comes from the others" {
+    let hud = Hud.new()
+    let plain = hud.measure("Trail",Label {})
+    hud.use_font(.Sans,MONO_FACE[..].to_vec())?
+    assert (hud.measure("Trail",Label { size:10.0 })-30.0).abs() < 0.001
+    assert hud.measure("\u{5e9}\u{5dc}",Label {}) == Hud.new().measure("\u{5e9}\u{5dc}",Label {})
+    assert hud.measure("Trail",Label { font:.Display }) == Hud.new().measure("Trail",Label { font:.Display })
+    let glyphs = new_glyphs()
+    let quads: Vec<HudQuad> = []
+    hud.text(0.0,40.0,"Trail")
+    layout_overlay(mut quads,mut glyphs,hud,720)
+    assert quads.len() == 5 && plain != hud.measure("Trail",Label {})
+}
+
+// Bytes changed at random inside a font that was accepted, or that nobody checked.
+test "a damaged font can draw nonsense but never stops the game" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let bytes = if seed%2 == 0 { SANS_FACE[..].to_vec() } else { ARABIC_FACE[..].to_vec() }
+    for _ in 0..(1+random.pick(400)) { bytes[random.pick(bytes.len())] = random.pick(256).to_u8() }
+    // Layout tables steer the most work, so aim there too.
+    for tag in [0x47535542u64,0x47504f53,TAG_LOCA,TAG_CMAP,0x47444546] {
+        let t = font_table(bytes,tag)
+        if t.len > 0 { for _ in 0..random.pick(60) { bytes[t.at+random.pick(t.len)] = random.pick(256).to_u8() } }
+    }
+    let own: Vec<Vec<u8>> = [move bytes,[],[]]
+    let drawn_pixels: u64 = 0
+    with_fonts(own) { set =>
+        for text in ["AVATAR 2x4 -> Vi\u{1ec7}t x\u{302}","\u{644}\u{627} \u{671}\u{644}\u{631}\u{64e}\u{651}\u{62d}"] {
+            let steps: Vec<f32> = []
+            let line = lay_line(set,0,false,text,mut steps)
+            for g in line.glyphs { drawn_pixels += stamp_glyph(set.faces[g.face],g.id,20.0,0.0).ink.len() }
+        }
+        for glyph in 0u64..40 { drawn_pixels += stamp_glyph(set.faces[FACE_OWN],random.pick(1000),20.0,0.0).ink.len() }
+    }
+    assert drawn_pixels < 500000000
+}

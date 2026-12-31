@@ -1,0 +1,4 @@
+namespace vigil
+
+/// What stands between a sound and the listener. Characters do not count.
+priv fn blocked(w: vena.World, at: vena.Vec3) -> f32 { w.blocked(at,mask: GROUND_LAYER | GATE_LAYER) }

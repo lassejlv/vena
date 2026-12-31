@@ -1,6 +1,6 @@
 SHELL := /bin/sh
 
-.PHONY: all build run play trail vigil lab starter new apps check test bench smoke
+.PHONY: all build run play trail vigil lab starter new apps check test bench smoke review shaders
 
 all: build
 
@@ -36,7 +36,12 @@ new:
 apps:
 	./scripts/bundle.sh all
 
+shaders:
+	./scripts/shaders.sh --check
+
 check:
+	@if command -v glslc >/dev/null && command -v spirv-cross >/dev/null && command -v spirv-val >/dev/null; then ./scripts/shaders.sh --check; \
+	else echo 'Shaders NOT checked: install glslc, spirv-tools and spirv-cross, then run make shaders'; fi
 	blood check --offline
 	blood lint vena
 	blood lint gallery
@@ -47,6 +52,7 @@ check:
 	blood lint spin
 	blood lint custom
 	blood lint game_starter
+	blood lint review
 
 test: check
 	BLOOD_NO_VERDICT_CACHE=1 blood test --release --offline
@@ -59,3 +65,8 @@ bench: build
 
 smoke: build
 	./scripts/smoke.sh
+
+# Every camera path against its stored frames. See docs/performance.md.
+review: build
+	blood build review.main --release --opt 3 -o build/vena-review
+	./scripts/review.sh

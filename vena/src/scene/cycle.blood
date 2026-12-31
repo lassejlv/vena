@@ -30,13 +30,18 @@ priv fn offscreen<G: std.Storable>(mut app: App<G>, frames: u64, cfg: Benchmark,
     else { vk_offscreen(mut app,frames,cfg,hook)? }
 }
 
-priv fn vk_usage(r: VkRenderer) -> GpuUsage {
-    let used = GpuUsage {buffers:0,textures:r.textures.len()+2}
-    for m in r.meshes { used.buffers += if m.weights != 0 { 3 } else { 2 } }
-    for b in [r.instances,r.palette,r.hud] { if b.gpu != 0 { used.buffers += 2 } }
-    for id in [r.atlas,r.images.color,r.images.msaa,r.images.depth,r.images.glow,r.images.scratch] {
-        if id != 0 { used.textures += 1 }
-    }
+priv fn renderer_usage(r: Renderer) -> GpuUsage {
+    let used = GpuUsage {buffers:0,textures:0}
+    for m in r.meshes { for id in [m.vertices,m.indices,m.weights,m.tangents] { if id != 0 { used.buffers += 1 } } }
+    for s in [r.instances,r.palette,r.lamps,r.cells,r.cell_rows,r.hud,r.earlier] { used.buffers += gfx_stream_count(s) }
+    for id in r.color_maps { if id != 0 { used.textures += 1 } }
+    for id in r.data_maps { if id != 0 { used.textures += 1 } }
+    let extra = effect_usage(r.effects)
+    used.buffers += extra.buffers
+    used.textures += extra.textures
+    let i = r.images
+    for id in [r.white,r.flat,r.sun_map.id,r.lamp_map.id,r.atlas,i.color,i.samples,i.depth,i.glow,i.scratch,r.motion.motion,r.motion.depth,
+        r.surround.image,r.memory.history[0],r.memory.history[1],r.memory.meter,r.memory.eye[0],r.memory.eye[1]] { if id != 0 { used.textures += 1 } }
     used
 }
 
@@ -66,16 +71,8 @@ priv fn vk_offscreen<G: std.Storable>(mut app: App<G>, frames: u64, cfg: Benchma
             },
         }
         if !Platform.submit(cmd) || !Platform.wait_idle(device) { fail sdl_failure("Render frame") }
-        hook(mut app,i,.Some(vk_usage(r)))
+        hook(mut app,i,.Some(renderer_usage(r)))
     }
-}
-
-priv fn metal_usage(r: Renderer) -> GpuUsage {
-    let used = GpuUsage {buffers:0,textures:r.textures.len()+r.atlases.len()+1}
-    for m in r.meshes { used.buffers += if m.skin is .Some(_) { 3 } else { 2 } }
-    for f in r.flights { if f.instances is .Some(_) { used.buffers += 1 } }
-    for t in r.targets { used.textures += if t.msaa is .Some(_) { 5 } else { 4 } }
-    used
 }
 
 priv fn metal_offscreen<G: std.Storable>(mut app: App<G>, frames: u64, cfg: Benchmark,
@@ -99,6 +96,6 @@ priv fn metal_offscreen<G: std.Storable>(mut app: App<G>, frames: u64, cfg: Benc
             render_frame(mut r,mut app.world,mut plan,dst,.None)?
             flush_renderer(mut r)?
         }
-        hook(mut app,i,.Some(metal_usage(r)))
+        hook(mut app,i,.Some(renderer_usage(r)))
     }
 }

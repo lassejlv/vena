@@ -68,7 +68,9 @@ priv fn record_demo(mut app: vena.App<Vigil>, path: str) needs { std.sys.Fs } fa
 }
 
 priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env } fails { vena.EngineError, std.sys.IoError } {
-    let cfg = parse(args)?
+    let own_args = [arg.clone() for arg in args]
+    let film = vena.review_options(mut own_args)?
+    let cfg = parse(own_args)?
     let path = if cfg.level.is_empty() { vena.level_path(LEVEL,name: "vigil",source: LEVELS)? } else { cfg.level.clone() }
     if cfg.demo && !cfg.record.is_empty() {
         let app = simulation(path)?
@@ -82,9 +84,10 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env }
     let bindings = if own { vena.player_path("controls.txt","vigil") ?? "" } else { "" }
     let settings = if own { vena.player_path("settings.txt","vigil") ?? "" } else { "" }
     let problem = ""
-    load_choices(mut app.game.actions,mut app.game.menu,bindings,settings) catch { vena.EngineError { message } => problem = message.clone() }
+    load_choices(mut app.game.actions,mut app.game.settings,bindings,settings) catch { vena.EngineError { message } => problem = message.clone() }
     if !cfg.record.is_empty() { app.record()? }
     if !cfg.replay.is_empty() { app.play(vena.Replay.load(cfg.replay)?)? }
+    if film is .Some(r) { return vena.review(mut app,r) { g => [vena.ReviewSubject { name: "player", body: g.now.player.body },vena.ReviewSubject { name: "guard", body: g.now.guard.body }] }? }
     let input = vena.Input.new()
     input.aspect = cfg.width.to_f32()/cfg.height.to_f32()
     app.step(0.0,input)
@@ -97,16 +100,16 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env }
     // The game handles Escape itself, except in a replay, where it hears only the recording.
     let result = try vena.run_live(mut app,vigil_rules,title: "Vigil",width: cfg.width,height: cfg.height,frame_limit: cfg.frames,
         show_stats: false,exit_on_escape: !cfg.replay.is_empty())
-    if app.game.menu.changed && !bindings.is_empty() { save_choices(app.game.actions,app.game.menu,bindings,settings)? }
+    if app.game.menu.changed && !bindings.is_empty() { save_choices(app.game.actions,app.game.settings,bindings,settings)? }
     if !cfg.record.is_empty() { app.stop_recording()?.save(cfg.record)? }
     result?
-    "Vigil / ${summary(app.game)}${if problem.is_empty() { "" } else { "\nUsed the default controls. $problem" }}"
+    "Vigil / ${summary(app.game)}${if problem.is_empty() { "" } else { "\nUsed the defaults where a file could not be read.\n$problem" }}"
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let args = std.os.args()
     if args.contains("--help") {
-        std.sys.Stdio.eprintln("Vigil | WASD runs, Shift walks quietly, Space jumps, the mouse or the arrow keys look.\nLeft click swings. Hold right click to aim, then left click casts. E uses a lever or the brazier.\nOn a controller the sticks run and look, RT attacks, LT aims, A jumps, X uses, LB walks.\nR starts again, C or Menu opens the controls, Esc quits. H shows the level keys.\n--level FILE --demo --record FILE --replay FILE --mute --snapshot FILE --time SECONDS --frames N --width W --height H\n--demo --record FILE saves the autopilot's run without a window.")
+        std.sys.Stdio.eprintln("Vigil | WASD runs, Shift walks quietly, Space jumps, the mouse or the arrow keys look.\nLeft click swings. Hold right click to aim, then left click casts. E uses a lever or the brazier.\nOn a controller the sticks run and look, RT attacks, LT aims, A jumps, X uses, LB walks.\nR starts again, C or Menu opens the settings and controls, Esc quits. H shows the level keys.\n--level FILE --demo --record FILE --replay FILE --mute --snapshot FILE --time SECONDS --frames N --width W --height H\n--demo --record FILE saves the autopilot's run without a window.")
         return 0
     }
     provide { vena.Platform } {

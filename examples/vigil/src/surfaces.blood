@@ -1,0 +1,97 @@
+namespace vigil
+
+/// How many metres one tile of a material's maps covers. The level names the maps,
+/// and its color is a tint over them. Materials without maps are not in here.
+priv const TILES: [(str,f32); 7] = [("stone",2.0),("paving",2.0),("dark",2.0),("wet",2.0),("iron",1.0),("timber",1.1),("cloth",0.8)]
+
+priv fn tile_of(material: str) -> Option<f32> {
+    for t in TILES { if t.0 == material { return .Some(t.1) } }
+    .None
+}
+
+/// Meshes made for level objects, kept through edits so that a reload only builds
+/// what changed.
+pub struct Workshop { made: Map<str,vena.MeshId> = Map.new(), extras: Vec<vena.Entity> = [] }
+
+/// The mesh for a key, from the shelf or made now. Its coordinates are in metres
+/// and get divided by the size of a tile.
+pub fn Workshop.mesh(mut shop: Workshop, mut w: vena.World, key: str, tile: f32, make: () -> vena.Mesh) -> vena.MeshId {
+    if shop.made.get_view(key) is .Some(id) { return id.to_owned() }
+    let m = make()
+    for p in mut m.vertices {
+        p.u /= tile
+        p.v /= tile
+    }
+    let id = w.assets.add_mesh(move m)
+    shop.made.insert(key.clone(),id)
+    id
+}
+
+/// After every change to the level: lay the stones of its walls, floors and
+/// vaults, hang its cloth, and give everything else coordinates in metres.
+priv fn furnish(mut w: vena.World, mut shop: Workshop) {
+    for e in shop.extras { let _ = w.despawn(e) }
+    shop.extras.clear()
+    let copy: Option<vena.Scene> = .None
+    if w.scene_doc() is .Some(found) { copy = .Some(found.to_owned()) }
+    let .Some(doc) = copy else { return }
+    // Vaults name no material. They are built of what the walls are.
+    let stone: Option<vena.MaterialId> = .None
+    for o in doc.objects {
+        if o.material == "stone" && w.scene_entity(o.id) is .Some(e) && w.renderables.get(e) is .Some(r) { stone = .Some(r.material); break }
+    }
+    for i in 0..doc.objects.len() {
+        let o: view vena.SceneObject = doc.objects[i]
+        let .Some(e) = w.scene_entity(o.id) else { continue }
+        let size = o.scale ?? vena.splat(1.0)
+        if o.role == "vault" || o.role == "rib" {
+            let vault = o.role == "vault"
+            let .Some(material) = stone else { continue }
+            let id = shop.mesh(mut w,"${o.role} $size $i",tile_of("stone") ?? 1.0) { => if vault { vault_mesh(size,i) } else { rib_mesh(size,i) } }
+            shop.extras.push(w.spawn_mesh(id,material,vena.Transform { translation: o.position }))
+            continue
+        }
+        if o.mesh.is_empty() { continue }
+        let .Some(k) = doc.meshes.find_index({ m => m.id == o.mesh }) else { continue }
+        let spec: view vena.SceneMesh = doc.meshes[k]
+        if o.material == "moss" || o.role == "pool" {
+            let flat_size = if spec.primitive == "box" { spec.size } else { v(2.0*spec.radius,spec.height,2.0*spec.radius) }
+            let id = shop.mesh(mut w,"patch $flat_size $i",1.0) { => patch_mesh(flat_size,i) }
+            let _ = w.renderables.edit(e) { r => r.mesh = id }
+            continue
+        }
+        let .Some(tile) = tile_of(o.material) else { continue }
+        let solid = o.body is .Some(b) && b.shape == "box" && o.rotation is .None && spec.primitive == "box"
+        let half = spec.size.mul(0.5)
+        let wall = solid && o.material == "stone" && half.y > 0.5 && half.x.max(half.z) > 0.5
+        let floor = solid && !wall && (o.material == "paving" || o.material == "wet") && half.x > 1.4 && half.z > 1.4
+        let id = if o.role == "cloth" { shop.mesh(mut w,"cloth ${spec.size} $i",tile) { => cloth_mesh(spec.size,i) } }
+            else { shop.mesh(mut w,"plain ${o.mesh} ${o.material} ${i%5}",tile) { => plain_mesh(spec,i%5) } }
+        // What is left of the box between the stones is their mortar.
+        let dim: f32 = if wall || floor { 0.52 } else { 1.0 }
+        let _ = w.renderables.edit(e) { r =>
+            r.mesh = id
+            r.tint = vena.splat(dim)
+        }
+        if !wall && !floor { continue }
+        let stones = shop.mesh(mut w,"${if wall { "wall" } else { "floor" }} $half $i",tile) { => if wall { wall_mesh(half,i) } else { floor_mesh(half,i) } }
+        let .Some(face) = w.renderables.get(e) else { continue }
+        let laid = w.spawn_mesh(stones,face.material,vena.Transform { translation: o.position })
+        // The box behind them already casts their shadow.
+        let _ = w.renderables.edit(laid) { r => r.casts_shadow = false }
+        shop.extras.push(laid)
+    }
+}
+
+/// The box, cylinder or ball that the level names, with coordinates in metres.
+priv fn plain_mesh(spec: vena.SceneMesh, seed: u64) -> vena.Mesh {
+    let long = if spec.size.x > 1.6*spec.size.y && spec.size.x > spec.size.z { v(1.0,0.0,0.0) } else if spec.size.z > 1.6*spec.size.y { v(0.0,0.0,1.0) } else { v(0.0,1.0,0.0) }
+    let (m,round,grain) = match spec.primitive {
+        "sphere" => (vena.sphere(spec.radius),spec.radius,v(0.0,1.0,0.0)),
+        "cylinder" => (vena.cylinder(spec.radius,spec.height,48,spec.bevel),spec.radius,v(0.0,1.0,0.0)),
+        "torus" => (vena.torus(spec.radius,spec.minor),spec.radius,v(0.0,1.0,0.0)),
+        _ => (vena.cuboid(spec.size,spec.bevel),0.0f32,long),
+    }
+    unwrap(mut m,round,grain,seed)
+    m
+}

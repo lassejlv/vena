@@ -30,7 +30,12 @@ priv fn read_asset(mut sources: SourceSet, base: str, asset: AssetRef) needs { s
 priv fn read_sources(doc: Scene, base: str) -> SourceSet needs { std.sys.Fs } fails { EngineError } {
     let sources = SourceSet {slots:Map.new()}
     for m in doc.materials {
-        if !m.texture.is_empty() { read_asset(mut sources,base,file:m.texture.clone(),owner:m.id.clone(),field:"texture",limit:67108864)? }
+        for (field,path) in material_images(m) {
+            if !path.is_empty() { read_asset(mut sources,base,file:path.clone(),owner:m.id.clone(),field:field.clone(),limit:67108864)? }
+        }
+    }
+    for a in doc.areas {
+        if !a.panorama.is_empty() { read_asset(mut sources,base,file:a.panorama.clone(),owner:a.id.clone(),field:"panorama",limit:67108864)? }
     }
     for p in doc.prefabs {
         let limit: u64 = if p.path.ends_with(".glb") { 268435456 } else { 4194304 }
@@ -78,6 +83,18 @@ priv fn make_parts(bytes: [u8], id: str, names: SceneNames) -> Prefab fails { En
     model
 }
 
+/// Decode a texture once, however many materials name it.
+priv fn scene_image(mut store: Assets, mut known: Map<str,TextureId>, files: SourceSet, id: str, field: str, path: str)
+    -> Option<TextureId> fails { EngineError } {
+    if path.is_empty() { return .None }
+    if known.get_view(path) is .Some(t) { return .Some(t) }
+    let index = files.slots.get(path) catch { std.NotFound {} => fail scene_error(id,field,"missing file") }
+    let image = decode_png(files.content[index]) catch { EngineError {message} => fail scene_error(id,field,"$path: $message") }
+    let handle = store.add_texture(move image)
+    known.insert(path.clone(),handle)
+    .Some(handle)
+}
+
 /// All files and meshes are checked in an isolated store. Loading two aliases
 /// of the same relative path shares one decoded model or texture.
 priv fn prepare_bank(doc: Scene, names: SceneNames, files: SourceSet) -> Published fails { EngineError } {
@@ -89,16 +106,15 @@ priv fn prepare_bank(doc: Scene, names: SceneNames, files: SourceSet) -> Publish
     for m in doc.materials {
         let color = scene_color(m)?
         let material = Material {color,roughness:m.roughness,metallic:m.metallic,emission:color.mul(m.emission)}
-        if !m.texture.is_empty() {
-            if textures.get_view(m.texture) is .Some(t) { material.texture = .Some(t) }
-            else {
-                let index = files.slots.get(m.texture) catch { std.NotFound {} => fail scene_error(m.id,"texture","missing file") }
-                let image = decode_png(files.content[index]) catch { EngineError {message} => fail scene_error(m.id,"texture","${m.texture}: $message") }
-                let handle = store.add_texture(move image)
-                textures.insert(m.texture.clone(),handle)
-                material.texture = .Some(handle)
-            }
+        material.normal_scale = m.normal_scale
+        if m.opacity < 1.0 {
+            material.opacity = m.opacity
+            material.blend = .Alpha
         }
+        material.texture = scene_image(mut store,mut textures,files,m.id,"texture",m.texture)?
+        material.normal_texture = scene_image(mut store,mut textures,files,m.id,"normal_texture",m.normal_texture)?
+        material.surface_texture = scene_image(mut store,mut textures,files,m.id,"surface_texture",m.surface_texture)?
+        material.emission_texture = scene_image(mut store,mut textures,files,m.id,"emission_texture",m.emission_texture)?
         let _ = store.add_material(material)
     }
     for ref in doc.prefabs {
@@ -129,7 +145,17 @@ priv fn prepare_bank(doc: Scene, names: SceneNames, files: SourceSet) -> Publish
         total += 1+models.items[models.slots[idx]].nodes.len()
         if total > 250000 { fail scene_error(obj.id,"prefab","expanded scene exceeds 250,000 nodes") }
     }
-    Published {bank:adopt_bank(move store),models:move models}
+    let panoramas: Map<str,TextureId> = Map.new()
+    for a in doc.areas {
+        if scene_image(mut store,mut textures,files,a.id,"panorama",a.panorama)? is .Some(t) {
+            let image: view Texture = store.textures[t.index]
+            if image.width != image.height*2 { fail scene_error(a.id,"panorama","${a.panorama}: must be twice as wide as high") }
+            panoramas.insert(a.panorama.clone(),TextureId {index:t.index,generation:store.identity})
+        }
+    }
+    let bank = adopt_bank(move store)
+    bank.panoramas = move panoramas
+    Published {bank:move bank,models:move models}
 }
 
 priv fn same_content(initial: [Dependency], other: [Dependency]) -> bool {
@@ -140,6 +166,11 @@ priv fn same_content(initial: [Dependency], other: [Dependency]) -> bool {
     true
 }
 
+priv fn same_panoramas(some: [SceneArea], others: [SceneArea]) -> bool {
+    for a in some { if !a.panorama.is_empty() && !others.any({ x => x.panorama == a.panorama }) { return false } }
+    true
+}
+
 priv fn same_catalog(a: Scene, b: Scene) -> bool {
-    a.meshes == b.meshes && a.materials == b.materials && a.prefabs == b.prefabs
+    same_panoramas(a.areas,b.areas) && same_panoramas(b.areas,a.areas) && a.meshes == b.meshes && a.materials == b.materials && a.prefabs == b.prefabs
 }
