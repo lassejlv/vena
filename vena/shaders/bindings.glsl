@@ -1,6 +1,7 @@
-// Where every resource lives. Both backends take their numbers from here, and
-// vena/src/frame/slots.blood repeats them for the host. scripts/shaders.sh stops
-// if a shader uses a slot its row in the table does not declare.
+// Where every resource lives, on both backends. bind_frame and draw_list in
+// vena/src/frame/surfaces.blood bind the surface slots in this order. Each
+// shader's row in scripts/shaders.py says how many it has, and the script stops
+// if a shader uses another one.
 //
 // SDL fixes the descriptor sets on Vulkan. In Metal the binding is the index
 // itself, so uniforms start at 16 to stay clear of the storage buffers.

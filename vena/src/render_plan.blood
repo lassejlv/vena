@@ -206,7 +206,7 @@ pub fn RenderPlan.extract(mut plan: RenderPlan, w: World, aspect: f32) {
             color: map_number(w.assets,m.texture), normal: map_number(w.assets,m.normal_texture),
             surface: map_number(w.assets,m.surface_texture), emission: map_number(w.assets,m.emission_texture),
         }
-        let item = Instance { model, base_roughness: color, emission_metallic: emission, params, maps: v4(m.normal_scale,0.0,0.0,0.0) }
+        let item = Instance { model, base_roughness: color, emission_metallic: emission, params, maps: v4(if maps.normal != 0 { m.normal_scale } else { 0.0 },0.0,0.0,0.0) }
         if visible {
             plan.color.push(mesh, maps, faces, tris, item)
         }

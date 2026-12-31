@@ -1707,10 +1707,12 @@ float3 mappedNormal(thread const float3& n, thread float4& tangent, texture2d<fl
         return n;
     }
     side *= rsqrt(size);
-    float2 slope = (normalMap.sample(normalMapSmplr, uv).xy * 2.0) - float2(1.0);
-    float rise = sqrt(fast::max(0.0, 1.0 - dot(slope, slope)));
-    slope *= normalScale;
-    float3 bent = ((side * slope.x) + (cross(n, side) * (tangent.w * slope.y))) + (n * fast::max(rise, 0.001000000047497451305389404296875));
+    float3 bend = (normalMap.sample(normalMapSmplr, uv).xyz * 2.0) - float3(1.0);
+    float3 _143 = bend;
+    float2 _145 = _143.xy * normalScale;
+    bend.x = _145.x;
+    bend.y = _145.y;
+    float3 bent = ((side * bend.x) + (cross(n, side) * (tangent.w * bend.y))) + (n * bend.z);
     return fast::normalize(bent);
 }
 
@@ -1744,16 +1746,16 @@ Surface readMaterial(thread float4& tangent, texture2d<float> normalMap, sampler
     s.f0 = mix(float3(0.039999999105930328369140625), s.base, float3(s.metallic));
     float3 eye = u.view.eye.xyz - world;
     s._distance = length(eye);
-    float3 _303;
+    float3 _299;
     if (u.view.forward.w > 0.0)
     {
-        _303 = -u.view.forward.xyz;
+        _299 = -u.view.forward.xyz;
     }
     else
     {
-        _303 = fast::normalize(eye);
+        _299 = fast::normalize(eye);
     }
-    s.view = _303;
+    s.view = _299;
     return s;
 }
 
@@ -1802,35 +1804,35 @@ float sunShadow(thread const float3& p, thread const float3& n, constant Frame& 
     float4 clip = u.shadows.clip[0] * float4(p + (n * 0.00200000009499490261077880859375), 1.0);
     float3 q = clip.xyz / float3(clip.w);
     float2 st = (q.xy * float2(0.5, -0.5)) + float2(0.5);
-    bool _486 = any(st < float2(0.0));
-    bool _494;
-    if (!_486)
+    bool _484 = any(st < float2(0.0));
+    bool _492;
+    if (!_484)
     {
-        _494 = any(st > float2(1.0));
+        _492 = any(st > float2(1.0));
     }
     else
     {
-        _494 = _486;
+        _492 = _484;
     }
-    bool _501;
-    if (!_494)
+    bool _499;
+    if (!_492)
     {
-        _501 = q.z < 0.0;
+        _499 = q.z < 0.0;
     }
     else
     {
-        _501 = _494;
+        _499 = _492;
     }
-    bool _508;
-    if (!_501)
+    bool _506;
+    if (!_499)
     {
-        _508 = q.z > 1.0;
+        _506 = q.z > 1.0;
     }
     else
     {
-        _508 = _501;
+        _506 = _499;
     }
-    if (_508)
+    if (_506)
     {
         return 1.0;
     }
@@ -1842,8 +1844,8 @@ float sunShadow(thread const float3& p, thread const float3& n, constant Frame& 
     {
         for (int i = -1; i <= 1; i++)
         {
-            float3 _572 = float3(st + (float2(float(i), float(j)) * inv), q.z - bias0);
-            value += sunShadowMap.sample_compare(sunShadowMapSmplr, _572.xy, _572.z);
+            float3 _570 = float3(st + (float2(float(i), float(j)) * inv), q.z - bias0);
+            value += sunShadowMap.sample_compare(sunShadowMapSmplr, _570.xy, _570.z);
         }
     }
     return mix(1.0, value / 9.0, 1.0 - smoothstep(0.920000016689300537109375, 1.0, fast::max(abs(q.x), abs(q.y))));
@@ -1866,11 +1868,11 @@ float lampShadow(thread const int& row, thread const float3& p, thread const flo
 }
 
 static inline __attribute__((always_inline))
-float3 lampLight(thread const Surface& s, thread const int& row, const device LightList& v_627)
+float3 lampLight(thread const Surface& s, thread const int& row, const device LightList& v_625)
 {
     Lamp lamp;
-    lamp.place = v_627.lamps[row].place;
-    lamp.power = v_627.lamps[row].power;
+    lamp.place = v_625.lamps[row].place;
+    lamp.power = v_625.lamps[row].power;
     float3 delta = lamp.place.xyz - s.position;
     float range = lamp.place.w;
     float d2 = fast::max(0.001000000047497451305389404296875, dot(delta, delta));
@@ -1886,7 +1888,7 @@ float3 lampLight(thread const Surface& s, thread const int& row, const device Li
 }
 
 static inline __attribute__((always_inline))
-float3 directLight(thread const Surface& s, constant Frame& u, depth2d<float> sunShadowMap, sampler sunShadowMapSmplr, const device LightList& v_627)
+float3 directLight(thread const Surface& s, constant Frame& u, depth2d<float> sunShadowMap, sampler sunShadowMapSmplr, const device LightList& v_625)
 {
     Surface param = s;
     float3 color = sunLight(param, u, sunShadowMap, sunShadowMapSmplr);
@@ -1895,7 +1897,7 @@ float3 directLight(thread const Surface& s, constant Frame& u, depth2d<float> su
     {
         Surface param_1 = s;
         int param_2 = i;
-        color += lampLight(param_1, param_2, v_627);
+        color += lampLight(param_1, param_2, v_625);
     }
     return color;
 }
@@ -1947,7 +1949,7 @@ float3 fogged(thread const float3& color, thread const float& _distance, constan
     return mix(color, u.air.horizon.xyz, float3(1.0 - exp((-fog) * fog)));
 }
 
-fragment surface_mapped_fs_out surface_mapped_fs(surface_mapped_fs_in in [[stage_in]], const device LightList& v_627 [[buffer(0)]], constant Frame& u [[buffer(16)]], texture2d<float> colorMap [[texture(0)]], texture2d<float> normalMap [[texture(1)]], texture2d<float> surfaceMap [[texture(2)]], texture2d<float> emissionMap [[texture(3)]], depth2d<float> sunShadowMap [[texture(4)]], sampler colorMapSmplr [[sampler(0)]], sampler normalMapSmplr [[sampler(1)]], sampler surfaceMapSmplr [[sampler(2)]], sampler emissionMapSmplr [[sampler(3)]], sampler sunShadowMapSmplr [[sampler(4)]])
+fragment surface_mapped_fs_out surface_mapped_fs(surface_mapped_fs_in in [[stage_in]], const device LightList& v_625 [[buffer(0)]], constant Frame& u [[buffer(16)]], texture2d<float> colorMap [[texture(0)]], texture2d<float> normalMap [[texture(1)]], texture2d<float> surfaceMap [[texture(2)]], texture2d<float> emissionMap [[texture(3)]], depth2d<float> sunShadowMap [[texture(4)]], sampler colorMapSmplr [[sampler(0)]], sampler normalMapSmplr [[sampler(1)]], sampler surfaceMapSmplr [[sampler(2)]], sampler emissionMapSmplr [[sampler(3)]], sampler sunShadowMapSmplr [[sampler(4)]])
 {
     surface_mapped_fs_out out = {};
     Surface s = readMaterial(in.tangent, normalMap, normalMapSmplr, in.uv, in.normalScale, colorMap, colorMapSmplr, in.world, in.paint, in.opacity, in.normal, in.emission, surfaceMap, surfaceMapSmplr, emissionMap, emissionMapSmplr, u);
@@ -1956,7 +1958,7 @@ fragment surface_mapped_fs_out surface_mapped_fs(surface_mapped_fs_in in [[stage
     s = param;
     Surface param_1 = s;
     Surface param_2 = s;
-    float3 color = (directLight(param_1, u, sunShadowMap, sunShadowMapSmplr, v_627) + environmentLight(param_2, u)) + s.emission;
+    float3 color = (directLight(param_1, u, sunShadowMap, sunShadowMapSmplr, v_625) + environmentLight(param_2, u)) + s.emission;
     float3 param_3 = color;
     float param_4 = s._distance;
     color = fogged(param_3, param_4, u);
@@ -2085,10 +2087,12 @@ float3 mappedNormal(thread const float3& n, thread float4& tangent, texture2d<fl
         return n;
     }
     side *= rsqrt(size);
-    float2 slope = (normalMap.sample(normalMapSmplr, uv).xy * 2.0) - float2(1.0);
-    float rise = sqrt(fast::max(0.0, 1.0 - dot(slope, slope)));
-    slope *= normalScale;
-    float3 bent = ((side * slope.x) + (cross(n, side) * (tangent.w * slope.y))) + (n * fast::max(rise, 0.001000000047497451305389404296875));
+    float3 bend = (normalMap.sample(normalMapSmplr, uv).xyz * 2.0) - float3(1.0);
+    float3 _143 = bend;
+    float2 _145 = _143.xy * normalScale;
+    bend.x = _145.x;
+    bend.y = _145.y;
+    float3 bent = ((side * bend.x) + (cross(n, side) * (tangent.w * bend.y))) + (n * bend.z);
     return fast::normalize(bent);
 }
 
@@ -2126,16 +2130,16 @@ Surface readMaterial(thread float4& tangent, texture2d<float> normalMap, sampler
     s.f0 = mix(float3(0.039999999105930328369140625), s.base, float3(s.metallic));
     float3 eye = u.view.eye.xyz - world;
     s._distance = length(eye);
-    float3 _314;
+    float3 _310;
     if (u.view.forward.w > 0.0)
     {
-        _314 = -u.view.forward.xyz;
+        _310 = -u.view.forward.xyz;
     }
     else
     {
-        _314 = fast::normalize(eye);
+        _310 = fast::normalize(eye);
     }
-    s.view = _314;
+    s.view = _310;
     return s;
 }
 
@@ -2184,35 +2188,35 @@ float sunShadow(thread const float3& p, thread const float3& n, constant Frame& 
     float4 clip = u.shadows.clip[0] * float4(p + (n * 0.00200000009499490261077880859375), 1.0);
     float3 q = clip.xyz / float3(clip.w);
     float2 st = (q.xy * float2(0.5, -0.5)) + float2(0.5);
-    bool _497 = any(st < float2(0.0));
-    bool _505;
-    if (!_497)
+    bool _495 = any(st < float2(0.0));
+    bool _503;
+    if (!_495)
     {
-        _505 = any(st > float2(1.0));
+        _503 = any(st > float2(1.0));
     }
     else
     {
-        _505 = _497;
+        _503 = _495;
     }
-    bool _512;
-    if (!_505)
+    bool _510;
+    if (!_503)
     {
-        _512 = q.z < 0.0;
+        _510 = q.z < 0.0;
     }
     else
     {
-        _512 = _505;
+        _510 = _503;
     }
-    bool _519;
-    if (!_512)
+    bool _517;
+    if (!_510)
     {
-        _519 = q.z > 1.0;
+        _517 = q.z > 1.0;
     }
     else
     {
-        _519 = _512;
+        _517 = _510;
     }
-    if (_519)
+    if (_517)
     {
         return 1.0;
     }
@@ -2224,8 +2228,8 @@ float sunShadow(thread const float3& p, thread const float3& n, constant Frame& 
     {
         for (int i = -1; i <= 1; i++)
         {
-            float3 _583 = float3(st + (float2(float(i), float(j)) * inv), q.z - bias0);
-            value += sunShadowMap.sample_compare(sunShadowMapSmplr, _583.xy, _583.z);
+            float3 _581 = float3(st + (float2(float(i), float(j)) * inv), q.z - bias0);
+            value += sunShadowMap.sample_compare(sunShadowMapSmplr, _581.xy, _581.z);
         }
     }
     return mix(1.0, value / 9.0, 1.0 - smoothstep(0.920000016689300537109375, 1.0, fast::max(abs(q.x), abs(q.y))));
@@ -2248,11 +2252,11 @@ float lampShadow(thread const int& row, thread const float3& p, thread const flo
 }
 
 static inline __attribute__((always_inline))
-float3 lampLight(thread const Surface& s, thread const int& row, const device LightList& v_638)
+float3 lampLight(thread const Surface& s, thread const int& row, const device LightList& v_636)
 {
     Lamp lamp;
-    lamp.place = v_638.lamps[row].place;
-    lamp.power = v_638.lamps[row].power;
+    lamp.place = v_636.lamps[row].place;
+    lamp.power = v_636.lamps[row].power;
     float3 delta = lamp.place.xyz - s.position;
     float range = lamp.place.w;
     float d2 = fast::max(0.001000000047497451305389404296875, dot(delta, delta));
@@ -2268,7 +2272,7 @@ float3 lampLight(thread const Surface& s, thread const int& row, const device Li
 }
 
 static inline __attribute__((always_inline))
-float3 directLight(thread const Surface& s, constant Frame& u, depth2d<float> sunShadowMap, sampler sunShadowMapSmplr, const device LightList& v_638)
+float3 directLight(thread const Surface& s, constant Frame& u, depth2d<float> sunShadowMap, sampler sunShadowMapSmplr, const device LightList& v_636)
 {
     Surface param = s;
     float3 color = sunLight(param, u, sunShadowMap, sunShadowMapSmplr);
@@ -2277,7 +2281,7 @@ float3 directLight(thread const Surface& s, constant Frame& u, depth2d<float> su
     {
         Surface param_1 = s;
         int param_2 = i;
-        color += lampLight(param_1, param_2, v_638);
+        color += lampLight(param_1, param_2, v_636);
     }
     return color;
 }
@@ -2329,17 +2333,17 @@ float3 fogged(thread const float3& color, thread const float& _distance, constan
     return mix(color, u.air.horizon.xyz, float3(1.0 - exp((-fog) * fog)));
 }
 
-fragment surface_masked_mapped_fs_out surface_masked_mapped_fs(surface_masked_mapped_fs_in in [[stage_in]], const device LightList& v_638 [[buffer(0)]], constant Frame& u [[buffer(16)]], texture2d<float> colorMap [[texture(0)]], texture2d<float> normalMap [[texture(1)]], texture2d<float> surfaceMap [[texture(2)]], texture2d<float> emissionMap [[texture(3)]], depth2d<float> sunShadowMap [[texture(4)]], sampler colorMapSmplr [[sampler(0)]], sampler normalMapSmplr [[sampler(1)]], sampler surfaceMapSmplr [[sampler(2)]], sampler emissionMapSmplr [[sampler(3)]], sampler sunShadowMapSmplr [[sampler(4)]])
+fragment surface_masked_mapped_fs_out surface_masked_mapped_fs(surface_masked_mapped_fs_in in [[stage_in]], const device LightList& v_636 [[buffer(0)]], constant Frame& u [[buffer(16)]], texture2d<float> colorMap [[texture(0)]], texture2d<float> normalMap [[texture(1)]], texture2d<float> surfaceMap [[texture(2)]], texture2d<float> emissionMap [[texture(3)]], depth2d<float> sunShadowMap [[texture(4)]], sampler colorMapSmplr [[sampler(0)]], sampler normalMapSmplr [[sampler(1)]], sampler surfaceMapSmplr [[sampler(2)]], sampler emissionMapSmplr [[sampler(3)]], sampler sunShadowMapSmplr [[sampler(4)]])
 {
     surface_masked_mapped_fs_out out = {};
-    Surface _940 = readMaterial(in.tangent, normalMap, normalMapSmplr, in.uv, in.normalScale, colorMap, colorMapSmplr, in.opacity, in.world, in.paint, in.normal, in.emission, surfaceMap, surfaceMapSmplr, emissionMap, emissionMapSmplr, u);
-    Surface s = _940;
+    Surface _938 = readMaterial(in.tangent, normalMap, normalMapSmplr, in.uv, in.normalScale, colorMap, colorMapSmplr, in.opacity, in.world, in.paint, in.normal, in.emission, surfaceMap, surfaceMapSmplr, emissionMap, emissionMapSmplr, u);
+    Surface s = _938;
     Surface param = s;
     applyDecals(param);
     s = param;
     Surface param_1 = s;
     Surface param_2 = s;
-    float3 color = (directLight(param_1, u, sunShadowMap, sunShadowMapSmplr, v_638) + environmentLight(param_2, u)) + s.emission;
+    float3 color = (directLight(param_1, u, sunShadowMap, sunShadowMapSmplr, v_636) + environmentLight(param_2, u)) + s.emission;
     float3 param_3 = color;
     float param_4 = s._distance;
     color = fogged(param_3, param_4, u);

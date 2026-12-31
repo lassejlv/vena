@@ -19,12 +19,9 @@ vec3 mappedNormal(vec3 n) {
     float size = dot(side,side);
     if (size < 1e-12) return n;
     side *= inversesqrt(size);
-    // The third component is worked out from the other two, so maps with only
-    // two channels and maps blended by mipmaps both work.
-    vec2 slope = texture(normalMap,uv).xy*2.0-1.0;
-    float rise = sqrt(max(0.0,1.0-dot(slope,slope)));
-    slope *= normalScale;
-    vec3 bent = side*slope.x + cross(n,side)*(tangent.w*slope.y) + n*max(rise,1e-3);
+    vec3 bend = texture(normalMap,uv).xyz*2.0-1.0;
+    bend.xy *= normalScale;
+    vec3 bent = side*bend.x + cross(n,side)*(tangent.w*bend.y) + n*bend.z;
     return normalize(bent);
 }
 #endif

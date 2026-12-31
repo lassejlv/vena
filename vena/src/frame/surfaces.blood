@@ -4,7 +4,6 @@ namespace vena
 // material.glsl. Slot numbers repeat vena/shaders/bindings.glsl.
 
 priv const MATERIAL_MAPS: u64 = 4
-priv const FRAME_MAPS: u64 = 6
 
 @derive(Copy, Eq)
 priv enum ListKind { Depth, Surface }
@@ -57,25 +56,13 @@ priv fn ready_list(mut r: Renderer, assets: Assets, list: DrawList, kind: ListKi
     }
 }
 
-/// What every lit surface reads besides its own material. Reserved slots hold a
-/// white image and the lamp buffer until someone needs them.
+/// What every lit surface reads besides its own material, in the order of
+/// bindings.glsl. The file that owns a slot decides what is in it.
 priv fn bind_frame(r: Renderer, d: Drawing) needs { Platform } {
-    let none = SamplerBinding {texture:r.white,sampler:r.clamp}
     gfx_images(d,MATERIAL_MAPS,[
-        SamplerBinding {texture:r.sun_map,sampler:r.compare},
-        none,   // MAP_LOCAL_SHADOW
-        none,   // MAP_REFLECTION
-        none,   // MAP_REFLECTION_SCALE
-        none,   // MAP_DECAL
-        none,   // MAP_DEPTH
+        sun_shadow_image(r), lamp_shadow_image(r), reflection_image(r), reflection_scale_image(r), decal_image(r), depth_image(r),
     ])
-    let lamps = gfx_stream(r.gfx,r.lamps)
-    gfx_fragment_buffers(d,[
-        lamps,  // DATA_LIGHTS
-        lamps,  // DATA_CLUSTERS
-        lamps,  // DATA_LIGHT_ROWS
-        lamps,  // DATA_DECALS
-    ])
+    gfx_fragment_buffers(d,[gfx_stream(r.gfx,r.lamps), cluster_buffer(r), lamp_row_buffer(r), decal_buffer(r)])
 }
 
 /// Draw a list whose instances begin at row `start` of the instance buffer.
@@ -93,8 +80,10 @@ priv fn draw_list(r: Renderer, d: Drawing, list: DrawList, kind: ListKind, start
             gfx_use(d,r.list_pipes[slot])
         }
         let m = r.meshes[b.mesh]
-        let or_vertices = [if m.weights != 0 { m.weights } else { m.vertices }, if m.tangents != 0 { m.tangents } else { m.vertices }]
-        gfx_vertex_buffers(d,[m.vertices,instances,or_vertices[0],palette,or_vertices[1]])
+        // Shaders that read neither still need a buffer in the slot.
+        let weights = if m.weights != 0 { m.weights } else { m.vertices }
+        let tangents = if m.tangents != 0 { m.tangents } else { m.vertices }
+        gfx_vertex_buffers(d,[m.vertices,instances,weights,palette,tangents])
         if kind == .Surface {
             gfx_images(d,0,[
                 map_image(r,r.color_maps,b.maps.color,r.white), map_image(r,r.data_maps,b.maps.normal,r.flat),
@@ -110,6 +99,8 @@ priv fn draw_list(r: Renderer, d: Drawing, list: DrawList, kind: ListKind, start
 priv fn map_image(r: Renderer, images: [u64], number: u64, fallback: u64) -> SamplerBinding {
     SamplerBinding {texture:if number == 0 { fallback } else { images[number-1] },sampler:r.repeat}
 }
+/// For a slot that no shader reads yet.
+priv fn unused_image(r: Renderer) -> SamplerBinding { clamped(r,r.white) }
 priv fn clamped(r: Renderer, texture: u64) -> SamplerBinding { SamplerBinding {texture,sampler:r.clamp} }
 
 /// Sky, opaque surfaces and then whatever blends over them, in one pass that

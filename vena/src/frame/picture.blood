@@ -4,7 +4,8 @@ namespace vena
 // sky.glsl, environment.glsl, post.glsl, sky.frag, bloom.frag and finish.frag.
 //
 // Reflections: draw or work out the environment in reflection_pass when the sky
-// changes, and bind it to MAP_REFLECTION in bind_frame.
+// changes, and return it from reflection_image. gfx.blood makes flat images only,
+// so either fold the sphere into one or add cubes there.
 // Motion vectors: motion_pass draws the opaque list again without multisampling,
 // into a depth image that shaders may read and an image of screen movement.
 // Instance.maps.y is free for the row of an object's previous transform.
@@ -35,14 +36,19 @@ priv fn close_picture(mut r: Renderer) needs { Platform } {
     r.picture = PicturePipes {}
 }
 
+priv fn reflection_image(r: Renderer) -> SamplerBinding { unused_image(r) }
+priv fn reflection_scale_image(r: Renderer) -> SamplerBinding { unused_image(r) }
+/// Depth of the opaque surfaces, once motion_pass draws it.
+priv fn depth_image(r: Renderer) -> SamplerBinding { unused_image(r) }
+
 /// Reserved: the environment that surfaces reflect.
-priv fn reflection_pass(_r: Renderer, _u: Uniforms) {}
+priv fn reflection_pass(_r: Renderer, _u: Uniforms) needs { Platform } {}
 /// Reserved: movement and readable depth of the opaque surfaces.
-priv fn motion_pass(_r: Renderer, _plan: RenderPlan, _u: Uniforms) {}
+priv fn motion_pass(_r: Renderer, _plan: RenderPlan, _u: Uniforms) needs { Platform } {}
 /// Reserved: measure the scene's brightness.
-priv fn exposure_pass(_r: Renderer, _u: Uniforms) {}
+priv fn exposure_pass(_r: Renderer, _u: Uniforms) needs { Platform } {}
 /// Reserved: blend with earlier frames. Returns the image to go on with.
-priv fn temporal_pass(r: Renderer, _u: Uniforms) -> u64 { r.images.color }
+priv fn temporal_pass(r: Renderer, _u: Uniforms) -> u64 needs { Platform } { r.images.color }
 
 priv fn sky_layer(r: Renderer, d: Drawing) needs { Platform } {
     gfx_use(d,r.picture.sky)

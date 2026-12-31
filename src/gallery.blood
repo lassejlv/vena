@@ -1,7 +1,7 @@
 namespace gallery
 
 @derive(Copy, Eq, Show)
-priv enum Scene { Cube, Wave, Model }
+priv enum Scene { Cube, Wave, Model, Surfaces }
 @derive(Copy, Eq)
 priv enum Mode { Window, Snapshot, Cpu, Gpu, Help }
 
@@ -16,6 +16,7 @@ priv struct Config {
     height: u64 = 720,
     frames: u64 = 0,
     samples: u64 = 4,
+    quality: vena.Quality = .High,
     time: f32 = 0.0,
     retina: bool = true,
     vsync: bool = true,
@@ -27,7 +28,7 @@ priv struct Usage { message: str }
 
 priv fn help() -> str {
     r#"Vena | native Metal examples
-  blood run -- [--scene beacon|cube|wave] [--count N]
+  blood run -- [--scene beacon|cube|wave|surfaces] [--count N]
   --model FILE       View a binary glTF model and play a clip (--clip N)
   --snapshot FILE    Render a PNG without opening a window
   --time SECONDS     Initial scene time
@@ -35,6 +36,7 @@ priv fn help() -> str {
   --bench-cpu        Time the CPU simulation and render plan only
   --frames N         Frame limit (benchmark default 180)
   --width W --height H --samples 1|4
+  --quality low|medium|high
   --no-retina --no-vsync --no-shadows --no-bloom
 
 Drag to orbit, right drag to pan, scroll to zoom, R to reset.
@@ -70,8 +72,12 @@ priv fn options(args: [str]) -> Config fails { Usage } {
                 i += 1
                 match flag {
                     "--scene" => c.scene = match arg {
-                        "beacon" => .Model, "cube" => .Cube, "wave" => .Wave,
+                        "beacon" => .Model, "cube" => .Cube, "wave" => .Wave, "surfaces" => .Surfaces,
                         _ => fail Usage { message: "Unknown scene '$arg'" },
+                    },
+                    "--quality" => c.quality = match arg {
+                        "low" => .Low, "medium" => .Medium, "high" => .High,
+                        _ => fail Usage { message: "Unknown quality '$arg'" },
                     },
                     "--clip" => c.clip = number(arg,0,100000)?,
                     "--model" => {
@@ -117,7 +123,7 @@ priv fn run(cfg: Config) -> str needs { vena.Platform, std.sys.Fs } fails { vena
     }
     match cfg.mode {
         .Window => {
-            let name = match cfg.scene { .Cube => "Materials", .Wave => "Wave", .Model => "Model viewer" }
+            let name = match cfg.scene { .Cube => "Materials", .Wave => "Wave", .Model => "Model viewer", .Surfaces => "Surfaces" }
             vena.run(mut app, vena.Window {
                 title: "Vena  /  $name", width: cfg.width, height: cfg.height, graphics: samples,
                 vsync: cfg.vsync, retina: cfg.retina, frame_limit: cfg.frames,

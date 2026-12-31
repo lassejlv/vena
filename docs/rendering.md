@@ -4,16 +4,17 @@
 
 [Vena’s desktop entry point](../vena/src/desktop.blood) selects a renderer when compiling for a target. The game, ECS, asset cache, animation, visibility tests, render lists and draw scheduling are shared Blood code. [Native bindings](../vena/src/platform.blood) declare the exact APIs, and the [package manifest](../vena/package.blood) lists the platform libraries.
 
-- **macOS** uses AppKit, CAMetalLayer and [embedded Metal shaders](../vena/src/shaders.blood). The Metal device compiles MSL when opening the renderer.
-- **Windows and Linux** use [SDL3 GPU and Vulkan](../vena/src/vulkan) with [GLSL](../vena/shaders) compiled to embedded SPIR-V. Run `./scripts/shaders.sh` after changing those shader sources. SDL3 supplies the window, native events, audio stream and graphics API.
+- **macOS** uses AppKit and CAMetalLayer. The Metal device compiles the embedded [Metal text](../vena/src/shaders.blood) when opening the renderer.
+- **Windows and Linux** use [SDL3 GPU and Vulkan](../vena/src/vulkan) with embedded SPIR-V. SDL3 supplies the window, native events, audio stream and graphics API.
+- Both draw the same [list of passes](#the-frame) with the same [shaders](#shaders). They differ in [one small layer](../vena/src/frame/gfx.blood) and in how a frame begins and ends.
 - Blood calls these APIs directly. There is no project C, Objective-C or Swift bridge. The [platform guide](desktop.md) lists installation and driver requirements.
 
 - World space is right-handed and Y-up. Cameras look down local negative Z. Matrices are column-major. Clip depth is 0 to 1.
 - `world.camera` is perspective by default. Give `ortho_height` a positive value to use an orthographic view. `camera.project` and `camera.ray` use normalized top-left screen coordinates.
 - A local transform is translation, quaternion rotation and scale. Angles are in radians. Call `set_parent` to attach renderables, lights, and model nodes.
 - A [render plan](../vena/src/render_plan.blood) tests transformed bounding spheres against the camera and light separately. Nonuniform parent scale and rotated children can introduce shear. The bound accounts for this.
-- Meshes and images are uploaded once per asset store. Repeated instances share a draw when geometry, texture, winding, face mode and shader path agree. Per-instance color, roughness, metallic and emission can vary within a batch.
-- Three frame slots own shared Metal buffers for joint palettes, mesh instances and HUD quads. Each slot waits on its last command buffer before the CPU overwrites it. Static assets have separate buffers. Vulkan cycles upload and device buffers via SDL3 GPU and uses the same scene data layouts.
+- Meshes and images are uploaded once per asset store. Repeated instances share a draw when geometry, textures, winding, face mode and shader path agree. Per-instance color, roughness, metallic, emission and normal scale can vary within a batch.
+- Each list that changes every frame (instances, joints, lamps, HUD quads) is a `Stream`. On Metal it owns one shared buffer for each of the three frames in flight, and a frame waits for its last command buffer before the CPU writes there again. SDL3 cycles its buffers itself. Static assets have separate buffers.
 - The directional depth pass uses a 2048-square map by default. Opaque meshes need no shadow fragment shader. The main pass renders into RGBA16Float with optional 4× MSAA. The final passes extract and blur bright pixels at quarter resolution, combine bloom, tone-map to sRGB and draw the HUD.
 
 ## Create geometry
@@ -30,7 +31,24 @@ let entity = world.spawn_mesh(id, paint, vena.at(0.0, 0.3, 0.0))
 
 Built-ins include cuboids with optional rounded edges, cylinders, spheres, tori and surfaces of revolution. For custom meshes, populate positions and normals in `Mesh.vertices` and triangle indices in `Mesh.indices`. Winding is counterclockwise from the front. `mesh.generate_normals()` builds area-weighted normals from valid indices. Split vertices along hard edges and UV seams. Validate a generated mesh with `mesh.valid()` before `add_mesh`. See [Relay's custom hulls](../examples/relay/src/ship.blood).
 
-Colors supplied to `Material` and the HUD are linear. `vena.srgb(0xRRGGBB)` converts familiar display colors. Textures use top-down RGBA8 sRGB with generated mipmaps. Use `vena.decode_png(bytes)?` and `assets.add_texture(move image)` for a standalone texture. The material supports an optional base-color texture, vertex colors, emission, alpha cutoff and double-sided rendering.
+Colors supplied to `Material` and the HUD are linear. `vena.srgb(0xRRGGBB)` converts familiar display colors. Textures use top-down RGBA8 sRGB with generated mipmaps. Use `vena.decode_png(bytes)?` and `assets.add_texture(move image)` for a standalone texture. The material supports vertex colors, emission, alpha cutoff, double-sided rendering and the maps below.
+
+### Maps
+
+| `Material` field | Channels | Color space |
+|---|---|---|
+| `texture` | color, opacity for cutouts | sRGB |
+| `normal_texture`, `normal_scale` | tangent-space normal, green up the image, as in glTF | data |
+| `surface_texture` | roughness in green, metal in blue, multiplied by `roughness` and `metallic` | data |
+| `emission_texture` | multiplied by `emission`, so set that above black | sRGB |
+
+- You never choose a color space. It follows from the field, and a texture used both ways is uploaded twice.
+- A normal map needs `Mesh.tangents`. The importer reads them from the file or works them out. For your own meshes the renderer works them out when they are first drawn with a normal map.
+- Call `mesh.generate_tangents()` yourself when mirrored and unmirrored triangles share vertices. It doubles those vertices, so the mesh can grow.
+- Mirrored UVs and mirrored objects (negative scale) both keep their relief the right way round.
+- Materials without the three data and emission maps use the same shaders as before and cost the same.
+
+`blood run gallery.main --release -- --scene surfaces` shows all of it: one relief lit from four sides, mirrored copies, and roughness from 0 to 1 with and without metal.
 
 ## Load a model
 
@@ -64,11 +82,66 @@ If your game also ships as an app, use `vena.asset_path("assets/beacon.glb")` in
 - One embedded binary buffer. Indexed or non-indexed triangles, strided attributes, normals, vertex colors, UV0 and embedded PNG base color. The macOS file loader uses ImageIO for JPEGs. The in-memory `import_glb` path is pure Blood and expects PNGs.
 - Scene roots, local TRS and decomposable node matrices. Shared mesh references and multiple primitives per mesh.
 - Metallic and roughness factors, base-color factor, emission factor and strength (`KHR_materials_emissive_strength`), double-sided materials, OPAQUE and MASK modes.
-- For [custom renderers](#bring-your-own-renderer) only: normal and metallic-roughness maps on UV0, clearcoat factors, a second UV set in `Mesh.uv1` and material names in `Prefab.material_names`. The built-in renderer ignores them.
+- Normal, metallic-roughness and emission maps on UV0. Tangents from the file, or worked out when a material has a normal map.
+- For [custom renderers](#bring-your-own-renderer) only: clearcoat factors, a second UV set in `Mesh.uv1` and material names in `Prefab.material_names`. The built-in renderer ignores them.
 - GPU linear blend skinning, inverse bind matrices, and translation, rotation, and scale channels. STEP, LINEAR and CUBICSPLINE interpolation. Pass `false` as the fourth argument of `Clip.apply` to clamp instead of looping. The fifth argument blends a clip into the current pose.
 - Invalid references and truncated chunks return an error. Rejected geometry is rolled back from the destination assets.
 
-[The glTF 2.0 specification](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html) defines the format. This importer does not implement external resources, KTX images, sparse accessors, Draco or meshopt compression, required extensions, morph weights or alpha blending. A normal or metallic-roughness map on another UV set is left out. Unsupported optional properties may be ignored. Use trusted development assets.
+[The glTF 2.0 specification](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html) defines the format. This importer does not implement external resources, KTX images, sparse accessors, Draco or meshopt compression, required extensions, morph weights or alpha blending. A normal, metallic-roughness or emission map on another UV set is left out. Occlusion maps are ignored. Unsupported optional properties may be ignored. Use trusted development assets.
+
+## Quality
+
+`world.quality` says how much a frame may cost: `.Low`, `.Medium` or `.High`, which is the default. It can change while a game runs. `Quality.level()` returns the numbers. `Graphics` in `Window` still counts, and the smaller of the two wins.
+
+| Setting | Low | Medium | High | In use |
+|---|---|---|---|---|
+| Samples per pixel | 1 | 4 | 4 | yes |
+| Widest sun shadow map | 1024 | 2048 | 8192 | yes. `Graphics.shadow_size` is 2048 unless you raise it |
+| Lamps in a frame | 16 | 32 | 64 | yes |
+| Sun shadow cascades | 1 | 3 | 4 | reserved |
+| Lamps with shadows | 0 | 2 | 4 | reserved |
+| Width of the reflected environment | 64 | 128 | 256 | reserved |
+| Temporal anti-aliasing | off | off | on | reserved |
+| Share of particles | 0.35 | 0.7 | 1 | reserved |
+| Decals in view | 32 | 64 | 128 | reserved |
+
+Reserved numbers are proposals. Whoever builds the feature sets them.
+
+## The frame
+
+[renderer.blood](../vena/src/renderer.blood) runs `FRAME_PASSES` in order. Each pass is one function, written once for both backends. Passes marked *reserved* do nothing yet, and their file says what belongs there.
+
+| Pass | File in `vena/src/frame` | What it does |
+|---|---|---|
+| `Reflections` | `picture.blood` | reserved: image-based light |
+| `SunShadow` | `shadows.blood` | one map, room for four cascades |
+| `LampShadows` | `shadows.blood` | reserved |
+| `Motion` | `picture.blood` | reserved: motion vectors and readable depth |
+| `Scene` | `surfaces.blood` | the layers `Sky`, `Opaque`, `Decals`, `Transparent` and `Particles` in one multisampled pass. The last three are in `effects.blood`, reserved |
+| `Exposure`, `Temporal` | `picture.blood` | reserved |
+| `Bloom` | `picture.blood` | bright pixels, blurred at quarter size |
+| `Finish` | `picture.blood` | exposure and tone mapping, then the HUD from `overlay.blood` |
+
+- **Frame data** is one block of `vec4` and `mat4`, in a part for each feature: [frame.glsl](../vena/shaders/frame.glsl) and [uniforms.blood](../vena/src/uniforms.blood). A test compares every offset. Keep it below 4096 bytes, and put lists into a `Stream`.
+- **Everything that can fail** (pipelines, uploads) happens before the first pass begins, so an error never leaves a pass half recorded.
+- **Slots** are fixed in [bindings.glsl](../vena/shaders/bindings.glsl). Reserved ones hold a white image or the lamp buffer.
+
+## Shaders
+
+GLSL in [vena/shaders](../vena/shaders) is the only source. `glslc` compiles it for Vulkan. For Metal, SPIRV-Cross translates the same file into readable Metal text. Both results are checked in, so a normal build needs no shader tools.
+
+```sh
+./scripts/shaders.sh           # after every change: check and regenerate
+./scripts/shaders.sh --check   # before every push: check, and compare with what is checked in
+```
+
+You need `glslc`, `spirv-val`, `spirv-cross` and Python 3, and `clang` anywhere but on a Mac with Xcode. On Ubuntu 24.04: `glslc spirv-tools spirv-cross clang`.
+
+- **To add a shader,** add a row to `SHADERS` in [shaders.py](../scripts/shaders.py) and use its name in a `PipeSpec`. The row says how many textures, buffers and uniforms it has. Both backends take the numbers from there.
+- **What the check proves:** both versions compile and validate, every slot is one that the host binds, each fragment shader reads only what its vertex shader writes, and the Metal text is well formed. On a Mac with Xcode, Apple's compiler does the last part. Elsewhere clang checks syntax, names, types and address spaces against [a list of Metal's functions](../scripts/metal/metal_stdlib). If a shader needs a function that is missing there, add it with Apple's signature.
+- **What it cannot prove without a Mac:** that Apple's compiler accepts the text and that the picture is right.
+- **`METAL`** is defined only for the Metal version. Use it for real differences between the backends. Today that is the slot numbers and who encodes sRGB.
+- If a shader fails on a Mac, the error names the shader and quotes the line.
 
 ## Bring your own renderer
 
@@ -162,7 +235,7 @@ if studio.start() {
 
 ## Other limits
 
-- One camera, one directional shadow map and up to four active point lights. Tune `shadow_center` and `shadow_extent` for the region that needs detail.
+- One camera, one directional shadow map and as many lamps as the [quality](#quality) allows. Every pixel reads the whole list of lamps, so many large ones are slow. Tune `shadow_center` and `shadow_extent` for the region that needs detail.
 - Reflections use a procedural environment. The renderer does not trace reflected geometry.
 - Meshes and textures you add yourself are append-only for the lifetime of the asset store. Assets that belong to a [level](levels.md) are released when it closes or is replaced. The renderer detects a new asset store on the next frame.
 - The packaged targets are macOS arm64, Windows x64 and Linux x86-64. Shader changes require a rebuild. The Vulkan path requires the SDL3 Vulkan feature set.

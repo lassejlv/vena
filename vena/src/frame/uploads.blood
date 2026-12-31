@@ -94,7 +94,8 @@ priv fn send_frame(mut r: Renderer, plan: RenderPlan) needs { Platform } fails {
     let palette = gfx_write(r.gfx,mut r.palette,joints)?
     let _ = Platform.copy_matrices(palette,plan.palette,joints)
     gfx_send(r.gfx,r.palette,joints)
-    send_rows(r.gfx,mut r.lamps,plan.lamps)?
+    send_lamps(mut r,plan)?
+    send_effects(mut r,plan)?
     if r.quads.is_empty() { return }
     let quads = r.quads.len()*std.mem.size_of<HudQuad>()
     let hud = gfx_write(r.gfx,mut r.hud,quads)?
