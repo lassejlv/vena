@@ -1,0 +1,37 @@
+namespace vena
+
+// Lights: the list of lamps. GLSL side: lights.glsl.
+//
+// Clusters: sort plan.lamps into cells of the view here, on the CPU, send the
+// cells and rows in send_lamps, and return them from the two functions below.
+// Then lift the numbers in quality.blood.
+
+@repr(C) @derive(Copy)
+priv struct LampPart { count: Vec4, grid: Vec4 }
+
+priv fn lamp_part(plan: RenderPlan) -> LampPart {
+    LampPart { count: v4((plan.lamps.len()/2).to_f32(),0.0,0.0,0.0), grid: Vec4 {} }
+}
+
+/// Two rows for each lamp: position and range, then color. The oldest lamps win
+/// when there are more than the quality allows.
+priv fn gather_lamps(mut rows: Vec<Vec4>, w: World) {
+    rows.clear()
+    let limit = w.quality.level().lamps
+    for i in 0..w.lights.len() {
+        if rows.len() == limit*2 { break }
+        if !w.visible(w.lights.owners[i]) { continue }
+        let .Some(model) = w.global(w.lights.owners[i]) else { continue }
+        let point = w.lights.values[i]
+        if point.range <= 0.0 { continue }
+        rows.push(model.w.xyz().extend(point.range))
+        rows.push(point.light.extend(0.0))
+    }
+}
+
+priv fn send_lamps(mut r: Renderer, plan: RenderPlan) needs { Platform } fails { EngineError } {
+    send_rows(r.gfx,mut r.lamps,plan.lamps)?
+}
+// Slots that no shader reads yet still need a buffer.
+priv fn cluster_buffer(r: Renderer) -> u64 { gfx_stream(r.gfx,r.lamps) }
+priv fn lamp_row_buffer(r: Renderer) -> u64 { gfx_stream(r.gfx,r.lamps) }

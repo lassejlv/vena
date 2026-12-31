@@ -1,0 +1,74 @@
+namespace vena
+
+// Image: everything that turns the lit scene into the final picture. GLSL side:
+// sky.glsl, environment.glsl, post.glsl, sky.frag, bloom.frag and finish.frag.
+//
+// Reflections: draw or work out the environment in reflection_pass when the sky
+// changes, and return it from reflection_image. gfx.blood makes flat images only,
+// so either fold the sphere into one or add cubes there.
+// Motion vectors: motion_pass draws the opaque list again without multisampling,
+// into a depth image that shaders may read and an image of screen movement.
+// Instance.maps.y is free for the row of an object's previous transform.
+// Temporal smoothing: jitter plan.clip in extract, keep last frame's image in
+// Images, and return the smoothed one from temporal_pass. Bloom and the finish
+// read whatever it returns.
+
+@repr(C) @derive(Copy)
+priv struct PicturePart { tone: Vec4 }
+
+priv fn picture_part(w: World) -> PicturePart {
+    PicturePart { tone: v4(w.environment.exposure,w.environment.bloom,0.0,0.0) }
+}
+
+@derive(Copy)
+priv struct PicturePipes { sky: Pipe = Pipe {}, bright: Pipe = Pipe {}, blur_x: Pipe = Pipe {}, blur_y: Pipe = Pipe {}, finish: Pipe = Pipe {} }
+
+priv fn open_picture(mut r: Renderer) needs { Platform } fails { EngineError } {
+    r.picture.sky = make_pipe(r,vertex:.ScreenVs,fragment:.SkyFs,samples:r.samples,depth:.Ignored)?
+    r.picture.bright = make_pipe(r,vertex:.ScreenVs,fragment:.BrightFs)?
+    r.picture.blur_x = make_pipe(r,vertex:.ScreenVs,fragment:.BlurXFs)?
+    r.picture.blur_y = make_pipe(r,vertex:.ScreenVs,fragment:.BlurYFs)?
+    r.picture.finish = make_pipe(r,vertex:.ScreenVs,fragment:.FinishFs,output:.Display)?
+}
+priv fn close_picture(mut r: Renderer) needs { Platform } {
+    let p = r.picture
+    for pipe in [p.sky,p.bright,p.blur_x,p.blur_y,p.finish] { gfx_free_pipe(r.gfx,pipe) }
+    r.picture = PicturePipes {}
+}
+
+priv fn reflection_image(r: Renderer) -> SamplerBinding { unused_image(r) }
+priv fn reflection_scale_image(r: Renderer) -> SamplerBinding { unused_image(r) }
+/// Depth of the opaque surfaces, once motion_pass draws it.
+priv fn depth_image(r: Renderer) -> SamplerBinding { unused_image(r) }
+
+/// Reserved: the environment that surfaces reflect.
+priv fn reflection_pass(_r: Renderer, _u: Uniforms) needs { Platform } {}
+/// Reserved: movement and readable depth of the opaque surfaces.
+priv fn motion_pass(_r: Renderer, _plan: RenderPlan, _u: Uniforms) needs { Platform } {}
+/// Reserved: measure the scene's brightness.
+priv fn exposure_pass(_r: Renderer, _u: Uniforms) needs { Platform } {}
+/// Reserved: blend with earlier frames. Returns the image to go on with.
+priv fn temporal_pass(r: Renderer, _u: Uniforms) -> u64 needs { Platform } { r.images.color }
+
+priv fn sky_layer(r: Renderer, d: Drawing) needs { Platform } {
+    gfx_use(d,r.picture.sky)
+    gfx_draw(d,3)
+}
+
+priv fn bloom_pass(r: Renderer, scene: u64, u: Uniforms) needs { Platform } {
+    if u.picture.tone.y <= 0.0 { return }
+    gfx_fullscreen(r.gfx,r.picture.bright,r.images.glow,[clamped(r,scene)])
+    gfx_fullscreen(r.gfx,r.picture.blur_x,r.images.scratch,[clamped(r,r.images.glow)])
+    gfx_fullscreen(r.gfx,r.picture.blur_y,r.images.glow,[clamped(r,r.images.scratch)])
+}
+
+/// Tone mapping and the HUD, straight into the window or capture.
+priv fn finish_pass(r: Renderer, scene: u64, u: Uniforms, output: u64, canvas: Vec4) needs { Platform } {
+    let d = gfx_begin(r.gfx,color:output)
+    gfx_frame(d,u)
+    gfx_use(d,r.picture.finish)
+    gfx_images(d,0,[clamped(r,scene),clamped(r,if u.picture.tone.y > 0.0 { r.images.glow } else { scene })])
+    gfx_draw(d,3)
+    draw_hud(r,d,canvas)
+    gfx_end(d)
+}

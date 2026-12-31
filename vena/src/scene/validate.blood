@@ -174,7 +174,9 @@ priv fn index_scene(doc: Scene) -> SceneNames fails { EngineError } {
         if !unit_range(m.roughness) || !unit_range(m.metallic) || !m.emission.is_finite() || m.emission < 0.0 || m.emission > 1000.0 {
             fail scene_error(m.id,"material","invalid roughness, metallic or emission")
         }
-        if !m.texture.is_empty() { scene_path(m.id,"texture",m.texture)? }
+        if !m.normal_scale.is_finite() || m.normal_scale.abs() > 10.0 { fail scene_error(m.id,"normal_scale","expected -10 to 10") }
+        if !m.emission_texture.is_empty() && m.emission == 0.0 { fail scene_error(m.id,"emission","expected more than 0 with an emission_texture") }
+        for (field,path) in material_images(m) { if !path.is_empty() { scene_path(m.id,field,path)? } }
     }
     for i in 0..doc.prefabs.len() {
         let p: view ScenePrefab = doc.prefabs[i]

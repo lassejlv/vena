@@ -12,4 +12,5 @@ test "SDL3 GPU and audio structures match 64-bit host ABI" {
     assert std.mem.size_of<TextureRegion>() == 40
     assert std.mem.size_of<ImageTransfer>() == 24
     assert std.mem.size_of<AudioSpec>() == 12
+    assert std.mem.size_of<VkViewport>() == 24
 }

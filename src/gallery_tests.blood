@@ -31,4 +31,5 @@ test "bad scene, sample count and dimensions are rejected" {
     assert (try options(["--samples","3"])) is .Err(_)
     assert (try options(["--width","0"])) is .Err(_)
     assert (try options(["--frames","-1"])) is .Err(_)
+    assert (try options(["--quality","best"])) is .Err(_)
 }

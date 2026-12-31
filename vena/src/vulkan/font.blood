@@ -94,8 +94,8 @@ priv fn font_atlas() -> (Vec<u8>,Vec<f32>) {
     (move pixels,move advances)
 }
 
-priv fn vk_font(mut r: VkRenderer, cmd: u64) needs { Platform } fails { EngineError } {
+priv fn vk_font(mut r: Renderer, cmd: u64) needs { Platform } fails { EngineError } {
     let (pixels,advances) = font_atlas()
     r.advances = move advances
-    r.atlas = vk_upload_image(r.device,cmd,pixels,(16*FONT_CELL).to_u32(),(18*FONT_CELL).to_u32(),VK_GRAY)?
+    r.atlas = vk_upload_image(r.gfx.device,cmd,pixels,(16*FONT_CELL).to_u32(),(18*FONT_CELL).to_u32(),VK_GRAY)?
 }

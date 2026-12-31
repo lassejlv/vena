@@ -1,0 +1,108 @@
+namespace gallery
+
+// A test scene for materials. The images are worked out here, so the scene
+// needs no files and every pixel has a known reason.
+
+priv const SIDE: u64 = 256
+
+/// Height of a raised arrow with a round boss beside it. Neither side matches
+/// the other, so a mirrored copy is easy to tell apart.
+priv fn relief(u: f32, v: f32) -> f32 {
+    let dx = u-0.3
+    let dy = v-0.3
+    let boss = (1.0-std.f32.sqrt(dx*dx+dy*dy)/0.17).clamp(0.0,1.0)
+    let shaft = ((0.05-(v-0.72).abs())/0.03).clamp(0.0,1.0)*((u-0.18)/0.03).clamp(0.0,1.0)*((0.62-u)/0.03).clamp(0.0,1.0)
+    let head = (((0.86-u)*0.75-(v-0.72).abs())/0.03).clamp(0.0,1.0)*((u-0.6)/0.03).clamp(0.0,1.0)
+    0.06*std.f32.smoothstep(0.0,1.0,boss)+0.022*shaft.max(head)
+}
+
+priv fn painted(pixel: (f32,f32) -> vena.Vec3) -> vena.Texture {
+    let rgba: Vec<u8> = Vec.with_capacity(SIDE*SIDE*4)
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let c = pixel((x.to_f32()+0.5)/SIDE.to_f32(),(y.to_f32()+0.5)/SIDE.to_f32())
+            for v in [c.x,c.y,c.z] { rgba.push(std.f32.round(v.clamp(0.0,1.0)*255.0).to_u8()) }
+            rgba.push(255)
+        }
+    }
+    vena.Texture { width: SIDE, height: SIDE, rgba: move rgba }
+}
+
+/// The relief as glTF stores normals: red along U, green up the image.
+priv fn relief_normals() -> vena.Texture {
+    painted() { u, v =>
+        let step: f32 = 0.5/SIDE.to_f32()
+        let across = (relief(u+step,v)-relief(u-step,v))/(2.0*step)
+        let down = (relief(u,v+step)-relief(u,v-step))/(2.0*step)
+        vena.v3(-across,down,1.0).unit().mul(0.5).add(vena.splat(0.5))
+    }
+}
+
+/// A square plate that faces the viewer, with its texture turned around or not.
+priv fn plate(mirrored: bool) -> vena.Mesh {
+    let m = vena.Mesh.new()
+    for at in [(-1.0f32,-1.0f32),(1.0,-1.0),(-1.0,1.0),(1.0,1.0)] {
+        let u = 0.5+0.5*at.0
+        m.vertices.push(vena.Vertex {
+            position: vena.v3(at.0,at.1,0.0), normal: vena.v3(0.0,0.0,1.0),
+            u: if mirrored { 1.0-u } else { u }, v: 0.5-0.5*at.1,
+        })
+    }
+    m.triangle(0,1,2)
+    m.triangle(2,1,3)
+    m
+}
+
+/// Top row: one relief, with the lamp on its left, right, above and below.
+/// Second row: plain, mirrored UVs, mirrored object, and both, all lit from the
+/// upper left. Third and fourth: roughness from 0 to 1, without and with metal.
+/// Bottom: roughness, metal and emission from images, and a normal map on a
+/// ball and a box.
+priv fn surface_scene(mut w: vena.World, mut g: Game) {
+    let normals = w.assets.add_texture(relief_normals())
+    let clay = w.assets.add_material(vena.Material { color: vena.srgb(0xb9b2a6), roughness: 0.55, normal_texture: .Some(normals) })
+    let plain = w.assets.add_mesh(plate(false))
+    let turned = w.assets.add_mesh(plate(true))
+    let half = vena.splat(0.62)
+    let flip = vena.v3(-0.62,0.62,0.62)
+    for i in 0..4 {
+        let x = i.to_f32()*2.0-3.0
+        let _ = w.spawn_mesh(plain,clay,vena.Transform { translation: vena.v3(x,3.35,0.0), scale: half })
+        let side = [vena.v3(-0.75,0.0,0.4),vena.v3(0.75,0.0,0.4),vena.v3(0.0,0.75,0.4),vena.v3(0.0,-0.75,0.4)][i]
+        let _ = w.spawn_light(vena.v3(x,3.35,0.0).add(side),light: vena.splat(1.7),range: 1.5)
+        let mirrored = i == 1 || i == 3
+        let _ = w.spawn_mesh(if mirrored { turned } else { plain },clay,
+            vena.Transform { translation: vena.v3(x,1.35,0.0), scale: if i >= 2 { flip } else { half } })
+        let _ = w.spawn_light(vena.v3(x-0.45,2.0,0.6),light: vena.splat(3.2),range: 1.45)
+    }
+    let ball = w.assets.add_mesh(vena.sphere(0.36,64,32))
+    for i in 0..18 {
+        let metal: f32 = if i < 9 { 0.0 } else { 1.0 }
+        let paint = w.assets.add_material(vena.Material {
+            color: if i < 9 { vena.srgb(0x2f7fb8) } else { vena.srgb(0xf0c078) }, metallic: metal, roughness: (i%9).to_f32()/8.0,
+        })
+        let _ = w.spawn_mesh(ball,paint,vena.at((i%9).to_f32()*0.86-3.44,0.15-metal*0.86,0.0))
+    }
+    // Rougher to the right. The lower half is metal.
+    let data = w.assets.add_texture(painted() { u, v => vena.v3(0.0,std.f32.floor(u*4.0)/3.0,if v > 0.5 { 1.0 } else { 0.0 }) })
+    let lights = w.assets.add_texture(painted() { u, v =>
+        let dx = std.f32.fract(u*4.0)-0.5
+        let dy = std.f32.fract(v*4.0)-0.5
+        if dx*dx+dy*dy < 0.05 { vena.v3(1.0,0.35+0.5*u,0.1) } else { vena.Vec3 {} }
+    })
+    let banded = w.assets.add_material(vena.Material { color: vena.srgb(0xd8d8d8), metallic: 1.0, roughness: 1.0, surface_texture: .Some(data) })
+    let lit = w.assets.add_material(vena.Material { color: vena.srgb(0x20242a), roughness: 0.6, emission: vena.splat(2.0), emission_texture: .Some(lights) })
+    let box = w.assets.add_mesh(vena.cuboid(vena.splat(0.8),0.05))
+    let round = w.assets.add_mesh(vena.sphere(0.52,64,32))
+    let y: f32 = -1.95
+    let _ = w.spawn_mesh(plain,banded,vena.Transform { translation: vena.v3(-3.0,y,0.0), scale: vena.splat(0.55) })
+    let _ = w.spawn_mesh(plain,lit,vena.Transform { translation: vena.v3(-1.0,y,0.0), scale: vena.splat(0.55) })
+    let _ = w.spawn_mesh(round,clay,vena.Transform { translation: vena.v3(1.0,y,0.1), rotation: vena.Quat.y_rotation(1.26) })
+    let _ = w.spawn_mesh(box,clay,vena.Transform { translation: vena.v3(3.0,y,0.1), rotation: vena.Quat.y_rotation(0.6).mul(vena.Quat.x_rotation(0.45)) })
+    w.sun = vena.Sun { direction: vena.v3(0.0,0.0,1.0), light: vena.splat(0.5), shadows: false }
+    w.environment = vena.Environment {
+        horizon: vena.srgb(0x4a525c), zenith: vena.srgb(0x1a2028), ground: vena.srgb(0x2e2a27), ambient: 0.6, fog: 0.0, bloom: 0.06,
+    }
+    w.camera.fov_y = 0.5
+    g.orbit = vena.Orbit { center: vena.v3(0.0,0.72,0.0), distance: 13.2, yaw: 0.0, pitch: 0.0 }
+}

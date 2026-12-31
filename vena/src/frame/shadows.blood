@@ -1,0 +1,33 @@
+namespace vena
+
+// Lights: every shadow map. GLSL side: shadow.glsl, depth.vert and depth.frag.
+//
+// Cascades: put several squares into the one sun map with gfx_viewport, one
+// matrix for each into `clip`, and choose between them in sunShadow. That needs
+// no texture arrays. Lamps that cast shadows can share an atlas in the same way,
+// in lamp_shadow_pass, with the map in lamp_shadow_image and r.compare to read it.
+
+priv const CASCADES: u64 = 4
+
+@repr(C) @derive(Copy)
+priv struct ShadowPart { clip: [Mat4; 4], splits: Vec4, sun: Vec4 }
+
+priv fn shadow_part(w: World, plan: RenderPlan) -> ShadowPart {
+    let on: f32 = if w.sun.shadows && plan.shadow.count > 0 { 1.0 } else { 0.0 }
+    ShadowPart { clip: [plan.light_clip; 4], splits: Vec4 {}, sun: v4(on,1.0,0.0,0.0) }
+}
+
+priv fn sun_shadow_pass(r: Renderer, plan: RenderPlan) needs { Platform } {
+    if plan.shadow.count == 0 { return }
+    let d = gfx_begin(r.gfx,depth:r.sun_map,keep_depth:true)
+    let m = plan.light_clip
+    gfx_vertex_rows(d,0,[m.x,m.y,m.z,m.w])
+    draw_list(r,d,plan.shadow,.Depth,0)
+    gfx_end(d)
+}
+
+priv fn sun_shadow_image(r: Renderer) -> SamplerBinding { SamplerBinding {texture:r.sun_map,sampler:r.compare} }
+priv fn lamp_shadow_image(r: Renderer) -> SamplerBinding { unused_image(r) }
+
+/// Reserved: the maps of single lamps.
+priv fn lamp_shadow_pass(_r: Renderer, _plan: RenderPlan) needs { Platform } {}

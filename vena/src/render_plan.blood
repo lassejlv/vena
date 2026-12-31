@@ -44,18 +44,25 @@ pub fn Bounds.transformed(b: Bounds, m: Mat4) -> Bounds {
 }
 
 // These structures are mirrored by the shader. ABI tests guard their sizes.
-@repr(C)
+@repr(C) @derive(Copy)
 priv struct Instance {
     model: Mat4,
     base_roughness: Vec4,
     emission_metallic: Vec4,
     params: Vec4,
+    /// Normal scale, then free: see geometry.glsl.
+    maps: Vec4,
 }
+
+/// Textures of a material: the slot in the asset store plus one, or 0.
+@derive(Copy, Eq)
+priv struct Maps { color: u64 = 0, normal: u64 = 0, surface: u64 = 0, emission: u64 = 0 }
 
 priv struct Batch {
     mesh: u64,
-    texture: u64,
+    maps: Maps,
     faces: u64,
+    /// SKINNED, MASKED and MAPPED from frame/surfaces.blood.
     program: u64,
     next: u64,
     instances: Vec<Instance>,
@@ -81,16 +88,19 @@ priv fn DrawList.reset(mut list: DrawList, meshes: u64) {
     for batch in mut list.batches { batch.instances.clear() }
 }
 
-priv fn DrawList.push(mut list: DrawList, mesh: u64, texture: u64, faces: u64, tris: u64, move item: Instance) {
+priv fn DrawList.push(mut list: DrawList, mesh: u64, maps: Maps, faces: u64, tris: u64, move item: Instance) {
     // One sparse head per mesh, with separate batches for texture and raster state.
-    let program: u64 = if item.params.y > 0.0 { 2 } else if item.params.x > 0.0 { 1 } else { 0 }
+    let program: u64 = 0
+    if item.params.x > 0.0 { program += SKINNED }
+    if item.params.y > 0.0 { program += MASKED }
+    if maps.normal != 0 || maps.surface != 0 || maps.emission != 0 { program += MAPPED }
     let entry = list.heads[mesh]
-    while entry > 0 && (list.batches[entry - 1].texture != texture || list.batches[entry - 1].faces != faces
+    while entry > 0 && (list.batches[entry - 1].maps != maps || list.batches[entry - 1].faces != faces
         || list.batches[entry-1].program != program) {
         entry = list.batches[entry - 1].next
     }
     if entry == 0 {
-        list.batches.push(Batch { mesh, texture, faces, program, next: list.heads[mesh], instances: [] })
+        list.batches.push(Batch { mesh, maps, faces, program, next: list.heads[mesh], instances: [] })
         entry = list.batches.len()
         list.heads[mesh] = entry
     }
@@ -112,12 +122,14 @@ pub struct RenderPlan {
     priv palette: Vec<Mat4>,
     priv color: DrawList,
     priv shadow: DrawList,
+    /// Two rows for each lamp, see frame/lamps.blood.
+    priv lamps: Vec<Vec4>,
     priv clip: Mat4 = Mat4 {},
     priv light_clip: Mat4 = Mat4 {},
     stats: Stats = Stats {},
 }
 
-pub fn RenderPlan.new() -> RenderPlan { RenderPlan { palette: [], color: DrawList.new(), shadow: DrawList.new() } }
+pub fn RenderPlan.new() -> RenderPlan { RenderPlan { palette: [], lamps: [], color: DrawList.new(), shadow: DrawList.new() } }
 
 // Joint matrices transform bind-pose vertices directly into world space.
 // Union their transformed bounds before culling so a bent limb cannot vanish.
@@ -135,6 +147,10 @@ priv fn append_skin(mut palette: Vec<Mat4>, w: World, skin: Skin, bounds: Bounds
         hi = v3(hi.x.max(c.x),hi.y.max(c.y),hi.z.max(c.z))
     }
     .Some(Bounds { center: lo.lerp(hi,0.5), radius: hi.sub(lo).length()*0.5 })
+}
+
+priv fn map_number(a: Assets, id: Option<TextureId>) -> u64 {
+    if id is .Some(t) && a.has_texture(t) { texture_slot(a,t) + 1 } else { 0 }
 }
 
 /// Camera and light visibility are independent. Off-camera objects can cast shadows.
@@ -186,15 +202,19 @@ pub fn RenderPlan.extract(mut plan: RenderPlan, w: World, aspect: f32) {
         let flipped = model.x.xyz().cross(model.y.xyz()).dot(model.z.xyz()) < 0.0
         let faces: u64 = if m.double_sided { 2 } else if flipped { 1 } else { 0 }
         let params = v4(joint, m.alpha_cutoff, if flipped { -1.0 } else { 1.0 }, m.opacity)
-        let tex = if m.texture is .Some(t) && w.assets.has_texture(t) { texture_slot(w.assets,t) + 1 } else { 0u64 }
+        let maps = Maps {
+            color: map_number(w.assets,m.texture), normal: map_number(w.assets,m.normal_texture),
+            surface: map_number(w.assets,m.surface_texture), emission: map_number(w.assets,m.emission_texture),
+        }
+        let item = Instance { model, base_roughness: color, emission_metallic: emission, params, maps: v4(if maps.normal != 0 { m.normal_scale } else { 0.0 },0.0,0.0,0.0) }
         if visible {
-            plan.color.push(mesh, tex, faces, tris, Instance { model, base_roughness: color, emission_metallic: emission, params })
+            plan.color.push(mesh, maps, faces, tris, item)
         }
         if casts {
-            let mask = if m.alpha_cutoff > 0.0 { tex } else { 0u64 }
-            plan.shadow.push(mesh, mask, faces, tris, Instance { model, base_roughness: color, emission_metallic: emission, params })
+            plan.shadow.push(mesh, Maps { color: if m.alpha_cutoff > 0.0 { maps.color } else { 0 } }, faces, tris, item)
         }
     }
+    gather_lamps(mut plan.lamps,w)
     plan.stats = Stats {
         visible: plan.color.count, culled, draws: plan.color.draws, triangles: plan.color.triangles,
         shadow_instances: plan.shadow.count, shadow_draws: plan.shadow.draws, shadow_triangles: plan.shadow.triangles,

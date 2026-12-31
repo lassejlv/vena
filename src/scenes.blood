@@ -100,9 +100,11 @@ priv fn make_app(cfg: Config) -> vena.App<Game> needs { std.sys.Fs, vena.Platfor
         .Model => model_scene(mut app.world,mut app.game,cfg)?,
         .Cube => cube_scene(mut app.world, mut app.game),
         .Wave => wave_scene(mut app.world, mut app.game, cfg.count),
+        .Surfaces => surface_scene(mut app.world, mut app.game),
     }
     app.game.initial = app.game.orbit
     app.game.elapsed = cfg.time
+    app.world.quality = cfg.quality
     if cfg.no_shadows { app.world.sun.shadows = false }
     if cfg.no_bloom { app.world.environment.bloom = 0.0 }
     app.add_system(.Update, controls)

@@ -1,0 +1,94 @@
+namespace vena
+
+// Tangents for normal maps, from positions and UVs. Each triangle votes with its
+// angle at the vertex, as in MikkTSpace, which most tools bake with. The third
+// axis follows glTF: green points up the image, against V.
+
+@derive(Copy)
+priv struct TangentVote { side: Vec3, up: Vec3 }
+
+priv fn unit_or(v: Vec3, fallback: Vec3) -> Vec3 { if v.dot(v) > 1e-20 { v.unit() } else { fallback } }
+
+/// The way U and up run across a triangle, or .None when its UVs have no area.
+priv fn triangle_axes(m: Mesh, first: u64) -> Option<TangentVote> {
+    let a = m.vertices[m.indices[first].to_u64()]
+    let b = m.vertices[m.indices[first+1].to_u64()]
+    let c = m.vertices[m.indices[first+2].to_u64()]
+    let e1 = b.position.sub(a.position)
+    let e2 = c.position.sub(a.position)
+    let area = (b.u-a.u)*(c.v-a.v)-(c.u-a.u)*(b.v-a.v)
+    if area.abs() < 1e-20 || !area.is_finite() { return .None }
+    let sign: f32 = if area < 0.0 { -1.0 } else { 1.0 }
+    let side = e1.mul(c.v-a.v).sub(e2.mul(b.v-a.v)).mul(sign)
+    let down = e2.mul(b.u-a.u).sub(e1.mul(c.u-a.u)).mul(sign)
+    .Some(TangentVote { side: unit_or(side,Vec3 {}), up: unit_or(down,Vec3 {}).mul(-1.0) })
+}
+
+priv fn corner_angle(m: Mesh, first: u64, corner: u64) -> f32 {
+    let p = m.vertices[m.indices[first+corner].to_u64()].position
+    let a = m.vertices[m.indices[first+(corner+1)%3].to_u64()].position.sub(p)
+    let b = m.vertices[m.indices[first+(corner+2)%3].to_u64()].position.sub(p)
+    let size = a.length()*b.length()
+    if size < 1e-20 { 0.0 } else { std.f32.acos((a.dot(b)/size).clamp(-1.0,1.0)) }
+}
+
+/// One tangent for each vertex as the mesh stands. A vertex shared by mirrored
+/// and unmirrored triangles gets the larger side. generate_tangents splits it.
+priv fn mesh_tangents(m: Mesh) -> Vec<Vec4> {
+    let sides: Vec<Vec3> = Vec.filled(m.vertices.len(),Vec3 {})
+    let ups: Vec<Vec3> = Vec.filled(m.vertices.len(),Vec3 {})
+    for t in 0..(m.indices.len()/3) {
+        let .Some(axes) = triangle_axes(m,t*3) else { continue }
+        for k in 0..3 {
+            let i = m.indices[t*3+k].to_u64()
+            let weight = corner_angle(m,t*3,k)
+            sides[i] = sides[i].add(axes.side.mul(weight))
+            ups[i] = ups[i].add(axes.up.mul(weight))
+        }
+    }
+    let out: Vec<Vec4> = Vec.with_capacity(m.vertices.len())
+    for i in 0..m.vertices.len() {
+        let n = m.vertices[i].normal
+        let across = if n.x.abs() < 0.9 { v3(1.0,0.0,0.0) } else { v3(0.0,1.0,0.0) }
+        let fallback = unit_or(across.sub(n.mul(n.dot(across))),across)
+        let side = unit_or(sides[i].sub(n.mul(n.dot(sides[i]))),fallback)
+        out.push(side.extend(if n.cross(side).dot(ups[i]) < 0.0 { -1.0 } else { 1.0 }))
+    }
+    out
+}
+
+/// Work out `tangents` from the normals and UVs. Vertices that mirrored and
+/// unmirrored triangles share are doubled first, so the mesh can grow. The
+/// importer calls this for models with a normal map and no tangents. Other
+/// meshes get theirs when they are first drawn, without the doubling.
+pub fn Mesh.generate_tangents(mut m: Mesh) {
+    let count = m.vertices.len()
+    // 0 unused, 1 plain, 2 mirrored, else the number of the mirrored copy plus 3.
+    let state: Vec<u64> = Vec.filled(count,0)
+    for t in 0..(m.indices.len()/3) {
+        let .Some(axes) = triangle_axes(m,t*3) else { continue }
+        let n = m.vertices[m.indices[t*3].to_u64()].normal
+            .add(m.vertices[m.indices[t*3+1].to_u64()].normal).add(m.vertices[m.indices[t*3+2].to_u64()].normal)
+        let mirrored = n.cross(axes.side).dot(axes.up) < 0.0
+        for k in 0..3 {
+            let i = m.indices[t*3+k].to_u64()
+            let mine: u64 = if mirrored { 2 } else { 1 }
+            if state[i] == 0 { state[i] = mine }
+            if state[i] == mine { continue }
+            if state[i] < 3 {
+                let copy = m.vertices.len()
+                m.vertices.push(m.vertices[i])
+                if !m.influences.is_empty() { m.influences.push(m.influences[i]) }
+                if !m.uv1.is_empty() {
+                    m.uv1.push(m.uv1[i*2])
+                    m.uv1.push(m.uv1[i*2+1])
+                }
+                // The original keeps the side that came first.
+                state[i] = copy*2+3+(if mirrored { 1 } else { 0 })
+            }
+            let copy_is_mirrored = (state[i]-3)%2 == 1
+            if copy_is_mirrored == mirrored { m.indices[t*3+k] = ((state[i]-3)/2).to_u32() }
+        }
+    }
+    m.tangents = mesh_tangents(m)
+}

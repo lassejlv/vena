@@ -1,0 +1,125 @@
+namespace vena
+
+// Meshes with their materials. GLSL side: surface.vert, surface.frag and
+// material.glsl. Slot numbers repeat vena/shaders/bindings.glsl.
+
+priv const MATERIAL_MAPS: u64 = 4
+
+@derive(Copy, Eq)
+priv enum ListKind { Depth, Surface }
+
+// Bits of Batch.program.
+priv const SKINNED: u64 = 1
+priv const MASKED: u64 = 2
+priv const MAPPED: u64 = 4
+
+priv fn list_pipe_slot(kind: ListKind, b: Batch, wire: bool) -> u64 {
+    let k: u64 = if kind == .Surface { 1 } else { 0 }
+    let w: u64 = if wire && kind == .Surface { 1 } else { 0 }
+    ((k*2+w)*8+b.program)*3+b.faces
+}
+priv const LIST_PIPES: u64 = 96
+
+priv fn list_pipe_spec(r: Renderer, kind: ListKind, b: Batch) -> PipeSpec {
+    let faces: Faces = if b.faces == 2 || !r.graphics.backface_culling { .Both } else if b.faces == 1 { .Mirrored } else { .Front }
+    let skinned = (b.program & SKINNED) != 0
+    let masked = (b.program & MASKED) != 0
+    if kind == .Depth {
+        let vertex: Shader = if masked { .DepthMaskedVs } else if skinned { .DepthSkinnedVs } else { .DepthVs }
+        return PipeSpec {vertex,fragment:if masked { .DepthMaskedFs } else { .DepthFs },output:.None,depth:.Written,faces,slope:true}
+    }
+    let mapped = (b.program & MAPPED) != 0
+    PipeSpec {
+        vertex: match (skinned,mapped) {
+            (false,false) => .SurfaceVs, (true,false) => .SurfaceSkinnedVs,
+            (false,true) => .SurfaceMappedVs, (true,true) => .SurfaceSkinnedMappedVs,
+        },
+        fragment: match (masked,mapped) {
+            (false,false) => .SurfaceFs, (true,false) => .SurfaceMaskedFs,
+            (false,true) => .SurfaceMappedFs, (true,true) => .SurfaceMaskedMappedFs,
+        },
+        samples:r.samples,depth:.Written,faces,wire:r.graphics.wireframe,
+    }
+}
+
+/// Make the pipelines and tangents that a list needs, before any pass begins, so
+/// that a failure never leaves a pass half recorded.
+priv fn ready_list(mut r: Renderer, assets: Assets, list: DrawList, kind: ListKind) needs { Platform } fails { EngineError } {
+    for b in list.batches {
+        if b.instances.is_empty() { continue }
+        let slot = list_pipe_slot(kind,b,r.graphics.wireframe)
+        if r.list_pipes[slot].id == 0 { r.list_pipes[slot] = make_pipe(r,list_pipe_spec(r,kind,b))? }
+        if kind == .Surface && b.maps.normal != 0 && r.meshes[b.mesh].tangents == 0 {
+            let m: view Mesh = mesh_at(assets,b.mesh)
+            r.meshes[b.mesh].tangents = if m.tangents.is_empty() { gfx_rows(r.gfx,mesh_tangents(m))? } else { gfx_rows(r.gfx,m.tangents)? }
+        }
+    }
+}
+
+/// What every lit surface reads besides its own material, in the order of
+/// bindings.glsl. The file that owns a slot decides what is in it.
+priv fn bind_frame(r: Renderer, d: Drawing) needs { Platform } {
+    gfx_images(d,MATERIAL_MAPS,[
+        sun_shadow_image(r), lamp_shadow_image(r), reflection_image(r), reflection_scale_image(r), decal_image(r), depth_image(r),
+    ])
+    gfx_fragment_buffers(d,[gfx_stream(r.gfx,r.lamps), cluster_buffer(r), lamp_row_buffer(r), decal_buffer(r)])
+}
+
+/// Draw a list whose instances begin at row `start` of the instance buffer.
+priv fn draw_list(r: Renderer, d: Drawing, list: DrawList, kind: ListKind, start: u64) needs { Platform } {
+    let current = std.u64.MAX
+    let first = start
+    let instances = gfx_stream(r.gfx,r.instances)
+    let palette = gfx_stream(r.gfx,r.palette)
+    for b in list.batches {
+        let n = b.instances.len()
+        if n == 0 { continue }
+        let slot = list_pipe_slot(kind,b,r.graphics.wireframe)
+        if slot != current {
+            current = slot
+            gfx_use(d,r.list_pipes[slot])
+        }
+        let m = r.meshes[b.mesh]
+        // Shaders that read neither still need a buffer in the slot.
+        let weights = if m.weights != 0 { m.weights } else { m.vertices }
+        let tangents = if m.tangents != 0 { m.tangents } else { m.vertices }
+        gfx_vertex_buffers(d,[m.vertices,instances,weights,palette,tangents])
+        if kind == .Surface {
+            gfx_images(d,0,[
+                map_image(r,r.color_maps,b.maps.color,r.white), map_image(r,r.data_maps,b.maps.normal,r.flat),
+                map_image(r,r.data_maps,b.maps.surface,r.white), map_image(r,r.color_maps,b.maps.emission,r.white),
+            ])
+        } else if (b.program & MASKED) != 0 { gfx_images(d,0,[map_image(r,r.color_maps,b.maps.color,r.white)]) }
+        gfx_vertex_rows(d,1,[v4(first.to_f32(),0.0,0.0,0.0)])
+        gfx_draw_mesh(d,m.indices,m.count,n)
+        first += n
+    }
+}
+
+priv fn map_image(r: Renderer, images: [u64], number: u64, fallback: u64) -> SamplerBinding {
+    SamplerBinding {texture:if number == 0 { fallback } else { images[number-1] },sampler:r.repeat}
+}
+/// For a slot that no shader reads yet.
+priv fn unused_image(r: Renderer) -> SamplerBinding { clamped(r,r.white) }
+priv fn clamped(r: Renderer, texture: u64) -> SamplerBinding { SamplerBinding {texture,sampler:r.clamp} }
+
+/// Sky, opaque surfaces and then whatever blends over them, in one pass that
+/// keeps its samples until the end.
+priv fn scene_pass(r: Renderer, plan: RenderPlan, u: Uniforms) needs { Platform } {
+    let i = r.images
+    let d = gfx_begin(r.gfx,if i.samples != 0 { PassInto {color:i.samples,resolve:i.color,depth:i.depth} } else { PassInto {color:i.color,depth:i.depth} })
+    gfx_frame(d,u)
+    for layer in SCENE_LAYERS {
+        match layer {
+            .Sky => sky_layer(r,d),
+            .Opaque => {
+                bind_frame(r,d)
+                draw_list(r,d,plan.color,.Surface,plan.shadow.count)
+            },
+            .Decals => decal_layer(r,d,plan),
+            .Transparent => transparent_layer(r,d,plan),
+            .Particles => particle_layer(r,d,plan),
+        }
+    }
+    gfx_end(d)
+}

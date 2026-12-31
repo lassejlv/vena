@@ -1,0 +1,39 @@
+namespace vena
+
+// Effects: decals, see-through surfaces, particles and trails.
+//
+// These three run inside the scene pass, after the opaque surfaces, with their
+// depth in place. Keep pipelines, images and Streams in EffectState. Make the
+// pipelines in open_effects with samples:r.samples, depth:.Tested and blend .Alpha
+// or .Additive. Send this frame's rows in send_effects. Shaders
+// that should be lit can use surface.frag with a define of their own. Decals
+// that change a surface before it is lit belong in decals.glsl instead.
+//
+// See-through meshes: add a DrawList to RenderPlan, fill it in extract from
+// Material.opacity below one, sort it from far to near, and draw it with
+// draw_list. Keep such meshes out of plan.color.
+//
+// Depth cannot be read inside this pass. Soft particles need depth_image, which
+// is empty until motion_pass exists.
+
+@repr(C) @derive(Copy)
+priv struct EffectPart { spare: Vec4 }
+
+priv fn effect_part(_w: World) -> EffectPart { EffectPart { spare: Vec4 {} } }
+
+/// What the effects keep between frames.
+priv struct EffectState {}
+
+/// Called at the start, and again whenever the samples per pixel change.
+priv fn open_effects(mut _r: Renderer) needs { Platform } fails { EngineError } {}
+/// Free everything open_effects made. It may run before that did.
+priv fn close_effects(mut _r: Renderer) needs { Platform } {}
+/// Copy this frame's rows with gfx_write and gfx_send, before the first pass.
+priv fn send_effects(mut _r: Renderer, _plan: RenderPlan) needs { Platform } fails { EngineError } {}
+
+priv fn decal_image(r: Renderer) -> SamplerBinding { unused_image(r) }
+priv fn decal_buffer(r: Renderer) -> u64 { gfx_stream(r.gfx,r.lamps) }
+
+priv fn decal_layer(_r: Renderer, _d: Drawing, _plan: RenderPlan) needs { Platform } {}
+priv fn transparent_layer(_r: Renderer, _d: Drawing, _plan: RenderPlan) needs { Platform } {}
+priv fn particle_layer(_r: Renderer, _d: Drawing, _plan: RenderPlan) needs { Platform } {}
