@@ -30,8 +30,7 @@ let above = world.hud.prompt(screen, game.actions.label("use", frame.input.devic
 Keep a `vena.Subtitles` with what is only for the eyes and ears. It must not decide anything in a fixed tick.
 
 ```blood
-let voice = 0.0f32                                      // seconds this recording lasts
-game.subtitles.say("Guard", "Who goes there?", voice)
+game.subtitles.say("Guard", "Who goes there?", 1.8)     // seconds the recording lasts, or 0
 game.subtitles.hear("Stone grinds", .Some(gate))        // "Stone grinds behind you", with an arrow
 
 game.subtitles.tick(frame.time.delta, world.camera)     // once per frame
