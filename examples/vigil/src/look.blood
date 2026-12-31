@@ -157,7 +157,7 @@ priv fn daylight(mut w: vena.World) {
     w.camera.far = 420.0
 }
 
-priv fn build(mut w: vena.World, g: Vigil, move claddings: Vec<Cladding>) -> (Scenery,Vec<Spark>) {
+priv fn build(mut w: vena.World, g: Vigil) -> (Scenery,Vec<Spark>) {
     let warm = glow(mut w,0xffa24d,5.0)
     let pale = glow(mut w,0xffe2b8,6.0)
     let dust = paint(mut w,0xb8ab93,1.0)
@@ -170,7 +170,7 @@ priv fn build(mut w: vena.World, g: Vigil, move claddings: Vec<Cladding>) -> (Sc
     let flames: Vec<vena.Entity> = []
     for i in 0..7 { flames.push(w.spawn_mesh(bead,if i%2 == 0 { warm } else { pale })) }
     let lights: Vec<vena.Entity> = []
-    for _i in 0..4 { lights.push(w.spawn_light(v(0.0,-50.0,0.0),vena.PointLight { light: vena.Vec3 {}, range: 0.0 })) }
+    for _i in 0..=SHOWN { lights.push(w.spawn_light(v(0.0,-50.0,0.0),vena.PointLight { light: vena.Vec3 {}, range: 0.0 })) }
     let link = w.assets.add_mesh(vena.sphere(0.5,8,6))
     let trails = ([w.spawn_mesh(link,pale) for _i in 0..TRAIL-1],[w.spawn_mesh(link,warm) for _i in 0..TRAIL-1])
     let hoop = w.assets.add_mesh(vena.torus(1.0,0.07,36,8))
@@ -185,7 +185,7 @@ priv fn build(mut w: vena.World, g: Vigil, move claddings: Vec<Cladding>) -> (Sc
     let s = Scenery {
         player: Skin.new(w,g.warden), guard: Skin.new(w,g.sentry),
         sounds: Sounds.new(mut w), bolts: move bolts, trails: move trails, marker, ward, flames: move flames,
-        tongue: Tongue.new(mut w), ambience: Ambience.new(mut w), shop: Workshop { claddings: move claddings },
+        tongue: Tongue.new(mut w), ambience: Ambience.new(mut w), shop: Workshop {},
         lit: glow(mut w,0xffb45e,7.0), glass: paint(mut w,0x8d8571,0.35), lights: move lights,
     }
     (s,sparks)
@@ -738,8 +738,7 @@ priv fn ease(from: f32, to: f32, t: f32) -> f32 {
 
 priv fn game(level: str, demo: bool) -> vena.App<Vigil> needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
     let app = simulation(level,demo)?
-    let claddings = load_claddings(mut app.world,level)?
-    let (scenery,sparks) = build(mut app.world,app.game,move claddings)
+    let (scenery,sparks) = build(mut app.world,app.game)
     app.game.look.on = .Some(move scenery)
     app.game.look.sparks = move sparks
     app.world.blend_motion = true

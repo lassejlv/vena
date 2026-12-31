@@ -1,10 +1,10 @@
 namespace vigil
 
-// The light plan of the level, made to fit the renderer of today: one air for the
-// whole picture, and four lights that reach. The level has more of both.
+// The light plan of the level, made to fit the renderer: one air for the whole
+// picture, and as many lamps as the lowest quality draws.
 
 /// Lights of the level that burn at the same time. One more goes with the staff.
-priv const SHOWN: u64 = 3
+priv const SHOWN: u64 = 15
 
 @derive(Copy)
 priv struct Air { ambient: f32 = 0.44, fog: f32 = 0.0062, exposure: f32 = 0.95, bloom: f32 = 0.06, shadows: f32 = 17.0, wind: f32 = 0.0, room: f32 = 0.0, set: bool = false }

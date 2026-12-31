@@ -1,72 +1,17 @@
 namespace vigil
 
-/// A set of maps from art/textures.py: the level materials that use it, how many
-/// metres one tile covers, and its average color.
-priv struct Weave { file: str, tile: f32, average: u32, roughness: f32, metallic: f32, wearers: Vec<str> }
+/// How many metres one tile of a material's maps covers. The level names the maps,
+/// and its color is a tint over them. Materials without maps are not in here.
+priv const TILES: [(str,f32); 7] = [("stone",2.0),("paving",2.0),("dark",2.0),("wet",2.0),("iron",1.0),("timber",1.1),("cloth",0.8)]
 
-priv fn weaves() -> Vec<Weave> {
-    [
-        Weave { file: "stone", tile: 2.0, average: 0xaca390, roughness: 0.9, metallic: 0.0, wearers: ["stone","paving","dark"] },
-        Weave { file: "wet", tile: 2.0, average: 0x68645b, roughness: 0.3, metallic: 0.0, wearers: ["wet"] },
-        Weave { file: "metal", tile: 1.0, average: 0x4d4945, roughness: 0.5, metallic: 0.6, wearers: ["iron"] },
-        Weave { file: "wood", tile: 1.1, average: 0x694a31, roughness: 0.8, metallic: 0.0, wearers: ["timber"] },
-        Weave { file: "cloth", tile: 0.8, average: 0x918369, roughness: 0.95, metallic: 0.0, wearers: ["cloth"] },
-    ]
+priv fn tile_of(material: str) -> Option<f32> {
+    for t in TILES { if t.0 == material { return .Some(t.1) } }
+    .None
 }
-
-/// What a level material looks like: its own color, seen through its maps.
-pub struct Cladding { wearer: str, tile: f32, material: vena.MaterialId }
 
 /// Meshes made for level objects, kept through edits so that a reload only builds
 /// what changed.
-pub struct Workshop { claddings: Vec<Cladding> = [], made: Map<str,vena.MeshId> = Map.new(), extras: Vec<vena.Entity> = [] }
-
-/// One map, or nothing where a level lies without its textures. Mips and repeats
-/// are the renderer's.
-priv fn load_map(mut w: vena.World, path: str) -> Option<vena.TextureId> needs { std.sys.Fs } fails { vena.EngineError } {
-    if !(std.sys.Fs.exists(path) ?? false) { return .None }
-    let data = std.sys.Fs.read(path) catch { e => fail vena.EngineError { message: "Cannot read $path: $e" } }
-    let picture = vena.decode_png(data) catch { vena.EngineError { message } => fail vena.EngineError { message: "$path: $message" } }
-    .Some(w.assets.add_texture(move picture))
-}
-
-/// Read the maps that lie beside the level. Color shows today. The normal and
-/// surface maps are bound as well and show once the renderer reads them.
-priv fn load_claddings(mut w: vena.World, level: str) -> Vec<Cladding> needs { std.sys.Fs } fails { vena.EngineError } {
-    let folder = std.path.join(std.path.parent(level) catch { std.NotFound {} => "." },"textures")
-    let all: Vec<Cladding> = []
-    for x in weaves() {
-        let color = load_map(mut w,std.path.join(folder,"${x.file}_color.png"))?
-        if color is .None { continue }
-        let normal = load_map(mut w,std.path.join(folder,"${x.file}_normal.png"))?
-        let surface = load_map(mut w,std.path.join(folder,"${x.file}_surface.png"))?
-        for name in x.wearers {
-            let material = w.assets.add_material(vena.Material {
-                roughness: x.roughness, metallic: x.metallic, texture: color, normal_texture: normal, surface_texture: surface,
-                double_sided: name == "cloth",
-            })
-            all.push(Cladding { wearer: name.clone(), tile: x.tile, material })
-        }
-    }
-    all
-}
-
-/// The color in the level counts. The map only adds what varies around it.
-priv fn tone(mut w: vena.World, doc: vena.Scene, claddings: [Cladding]) {
-    let sets = weaves()
-    for c in claddings {
-        let rgb: u32 = 0xffffff
-        for m in doc.materials { if m.id == c.wearer { rgb = (std.num.parse_u64_radix(m.color[1..],16) ?? 0xffffff).to_u32() } }
-        let mean = vena.splat(1.0)
-        for x in sets { if x.wearers.contains(c.wearer) { mean = vena.srgb(x.average) } }
-        let own = vena.srgb(rgb)
-        let paint = w.assets.material(c.material)
-        paint.color = v(own.x/mean.x,own.y/mean.y,own.z/mean.z)
-        w.assets.set_material(c.material,paint)
-    }
-}
-
-pub fn Workshop.cladding(shop: Workshop, material: str) -> Option<u64> { shop.claddings.find_index({ c => c.wearer == material }) }
+pub struct Workshop { made: Map<str,vena.MeshId> = Map.new(), extras: Vec<vena.Entity> = [] }
 
 /// The mesh for a key, from the shelf or made now. Its coordinates are in metres
 /// and get divided by the size of a tile.
@@ -83,23 +28,26 @@ pub fn Workshop.mesh(mut shop: Workshop, mut w: vena.World, key: str, tile: f32,
 }
 
 /// After every change to the level: lay the stones of its walls, floors and
-/// vaults, hang its cloth, and give everything else its maps.
+/// vaults, hang its cloth, and give everything else coordinates in metres.
 priv fn furnish(mut w: vena.World, mut shop: Workshop) {
     for e in shop.extras { let _ = w.despawn(e) }
     shop.extras.clear()
     let copy: Option<vena.Scene> = .None
     if w.scene_doc() is .Some(found) { copy = .Some(found.to_owned()) }
     let .Some(doc) = copy else { return }
-    tone(mut w,doc,shop.claddings)
+    // Vaults name no material. They are built of what the walls are.
+    let stone: Option<vena.MaterialId> = .None
+    for o in doc.objects {
+        if o.material == "stone" && w.scene_entity(o.id) is .Some(e) && w.renderables.get(e) is .Some(r) { stone = .Some(r.material); break }
+    }
     for i in 0..doc.objects.len() {
         let o: view vena.SceneObject = doc.objects[i]
         let .Some(e) = w.scene_entity(o.id) else { continue }
         let size = o.scale ?? vena.splat(1.0)
         if o.role == "vault" || o.role == "rib" {
             let vault = o.role == "vault"
-            let .Some(c) = shop.cladding("stone") else { continue }
-            let (material,tile) = (shop.claddings[c].material,shop.claddings[c].tile)
-            let id = shop.mesh(mut w,"${o.role} $size $i",tile) { => if vault { vault_mesh(size,i) } else { rib_mesh(size,i) } }
+            let .Some(material) = stone else { continue }
+            let id = shop.mesh(mut w,"${o.role} $size $i",tile_of("stone") ?? 1.0) { => if vault { vault_mesh(size,i) } else { rib_mesh(size,i) } }
             shop.extras.push(w.spawn_mesh(id,material,vena.Transform { translation: o.position }))
             continue
         }
@@ -112,8 +60,7 @@ priv fn furnish(mut w: vena.World, mut shop: Workshop) {
             let _ = w.renderables.edit(e) { r => r.mesh = id }
             continue
         }
-        let .Some(c) = shop.cladding(o.material) else { continue }
-        let (material,tile) = (shop.claddings[c].material,shop.claddings[c].tile)
+        let .Some(tile) = tile_of(o.material) else { continue }
         let solid = o.body is .Some(b) && b.shape == "box" && o.rotation is .None && spec.primitive == "box"
         let half = spec.size.mul(0.5)
         let wall = solid && o.material == "stone" && half.y > 0.5 && half.x.max(half.z) > 0.5
@@ -124,12 +71,12 @@ priv fn furnish(mut w: vena.World, mut shop: Workshop) {
         let dim: f32 = if wall || floor { 0.52 } else { 1.0 }
         let _ = w.renderables.edit(e) { r =>
             r.mesh = id
-            r.material = material
             r.tint = vena.splat(dim)
         }
         if !wall && !floor { continue }
         let stones = shop.mesh(mut w,"${if wall { "wall" } else { "floor" }} $half $i",tile) { => if wall { wall_mesh(half,i) } else { floor_mesh(half,i) } }
-        let laid = w.spawn_mesh(stones,material,vena.Transform { translation: o.position })
+        let .Some(face) = w.renderables.get(e) else { continue }
+        let laid = w.spawn_mesh(stones,face.material,vena.Transform { translation: o.position })
         // The box behind them already casts their shadow.
         let _ = w.renderables.edit(laid) { r => r.casts_shadow = false }
         shop.extras.push(laid)

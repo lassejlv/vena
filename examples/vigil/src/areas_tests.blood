@@ -51,21 +51,24 @@ test "the camera stays inside the undercroft, whichever way the player looks" {
     }
 }
 
-test "every material has its three maps, and they tile at a power of two" {
+test "every mapped material has its three maps, in tiles of a power of two" {
     provide { std.sys.SystemFs, vena.Platform } {
-        let w = vena.World.new()
-        let all = load_claddings(mut w,"$LEVELS/$LEVEL")?
-        for name in ["stone","paving","dark","wet","iron","timber","cloth"] {
-            let .Some(i) = all.find_index({ c => c.wearer == name }) else { assert false; return }
-            let m = w.assets.material(all[i].material)
+        let app = game("$LEVELS/$LEVEL",false)?
+        let w: view vena.World = app.world
+        let .Some(doc) = w.scene_doc() else { assert false; return }
+        for t in TILES {
+            let .Some(i) = doc.objects.find_index({ o => o.material == t.0 }) else { assert false; return }
+            let .Some(e) = w.scene_entity(doc.objects[i].id) else { assert false; return }
+            let .Some(r) = w.renderables.get(e) else { assert false; return }
+            let m = w.assets.material(r.material)
             for map in [m.texture,m.normal_texture,m.surface_texture] {
                 let .Some(id) = map else { assert false; return }
-                let t = w.assets.texture(id)
-                assert t.width == t.height && (t.width & (t.width-1)) == 0 && t.width <= 512
+                let image = w.assets.texture(id)
+                assert image.width == image.height && (image.width & (image.width-1)) == 0 && image.width <= 512
             }
         }
-        // A level without its maps still loads, in the plain colors it names.
-        assert load_claddings(mut w,"/nowhere/ruin.level.json")?.is_empty()
+        // Several materials share the stone maps.
+        assert w.assets.texture_count() <= 16
     }
 }
 
