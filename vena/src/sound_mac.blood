@@ -1,0 +1,105 @@
+namespace vena
+
+// macOS plays the finished mix through one audio queue. Starting a sound makes no
+// system call. The queue follows the default output device on its own.
+priv const MAC_BLOCK: u64 = 256
+priv const MAC_BLOCKS: u64 = 10
+
+@repr(C) @derive(Copy)
+priv struct SoundFormat {
+    // Linear PCM, packed native floats.
+    rate: f64 = 48000.0, id: u32 = 0x6c70636d, flags: u32 = 9,
+    packet_bytes: u32 = 8, packet_frames: u32 = 1, frame_bytes: u32 = 8,
+    channels: u32 = 2, bits: u32 = 32, reserved: u32 = 0,
+}
+
+priv struct Mixer {
+    mix: PortableMixer = PortableMixer {},
+    queue: u64 = 0,
+    /// Counts the blocks the queue is done with. They finish in order.
+    done: u64 = 0,
+    buffers: Vec<u64> = [], samples: Vec<u64> = [],
+    next: u64 = 0, busy: u64 = 0,
+}
+
+/// Opens the output before the first frame is drawn, because starting a device
+/// takes a while. Without one the game stays silent.
+priv fn open_audio() -> Mixer needs { Platform } {
+    let m = Mixer {}
+    // The queue reports each finished block by calling this system function, so
+    // no Blood code runs on its thread. RTLD_DEFAULT is -2 on macOS.
+    let signal = Platform.symbol(std.u64.MAX-1,c"dispatch_semaphore_signal")
+    if signal == 0 { return m }
+    m.done = Platform.semaphore(0)
+    let queue: u64 = 0
+    if Platform.new_queue(SoundFormat {},signal,m.done,0,0,0,mut queue) != 0 { return m }
+    let silence: Vec<f32> = Vec.filled(2*MAC_BLOCK,0.0)
+    for _i in 0..MAC_BLOCKS {
+        let buffer: u64 = 0
+        if Platform.queue_buffer(queue,(8*MAC_BLOCK).to_u32(),mut buffer) != 0 {
+            let _ = Platform.close_queue(queue,true)
+            return m
+        }
+        // AudioQueueBuffer: capacity, then at 8 the samples, then at 16 the bytes in use.
+        let words: [u64; 3] = [0u64; 3]
+        let _ = Platform.read_words(mut words,buffer,24)
+        let _ = Platform.copy_indices(buffer+16,[(8*MAC_BLOCK).to_u32()],4)
+        let _ = Platform.write_samples(words[1],silence,8*MAC_BLOCK)
+        let _ = Platform.queue_block(queue,buffer,0,0)
+        m.buffers.push(buffer)
+        m.samples.push(words[1])
+    }
+    m.busy = MAC_BLOCKS
+    if Platform.start_queue(queue,0) != 0 {
+        let _ = Platform.close_queue(queue,true)
+        return m
+    }
+    m.queue = queue
+    m
+}
+
+/// The semaphore is left alone: the queue's own thread may still be signalling it.
+priv fn close_audio(mut m: Mixer) needs { Platform } {
+    if m.queue != 0 { let _ = Platform.close_queue(m.queue,true) }
+    m.queue = 0
+    close_streams(mut m.mix)
+}
+
+priv fn sync_audio(mut m: Mixer, audio: Audio, audible: bool) needs { Platform } fails { EngineError } {
+    if m.queue == 0 || audio.sounds.is_empty() { return }
+    while m.busy > 0 && Platform.take_signal(m.done,0) == 0 { m.busy -= 1 }
+    if m.busy == MAC_BLOCKS { return }
+    if audio.identity != m.mix.bank { m.mix.converted.clear() }
+    for i in m.mix.converted.len()..audio.sounds.len() {
+        let sound: view Sound = audio.sounds[i]
+        let plain = sound.file is .Some(_) || (try read_pcm(sound.data)) is .Ok(_)
+        m.mix.converted.push(if plain { [] } else { mac_convert(sound.data)? })
+    }
+    feed_streams(mut m.mix,audio)?
+    while m.busy < MAC_BLOCKS {
+        mix_frames(mut m.mix,audio,MAC_BLOCK,audible)?
+        let _ = Platform.write_samples(m.samples[m.next],m.mix.scratch,8*MAC_BLOCK)
+        if Platform.queue_block(m.queue,m.buffers[m.next],0,0) != 0 { return }
+        m.next = (m.next+1)%MAC_BLOCKS
+        m.busy += 1
+    }
+}
+
+/// Turn AIFF, MP3, M4A and other WAV formats into the one the mixer reads.
+priv fn mac_convert(data: [u8]) -> Vec<u8> needs { Platform } fails { EngineError } {
+    let p = pool()
+    defer Platform.drain(p)
+    let path = "${text(Platform.temporary_folder())}vena-sound-${std.sync.next_unique_id()}-${std.perf.now_ns()}"
+    if !Platform.write_data(Platform.data_copy(Platform.data_class(),data,data.len()),ns(path),true) {
+        fail EngineError { message: "Could not convert a sound" }
+    }
+    defer { let _ = Platform.remove_file(sound_path(path)) }
+    let r = mac_recording(path)?
+    if !r.stereo() { return wav(r.left,r.rate.to_u32()) }
+    let both: Vec<f32> = Vec.with_capacity(2*r.left.len())
+    for i in 0..r.left.len() {
+        both.push(r.left[i])
+        both.push(r.right[i])
+    }
+    wav(both,r.rate.to_u32(),2)
+}

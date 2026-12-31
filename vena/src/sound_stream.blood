@@ -1,0 +1,145 @@
+namespace vena
+
+// A long sound stays on disk. Its first third of a second is kept in memory, so
+// starting it reads nothing. The host then reads ahead between frames, never
+// inside a tick, into a ring that holds up to 1.4 seconds at 48 kHz.
+priv const STREAM_HEAD: u64 = 16384
+priv const STREAM_RING: u64 = 65536
+priv const STREAM_CHUNK: u64 = 8192
+
+priv struct StreamFile { path: str, info: SampleInfo }
+
+priv struct SoundStream {
+    bank: u64, sound: u64,
+    file: u64,
+    /// Frames in the file.
+    frames: u64,
+    ring: Vec<u8> = [],
+    /// Frames read so far and where the file ends, counted like the voice's position.
+    have: u64 = 0,
+    edge: u64 = 0,
+    /// The start of a new playback the ring still has to be filled for.
+    serial: u64 = 0,
+}
+
+/// Register a long 16-bit PCM WAV that plays from disk, for music and ambience. It
+/// has one voice. Call it where the game loads its levels, not in a system. Give
+/// the path through asset_path. A short file is simply kept in memory.
+pub fn Audio.stream(mut a: Audio, path: str) -> SoundId needs { Platform } fails { EngineError } {
+    let file = open_sound(path)
+    if file == 0 { fail EngineError { message: "Cannot open sound '$path'" } }
+    defer close_sound(file)
+    let size = sound_size(file)
+    let data = Vec.zeroed_u8(std.num.min(size,65536))
+    if read_sound(file,0,mut data,0,data.len()) != data.len() { fail EngineError { message: "Cannot read sound '$path'" } }
+    let info = read_pcm(data,size) catch { EngineError { message } => fail EngineError { message: "'$path': $message" } }
+    let short = info.frames <= STREAM_RING
+    let bytes = 2*info.channels*(if short { info.frames } else { STREAM_HEAD })
+    let head = Vec.zeroed_u8(if short { info.offset+bytes } else { bytes })
+    if read_sound(file,if short { 0 } else { info.offset },mut head,0,head.len()) != head.len() { fail EngineError { message: "Cannot read sound '$path'" } }
+    let file_info: Option<StreamFile> = if short { .None } else { .Some(StreamFile { path: path.clone(),info }) }
+    keep_sound(mut a,Sound { data: move head,first: 0,count: 1,file: move file_info })
+}
+
+/// Read ahead for every stream that plays. At most two reads of 32 KB each.
+priv fn feed_streams(mut m: PortableMixer, a: Audio) needs { Platform } fails { EngineError } {
+    if m.streams.any({ x => x.bank != a.identity }) { close_streams(mut m) }
+    load_bank(mut m,a)?
+    for s in 0..a.sounds.len() {
+        let .Some(file) = a.sounds[s].file else { continue }
+        let known = m.streams.find_index({ x => x.sound == s })
+        if known is .None {
+            let handle = open_sound(file.path)
+            if handle == 0 { fail EngineError { message: "Cannot open sound '${file.path}'" } }
+            m.streams.push(SoundStream { bank: a.identity,sound: s,file: handle,frames: file.info.frames,ring: Vec.zeroed_u8(STREAM_RING*2*file.info.channels) })
+        }
+        let at = known ?? m.streams.len()-1
+        let slot = a.sounds[s].first
+        let state = a.voices[slot]
+        if !state.on { continue }
+        if state.serial != m.streams[at].serial { rewind_stream(mut m.streams[at],a.sounds[s].data,file.info.channels,state.serial) }
+        let playing = m.voices[slot].serial == state.serial
+        if playing && !m.voices[slot].live { continue }
+        let pos = if playing { m.voices[slot].pos >> 32 } else { 0 }
+        for _i in 0..2 {
+            if !read_ahead(mut m.streams[at],file.info,pos,state.request.looping) { break }
+        }
+    }
+}
+
+priv fn rewind_stream(mut s: SoundStream, head: [u8], channels: u64, serial: u64) {
+    s.ring.copy_from_slice(0,head,0,STREAM_HEAD*2*channels)
+    s.have = STREAM_HEAD
+    s.edge = s.frames
+    s.serial = serial
+}
+
+priv fn read_ahead(mut s: SoundStream, info: SampleInfo, pos: u64, looping: bool) -> bool needs { Platform } {
+    if s.have+STREAM_CHUNK > pos+STREAM_RING { return false }
+    if s.have >= s.edge && !looping { return false }
+    let next = if s.have < s.edge { s.frames-(s.edge-s.have) } else { s.have-s.edge }
+    let slot = s.have%STREAM_RING
+    let count = std.num.min(std.num.min(STREAM_CHUNK,s.frames-next),STREAM_RING-slot)
+    let frame = 2*info.channels
+    let got = read_sound(s.file,info.offset+next*frame,mut s.ring,slot*frame,count*frame)/frame
+    s.have += got
+    got > 0
+}
+
+/// The streaming half of read_voice.
+priv fn stream_frames(mut s: SoundStream, mut c: PlaybackCursor, channels: u64, step: u64, looping: bool, wide: bool, mut out: [f32], n: u64) -> u64 {
+    if s.serial != c.serial { return 0 }
+    // Positions stay small however long the music plays.
+    if c.pos >> 32 >= STREAM_RING {
+        c.pos -= STREAM_RING*MIX_ONE
+        s.have -= STREAM_RING
+        s.edge -= STREAM_RING
+    }
+    let ends = !looping && s.have >= s.edge
+    let stop = if ends { s.edge } else { s.have-1 }
+    let got = read_frames(s.ring,MixSource { offset: 0,channels,size: STREAM_RING },c.pos,step,stop,ends,wide,mut out,0,n)
+    c.pos += got*step
+    if ends && c.pos >= s.edge*MIX_ONE { c.live = false }
+    else if looping && c.pos >> 32 >= s.edge { s.edge += s.frames }
+    got
+}
+
+priv fn close_streams(mut m: PortableMixer) needs { Platform } {
+    for s in m.streams { close_sound(s.file) }
+    m.streams.clear()
+}
+
+priv fn sound_path(path: str) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.with_capacity(path.len()+1)
+    bytes.push_str(path)
+    bytes.push(0)
+    bytes
+}
+
+priv fn open_sound(path: str) -> u64 needs { Platform } {
+    if std.os.target() is .MacOs { Platform.open_file(sound_path(path),c"rb") } else { Platform.open_io(sound_path(path),c"rb") }
+}
+
+priv fn close_sound(file: u64) needs { Platform } {
+    if std.os.target() is .MacOs { let _ = Platform.close_file(file) } else { let _ = Platform.close_io(file) }
+}
+
+priv fn sound_size(file: u64) -> u64 needs { Platform } {
+    let size: i64 = 0
+    if std.os.target() is .MacOs {
+        if Platform.seek_file(file,0,2) == 0 { size = Platform.tell_file(file) }
+    } else { size = Platform.io_size(file) }
+    if size > 0 { size.to_u64() } else { 0 }
+}
+
+/// Returns the bytes read, which are fewer at the end of the file or on an error.
+priv fn read_sound(file: u64, from: u64, mut into: Vec<u8>, at: u64, count: u64) -> u64 needs { Platform } {
+    let place = into.slice_mut(at,at+count)
+    if std.os.target() is .MacOs {
+        if Platform.seek_file(file,from.to_i64(),0) != 0 { return 0 }
+        Platform.read_file(mut place,1,count,file)
+    } else {
+        if Platform.seek_io(file,from.to_i64(),0) < 0 { return 0 }
+        Platform.read_io(file,mut place,count)
+    }
+}

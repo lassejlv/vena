@@ -1,108 +1,9 @@
 namespace vena
 
-// SDL receives interleaved stereo floats. All voice state, resampling, channel
-// balance and waveform decoding run in Blood on the simulation thread.
-@derive(Copy)
-priv struct SampleInfo { offset: u64, frames: u64, channels: u64, rate: u32 }
-
-@derive(Copy)
-priv struct PlaybackCursor {
-    serial: u64 = 0, pos: f64 = 0.0,
-    left: f32 = 0.0, right: f32 = 0.0,
-}
-
-priv struct PortableMixer {
-    stream: u64 = 0, attempted: bool = false, bank: u64 = 0,
-    metadata: Vec<SampleInfo> = [],
-    voices: Vec<PlaybackCursor> = [],
-    scratch: Vec<f32> = [],
-}
-
+// SDL receives the finished mix as interleaved stereo floats.
 priv fn end_stream(m: PortableMixer) needs { Platform } {
+    for s in m.streams { close_sound(s.file) }
     if m.stream != 0 { Platform.destroy_stream(m.stream) }
-}
-
-priv fn read_pcm(data: [u8]) -> SampleInfo fails { EngineError } {
-    let error = EngineError {message:"SDL audio expects a mono or stereo 16-bit PCM WAV file"}
-    if data.len() < 44 || std.bytes.load_u32_be(data,0) != 0x52494646 || std.bytes.load_u32_be(data,8) != 0x57415645 { fail error }
-    let channels: u64 = 0
-    let rate: u32 = 0
-    let at: u64 = 12
-    while at+8 <= data.len() {
-        let tag = std.bytes.load_u32_be(data,at)
-        let n = std.bytes.load_u32_le(data,at+4).to_u64()
-        at += 8
-        if n > data.len()-at { fail error }
-        if tag == 0x666d7420 {
-            if n < 16 || std.bytes.load_u16_le(data,at) != 1 || std.bytes.load_u16_le(data,at+14) != 16 { fail error }
-            channels = std.bytes.load_u16_le(data,at+2).to_u64()
-            rate = std.bytes.load_u32_le(data,at+4)
-            if (channels != 1 && channels != 2) || rate == 0 || rate > 384000 { fail error }
-        } else if tag == 0x64617461 {
-            if channels == 0 || n == 0 || n%(2*channels) != 0 { fail error }
-            return SampleInfo {offset:at,frames:n/(2*channels),channels,rate}
-        }
-        at += n+n%2
-    }
-    fail error
-}
-
-priv fn interpolate_pcm(data: [u8], info: SampleInfo, a: u64, b: u64, channel: u64, t: f32) -> f32 {
-    let x = std.bytes.load_i16_le(data,info.offset+2*(a*info.channels+channel)).to_f32()
-    let y = std.bytes.load_i16_le(data,info.offset+2*(b*info.channels+channel)).to_f32()
-    std.f32.lerp(x,y,t)/32768.0
-}
-
-priv fn mix_frames(mut m: PortableMixer, a: Audio, frames: u64, audible: bool) fails { EngineError } {
-    if a.identity != m.bank {
-        m.voices.clear()
-        m.metadata.clear()
-        m.bank = a.identity
-    }
-    for i in m.metadata.len()..a.sounds.len() {
-        m.metadata.push(read_pcm(a.sounds[i].data)?)
-        for _k in 0..a.sounds[i].count { m.voices.push(PlaybackCursor {}) }
-    }
-    m.scratch.clear()
-    m.scratch.reserve(2*frames)
-    for _i in 0..(2*frames) { m.scratch.push(0.0) }
-    let master = if !audible || a.muted { 0.0 } else { a.volume.clamp(0.0,1.0) }
-    for s in 0..a.sounds.len() {
-        let sound: view Sound = a.sounds[s]
-        let info = m.metadata[s]
-        for i in sound.first..sound.first+sound.count {
-            let state = a.voices[i]
-            let cur = m.voices[i]
-            if !state.on && cur.left == 0.0 && cur.right == 0.0 { continue }
-            if state.serial != cur.serial {
-                cur.pos = 0.0
-                cur.serial = state.serial
-            }
-            let step = state.request.rate.clamp(0.5,2.0).to_f64()*info.rate.to_f64()/48000.0
-            let vol = if state.on { state.request.volume.clamp(0.0,1.0)*master } else { 0.0 }
-            let left = vol*(1.0-state.request.pan).clamp(0.0,1.0)
-            let right = vol*(1.0+state.request.pan).clamp(0.0,1.0)
-            for k in 0..frames {
-                if cur.pos >= info.frames.to_f64() {
-                    if !state.request.looping { break }
-                    cur.pos = cur.pos.rem_euclid(info.frames.to_f64())
-                }
-                let index = cur.pos.to_u64()
-                let next = if index+1 == info.frames { if state.request.looping { 0u64 } else { index } } else { index+1 }
-                let ratio = (cur.pos-index.to_f64()).to_f32()
-                let ramp = ((k+1).to_f32()/96.0).min(1.0)
-                let l = interpolate_pcm(sound.data,info,index,next,0,ratio)
-                let r = if info.channels == 1 { l } else { interpolate_pcm(sound.data,info,index,next,1,ratio) }
-                m.scratch[k*2] += l*std.f32.lerp(cur.left,left,ramp)
-                m.scratch[k*2+1] += r*std.f32.lerp(cur.right,right,ramp)
-                cur.pos += step
-            }
-            cur.left = left
-            cur.right = right
-            m.voices[i] = cur
-        }
-    }
-    for sample in mut m.scratch { sample = sample.clamp(-1.0,1.0) }
 }
 
 priv fn stream_audio(mut m: PortableMixer, a: Audio, audible: bool) needs { Platform } fails { EngineError } {
@@ -119,6 +20,7 @@ priv fn stream_audio(mut m: PortableMixer, a: Audio, audible: bool) needs { Plat
     let queued = Platform.queued_audio(m.stream)
     if queued < 0 || queued >= 12288 { return }
     let frames = 2048-queued.to_u64()/8
+    feed_streams(mut m,a)?
     mix_frames(mut m,a,frames,audible)?
     if !Platform.enqueue_audio(m.stream,m.scratch,(frames*8).to_i32()) { fail sdl_failure("Queue sound") }
 }

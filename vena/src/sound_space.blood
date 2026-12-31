@@ -1,0 +1,66 @@
+namespace vena
+
+// Low-pass share for a source fully behind a wall, about 700 Hz at 48 kHz.
+priv const WALL_TONE: f32 = 0.0876
+// Volume left behind a wall, about -7 dB.
+priv const WALL_LEVEL: f32 = 0.45
+
+/// Volume at a distance: full up to near, then halved per doubling of the
+/// distance, bent down to reach silence at reach.
+pub fn sound_falloff(distance: f32, near: f32, reach: f32) -> f32 {
+    if !distance.is_finite() { return 0.0 }
+    let start = near.max(0.01)
+    if distance <= start { return 1.0 }
+    if distance >= reach { return 0.0 }
+    let u = (distance-start)/(reach-start)
+    start/distance*(1.0-u*u)
+}
+
+/// What each ear gets. Straight ahead both get the full volume. To the side the
+/// power stays the same, so the closer ear gets up to 3 dB more.
+priv fn sound_ears(listener: Transform, p: Playback, volume: f32) -> (f32,f32) {
+    let .Some(place) = p.at else {
+        return (volume*(1.0-p.pan).clamp(0.0,1.0),volume*(1.0+p.pan).clamp(0.0,1.0))
+    }
+    let away = place.sub(listener.translation)
+    let distance = away.length()
+    let level = volume*sound_falloff(distance,p.near,p.reach)
+    if !(level > 0.0) { return (0.0,0.0) }
+    // Inside near the sound moves to the middle, so it can pass through the listener.
+    let right = listener.rotation.unit().rotate(axis3(0))
+    let side = (away.dot(right)/distance.max(p.near).max(0.01)).clamp(-1.0,1.0)
+    let (r,l) = std.f32.sin_cos((side+1.0)*0.25*std.f32.PI)
+    (level*l*1.4142135,level*r*1.4142135)
+}
+
+/// The camera as a listener: `world.audio.listener = world.camera.listener()`.
+/// Keep the rotation and move the translation to hear from the player instead.
+pub fn Camera.listener(c: Camera) -> Transform {
+    let m = look_at(c.eye,c.target,c.up)
+    Transform {
+        translation: c.eye,
+        rotation: matrix_quat(v3(m.x.x,m.y.x,m.z.x),v3(m.x.y,m.y.y,m.z.y),v3(m.x.z,m.y.z,m.z.z)),
+    }
+}
+
+/// How blocked the way from a sound to the listener is, for Playback.blocked. Five
+/// rays go to the sound and to points 0.6 metres around it, so passing a
+/// corner changes the result in steps, which the mixer smooths out. Leave the
+/// bodies of the speaker and the player out through query.mask or query.ignore.
+pub fn World.blocked(w: World, sound: Vec3, query: Query = Query {}) -> f32 {
+    let ear = w.audio.listener.translation
+    let away = sound.sub(ear)
+    if !(away.length() > 0.01) { return 0.0 }
+    let side = away.cross(if away.x.abs()+away.z.abs() > 0.01*away.y.abs() { axis3(1) } else { axis3(0) }).unit()
+    let up = side.cross(away).unit()
+    let hits: f32 = 0.0
+    for offset in [Vec3 {},side.mul(0.6),side.mul(-0.6),up.mul(0.6),up.mul(-0.6)] {
+        let path = away.add(offset)
+        let probe = query
+        // Stop just short, so the surface a sound sits on does not block it.
+        probe.distance = (path.length()-0.05).max(0.0)
+        probe.half = Vec3 {}
+        if w.cast(Ray { origin: ear,direction: path },probe) is .Some(_) { hits += 1.0 }
+    }
+    hits/5.0
+}
