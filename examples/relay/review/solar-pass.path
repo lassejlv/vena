@@ -1,0 +1,14 @@
+vena-path 1
+# Play it with: relay --demo --review examples/relay/review/solar-pass.path
+size 480 270
+tolerance mean=0.03 patch=0.12
+# The dark underside of the ship melts into the road without any effect, so no
+# side has to hold on its own.
+outline visible=0.6 side=0
+key 4 eye=-7.6,2.6,-156 target=-8.6,0.6,-175 fov=1.05
+key 6 eye=3.6,4.6,-243 target=2.9,2.2,-263 fov=1.05
+key 8 eye=1.6,2.8,-326 target=2.4,-1.1,-345.6 fov=1.05
+key 10 eye=-4.2,4.6,-408 target=-5.4,1.4,-427.6 fov=1.05
+key 12 eye=7.4,5.4,-491 target=8,1.2,-510.3 fov=1.05
+frame 4 bend outline=ship
+frame 12 gate outline=ship

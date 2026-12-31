@@ -75,7 +75,9 @@ priv fn record_demo(mut app: vena.App<Vigil>, path: str) needs { std.sys.Fs } fa
 }
 
 priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env } fails { vena.EngineError, std.sys.IoError } {
-    let cfg = parse(args)?
+    let own_args = [arg.clone() for arg in args]
+    let film = vena.review_options(mut own_args)?
+    let cfg = parse(own_args)?
     let path = if cfg.level.is_empty() { vena.level_path(LEVEL,name: "vigil",source: LEVELS)? } else { cfg.level.clone() }
     if cfg.demo && !cfg.record.is_empty() {
         let app = simulation(path)?
@@ -92,6 +94,7 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env }
     load_choices(mut app.game.actions,mut app.game.menu,bindings,settings) catch { vena.EngineError { message } => problem = message.clone() }
     if !cfg.record.is_empty() { app.record()? }
     if !cfg.replay.is_empty() { app.play(vena.Replay.load(cfg.replay)?)? }
+    if film is .Some(r) { return vena.review(mut app,r) { g => [vena.ReviewSubject { name: "player", body: g.now.player.body },vena.ReviewSubject { name: "guard", body: g.now.guard.body }] }? }
     let input = vena.Input.new()
     input.aspect = cfg.width.to_f32()/cfg.height.to_f32()
     app.step(0.0,input)

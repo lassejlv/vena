@@ -1,0 +1,10 @@
+vena-path 1
+# Play it with: trail --demo --review examples/trail/review/quarry.path
+size 480 270
+tolerance mean=0.03 patch=0.1
+key 5 eye=1.5,8.6,-19.6 target=6.2,5.4,-18 fov=0.96
+key 9 eye=17.2,12.4,-19.6 target=21.8,9.9,-17.3 fov=0.96
+key 13 eye=22.6,12,-27 target=25.2,8.9,-32.8 fov=0.96
+key 18 eye=26.6,12.4,-51 target=21.3,9.8,-53 fov=0.96
+frame 13 gaps outline=player
+frame 18 ferry outline=player

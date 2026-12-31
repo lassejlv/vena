@@ -1,0 +1,13 @@
+vena-path 1
+# Play it with: vigil --demo --review examples/vigil/review/ruin.path
+size 480 270
+tolerance mean=0.03 patch=0.1
+key 20 eye=3.2,3.4,9.5 target=2.65,3.14,8.76 fov=0.98
+key 24 eye=1.6,3.3,13.6 target=1.2,3,12.7 fov=0.98
+key 32 eye=-1.8,2.8,12.6 target=-1.2,2.5,11.8 fov=0.9
+key 36 eye=6.6,4.2,10.4 target=5.8,3.8,9.95 fov=0.98
+key 40 eye=-3.8,4,7.4 target=-2.95,3.6,7.05 fov=0.98
+frame 20 lever outline=player
+frame 32 aim outline=player,guard
+frame 36 fight outline=player,guard
+frame 40 close outline=player,guard

@@ -113,9 +113,10 @@ priv fn stats(s: vena.Stats) -> str {
     "${s.visible} visible, ${s.culled} culled, ${s.triangles} triangles, ${s.draws} color draws, ${s.shadow_draws} shadow draws"
 }
 
-priv fn run(cfg: Config) -> str needs { vena.Platform, std.sys.Fs } fails { vena.EngineError, std.sys.IoError } {
+priv fn run(cfg: Config, film: Option<vena.Review>) -> str needs { vena.Platform, std.sys.Fs } fails { vena.EngineError, std.sys.IoError } {
     if cfg.mode == .Help { return help() }
     let app = make_app(cfg)?
+    if film is .Some(r) { return vena.review(mut app,r) { _g => [] }? }
     let samples = vena.Graphics { samples: cfg.samples }
     let bench = vena.Benchmark {
         width: cfg.width, height: cfg.height, graphics: samples,
@@ -149,14 +150,21 @@ priv fn run(cfg: Config) -> str needs { vena.Platform, std.sys.Fs } fails { vena
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
-    let cfg = options(std.os.args()) catch {
+    let args = std.os.args()
+    let film = vena.review_options(mut args) catch {
+        vena.EngineError { message } => {
+            std.sys.Stdio.eprintln("Vena: $message")
+            return 2
+        },
+    }
+    let cfg = options(args) catch {
         Usage { message } => {
             std.sys.Stdio.eprintln("Vena: $message. See --help.")
             return 2
         },
     }
     provide { vena.Platform } {
-        let result = run(cfg) catch {
+        let result = run(cfg,film) catch {
             vena.EngineError { message } => {
                 std.sys.Stdio.eprintln("Vena: $message")
                 return 1

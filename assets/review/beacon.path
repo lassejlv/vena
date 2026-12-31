@@ -1,0 +1,8 @@
+vena-path 1
+# Play it with: vena --review assets/review/beacon.path
+# The only model here with a texture, so the camera is close to its chest.
+size 480 270
+tolerance mean=0.03 patch=0.16
+key 0 eye=1.4,1.6,2.8 target=0,1.05,0 fov=0.7
+key 4 eye=-1.1,1.5,2.4 target=0,1.05,0 fov=0.7
+frame 3 left

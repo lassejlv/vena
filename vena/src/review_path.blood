@@ -1,0 +1,161 @@
+namespace vena
+
+/// Where the camera is at one moment of a review. `at` is in seconds of
+/// simulation from the first tick, `fov` in radians.
+@derive(Copy, Show)
+pub struct ViewKey { at: f32, eye: Vec3, target: Vec3, fov: f32 }
+
+/// A frame to save, and the characters whose outline it has to keep.
+pub struct ReviewFrame { name: str, at: f32, outlines: Vec<str> = [] }
+
+/// How far two frames may differ. See ImageDifference for the two numbers.
+@derive(Copy, Show)
+pub struct FrameTolerance { mean: f32 = 0.03, patch: f32 = 0.16 }
+
+/// A camera path is text, checked into the game that uses it. With no keys the
+/// game's own camera stays in charge.
+pub struct CameraPath {
+    width: u64 = 640,
+    height: u64 = 360,
+    /// Frames drawn before each saved one, for effects that build up over time.
+    settle: u64 = 8,
+    /// Text is drawn with the fonts of the system, so it is left out by default.
+    hud: bool = false,
+    tolerance: FrameTolerance = FrameTolerance {},
+    outline: OutlineLimit = OutlineLimit {},
+    keys: Vec<ViewKey> = [],
+    frames: Vec<ReviewFrame> = [],
+}
+
+/// The view at a moment, on straight lines between the keys. Before the first
+/// key and after the last one the camera rests.
+pub fn CameraPath.view(p: CameraPath, seconds: f32) -> Option<ViewKey> {
+    if p.keys.is_empty() { return .None }
+    let next: u64 = 0
+    while next < p.keys.len() && p.keys[next].at <= seconds { next += 1 }
+    if next == 0 { return .Some(p.keys[0]) }
+    let a = p.keys[next-1]
+    if next == p.keys.len() { return .Some(a) }
+    let b = p.keys[next]
+    let t = (seconds-a.at)/(b.at-a.at)
+    .Some(ViewKey { at: seconds, eye: a.eye.lerp(b.eye,t), target: a.target.lerp(b.target,t), fov: a.fov+(b.fov-a.fov)*t })
+}
+
+/// First and last moment that the keys and frames speak about.
+pub fn CameraPath.span(p: CameraPath) -> (f32,f32) {
+    let first = std.f32.MAX
+    let last: f32 = 0.0
+    for k in p.keys { first = first.min(k.at); last = last.max(k.at) }
+    for f in p.frames { first = first.min(f.at); last = last.max(f.at) }
+    (first.min(last),last)
+}
+
+priv fn path_error(line: u64, message: str) -> EngineError { scene_error("camera path","line $line",message) }
+
+priv fn path_number(line: u64, text: str) -> f32 fails { EngineError } {
+    let n = std.num.parse_f32(text) catch { std.Malformed {..} => fail path_error(line,"expected a number, found \"$text\"") }
+    if !n.is_finite() { fail path_error(line,"expected a number, found \"$text\"") }
+    n
+}
+priv fn path_count(line: u64, text: str) -> u64 fails { EngineError } {
+    std.num.parse_u64(text) catch {
+        std.Malformed {..} | std.Overflow {} => fail path_error(line,"expected a whole number, found \"$text\""),
+    }
+}
+priv fn path_point(line: u64, text: str) -> Vec3 fails { EngineError } {
+    let parts = text.split(",")
+    if parts.len() != 3 { fail path_error(line,"expected x,y,z, found \"$text\"") }
+    v3(path_number(line,parts[0])?,path_number(line,parts[1])?,path_number(line,parts[2])?)
+}
+/// Names become file names, so they stay plain.
+priv fn path_name(line: u64, text: str) -> str fails { EngineError } {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '-' {
+            fail path_error(line,"\"$text\" is not a name. Use small letters, digits and -")
+        }
+    }
+    if text.is_empty() { fail path_error(line,"expected a name") }
+    text.clone()
+}
+
+pub fn CameraPath.decode(text: str) -> CameraPath fails { EngineError } {
+    let p = CameraPath {}
+    let lines = [line.trim() for line in std.text.lines(text)]
+    if lines.is_empty() || lines[0] != "vena-path 1" { fail EngineError { message: "camera path: the first line has to be \"vena-path 1\"" } }
+    for i in 1..lines.len() {
+        let line = i+1
+        let words = std.text.split_whitespace(lines[i])
+        if words.is_empty() || words[0].starts_with("#") { continue }
+        let bare: Vec<str> = []
+        let fields: Map<str, str> = Map.new()
+        for word in words[1..] {
+            if (try std.text.split_once(word,"=")) is .Ok(pair) { fields.insert(pair.before.clone(),pair.after.clone()) }
+            else { bare.push(word.clone()) }
+        }
+        let known: Vec<str> = []
+        let plain: u64 = 1
+        match words[0] {
+            "size" => {
+                plain = 2
+                if bare.len() != 2 { fail path_error(line,"expected size WIDTH HEIGHT") }
+                p.width = path_count(line,bare[0])?
+                p.height = path_count(line,bare[1])?
+                if p.width < 64 || p.height < 64 || p.width > 4096 || p.height > 4096 { fail path_error(line,"expected 64 to 4096 pixels") }
+            },
+            "settle" => {
+                if bare.len() != 1 { fail path_error(line,"expected settle FRAMES") }
+                p.settle = path_count(line,bare[0])?
+            },
+            "hud" => {
+                if bare.len() != 1 || (bare[0] != "on" && bare[0] != "off") { fail path_error(line,"expected hud on or hud off") }
+                p.hud = bare[0] == "on"
+            },
+            "tolerance" => {
+                plain = 0
+                known = ["mean","patch"]
+                if fields.get_view("mean") is .Some(s) { p.tolerance.mean = path_number(line,s)? }
+                if fields.get_view("patch") is .Some(s) { p.tolerance.patch = path_number(line,s)? }
+            },
+            "outline" => {
+                plain = 0
+                known = ["visible","side"]
+                if fields.get_view("visible") is .Some(s) { p.outline.visible = path_number(line,s)? }
+                if fields.get_view("side") is .Some(s) { p.outline.side = path_number(line,s)? }
+            },
+            "key" => {
+                known = ["eye","target","fov"]
+                if bare.len() != 1 || fields.len() != 3 { fail path_error(line,"expected key SECONDS eye=x,y,z target=x,y,z fov=RADIANS") }
+                let at = path_number(line,bare[0])?
+                let (.Some(eye),.Some(target),.Some(fov)) = (fields.get_view("eye"),fields.get_view("target"),fields.get_view("fov"))
+                    else { fail path_error(line,"expected key SECONDS eye=x,y,z target=x,y,z fov=RADIANS") }
+                if at < 0.0 || (!p.keys.is_empty() && at <= p.keys[p.keys.len()-1].at) { fail path_error(line,"keys have to go forward in time") }
+                p.keys.push(ViewKey { at, eye: path_point(line,eye)?, target: path_point(line,target)?, fov: path_number(line,fov)? })
+            },
+            "frame" => {
+                plain = 2
+                known = ["outline"]
+                if bare.len() != 2 { fail path_error(line,"expected frame SECONDS NAME") }
+                let at = path_number(line,bare[0])?
+                let name = path_name(line,bare[1])?
+                if at < 0.0 || (!p.frames.is_empty() && at <= p.frames[p.frames.len()-1].at) { fail path_error(line,"frames have to go forward in time") }
+                if (p.frames.any { f => f.name == name }) { fail path_error(line,"there are two frames called $name") }
+                let outlines: Vec<str> = []
+                let list = fields.get("outline") ?? ""
+                if !list.is_empty() { for one in list.split(",") { outlines.push(path_name(line,one)?) } }
+                p.frames.push(ReviewFrame { name, at, outlines: move outlines })
+            },
+            _ => fail path_error(line,"unknown word \"${words[0]}\""),
+        }
+        if bare.len() != plain { fail path_error(line,"unexpected \"${bare[bare.len()-1]}\"") }
+        for field in fields.keys_view() { if !known.contains(field) { fail path_error(line,"unknown field \"$field\"") } }
+    }
+    if p.frames.is_empty() { fail EngineError { message: "camera path: name at least one frame to save" } }
+    p
+}
+
+pub fn CameraPath.load(path: str) -> CameraPath needs { std.sys.Fs } fails { EngineError } {
+    let bytes = scene_bytes(path,1048576)?
+    let text = bytes.into_str() catch { std.Malformed {at} => fail scene_error(path,"UTF-8","invalid byte $at") }
+    CameraPath.decode(text) catch { EngineError {message} => fail EngineError {message:"$path: $message"} }
+}

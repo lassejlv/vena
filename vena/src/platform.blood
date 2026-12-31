@@ -452,6 +452,13 @@ pub extern service Platform {
     fn push_fragment_rows(cmd: u64, slot: u32, @ptr data: [Vec4], size: u32) = "SDL_PushGPUFragmentUniformData"
     fn bind_fragment_storage(enc: u64, first: u32, @ptr buffers: [u64], count: u32) = "SDL_BindGPUFragmentStorageBuffers"
     fn sdl_viewport(enc: u64, area: VkViewport) = "SDL_SetGPUViewport"
+
+    // Names of the hardware and driver for the review tools
+    fn gpu_properties(device: u64) -> u32 = "SDL_GetGPUDeviceProperties"
+    fn property_text(props: u32, name: std.ffi.CStr, fallback: u64) -> u64 = "SDL_GetStringProperty"
+    @objc_class("NSProcessInfo") fn process_class() -> Id
+    @objc("processInfo") fn process(cls: Id) -> Id
+    @objc("operatingSystemVersionString") fn system_version(process: Id) -> Id
 }
 
 priv fn pool() -> Id needs { Platform } { Platform.create(Platform.pool_class()) }

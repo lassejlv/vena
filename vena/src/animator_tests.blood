@@ -527,31 +527,88 @@ test "bones are drawn evenly between ticks and gameplay never sees it" {
     }
 }
 
-test "Beacon plays, fades and steps aside" {
-    provide { std.sys.Host, Platform } {
-        let w = World.new()
-        let model = load_glb(mut w.assets,"assets/beacon.glb")?
-        model.mark("Signal","beep",1.0)?
-        model.clips.push(Clip { name: "nod", duration: 0.0, tracks: [rig_turns(2,[0.0],v3(1.0,0.0,0.0),[0.5])] })
-        let body = model.spawn(mut w)
-        let id = w.add_animations(model,AnimSet {
-            states: [AnimState { name: "wave", clip: "Signal" },rig_state("nod")],
-            layers: [AnimLayer { name: "head", bones: ["Head"] }],
-        })?
-        let a = Animator.new(w,id)
-        a.play(w,"wave")
-        let beeps: u64 = 0
-        for i in 0..600 {
-            let t = ((i+1).to_f32()/60.0).rem_euclid(model.clips[0].duration)
-            beeps += a.tick(mut w,body.nodes,0.016666668).events.len()
-            if i != 100 { continue }
-            // Alone, the animator gives the pose Clip.apply gives.
-            let mine = [w.transforms.get(e) ?? Transform {} for e in body.nodes]
-            model.clips[0].apply(mut w,body.nodes,t)
-            for n in 0..mine.len() { assert quat_gap(mine[n].rotation,(w.transforms.get(body.nodes[n]) ?? Transform {}).rotation) < 0.002 }
-            a.play(w,"nod",layer: "head")
+/// A GLB the way Blender writes it, made here so that vena tests itself alone: the
+/// bones and rests of Beacon, children before their parents and the root last, with
+/// one clip that keys every channel of nine bones, some in steps and some linear.
+priv fn beacon_file() -> Vec<u8> {
+    let bones: [(str, str, str); 11] = [
+        ("Antenna","","\"rotation\":[-0.0695,0.1508,0.1508,0.9745],\"translation\":[-0.55,1.05,-0.18]"),
+        ("Eyes","","\"translation\":[0,0.556,0.655]"), ("Head","0,1","\"translation\":[0,0.88,0]"),
+        ("Port.Wrist","","\"rotation\":[-0.0959,0.1373,-0.1016,0.9806],\"translation\":[0,0.4277,0]"),
+        ("Port.Arm","3","\"rotation\":[-0.9208,0.27,0.27,0.0792],\"translation\":[-0.611,0.63,0]"),
+        ("Starboard.Wrist","","\"rotation\":[-0.0959,-0.1373,0.1016,0.9806],\"translation\":[0,0.4277,0]"),
+        ("Starboard.Arm","5","\"rotation\":[-0.9208,-0.27,-0.27,0.0792],\"translation\":[0.611,0.63,0]"),
+        ("Cabin","2,4,6","\"translation\":[0,0.72,0]"), ("Frame","7","\"scale\":[1,1,1]"),
+        ("GEO-Beacon","","\"scale\":[1,1,1]"), ("RIG-Beacon","9,8","\"scale\":[1,1,1]"),
+    ]
+    let data: Vec<f32> = []
+    let views = ""
+    let accessors = ""
+    let samplers = ""
+    let channels = ""
+    let nodes = ""
+    let count: u64 = 0
+    for n in 0..bones.len() {
+        let b = bones[n]
+        nodes.push("${if n == 0 { "" } else { "," }}{\"name\":\"${b.0}\",${b.2}${if b.1.is_empty() { "" } else { ",\"children\":[${b.1}]" }}}")
+        if n >= 9 { continue }
+        for path in ["translation","rotation","scale"] {
+            let linear = path == "rotation" && n != 8
+            let keys: u64 = if linear { 33 } else { 2 }
+            let width: u64 = if path == "rotation" { 4 } else { 3 }
+            for part in [1u64,width] {
+                views.push("${if count == 0 { "" } else { "," }}{\"buffer\":0,\"byteOffset\":${data.len()*4},\"byteLength\":${keys*part*4}}")
+                accessors.push("${if count == 0 { "" } else { "," }}{\"bufferView\":$count,\"componentType\":5126,\"count\":$keys,\"type\":\"${if part == 1 { "SCALAR" } else if part == 3 { "VEC3" } else { "VEC4" }}\"}")
+                count += 1
+                for k in 0..keys {
+                    let t = 4.0*k.to_f32()/(keys-1).to_f32()
+                    if part == 1 { data.push(t) }
+                    else if part == 4 {
+                        let turn = Quat.axis(v3(1.0,n.to_f32(),0.5),0.6*std.f32.sin(std.f32.HALF_PI*t+n.to_f32()))
+                        for v in [turn.x,turn.y,turn.z,turn.w] { data.push(v) }
+                    } else { for v in [0.1*n.to_f32(),0.8,1.0] { data.push(v) } }
+                }
+            }
+            let id = count/2-1
+            let comma = if id == 0 { "" } else { "," }
+            samplers.push("$comma{\"input\":${count-2},\"output\":${count-1},\"interpolation\":\"${if linear { "LINEAR" } else { "STEP" }}\"}")
+            channels.push("$comma{\"sampler\":$id,\"target\":{\"node\":$n,\"path\":\"$path\"}}")
         }
-        assert beeps == ((10.0-1.0)/model.clips[0].duration).to_u64()+1
-        assert quat_gap((w.transforms.get(body.nodes[2]) ?? Transform {}).rotation,Quat.x_rotation(0.5)) < 0.001
     }
+    let doc = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":${data.len()*4}}],\"bufferViews\":[$views],\"accessors\":[$accessors],\"meshes\":[],\"nodes\":[$nodes],\"animations\":[{\"name\":\"Signal\",\"samplers\":[$samplers],\"channels\":[$channels]}]}"
+    while doc.len()%4 != 0 { doc.push(" ") }
+    let out: Vec<u8> = []
+    for word in [0x46546c67u32,2,(28+doc.len()+data.len()*4).to_u32(),doc.len().to_u32(),0x4e4f534a] { out.push_u32_le(word) }
+    out.push_str(doc)
+    for word in [(data.len()*4).to_u32(),0x004e4942u32] { out.push_u32_le(word) }
+    for v in data { out.push_u32_le(v.to_bits()) }
+    out
+}
+
+test "Beacon plays, fades and steps aside" {
+    let w = World.new()
+    let model = import_glb(mut w.assets,beacon_file())?
+    assert model.nodes.len() == 11 && model.clips[0].tracks.len() == 27 && model.clips[0].duration == 4.0
+    model.mark("Signal","beep",1.0)?
+    model.clips.push(Clip { name: "nod", duration: 0.0, tracks: [rig_turns(2,[0.0],v3(1.0,0.0,0.0),[0.5])] })
+    let body = model.spawn(mut w)
+    let id = w.add_animations(model,AnimSet {
+        states: [AnimState { name: "wave", clip: "Signal" },rig_state("nod")],
+        layers: [AnimLayer { name: "head", bones: ["Head"] }],
+    })?
+    let a = Animator.new(w,id)
+    a.play(w,"wave")
+    let beeps: u64 = 0
+    for i in 0..600 {
+        let t = ((i+1).to_f32()/60.0).rem_euclid(model.clips[0].duration)
+        beeps += a.tick(mut w,body.nodes,0.016666668).events.len()
+        if i != 100 { continue }
+        // Alone, the animator gives the pose Clip.apply gives.
+        let mine = [w.transforms.get(e) ?? Transform {} for e in body.nodes]
+        model.clips[0].apply(mut w,body.nodes,t)
+        for n in 0..mine.len() { assert quat_gap(mine[n].rotation,(w.transforms.get(body.nodes[n]) ?? Transform {}).rotation) < 0.002 }
+        a.play(w,"nod",layer: "head")
+    }
+    assert beeps == ((10.0-1.0)/model.clips[0].duration).to_u64()+1
+    assert quat_gap((w.transforms.get(body.nodes[2]) ?? Transform {}).rotation,Quat.x_rotation(0.5)) < 0.001
 }
