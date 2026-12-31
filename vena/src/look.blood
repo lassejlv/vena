@@ -1,0 +1,20 @@
+namespace vena
+
+// What a game decides about the final picture. The passes are in frame/picture.blood.
+
+/// Shows something else than the finished picture, to check it by eye.
+@derive(Copy, Eq, Show)
+pub enum PictureView {
+    Final,
+    /// How far each point moved since the last frame: right is red, down is green,
+    /// 32 pixels to either side of grey. Blue is what it moved by itself, up to 64.
+    Motion,
+    /// Distance along the view, bright when near. The value is exp(-metres/20).
+    Depth,
+}
+
+/// How the finished picture is made from the lit scene. The defaults change nothing.
+@derive(Copy)
+pub struct Picture {
+    show: PictureView = .Final,
+}

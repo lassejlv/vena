@@ -22,6 +22,7 @@ priv struct Config {
     vsync: bool = true,
     no_shadows: bool = false,
     no_bloom: bool = false,
+    show: vena.PictureView = .Final,
 }
 
 priv struct Usage { message: str }
@@ -37,6 +38,7 @@ priv fn help() -> str {
   --frames N         Frame limit (benchmark default 180)
   --width W --height H --samples 1|4
   --quality low|medium|high
+  --show motion|depth  Draw movement or distance instead of the picture
   --no-retina --no-vsync --no-shadows --no-bloom
 
 Drag to orbit, right drag to pan, scroll to zoom, R to reset.
@@ -78,6 +80,10 @@ priv fn options(args: [str]) -> Config fails { Usage } {
                     "--quality" => c.quality = match arg {
                         "low" => .Low, "medium" => .Medium, "high" => .High,
                         _ => fail Usage { message: "Unknown quality '$arg'" },
+                    },
+                    "--show" => c.show = match arg {
+                        "motion" => .Motion, "depth" => .Depth,
+                        _ => fail Usage { message: "Unknown view '$arg'" },
                     },
                     "--clip" => c.clip = number(arg,0,100000)?,
                     "--model" => {

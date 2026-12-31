@@ -19,6 +19,10 @@ priv enum Shader {
     DepthMaskedVs,
     DepthFs,
     DepthMaskedFs,
+    MotionVs,
+    MotionSkinnedVs,
+    MotionFs,
+    MotionMaskedFs,
     ScreenVs,
     SkyFs,
     BrightFs,
@@ -29,8 +33,8 @@ priv enum Shader {
     HudFs,
 }
 
-priv const SHADER_COUNT: u64 = 21
-priv const ALL_SHADERS: [Shader; 21] = [.SurfaceVs, .SurfaceSkinnedVs, .SurfaceMappedVs, .SurfaceSkinnedMappedVs, .SurfaceFs, .SurfaceMaskedFs, .SurfaceMappedFs, .SurfaceMaskedMappedFs, .DepthVs, .DepthSkinnedVs, .DepthMaskedVs, .DepthFs, .DepthMaskedFs, .ScreenVs, .SkyFs, .BrightFs, .BlurXFs, .BlurYFs, .FinishFs, .HudVs, .HudFs]
+priv const SHADER_COUNT: u64 = 25
+priv const ALL_SHADERS: [Shader; 25] = [.SurfaceVs, .SurfaceSkinnedVs, .SurfaceMappedVs, .SurfaceSkinnedMappedVs, .SurfaceFs, .SurfaceMaskedFs, .SurfaceMappedFs, .SurfaceMaskedMappedFs, .DepthVs, .DepthSkinnedVs, .DepthMaskedVs, .DepthFs, .DepthMaskedFs, .MotionVs, .MotionSkinnedVs, .MotionFs, .MotionMaskedFs, .ScreenVs, .SkyFs, .BrightFs, .BlurXFs, .BlurYFs, .FinishFs, .HudVs, .HudFs]
 
 @derive(Copy)
 priv struct ShaderSlots { vertex: bool, textures: u64, buffers: u64, uniforms: u64 }
@@ -50,12 +54,16 @@ priv fn shader_slots(s: Shader) -> ShaderSlots {
         .DepthMaskedVs => ShaderSlots { vertex: true, textures: 0, buffers: 5, uniforms: 2 },
         .DepthFs => ShaderSlots { vertex: false, textures: 0, buffers: 0, uniforms: 0 },
         .DepthMaskedFs => ShaderSlots { vertex: false, textures: 1, buffers: 0, uniforms: 0 },
+        .MotionVs => ShaderSlots { vertex: true, textures: 0, buffers: 5, uniforms: 2 },
+        .MotionSkinnedVs => ShaderSlots { vertex: true, textures: 0, buffers: 5, uniforms: 2 },
+        .MotionFs => ShaderSlots { vertex: false, textures: 0, buffers: 0, uniforms: 1 },
+        .MotionMaskedFs => ShaderSlots { vertex: false, textures: 1, buffers: 0, uniforms: 1 },
         .ScreenVs => ShaderSlots { vertex: true, textures: 0, buffers: 0, uniforms: 0 },
         .SkyFs => ShaderSlots { vertex: false, textures: 0, buffers: 0, uniforms: 1 },
         .BrightFs => ShaderSlots { vertex: false, textures: 1, buffers: 0, uniforms: 0 },
         .BlurXFs => ShaderSlots { vertex: false, textures: 1, buffers: 0, uniforms: 0 },
         .BlurYFs => ShaderSlots { vertex: false, textures: 1, buffers: 0, uniforms: 0 },
-        .FinishFs => ShaderSlots { vertex: false, textures: 2, buffers: 0, uniforms: 1 },
+        .FinishFs => ShaderSlots { vertex: false, textures: 4, buffers: 0, uniforms: 1 },
         .HudVs => ShaderSlots { vertex: true, textures: 0, buffers: 1, uniforms: 1 },
         .HudFs => ShaderSlots { vertex: false, textures: 1, buffers: 0, uniforms: 0 },
     }
@@ -76,6 +84,10 @@ priv fn shader_name(s: Shader) -> str {
         .DepthMaskedVs => "depth_masked_vs",
         .DepthFs => "depth_fs",
         .DepthMaskedFs => "depth_masked_fs",
+        .MotionVs => "motion_vs",
+        .MotionSkinnedVs => "motion_skinned_vs",
+        .MotionFs => "motion_fs",
+        .MotionMaskedFs => "motion_masked_fs",
         .ScreenVs => "screen_vs",
         .SkyFs => "sky_fs",
         .BrightFs => "bright_fs",
@@ -88,8 +100,8 @@ priv fn shader_name(s: Shader) -> str {
 }
 
 // Layouts as the shaders see them. Tests compare them with the host's structs.
-priv const SHADER_FRAME_BYTES: u64 = 576
-priv const SHADER_FRAME_PARTS: [u64; 7] = [0, 144, 192, 224, 512, 544, 560] // view, air, sun, shadows, lights, picture, effects
+priv const SHADER_FRAME_BYTES: u64 = 656
+priv const SHADER_FRAME_PARTS: [u64; 7] = [0, 144, 192, 224, 512, 544, 640] // view, air, sun, shadows, lights, picture, effects
 priv const SHADER_INSTANCE_BYTES: u64 = 128
 priv const SHADER_VERTEX_BYTES: u64 = 48
 priv const SHADER_LAMP_BYTES: u64 = 32
@@ -109,6 +121,10 @@ priv fn shader_metal(s: Shader) -> str {
         .DepthMaskedVs => msl_depth_masked_vs(),
         .DepthFs => msl_depth_fs(),
         .DepthMaskedFs => msl_depth_masked_fs(),
+        .MotionVs => msl_motion_vs(),
+        .MotionSkinnedVs => msl_motion_skinned_vs(),
+        .MotionFs => msl_motion_fs(),
+        .MotionMaskedFs => msl_motion_masked_fs(),
         .ScreenVs => msl_screen_vs(),
         .SkyFs => msl_sky_fs(),
         .BrightFs => msl_bright_fs(),
@@ -210,7 +226,9 @@ struct Lights
 
 struct Picture
 {
+    float4x4 before;
     float4 tone;
+    float4 shift;
 };
 
 struct Effects
@@ -397,7 +415,9 @@ struct Lights
 
 struct Picture
 {
+    float4x4 before;
     float4 tone;
+    float4 shift;
 };
 
 struct Effects
@@ -577,7 +597,9 @@ struct Lights
 
 struct Picture
 {
+    float4x4 before;
     float4 tone;
+    float4 shift;
 };
 
 struct Effects
@@ -775,7 +797,9 @@ struct Lights
 
 struct Picture
 {
+    float4x4 before;
     float4 tone;
+    float4 shift;
 };
 
 struct Effects
@@ -933,7 +957,9 @@ struct Lights
 
 struct Picture
 {
+    float4x4 before;
     float4 tone;
+    float4 shift;
 };
 
 struct Effects
@@ -1286,7 +1312,9 @@ struct Lights
 
 struct Picture
 {
+    float4x4 before;
     float4 tone;
+    float4 shift;
 };
 
 struct Effects
@@ -1644,7 +1672,9 @@ struct Lights
 
 struct Picture
 {
+    float4x4 before;
     float4 tone;
+    float4 shift;
 };
 
 struct Effects
@@ -2024,7 +2054,9 @@ struct Lights
 
 struct Picture
 {
+    float4x4 before;
     float4 tone;
+    float4 shift;
 };
 
 struct Effects
@@ -2755,6 +2787,645 @@ fragment void depth_masked_fs(depth_masked_fs_in in [[stage_in]], texture2d<floa
 }
 "# }
 
+priv fn msl_motion_vs() -> str { r#"#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct Instance
+{
+    float4x4 model;
+    float4 base;
+    float4 emission;
+    float4 params;
+    float4 maps;
+};
+
+struct Instance_1
+{
+    float4x4 model;
+    float4 base;
+    float4 emission;
+    float4 params;
+    float4 maps;
+};
+
+struct Instances
+{
+    Instance_1 inst[1];
+};
+
+struct Draw
+{
+    float4 params;
+};
+
+struct Earlier
+{
+    float4x4 earlier[1];
+};
+
+struct Vertex
+{
+    float4 posFloat;
+    float4 normalUV;
+    float4 color;
+};
+
+struct Vertex_1
+{
+    float4 posFloat;
+    float4 normalUV;
+    float4 color;
+};
+
+struct Mesh
+{
+    Vertex_1 v[1];
+};
+
+struct View
+{
+    float4x4 clip;
+    float4 eye;
+    float4 right;
+    float4 up;
+    float4 forward;
+    float4 screen;
+};
+
+struct Air
+{
+    float4 horizon;
+    float4 zenith;
+    float4 ground;
+};
+
+struct Sun
+{
+    float4 direction;
+    float4 light;
+};
+
+struct Shadows
+{
+    float4x4 clip[4];
+    float4 splits;
+    float4 sun;
+};
+
+struct Lights
+{
+    float4 count;
+    float4 grid;
+};
+
+struct Picture
+{
+    float4x4 before;
+    float4 tone;
+    float4 shift;
+};
+
+struct Effects
+{
+    float4 clock;
+};
+
+struct Frame
+{
+    View view;
+    Air air;
+    Sun sun;
+    Shadows shadows;
+    Lights lights;
+    Picture picture;
+    Effects effects;
+};
+
+struct motion_vs_out
+{
+    float2 uv [[user(locn0)]];
+    float2 opacity [[user(locn1)]];
+    float4 now [[user(locn2)]];
+    float4 before [[user(locn3)]];
+    float4 still [[user(locn4)]];
+    float4 gl_Position [[position]];
+};
+
+static inline __attribute__((always_inline))
+Instance drawnInstance(const device Instances& v_28, constant Draw& draw, thread uint& gl_InstanceIndex)
+{
+    uint _44 = uint(draw.params.x) + uint(int(gl_InstanceIndex));
+    Instance _48;
+    _48.model = v_28.inst[_44].model;
+    _48.base = v_28.inst[_44].base;
+    _48.emission = v_28.inst[_44].emission;
+    _48.params = v_28.inst[_44].params;
+    _48.maps = v_28.inst[_44].maps;
+    return _48;
+}
+
+static inline __attribute__((always_inline))
+float4x4 drawnMatrix(thread const Instance& i)
+{
+    return i.model;
+}
+
+static inline __attribute__((always_inline))
+float4x4 earlierMatrix(thread const Instance& i, thread const float4x4& m, const device Earlier& v_88)
+{
+    uint first = uint(i.maps.y);
+    if (first == 0u)
+    {
+        return m;
+    }
+    return v_88.earlier[first];
+}
+
+vertex motion_vs_out motion_vs(const device Mesh& _102 [[buffer(0)]], const device Instances& v_28 [[buffer(1)]], const device Earlier& v_88 [[buffer(4)]], constant Frame& u [[buffer(16)]], constant Draw& draw [[buffer(17)]], uint gl_InstanceIndex [[instance_id]], uint gl_VertexIndex [[vertex_id]])
+{
+    motion_vs_out out = {};
+    Vertex a;
+    a.posFloat = _102.v[int(gl_VertexIndex)].posFloat;
+    a.normalUV = _102.v[int(gl_VertexIndex)].normalUV;
+    a.color = _102.v[int(gl_VertexIndex)].color;
+    Instance i = drawnInstance(v_28, draw, gl_InstanceIndex);
+    Instance param = i;
+    float4x4 m = drawnMatrix(param);
+    float4 place = float4(a.posFloat.xyz, 1.0);
+    float4 p = m * place;
+    out.gl_Position = u.view.clip * p;
+    out.now = out.gl_Position;
+    float _168 = out.now.w;
+    float4 _170 = out.now;
+    float2 _172 = _170.xy - (u.picture.shift.xy * _168);
+    out.now.x = _172.x;
+    out.now.y = _172.y;
+    Instance param_1 = i;
+    float4x4 param_2 = m;
+    out.before = u.picture.before * (earlierMatrix(param_1, param_2, v_88) * place);
+    out.still = u.picture.before * p;
+    out.uv = a.normalUV.zw;
+    out.opacity = float2(i.params.y, i.params.w * a.color.w);
+    return out;
+}
+"# }
+
+priv fn msl_motion_skinned_vs() -> str { r#"#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct Instance
+{
+    float4x4 model;
+    float4 base;
+    float4 emission;
+    float4 params;
+    float4 maps;
+};
+
+struct Instance_1
+{
+    float4x4 model;
+    float4 base;
+    float4 emission;
+    float4 params;
+    float4 maps;
+};
+
+struct Instances
+{
+    Instance_1 inst[1];
+};
+
+struct Draw
+{
+    float4 params;
+};
+
+struct Influence
+{
+    uint4 indices;
+    float4 weights;
+};
+
+struct Influence_1
+{
+    uint4 indices;
+    float4 weights;
+};
+
+struct Bindings
+{
+    Influence_1 skin[1];
+};
+
+struct Matrices
+{
+    float4x4 palette[1];
+};
+
+struct Earlier
+{
+    float4x4 earlier[1];
+};
+
+struct Vertex
+{
+    float4 posFloat;
+    float4 normalUV;
+    float4 color;
+};
+
+struct Vertex_1
+{
+    float4 posFloat;
+    float4 normalUV;
+    float4 color;
+};
+
+struct Mesh
+{
+    Vertex_1 v[1];
+};
+
+struct View
+{
+    float4x4 clip;
+    float4 eye;
+    float4 right;
+    float4 up;
+    float4 forward;
+    float4 screen;
+};
+
+struct Air
+{
+    float4 horizon;
+    float4 zenith;
+    float4 ground;
+};
+
+struct Sun
+{
+    float4 direction;
+    float4 light;
+};
+
+struct Shadows
+{
+    float4x4 clip[4];
+    float4 splits;
+    float4 sun;
+};
+
+struct Lights
+{
+    float4 count;
+    float4 grid;
+};
+
+struct Picture
+{
+    float4x4 before;
+    float4 tone;
+    float4 shift;
+};
+
+struct Effects
+{
+    float4 clock;
+};
+
+struct Frame
+{
+    View view;
+    Air air;
+    Sun sun;
+    Shadows shadows;
+    Lights lights;
+    Picture picture;
+    Effects effects;
+};
+
+struct motion_skinned_vs_out
+{
+    float2 uv [[user(locn0)]];
+    float2 opacity [[user(locn1)]];
+    float4 now [[user(locn2)]];
+    float4 before [[user(locn3)]];
+    float4 still [[user(locn4)]];
+    float4 gl_Position [[position]];
+};
+
+static inline __attribute__((always_inline))
+Instance drawnInstance(const device Instances& v_28, constant Draw& draw, thread uint& gl_InstanceIndex)
+{
+    uint _44 = uint(draw.params.x) + uint(int(gl_InstanceIndex));
+    Instance _48;
+    _48.model = v_28.inst[_44].model;
+    _48.base = v_28.inst[_44].base;
+    _48.emission = v_28.inst[_44].emission;
+    _48.params = v_28.inst[_44].params;
+    _48.maps = v_28.inst[_44].maps;
+    return _48;
+}
+
+static inline __attribute__((always_inline))
+float4x4 drawnMatrix(thread const Instance& i, const device Bindings& v_86, thread uint& gl_VertexIndex, const device Matrices& v_120)
+{
+    uint first = uint(i.params.x);
+    if (first != 0u)
+    {
+        Influence j;
+        j.indices = v_86.skin[int(gl_VertexIndex)].indices;
+        j.weights = v_86.skin[int(gl_VertexIndex)].weights;
+        uint4 ids = uint4(j.indices.x & 65535u, j.indices.x >> uint(16), j.indices.y & 65535u, j.indices.y >> uint(16)) + uint4(first);
+        float4x4 _128 = v_120.palette[ids.x] * j.weights.x;
+        float4x4 _135 = v_120.palette[ids.y] * j.weights.y;
+        float4x4 _148 = float4x4(_128[0] + _135[0], _128[1] + _135[1], _128[2] + _135[2], _128[3] + _135[3]);
+        float4x4 _156 = v_120.palette[ids.z] * j.weights.z;
+        float4x4 _169 = float4x4(_148[0] + _156[0], _148[1] + _156[1], _148[2] + _156[2], _148[3] + _156[3]);
+        float4x4 _177 = v_120.palette[ids.w] * j.weights.w;
+        return float4x4(_169[0] + _177[0], _169[1] + _177[1], _169[2] + _177[2], _169[3] + _177[3]);
+    }
+    return i.model;
+}
+
+static inline __attribute__((always_inline))
+float4x4 earlierMatrix(thread const Instance& i, thread const float4x4& m, const device Bindings& v_86, thread uint& gl_VertexIndex, const device Earlier& v_240)
+{
+    uint first = uint(i.maps.y);
+    if (first == 0u)
+    {
+        return m;
+    }
+    if (i.params.x > 0.0)
+    {
+        Influence j;
+        j.indices = v_86.skin[int(gl_VertexIndex)].indices;
+        j.weights = v_86.skin[int(gl_VertexIndex)].weights;
+        uint4 ids = uint4(j.indices.x & 65535u, j.indices.x >> uint(16), j.indices.y & 65535u, j.indices.y >> uint(16)) + uint4(first);
+        float4x4 _247 = v_240.earlier[ids.x] * j.weights.x;
+        float4x4 _254 = v_240.earlier[ids.y] * j.weights.y;
+        float4x4 _267 = float4x4(_247[0] + _254[0], _247[1] + _254[1], _247[2] + _254[2], _247[3] + _254[3]);
+        float4x4 _274 = v_240.earlier[ids.z] * j.weights.z;
+        float4x4 _287 = float4x4(_267[0] + _274[0], _267[1] + _274[1], _267[2] + _274[2], _267[3] + _274[3]);
+        float4x4 _294 = v_240.earlier[ids.w] * j.weights.w;
+        return float4x4(_287[0] + _294[0], _287[1] + _294[1], _287[2] + _294[2], _287[3] + _294[3]);
+    }
+    return v_240.earlier[first];
+}
+
+vertex motion_skinned_vs_out motion_skinned_vs(const device Mesh& _321 [[buffer(0)]], const device Instances& v_28 [[buffer(1)]], const device Bindings& v_86 [[buffer(2)]], const device Matrices& v_120 [[buffer(3)]], const device Earlier& v_240 [[buffer(4)]], constant Frame& u [[buffer(16)]], constant Draw& draw [[buffer(17)]], uint gl_InstanceIndex [[instance_id]], uint gl_VertexIndex [[vertex_id]])
+{
+    motion_skinned_vs_out out = {};
+    Vertex a;
+    a.posFloat = _321.v[int(gl_VertexIndex)].posFloat;
+    a.normalUV = _321.v[int(gl_VertexIndex)].normalUV;
+    a.color = _321.v[int(gl_VertexIndex)].color;
+    Instance i = drawnInstance(v_28, draw, gl_InstanceIndex);
+    Instance param = i;
+    float4x4 m = drawnMatrix(param, v_86, gl_VertexIndex, v_120);
+    float4 place = float4(a.posFloat.xyz, 1.0);
+    float4 p = m * place;
+    out.gl_Position = u.view.clip * p;
+    out.now = out.gl_Position;
+    float _385 = out.now.w;
+    float4 _387 = out.now;
+    float2 _389 = _387.xy - (u.picture.shift.xy * _385);
+    out.now.x = _389.x;
+    out.now.y = _389.y;
+    Instance param_1 = i;
+    float4x4 param_2 = m;
+    out.before = u.picture.before * (earlierMatrix(param_1, param_2, v_86, gl_VertexIndex, v_240) * place);
+    out.still = u.picture.before * p;
+    out.uv = a.normalUV.zw;
+    out.opacity = float2(i.params.y, i.params.w * a.color.w);
+    return out;
+}
+"# }
+
+priv fn msl_motion_fs() -> str { r#"#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct View
+{
+    float4x4 clip;
+    float4 eye;
+    float4 right;
+    float4 up;
+    float4 forward;
+    float4 screen;
+};
+
+struct Air
+{
+    float4 horizon;
+    float4 zenith;
+    float4 ground;
+};
+
+struct Sun
+{
+    float4 direction;
+    float4 light;
+};
+
+struct Shadows
+{
+    float4x4 clip[4];
+    float4 splits;
+    float4 sun;
+};
+
+struct Lights
+{
+    float4 count;
+    float4 grid;
+};
+
+struct Picture
+{
+    float4x4 before;
+    float4 tone;
+    float4 shift;
+};
+
+struct Effects
+{
+    float4 clock;
+};
+
+struct Frame
+{
+    View view;
+    Air air;
+    Sun sun;
+    Shadows shadows;
+    Lights lights;
+    Picture picture;
+    Effects effects;
+};
+
+struct motion_fs_out
+{
+    float4 result [[color(0)]];
+};
+
+struct motion_fs_in
+{
+    float4 now [[user(locn2)]];
+    float4 before [[user(locn3)]];
+    float4 still [[user(locn4)]];
+};
+
+fragment motion_fs_out motion_fs(motion_fs_in in [[stage_in]], constant Frame& u [[buffer(16)]])
+{
+    motion_fs_out out = {};
+    bool _17 = in.before.w <= 0.0;
+    bool _25;
+    if (!_17)
+    {
+        _25 = in.still.w <= 0.0;
+    }
+    else
+    {
+        _25 = _17;
+    }
+    if (_25)
+    {
+        out.result = float4(0.0, 0.0, 0.0, 1.0);
+        return out;
+    }
+    float2 was = in.before.xy / float2(in.before.w);
+    float2 own = ((was - (in.still.xy / float2(in.still.w))) * 0.5) * u.view.screen.xy;
+    out.result = float4(((in.now.xy / float2(in.now.w)) - was) * float2(0.5, -0.5), length(own), 1.0);
+    return out;
+}
+"# }
+
+priv fn msl_motion_masked_fs() -> str { r#"#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct View
+{
+    float4x4 clip;
+    float4 eye;
+    float4 right;
+    float4 up;
+    float4 forward;
+    float4 screen;
+};
+
+struct Air
+{
+    float4 horizon;
+    float4 zenith;
+    float4 ground;
+};
+
+struct Sun
+{
+    float4 direction;
+    float4 light;
+};
+
+struct Shadows
+{
+    float4x4 clip[4];
+    float4 splits;
+    float4 sun;
+};
+
+struct Lights
+{
+    float4 count;
+    float4 grid;
+};
+
+struct Picture
+{
+    float4x4 before;
+    float4 tone;
+    float4 shift;
+};
+
+struct Effects
+{
+    float4 clock;
+};
+
+struct Frame
+{
+    View view;
+    Air air;
+    Sun sun;
+    Shadows shadows;
+    Lights lights;
+    Picture picture;
+    Effects effects;
+};
+
+struct motion_masked_fs_out
+{
+    float4 result [[color(0)]];
+};
+
+struct motion_masked_fs_in
+{
+    float2 uv [[user(locn0)]];
+    float2 opacity [[user(locn1)]];
+    float4 now [[user(locn2)]];
+    float4 before [[user(locn3)]];
+    float4 still [[user(locn4)]];
+};
+
+fragment motion_masked_fs_out motion_masked_fs(motion_masked_fs_in in [[stage_in]], constant Frame& u [[buffer(16)]], texture2d<float> colorMap [[texture(0)]], sampler colorMapSmplr [[sampler(0)]])
+{
+    motion_masked_fs_out out = {};
+    bool _17 = in.opacity.x > 0.0;
+    bool _38;
+    if (_17)
+    {
+        _38 = (colorMap.sample(colorMapSmplr, in.uv).w * in.opacity.y) < in.opacity.x;
+    }
+    else
+    {
+        _38 = _17;
+    }
+    if (_38)
+    {
+        discard_fragment();
+    }
+    bool _46 = in.before.w <= 0.0;
+    bool _54;
+    if (!_46)
+    {
+        _54 = in.still.w <= 0.0;
+    }
+    else
+    {
+        _54 = _46;
+    }
+    if (_54)
+    {
+        out.result = float4(0.0, 0.0, 0.0, 1.0);
+        return out;
+    }
+    float2 was = in.before.xy / float2(in.before.w);
+    float2 own = ((was - (in.still.xy / float2(in.still.w))) * 0.5) * u.view.screen.xy;
+    out.result = float4(((in.now.xy / float2(in.now.w)) - was) * float2(0.5, -0.5), length(own), 1.0);
+    return out;
+}
+"# }
+
 priv fn msl_screen_vs() -> str { r#"#include <metal_stdlib>
 #include <simd/simd.h>
 
@@ -2818,7 +3489,9 @@ struct Lights
 
 struct Picture
 {
+    float4x4 before;
     float4 tone;
+    float4 shift;
 };
 
 struct Effects
@@ -3003,7 +3676,9 @@ struct Lights
 
 struct Picture
 {
+    float4x4 before;
     float4 tone;
+    float4 shift;
 };
 
 struct Effects
@@ -3033,6 +3708,58 @@ struct finish_fs_in
 };
 
 static inline __attribute__((always_inline))
+float viewDistance(thread const float& depth, constant Frame& u)
+{
+    float near = u.view.screen.z;
+    float far = u.view.screen.w;
+    if (u.view.forward.w > 0.0)
+    {
+        return near + (depth * (far - near));
+    }
+    return (near * far) / (far - (depth * (far - near)));
+}
+
+static inline __attribute__((always_inline))
+float3 plainly(thread float3& v)
+{
+    v = fast::clamp(v, float3(0.0), float3(1.0));
+    return select(v / float3(12.9200000762939453125), pow((v + float3(0.054999999701976776123046875)) / float3(1.05499994754791259765625), float3(2.400000095367431640625)), v > float3(0.040449999272823333740234375));
+}
+
+static inline __attribute__((always_inline))
+float3 inspected(constant Frame& u, thread float4& gl_FragCoord, texture2d<float> depth, sampler depthSmplr, texture2d<float> motion, sampler motionSmplr)
+{
+    int2 at = int2(gl_FragCoord.xy);
+    float d = depth.read(uint2(at), 0).x;
+    if (u.picture.tone.z > 1.5)
+    {
+        float param = d;
+        float3 param_1 = float3(exp((-viewDistance(param, u)) * 0.0500000007450580596923828125));
+        float3 _183 = plainly(param_1);
+        return _183;
+    }
+    float3 _188;
+    if (d < 1.0)
+    {
+        _188 = motion.read(uint2(at), 0).xyz;
+    }
+    else
+    {
+        _188 = float3(0.0);
+    }
+    float3 m = _188;
+    float3 param_2 = float3(((m.xy * u.view.screen.xy) / float2(64.0)) + float2(0.5), m.z / 64.0);
+    float3 _220 = plainly(param_2);
+    return _220;
+}
+
+static inline __attribute__((always_inline))
+float3 displayColor(thread const float3& c)
+{
+    return c;
+}
+
+static inline __attribute__((always_inline))
 float3 exposed(thread const float3& c, constant Frame& u)
 {
     return c * u.picture.tone.x;
@@ -3044,25 +3771,25 @@ float3 toneMapped(thread const float3& c)
     return fast::clamp((c * ((c * 2.5099999904632568359375) + float3(0.02999999932944774627685546875))) / ((c * ((c * 2.4300000667572021484375) + float3(0.589999973773956298828125))) + float3(0.14000000059604644775390625)), float3(0.0), float3(1.0));
 }
 
-static inline __attribute__((always_inline))
-float3 displayColor(thread const float3& c)
-{
-    return c;
-}
-
-fragment finish_fs_out finish_fs(finish_fs_in in [[stage_in]], constant Frame& u [[buffer(16)]], texture2d<float> scene [[texture(0)]], texture2d<float> glow [[texture(1)]], sampler sceneSmplr [[sampler(0)]], sampler glowSmplr [[sampler(1)]])
+fragment finish_fs_out finish_fs(finish_fs_in in [[stage_in]], constant Frame& u [[buffer(16)]], texture2d<float> scene [[texture(0)]], texture2d<float> glow [[texture(1)]], texture2d<float> motion [[texture(2)]], texture2d<float> depth [[texture(3)]], sampler sceneSmplr [[sampler(0)]], sampler glowSmplr [[sampler(1)]], sampler motionSmplr [[sampler(2)]], sampler depthSmplr [[sampler(3)]], float4 gl_FragCoord [[position]])
 {
     finish_fs_out out = {};
+    if (u.picture.tone.z > 0.5)
+    {
+        float3 param = inspected(u, gl_FragCoord, depth, depthSmplr, motion, motionSmplr);
+        out.result = float4(displayColor(param), 1.0);
+        return out;
+    }
     float3 c = scene.sample(sceneSmplr, in.uv).xyz;
     float bloom = u.picture.tone.y;
     if (bloom > 0.0)
     {
         c += (glow.sample(glowSmplr, in.uv).xyz * bloom);
     }
-    float3 param = c;
-    float3 param_1 = exposed(param, u);
-    float3 param_2 = toneMapped(param_1);
-    out.result = float4(displayColor(param_2), 1.0);
+    float3 param_1 = c;
+    float3 param_2 = exposed(param_1, u);
+    float3 param_3 = toneMapped(param_2);
+    out.result = float4(displayColor(param_3), 1.0);
     return out;
 }
 "# }

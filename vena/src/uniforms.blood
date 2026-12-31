@@ -23,7 +23,7 @@ priv struct SunPart { direction: Vec4, light: Vec4 }
 priv fn uniforms(w: World, plan: RenderPlan, width: f32, height: f32) -> Uniforms {
     Uniforms {
         view: view_part(w,plan,width,height), air: air_part(w), sun: sun_part(w),
-        shadows: shadow_part(w,plan), lamps: lamp_part(plan), picture: picture_part(w), effects: effect_part(w),
+        shadows: shadow_part(w,plan), lamps: lamp_part(plan), picture: picture_part(w,plan), effects: effect_part(w),
     }
 }
 

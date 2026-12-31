@@ -50,7 +50,7 @@ priv struct Instance {
     base_roughness: Vec4,
     emission_metallic: Vec4,
     params: Vec4,
-    /// Normal scale, then free: see geometry.glsl.
+    /// Normal scale, then the first row in Moves.before or 0.
     maps: Vec4,
 }
 
@@ -125,6 +125,11 @@ pub struct RenderPlan {
     /// Two rows for each lamp, see frame/lamps.blood.
     priv lamps: Vec<Vec4>,
     priv clip: Mat4 = Mat4 {},
+    /// The camera of the last frame, or this one's when there is none.
+    priv before: Mat4 = Mat4 {},
+    priv moves: Moves = Moves {},
+    /// Set it during extract to have motion_pass draw the depth that shaders read.
+    priv wants_depth: bool = false,
     priv light_clip: Mat4 = Mat4 {},
     stats: Stats = Stats {},
 }
@@ -166,6 +171,10 @@ pub fn RenderPlan.extract(mut plan: RenderPlan, w: World, aspect: f32) {
     plan.color.reset(w.assets.mesh_count())
     plan.shadow.reset(w.assets.mesh_count())
     plan.clip = w.camera.clip(aspect)
+    plan.wants_depth = w.picture.show == .Depth
+    begin_moves(mut plan.moves,w.picture.show == .Motion)
+    plan.before = if plan.moves.clip is .Some(last) { last } else { plan.clip }
+    plan.moves.clip = .Some(plan.clip)
     plan.light_clip = w.sun.clip()
     let camera = Frustum.from_clip(plan.clip)
     let sun = Frustum.from_clip(plan.light_clip)
@@ -206,7 +215,10 @@ pub fn RenderPlan.extract(mut plan: RenderPlan, w: World, aspect: f32) {
             color: map_number(w.assets,m.texture), normal: map_number(w.assets,m.normal_texture),
             surface: map_number(w.assets,m.surface_texture), emission: map_number(w.assets,m.emission_texture),
         }
-        let item = Instance { model, base_roughness: color, emission_metallic: emission, params, maps: v4(if maps.normal != 0 { m.normal_scale } else { 0.0 },0.0,0.0,0.0) }
+        let earlier = if !plan.moves.on { 0u64 } else if joint > 0.0 { track_moves(mut plan.moves,w.renderables.owners[i],plan.palette[start..]) }
+            else { track_moves(mut plan.moves,w.renderables.owners[i],[model]) }
+        let normals = if maps.normal != 0 { m.normal_scale } else { 0.0 }
+        let item = Instance { model, base_roughness: color, emission_metallic: emission, params, maps: v4(normals,earlier.to_f32(),0.0,0.0) }
         if visible {
             plan.color.push(mesh, maps, faces, tris, item)
         }
