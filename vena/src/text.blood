@@ -11,11 +11,16 @@ priv const FACE_HEBREW: u64 = 3
 priv const FACE_ARABIC: u64 = 4
 priv const FACE_OWN: u64 = 5
 
+priv fn font_set(d: [view [u8]; 8]) -> FontSet {
+    FontSet { faces:[
+        read_face(d[0]),read_face(d[1]),read_face(d[2]),read_face(d[3]),read_face(d[4]),read_face(d[5]),read_face(d[6]),read_face(d[7]),
+    ] }
+}
+
+/// Lend the fonts to a piece of work. What it captures counts as kept, so the
+/// public functions, which callers hand parts of their own text, do without it.
 priv fn with_fonts<T>(own: [Vec<u8>], use_set: FontSet -> T) -> T {
-    use_set(FontSet { faces:[
-        read_face(SANS_FACE[..]),read_face(MONO_FACE[..]),read_face(DISPLAY_FACE[..]),read_face(HEBREW_FACE[..]),read_face(ARABIC_FACE[..]),
-        read_face(own[0][..]),read_face(own[1][..]),read_face(own[2][..]),
-    ] })
+    use_set(font_set([SANS_FACE[..],MONO_FACE[..],DISPLAY_FACE[..],HEBREW_FACE[..],ARABIC_FACE[..],own[0][..],own[1][..],own[2][..]]))
 }
 
 priv fn font_index(font: Font) -> u64 { match font { .Sans => 0, .Mono => 1, .Display => 2 } }
@@ -122,10 +127,9 @@ priv fn lay_line(set: FontSet, font: u64, loose: bool, text: str, mut steps: Vec
 /// How wide a line of text is, in the units of the canvas. Needs no window.
 pub fn Hud.measure(hud: Hud, text: str, style: Label) -> f32 {
     if text.is_empty() || !(style.size > 0.0) { return 0.0 }
-    with_fonts(hud.own) { set =>
-        let steps: Vec<f32> = []
-        line_width(lay_line(set,font_index(style.font),style.tracking != 0.0,text,mut steps),style)
-    }
+    let set = font_set([SANS_FACE[..],MONO_FACE[..],DISPLAY_FACE[..],HEBREW_FACE[..],ARABIC_FACE[..],hud.own[0][..],hud.own[1][..],hud.own[2][..]])
+    let steps: Vec<f32> = []
+    line_width(lay_line(set,font_index(style.font),style.tracking != 0.0,text,mut steps),style)
 }
 
 /// Replace the font behind one style with the bytes of a .ttf file. Characters
@@ -161,7 +165,8 @@ priv fn fits_break(c: u32) -> bool {
 pub fn Hud.wrap(hud: Hud, text: str, width: f32, style: Label) -> Vec<str> {
     let lines: Vec<str> = []
     if !(style.size > 0.0) { return lines }
-    with_fonts(hud.own) { set => for part in text.split("\n") { wrap_part(set,part,width,style,mut lines) } }
+    let set = font_set([SANS_FACE[..],MONO_FACE[..],DISPLAY_FACE[..],HEBREW_FACE[..],ARABIC_FACE[..],hud.own[0][..],hud.own[1][..],hud.own[2][..]])
+    for part in text.split("\n") { wrap_part(set,part,width,style,mut lines) }
     lines
 }
 

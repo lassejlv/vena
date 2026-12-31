@@ -127,6 +127,8 @@ test "a width follows size and tracking, and digits are all as wide" {
     assert (hud.measure("Start run",Label { size:30.0 })-3.0*one).abs() < 0.001
     assert (hud.measure("AB",Label { size:10.0,tracking:2.0 })-hud.measure("AB",Label { size:10.0 })-2.0).abs() < 0.001
     assert (hud.measure("ab",Label { size:10.0,font:.Mono })-12.0).abs() < 0.001
+    // Parts of a loop variable can be measured without a copy.
+    for word in "ab ab".split(" ") { assert hud.measure(word[0..1],Label {}) == hud.measure("a",Label {}) }
     for font in [Font.Sans,Font.Mono,Font.Display] {
         let zeros = hud.measure("0000",Label { font })
         for text in ["1111","4444","7777","9999"] { assert (hud.measure(text,Label { font })-zeros).abs() < 0.001 }
