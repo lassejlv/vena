@@ -379,3 +379,60 @@ test "the worker notices a changed file, and an edit in the meantime is not lost
         assert !w.scene_unsaved() && !w.scene_conflict() && w.scene_problem().is_empty()
     }
 }
+
+test "a game that is held still loads, and its own part between two frames opens the level" {
+    provide { std.sys.MemFs } {
+        write_loads("levels")?
+        let app = load_trip(false)?
+        for _i in 0..10 { app.step(1.0/60.0) }
+        let (tick,x) = (app.tick,load_trip_x(app))
+        app.world.hold = true
+        app.world.begin_load("levels/cistern.level.json")
+        let frames: u64 = 0
+        while app.world.scene_path() != "levels/cistern.level.json" {
+            assert frames < 5
+            app.world.poll_load(load_rules)
+            if app.world.loading() == .Some(1.0) { assert app.world.finish_load() }
+            app.step(1.0/60.0)
+            frames += 1
+        }
+        assert app.tick == tick && load_trip_x(app) == x && app.game.opened == 0
+        app.world.hold = false
+        for _i in 0..3 { app.step(1.0/60.0) }
+        assert app.tick > tick
+    }
+}
+
+priv fn load_and_save(mut w: World, at: str, desk: LoadDesk, line: SaveLine, slot: SaveSlot) needs { std.sys.Fs } {
+    let opened: u64 = 0
+    for i in 0u64..400000 {
+        if i%50 == 0 { w.saves.put(slot,1,"turn $i",at) }
+        w.begin_load(if opened%2 == 0 { "$at/cistern.level.json" } else { "$at/ruin.level.json" })
+        load_turn(mut w,desk,i)
+        save_turn(mut w.saves,line)
+        if w.finish_load() { opened += 1 }
+        if opened >= 12 && w.saves.stored >= 12 { break }
+    }
+    w.saves.put(slot,1,"the last one")
+    assert opened >= 12 && w.saves.stored >= 12 && w.saves.problem.is_empty()
+}
+
+test "one loop loads levels and saves beside the game, and the last save is there at the end" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let at = dir.path()
+        write_loads(at)?
+        let folder = "$at/saves"
+        let slot = SaveSlot.at(folder,"one")?
+        let w = load_world(at)?
+        let desk = open_desk(1)
+        let line = open_save_line(folder)
+        load_and_save(mut w,at,desk,line,slot)
+        let last = close_save_line(move line)
+        close_desk(move desk)
+        leave_desk(mut w)
+        save_rest(mut w.saves,last)
+        assert slot.read(1,{ _version, _body => .None }) == SaveResult.Loaded("the last one")
+    }
+}

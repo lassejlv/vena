@@ -113,10 +113,10 @@ vena.run_live(mut app, rules, title: "Orbit")?
 ```blood
 // main and everything between it and this call: needs { .., std.sys.Threads }
 // package.blood: .Scheduler in caps
-vena.run_game(mut app,rules,title: "Orbit")?
+vena.run_game(mut app,rules,title: "Orbit") { _a, _input => () }?
 ```
 
-`run_game` is `run_live` with a worker. It reads, decodes and checks levels on threads of their own and copies them to the GPU in portions. The keys and live reload use it too. Without a thread to spare it does the work itself, with the same result.
+`run_game` is `run_live` with a worker. It reads, decodes and checks levels on threads of their own and copies them to the GPU in portions. The keys and live reload use it too. It also writes [saves](saving.md) on a thread, and the block at the end is the game's own part between two frames, for [screens around the game](interface.md). Without a thread to spare it does the work itself, with the same result.
 
 ```blood
 priv fn travel(mut w: vena.World, mut g: Game, _f: vena.Frame) {     // a .FixedUpdate system
@@ -133,6 +133,7 @@ priv fn travel(mut w: vena.World, mut g: Game, _f: vena.Frame) {     // a .Fixed
 | `finish_load()` | Swap now if the level is ready. True when it did |
 | `finish_load(true)` | The first call returns false. No tick runs until the level is ready, and the call in the next tick swaps. Frames and `Update` go on, so a loading screen can move |
 | `cancel_load()` | Give up |
+| `World.hold` | Loading goes on while a title, a pause or a journey holds the ticks. Call `finish_load()` from the block of `run_game` then |
 | `poll_load(rules)` | Do the work here and now, for a headless test or a loop of your own. Call it between frames |
 
 **What the swap does.** It happens between two pictures. Every object of the old level goes and its meshes and textures are released. What the game spawned stays as it is, with its body, children and joints to each other. The game puts the player where the new level wants it. Meshes and textures that the game added with `assets.add_mesh` or `add_texture` belong to the game and stay too.

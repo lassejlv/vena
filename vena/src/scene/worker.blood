@@ -231,24 +231,42 @@ priv fn watch_beside(mut w: World, desk: LoadDesk) {
     let _ = desk.jobs.send(LoadJob.Watch {files:move files})
 }
 
-/// Like run_live, but levels are read, decoded and checked on worker threads and
-/// reach the GPU in portions, so neither begin_load, the level keys nor a changed
-/// file holds up a frame. The game needs the .Scheduler capability for it.
-pub fn run_game<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<EngineError>, options: Window)
+/// The way to run a game. It is run_live with threads beside it:
+///
+/// - Levels are read, decoded and checked on a worker and reach the GPU in portions,
+///   so neither begin_load, the level keys nor a changed file holds up a frame.
+/// - What the game puts in World.saves is written on another, into slots of
+///   World.saves.folder. The last save is on the disk before this returns.
+/// - `between` is the game's own part between two frames, after the input came in
+///   and before App.step. It may use files and clocks, set World.hold for a title or
+///   a pause, and call finish_load. Loading goes on while the game is held.
+///
+/// The game needs the .Scheduler capability and std.sys.Threads for it.
+pub fn run_game<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<EngineError>, options: Window, between: (mut App<G>, Input) -> () from {})
     needs { Platform, std.sys.Fs, std.sys.Threads } fails { EngineError } {
+    let folder = app.world.saves.folder.clone()
     let desk = open_desk(decode_helpers())
-    let result = try play_host(mut app,rules,desk,options)
+    let line = open_save_line(folder)
+    let result = try play_host(mut app,rules,desk,line,options,between)
+    let last = close_save_line(move line)
     close_desk(move desk)
     leave_desk(mut app.world)
+    if !folder.is_empty() { save_rest(mut app.world.saves,last) }
     result?
 }
 
 // Apart from what has to end after it, because Blood 0.0.26 otherwise reports a
 // false UseUninit when run_game is built.
-priv fn play_host<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<EngineError>, desk: LoadDesk, options: Window)
-    needs { Platform, std.sys.Fs } fails { EngineError } {
+priv fn play_host<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<EngineError>, desk: LoadDesk, line: SaveLine, options: Window,
+    between: (mut App<G>, Input) -> () from {}) needs { Platform, std.sys.Fs } fails { EngineError } {
     let keys = options.level_keys
-    run_host(mut app,options) { a, input => level_frame(mut a.world,rules,desk,input,keys,std.perf.now_ns()) }?
+    run_host(mut app,options) { a, input =>
+        level_frame(mut a.world,rules,desk,input,keys,std.perf.now_ns())
+        save_turn(mut a.world.saves,line)
+        between(mut a,input)
+        // Without level keys there is nobody to mend a level. The game has read the problem by now.
+        if !keys { a.world.scene.files.problem = "" }
+    }?
 }
 
 /// What was still under way is gone with the worker.

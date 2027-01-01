@@ -16,7 +16,7 @@ priv struct SceneScreen {
 /// files between frames and handles the level keys, so systems and App.step
 /// never touch the file system. Rules check each version before it loads.
 /// Everything happens on the main thread, and a large level stops the picture
-/// while it loads. run_game does the same beside the game.
+/// while it loads. run_game does the same beside the game, and more.
 pub fn run_live<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<EngineError>, options: Window)
     needs { Platform, std.sys.Fs } fails { EngineError } {
     let keys = options.level_keys

@@ -14,17 +14,18 @@ priv fn checkpoint(mut w: vena.World, mut g: Game, _f: vena.Frame) {
 }
 ```
 
-Open the game with `run_saving` instead of `run_live`. It writes beside the game, on a thread of its own, and finishes the last save after the window closes.
+Open the game with `run_game` and name the folder. It writes beside the game, on a thread of its own, and finishes the last save after the window closes.
 
 ```blood
 let .Some(folder) = vena.save_folder("vigil") else { .. }      // no home folder: play without saving
 let slot = vena.SaveSlot.at(folder,"one")?
 let found = slot.read(VERSION,migrate)
 // .. build the app from what was found ..
-vena.run_saving(mut app,rules,folder,title: "Vigil")?
+app.world.saves.folder = folder
+vena.run_game(mut app,rules,title: "Vigil") { _a, _input => () }?
 ```
 
-The game's `main` provides `std.tasks.PoolTasks`, and its `package.blood` has `.Scheduler` in `caps`.
+The game's `main` has `std.sys.Threads` in `needs`, and its `package.blood` has `.Scheduler` in `caps`. The same call [loads levels beside the game](levels.md#load-a-level-while-the-game-runs).
 
 | In `World.saves` | Meaning |
 |---|---|
@@ -36,7 +37,7 @@ The game's `main` provides `std.tasks.PoolTasks`, and its `package.blood` has `.
 | `stored` | How many saves reached the disk since the start |
 | `settle()` | Write everything now and wait for it. For tests and for a game with its own loop |
 
-A save that failed is tried again when the game ends, unless a newer one took its place. Without `run_saving` or `settle`, nothing is written.
+A save that failed is tried again when the game ends, unless a newer one took its place. Without a folder in `run_game`, or `settle`, nothing is written.
 
 `SaveSlot.write` saves at once and waits for the disk. Use it outside the frame loop.
 

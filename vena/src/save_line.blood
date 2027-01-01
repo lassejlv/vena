@@ -16,6 +16,9 @@ pub struct SaveDesk {
     problem: str = "",
     /// How many saves reached the disk since the game started.
     stored: u64 = 0,
+    /// Where run_game keeps the saves, see save_folder. It holds this folder's lock
+    /// from start to end. Empty means that nothing is saved.
+    folder: str = "",
 }
 
 /// Saves `body` soon. Only the newest save of each slot waits, so a game may
@@ -86,6 +89,12 @@ priv fn save_news() -> std.sync.Channel<SaveNews> { std.sync.Channel.new(8) }
 /// The thread beside the game. It holds the folder's lock for as long as the
 /// game runs, so a second copy of the game is told that it cannot save.
 priv fn save_writer(jobs: std.sync.Channel<SaveJob>, news: std.sync.Channel<SaveNews>, folder: str) needs { std.sys.Fs } {
+    let out = news.sink()
+    jobs.with_receiver { r => save_work(r,out,folder) }
+    std.sync.Sink.release(move out)
+}
+
+priv fn save_work(jobs: std.sync.Receiver<SaveJob>, news: std.sync.Sink<SaveNews>, folder: str) needs { std.sys.Fs } {
     let busy = ""
     let lock = save_hold(folder,mut busy)
     defer save_unlock(move lock)
@@ -105,33 +114,61 @@ priv fn save_serve(mut d: SaveDesk, jobs: std.sync.Channel<SaveJob>, news: std.s
     d.flying = jobs.try_send(job) is .Ok(_)
 }
 
-/// run_live for a game that saves. What the game puts in World.saves is written
-/// beside it, into slots of `folder`. When the window closes, what still waits
-/// is written before this returns. The game provides std.tasks.PoolTasks and has
-/// .Scheduler in its caps.
-pub fn run_saving<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<EngineError>, folder: str, options: Window)
-    needs { Platform, std.sys.Fs, std.tasks.Tasks } fails { EngineError } {
-    let keys = options.level_keys
-    let jobs = save_jobs()
-    let news = save_news()
-    let result: Result<(), EngineError> = .Ok(())
-    scope {
-        let writer = fork { save_writer(jobs,news,folder) }
-        result = try run_host(mut app,options) { a, input =>
-            scene_frame(mut a.world,rules,input,keys,std.perf.now_ns())
-            save_serve(mut a.world.saves,jobs,news)
-        }
-        std.sync.Channel.close(jobs)
-        writer.join_ok()
+/// The host's side of the thread that saves.
+priv linear struct SaveLine { jobs: std.sync.Channel<SaveJob>, news: std.sync.Channel<SaveNews>, writer: Option<std.sys.Thread<bool>> }
+priv linear struct SaveBench { jobs: std.sync.Receiver<SaveJob>, news: std.sync.Sink<SaveNews>, folder: str }
+
+priv fn close_save_bench(move b: SaveBench) {
+    let SaveBench { jobs, news, .. } = move b
+    std.sync.Receiver.release(move jobs)
+    std.sync.Sink.release(move news)
+}
+
+/// Without a folder, nothing is saved and there is no thread.
+priv fn open_save_line(folder: str) -> SaveLine needs { std.sys.Fs, std.sys.Threads } {
+    let (jobs,news) = (save_jobs(),save_news())
+    if folder.is_empty() { return SaveLine { jobs: move jobs, news: move news, writer: .None } }
+    let input = jobs.with_receiver { r => r.share() }
+    let bench = SaveBench { jobs: move input, news: news.sink(), folder: folder.clone() }
+    let started = std.sys.Thread.spawn(move bench) { move b =>
+        save_work(b.jobs,b.news,b.folder)
+        close_save_bench(move b)
+        true
     }
-    save_finish(mut app.world.saves,news)
+    let writer: Option<std.sys.Thread<bool>> = match move started {
+        .Ok(thread) => .Some(move thread),
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move refused
+            close_save_bench(move arg)
+            .None
+        },
+    }
+    SaveLine { jobs: move jobs, news: move news, writer: move writer }
+}
+
+/// Between two frames.
+priv fn save_turn(mut d: SaveDesk, line: SaveLine) { if line.writer is .Some(_) { save_serve(mut d,line.jobs,line.news) } }
+
+/// Wait for the thread. Returns what it still had to say.
+priv fn close_save_line(move line: SaveLine) -> Vec<SaveNews> {
+    let SaveLine { jobs, news, writer } = move line
+    std.sync.Channel.close(jobs)
+    if move writer is .Some(thread) { let _ = std.sys.Thread.join(move thread) }
     std.sync.Channel.release(move jobs)
+    let last: Vec<SaveNews> = []
+    while news.try_recv() is .Ok(heard) { last.push(move heard) }
     std.sync.Channel.release(move news)
-    result?
+    last
 }
 
 /// Everything that is left, after the thread has ended.
 priv fn save_finish(mut d: SaveDesk, news: std.sync.Channel<SaveNews>) needs { std.sys.Fs } {
-    while news.try_recv() is .Ok(heard) { desk_hear(mut d,heard) }
+    let last: Vec<SaveNews> = []
+    while news.try_recv() is .Ok(heard) { last.push(move heard) }
+    save_rest(mut d,last)
+}
+
+priv fn save_rest(mut d: SaveDesk, last: [SaveNews]) needs { std.sys.Fs } {
+    for heard in last { desk_hear(mut d,heard) }
     if d.problem != SAVE_BUSY { d.settle() }
 }
