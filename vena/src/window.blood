@@ -107,6 +107,8 @@ priv fn mac_typing(mut d: Desktop, mut typing: HostText, wanted: bool) needs { P
     let view = mac_writer(mut d)
     Platform.set_view_text(view,ns(""))
     let _ = Platform.first_responder(d.window,if wanted { .Some(view) } else { .None })
+    // Without this the first key after it writes nothing.
+    if wanted { Platform.update_windows(d.app) }
 }
 
 /// True when the key only went into a letter that is not finished, or changed one.
