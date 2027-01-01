@@ -111,18 +111,22 @@ pub fn Editor.tell(mut ed: Editor, text: str, bad: bool) { edit_tell(mut ed,text
 /// What happens between two frames, with or without a window.
 priv fn edit_between<H: std.Storable>(mut a: App<EditDesk>, mut games: Vec<App<H>>, input: Input, dt: f64, kit: EditKit<H>, rules: fn(Scene) -> Option<EngineError>,
     open: (str) -> Result<App<H>,EngineError> from {}, beside: (mut Editor) -> () from {}) needs { std.sys.Fs } {
+    let quiet = input
     if !games.is_empty() {
         let leave = (input.down(.Control) && input.just_pressed(.P)) || (kit.escape && input.just_pressed(.Escape))
         // Its own way out leads back here as well.
         if leave || a.world.exit_requested {
             games.clear()
             edit_stop(mut a)
+            // The key that ended the game does nothing in the editor.
+            quiet.release_all()
+            quiet.clear_edges()
         } else {
             for game in mut games { edit_step_game(mut a.world,mut a.game,mut game,dt,input) }
             return
         }
     }
-    a.game.editor.frame(mut a.world,input,dt.to_f32().min(0.1),rules)
+    a.game.editor.frame(mut a.world,quiet,dt.to_f32().min(0.1),rules)
     beside(mut a.game.editor)
     if a.game.editor.play { edit_start(mut a,mut games,kit,open) }
 }

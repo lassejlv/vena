@@ -504,9 +504,11 @@ test "play the level as it is now, and come back to the edit as it was" {
         assert app.world.transforms.get(games[0].game.body) is .Some(p) && p.translation.z < -2.0 && p.translation.y > 1.5
 
         input.release_all()
+        input.clear_edges()
         input.set(.Escape,true)
         edit_between(mut app,mut games,input,1.0/60.0,kit,any_scene,{ p => try edit_walk(p) },{ _ed => () })
-        assert games.is_empty() && app.game.editor.session.doc == edit && app.game.editor.session.view.picked == ["b"]
+        assert games.is_empty() && app.game.editor.session.doc == edit
+        assert app.game.editor.session.view.picked == ["b"]
         assert app.world.len() == count && app.world.camera.eye == camera.eye && !app.world.capture_pointer
         assert app.world.scene_entity("b") is .Some(e) && app.world.transforms.get(e) is .Some(t) && t.translation == v3(5.0,6.0,0.0)
         assert app.game.editor.session.undo() is .Some(_) && !app.game.editor.session.dirty()
