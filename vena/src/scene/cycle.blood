@@ -62,15 +62,14 @@ pub fn time_loads<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<E
     defer close_desk(move desk)
     let samples: Vec<LoadSample> = []
     app.start()
-    for _i in 0..cfg.warmup { let _ = time_frame(mut app,mut stage,rules,desk,"",beside)? }
+    for _i in 0..cfg.warmup { let _ = time_frame(mut app,mut stage,rules,desk,"",false,beside)? }
     for i in 0..loads {
         let path = paths[i%paths.len()].clone()
         let sample = LoadSample {}
         let after: u64 = 0
         while after < 11 {
-            let ask = if sample.frames.is_empty() { path.clone() } else { "" }
             let revision = app.world.scene_revision()
-            let (ms,driver,sent) = time_frame(mut app,mut stage,rules,desk,ask,beside)?
+            let (ms,driver,sent) = time_frame(mut app,mut stage,rules,desk,path,sample.frames.is_empty(),beside)?
             if app.world.scene_revision() != revision { sample.swap = sample.frames.len() }
             if app.world.loading() is .None { after += 1 }
             sample.frames.push(ms)
@@ -88,12 +87,12 @@ pub fn time_loads<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<E
     samples
 }
 
-priv fn time_frame<G: std.Storable>(mut app: App<G>, mut stage: ReviewStage, rules: fn(Scene) -> Option<EngineError>, desk: LoadDesk, ask: str, beside: bool)
+priv fn time_frame<G: std.Storable>(mut app: App<G>, mut stage: ReviewStage, rules: fn(Scene) -> Option<EngineError>, desk: LoadDesk, path: str, ask: bool, beside: bool)
     -> (f64,f64,u64) needs { Platform, std.sys.Fs } fails { EngineError } {
     stage_room(mut stage,true)?
     let start = std.perf.now_ns()
     let input = Input {aspect:stage.width.to_f32()/stage.height.to_f32()}
-    if !ask.is_empty() { if beside { app.world.begin_load(ask) } else { app.world.load_scene(ask,rules)? } }
+    if ask { if beside { app.world.begin_load(path) } else { app.world.load_scene(path,rules)? } }
     level_frame(mut app.world,rules,desk,input,false,start)
     let _ = app.world.finish_load()
     app.step(1.0/60.0,input)
