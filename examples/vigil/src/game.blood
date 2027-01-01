@@ -23,6 +23,8 @@ pub struct Vigil {
     actions: vena.Actions = default_actions(),
     settings: vena.Settings = vena.Settings {},
     menu: vena.Menu = choices_menu(),
+    /// The screens around the game. No tick reads this.
+    flow: Flow = Flow {},
     /// The mouse should belong to the game. World.capture_pointer takes this.
     pointer: bool = false,
     revision: u64 = 0,

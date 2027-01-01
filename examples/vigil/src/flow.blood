@@ -1,0 +1,205 @@
+namespace vigil
+
+/// What the player is in, above the encounter.
+@derive(Copy, Eq, Show)
+pub enum VigilStage { Title, Playing, Paused, Travelling, Credits }
+
+/// A page over the stage. Closing it leads back to the stage.
+@derive(Copy, Eq, Show)
+pub enum Page {
+    None,
+    /// Text size and subtitles, offered once, before anybody speaks.
+    Reading,
+    Settings,
+    /// A new game while there is an old one.
+    Replace,
+    /// Something went wrong. Flow.troubles says what.
+    Trouble,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Trip { New, Continue, Onward, Home }
+
+@derive(Copy, Eq, Show)
+pub enum Trouble {
+    /// The saved game cannot be read, and there is no older copy.
+    SaveLost,
+    /// An older copy of it took its place.
+    SaveOlder,
+    /// The player's settings or controls cannot be read.
+    Choices,
+    /// A level is missing or damaged.
+    NoLevel,
+    /// The game could not be written.
+    NotSaved,
+}
+
+/// Everything that can happen to the stages: what the player chose, and what came about.
+@derive(Copy, Eq, Show)
+pub enum Said {
+    Continue, NewGame, Replace, Settings, Quit, Resume, Back, Leave, Retry, Home, Close,
+    Pause, Away, Here, PadLost, PadFound, Arrived, Stuck, Unsaved, Onward, Ended,
+}
+
+/// What has to be done about it. Files and the world are only touched there.
+@derive(Copy, Eq, Show)
+pub enum Deed {
+    None,
+    /// Set out on Flow.trip.
+    Travel,
+    /// Put the last checkpoint back.
+    Return,
+    /// Write the settings and controls.
+    KeepChoices,
+    /// Write where the player is, at the start of a chapter.
+    Mark,
+    /// There is nothing left to continue.
+    Finish,
+    /// Write where the player is, then quit. Says Unsaved if that fails.
+    Leave,
+    Quit,
+}
+
+/// The stages and everything that the screens show. The simulation never reads
+/// it: while the stage is not Playing, App.step has no ticks.
+pub struct Flow {
+    /// Off in a recording, a playback, the autopilot and with --level.
+    on: bool = false,
+    stage: VigilStage = .Playing,
+    page: Page = .None,
+    trip: Trip = .New,
+    troubles: Vec<Trouble> = [],
+    /// What Continue leads to. It is what the file holds.
+    saved: Option<Progress> = .None,
+    /// The window has lost focus, or the controller in use is gone.
+    away: bool = false,
+    gone: bool = false,
+
+    /// The open screen, and the row that was chosen last.
+    menu: vena.Menu = no_menu(),
+    chosen: str = "",
+    chapters: Vec<Chapter> = [],
+    /// The chapter that the world holds now, and the one that the trip leads to.
+    here: u64 = 0,
+    goal: u64 = 0,
+    going: Going = Going {},
+    /// This run has something in the file.
+    marked: bool = false,
+    /// The last write failed.
+    unsaved: bool = false,
+    reached: u64 = 0,
+    /// Seconds and defeats of this game, over all its chapters and days.
+    seconds: f64 = 0.0,
+    defeats: u64 = 0,
+
+    // Only for the eyes and ears.
+    veil: f32 = 0.0,
+    sound: f32 = 1.0,
+    glide: f32 = 0.0,
+    card: f32 = 0.0,
+    /// How far the credits have run, and how far they go.
+    roll: f32 = 0.0,
+    length: f32 = std.f32.INFINITY,
+
+    // Between the host and the menus, which count in ticks.
+    input: vena.Input = vena.Input.new(),
+    carry: f32 = 0.0,
+    last: u64 = 0,
+    pad: bool = false,
+    /// The player has pressed something.
+    used: bool = false,
+}
+
+/// Where a start of the game leads: the offer to a new player, then whatever
+/// went wrong with the files, then the title.
+pub fn Flow.open(mut f: Flow, new_player: bool) {
+    f.on = true
+    f.stage = .Title
+    f.page = if new_player { .Reading } else if f.troubles.is_empty() { .None } else { .Trouble }
+}
+
+priv fn travel(mut f: Flow, trip: Trip) -> Deed {
+    f.stage = .Travelling
+    f.page = .None
+    f.trip = trip
+    // Whoever chose this has something in their hands.
+    f.gone = false
+    .Travel
+}
+
+/// The next thing that went wrong, or back to the stage.
+priv fn next_page(mut f: Flow) -> Deed {
+    f.page = if f.troubles.is_empty() { .None } else { .Trouble }
+    .None
+}
+
+/// The whole table of stages. It touches nothing but the flow itself, and what
+/// does not belong to a stage changes nothing there.
+pub fn Flow.hear(mut f: Flow, said: Said) -> Deed {
+    match said {
+        .Away => f.away = true,
+        .Here => f.away = false,
+        .PadLost => f.gone = true,
+        .PadFound => f.gone = false,
+        _ => {},
+    }
+    match f.stage {
+        .Title => f.on_title(said),
+        .Playing => match said {
+            .Pause | .Away | .PadLost => { f.stage = .Paused; .None },
+            .Onward => travel(mut f,.Onward),
+            .Ended => { f.stage = .Credits; .Finish },
+            _ => .None,
+        },
+        .Paused => f.on_pause(said),
+        .Travelling => match (f.page,said) {
+            (.None,.Arrived) => {
+                f.stage = if f.trip == .Home { .Title } else if f.away || f.gone { .Paused } else { .Playing }
+                if f.trip == .Onward { .Mark } else { .None }
+            },
+            (.None,.Stuck) => {
+                // The title works with any level behind it, so this way always ends there.
+                if f.trip == .Home { f.stage = .Title; return .None }
+                f.troubles = [.NoLevel]
+                next_page(mut f)
+            },
+            (.Trouble,.Retry) => { let trip = f.trip; f.troubles.clear(); travel(mut f,trip) },
+            (.Trouble,.Home | .Close) => { f.troubles.clear(); travel(mut f,.Home) },
+            _ => .None,
+        },
+        .Credits => if said is .Close | .Home { travel(mut f,.Home) } else { .None },
+    }
+}
+
+priv fn Flow.on_title(mut f: Flow, said: Said) -> Deed {
+    match (f.page,said) {
+        (.None,.Continue) => if f.saved is .Some(_) { travel(mut f,.Continue) } else { .None },
+        (.None,.NewGame) => if f.saved is .Some(_) { f.page = .Replace; .None } else { travel(mut f,.New) },
+        (.None,.Settings) => { f.page = .Settings; .None },
+        (.None,.Quit) => .Quit,
+        (.Reading,.Close) => { let _ = next_page(mut f); .KeepChoices },
+        (.Settings,.Close) => { f.page = .None; .KeepChoices },
+        (.Replace,.Replace) => travel(mut f,.New),
+        (.Replace,.Close) => { f.page = .None; .None },
+        (.Trouble,.Close) => {
+            if !f.troubles.is_empty() { let _ = f.troubles.remove(0) catch { std.NotFound {} => return .None } }
+            next_page(mut f)
+        },
+        _ => .None,
+    }
+}
+
+priv fn Flow.on_pause(mut f: Flow, said: Said) -> Deed {
+    match (f.page,said) {
+        (.None,.Resume | .Close) => { f.stage = .Playing; f.gone = false; .None },
+        (.None,.Back) => { f.stage = .Playing; f.gone = false; .Return },
+        (.None,.Settings) => { f.page = .Settings; .None },
+        (.None,.Leave) => .Leave,
+        (.None,.Unsaved) => { f.troubles = [.NotSaved]; next_page(mut f) },
+        (.Settings,.Close) => { f.page = .None; .KeepChoices },
+        (.Trouble,.Retry) => { f.troubles.clear(); f.page = .None; .Leave },
+        (.Trouble,.Close) => { f.troubles.clear(); next_page(mut f) },
+        (.Trouble,.Quit) => .Quit,
+        _ => .None,
+    }
+}

@@ -229,3 +229,38 @@ test "long translated labels wrap inside the panel at every size" {
         }
     }
 }
+
+test "a menu with a sentence, without a panel or in the corner stays in the safe area and apart" {
+    for place in [MenuPlace.Middle,.Left,.Corner] {
+        for aspect in UI_SHAPES {
+            for text in [1.0f32,1.25,1.5,2.0] {
+                let b = menu_bench()
+                b.menu = Menu.new("Gespeichertes Spiel",[MenuRow { id: "on", label: "Zur\u{fc}ck zum Titelbild" },MenuRow { id: "off", label: "Ohne Speichern beenden", danger: true }])
+                b.menu.body = if place == .Corner { "" } else { "Die Datei ist besch\u{e4}digt, und die Kopie daneben auch. Ein neues Spiel f\u{e4}ngt von vorn an." }
+                b.menu.place = place
+                b.menu.width = 420.0
+                b.menu.resets = false
+                b.menu.show()
+                b.screen = Screen { aspect, text }
+                for row in 0..2 {
+                    b.menu.row = row
+                    b.hud.clear()
+                    b.menu.draw(mut b.hud,b.actions,b.screen,.Gamepad)
+                    ui_tidy(b.hud,b.screen.safe())
+                    let p = menu_place(b)
+                    for r in p.rows { assert r.rect.x >= b.screen.safe().x-0.01 && r.rect.x+r.rect.z <= b.screen.safe().x+b.screen.safe().z+0.01 }
+                    if place == .Middle { for scene in UI_SCENES { assert ui_contrast(b.hud,scene) > 4.5 } }
+                }
+            }
+        }
+    }
+}
+
+test "a menu that does not close only leads on through its rows" {
+    for out in [Control.Key(.Escape),.Pad(.East),.Pad(.Start),.Key(.C)] {
+        let b = menu_bench()
+        b.menu.closes = false
+        assert menu_tap(mut b,out) == .None && b.menu.open
+        assert !(menu_place(b).hints.any { h => h.does == .Close }) && menu_tap(mut b,.Key(.Return)) == .Chosen("resume")
+    }
+}

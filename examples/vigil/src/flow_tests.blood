@@ -1,0 +1,149 @@
+namespace vigil
+
+priv const ALL_SAID: [Said; 21] = [.Continue,.NewGame,.Replace,.Settings,.Quit,.Resume,.Back,.Leave,.Retry,.Home,.Close,
+    .Pause,.Away,.Here,.PadLost,.PadFound,.Arrived,.Stuck,.Unsaved,.Onward,.Ended]
+
+/// Where the player can be. Nothing else can be reached.
+priv const PLACES: [(VigilStage,Page); 12] = [
+    (.Title,.None),(.Title,.Reading),(.Title,.Settings),(.Title,.Replace),(.Title,.Trouble),
+    (.Playing,.None),(.Paused,.None),(.Paused,.Settings),(.Paused,.Trouble),
+    (.Travelling,.None),(.Travelling,.Trouble),(.Credits,.None),
+]
+
+/// Every step of the game: from, what happens, to, and what is done about it. What is
+/// not in here changes nothing. Saved games, troubles and trips that matter are below.
+priv const STEPS: [(VigilStage,Page,Said,VigilStage,Page,Deed); 31] = [
+    (.Title,.None,.Continue,.Travelling,.None,.Travel),
+    (.Title,.None,.NewGame,.Title,.Replace,.None),
+    (.Title,.None,.Settings,.Title,.Settings,.None),
+    (.Title,.None,.Quit,.Title,.None,.Quit),
+    (.Title,.Reading,.Close,.Title,.None,.KeepChoices),
+    (.Title,.Settings,.Close,.Title,.None,.KeepChoices),
+    (.Title,.Replace,.Replace,.Travelling,.None,.Travel),
+    (.Title,.Replace,.Close,.Title,.None,.None),
+    (.Title,.Trouble,.Close,.Title,.None,.None),
+    (.Playing,.None,.Pause,.Paused,.None,.None),
+    (.Playing,.None,.Away,.Paused,.None,.None),
+    (.Playing,.None,.PadLost,.Paused,.None,.None),
+    (.Playing,.None,.Onward,.Travelling,.None,.Travel),
+    (.Playing,.None,.Ended,.Credits,.None,.Finish),
+    (.Paused,.None,.Resume,.Playing,.None,.None),
+    (.Paused,.None,.Close,.Playing,.None,.None),
+    (.Paused,.None,.Back,.Playing,.None,.Return),
+    (.Paused,.None,.Settings,.Paused,.Settings,.None),
+    (.Paused,.None,.Leave,.Paused,.None,.Leave),
+    (.Paused,.None,.Unsaved,.Paused,.Trouble,.None),
+    (.Paused,.Settings,.Close,.Paused,.None,.KeepChoices),
+    (.Paused,.Trouble,.Retry,.Paused,.None,.Leave),
+    (.Paused,.Trouble,.Close,.Paused,.None,.None),
+    (.Paused,.Trouble,.Quit,.Paused,.Trouble,.Quit),
+    (.Travelling,.None,.Arrived,.Playing,.None,.None),
+    (.Travelling,.None,.Stuck,.Travelling,.Trouble,.None),
+    (.Travelling,.Trouble,.Retry,.Travelling,.None,.Travel),
+    (.Travelling,.Trouble,.Home,.Travelling,.None,.Travel),
+    (.Travelling,.Trouble,.Close,.Travelling,.None,.Travel),
+    (.Credits,.None,.Close,.Travelling,.None,.Travel),
+    (.Credits,.None,.Home,.Travelling,.None,.Travel),
+]
+
+priv fn flow_at(stage: VigilStage, page: Page) -> Flow {
+    Flow { on: true, stage, page, trip: .Continue, saved: .Some(Progress { chapter: "ruin" }),
+        troubles: if page == .Trouble { [if stage == .Paused { .NotSaved } else if stage == .Travelling { .NoLevel } else { .SaveOlder }] } else { [] }, chapters: chapters() }
+}
+
+test "the stages, as a table of every place and everything that can happen there" {
+    for (stage,page) in PLACES {
+        for said in ALL_SAID {
+            let want = (stage,page,Deed.None)
+            for s in STEPS { if s.0 == stage && s.1 == page && s.2 == said { want = (s.3,s.4,s.5) } }
+            let f = flow_at(stage,page)
+            let deed = f.hear(said)
+            assert (f.stage,f.page,deed) == want
+            assert (f.page == .Trouble) == !f.troubles.is_empty()
+        }
+    }
+}
+
+test "what a place remembers decides the rest" {
+    // Without an old game there is nothing to continue and nothing to ask.
+    let f = flow_at(.Title,.None)
+    f.saved = .None
+    assert f.hear(.Continue) == .None && f.stage == .Title
+    assert f.hear(.NewGame) == .Travel && f.stage == .Travelling && f.trip == .New
+    // Two things went wrong: one page after the other, the offer to a new player first.
+    let two = Flow { troubles: [.Choices,.SaveLost] }
+    two.open(true)
+    assert two.page == .Reading && two.hear(.Close) == .KeepChoices && two.page == .Trouble && two.troubles == [.Choices,.SaveLost]
+    assert two.hear(.Close) == .None && two.troubles == [.SaveLost] && two.page == .Trouble
+    assert two.hear(.Close) == .None && two.page == .None && two.stage == .Title
+    // The next chapter is written when the player gets there. Going home ends in the title, also without a level.
+    let on = flow_at(.Playing,.None)
+    assert on.hear(.Onward) == .Travel && on.trip == .Onward && on.hear(.Arrived) == .Mark && on.stage == .Playing
+    for end in [Said.Arrived,.Stuck] {
+        let home = flow_at(.Credits,.None)
+        assert home.hear(.Close) == .Travel && home.trip == .Home && home.hear(end) == .None && home.stage == .Title && home.page == .None
+    }
+    // Whoever looks away while it is dark, or loses the controller, comes back to a pause.
+    for loss in [Said.Away,.PadLost] {
+        let lost = flow_at(.Travelling,.None)
+        assert lost.hear(loss) == .None && lost.stage == .Travelling && lost.hear(.Arrived) == .None && lost.stage == .Paused
+    }
+    let back = flow_at(.Travelling,.None)
+    let _ = back.hear(.Away)
+    let _ = back.hear(.Here)
+    assert back.hear(.Arrived) == .None && back.stage == .Playing
+}
+
+test "no other place can be reached, and every screen has a way on" {
+    let seen: Vec<(VigilStage,Page)> = [(.Title,.None),(.Title,.Reading),(.Title,.Trouble)]
+    let i: u64 = 0
+    while i < seen.len() {
+        for said in ALL_SAID {
+            for trip in [Trip.New,.Continue,.Onward,.Home] {
+                let f = flow_at(seen[i].0,seen[i].1)
+                f.trip = trip
+                let _ = f.hear(said)
+                if !(seen.any { s => s == (f.stage,f.page) }) { seen.push((f.stage,f.page)) }
+            }
+        }
+        i += 1
+    }
+    assert seen.len() == PLACES.len()
+    for place in PLACES { assert seen.contains(place) }
+    provide { std.sys.SystemFs, vena.Platform } {
+        let app = game("$LEVELS/$LEVEL",false)?
+        for (stage,page) in PLACES {
+            app.game.flow = flow_at(stage,page)
+            let menu = screen_menu(app.game,false)
+            assert menu.open == !(stage is .Playing | .Travelling && page == .None)
+            for r in menu.rows {
+                if !(r.kind is .Action) { continue }
+                let f = flow_at(stage,page)
+                assert said_of(r.id) is .Some(said) && (f.hear(said) != .None || f.stage != stage || f.page != page)
+            }
+            // Esc and B do something wherever the menu says so.
+            let f = flow_at(stage,page)
+            if menu.open && menu.closes { assert f.hear(.Close) != .None || f.stage != stage || f.page != page }
+        }
+    }
+}
+
+test "the credits name everyone whose licence asks for it" {
+    provide { std.sys.SystemFs } {
+        let all = std.text.join([c.1.clone() for c in CREDITS]," ")
+        let fonts: u64 = 0
+        for line in std.sys.Fs.read_text("vena/fonts/LICENSE.md")?.split("\n") {
+            if !line.starts_with("- ") { continue }
+            let pair = std.text.split_once(line[2..],": ")?
+            let notice = std.text.split_once(pair.after," (")?
+            assert all.contains(pair.before) && all.contains(notice.before) && all.contains(std.text.replace(notice.after,")",""))
+            fonts += 1
+        }
+        assert fonts == 4
+        for name in ["SIL Open Font License, Version 1.1","Anomaly. MIT License","Unicode, Inc.","Sam Lantinga"] { assert all.contains(name) }
+        // The files that scripts/notices.sh puts beside every game.
+        for word in std.text.replace(std.sys.Fs.read_text("scripts/notices.sh")?,"\"","\n").split("\n") {
+            if word.starts_with("$$dest/") { let name = word[6..]; if !name.is_empty() { assert all.contains(name) } }
+        }
+    }
+}

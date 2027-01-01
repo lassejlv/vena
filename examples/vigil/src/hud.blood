@@ -13,7 +13,7 @@ priv fn meter(mut hud: vena.Hud, x: f32, y: f32, width: f32, share: f32, trail: 
 /// What to say now: something to use first, then the next thing to learn.
 priv fn advice(w: vena.World, g: Vigil, device: vena.InputDevice) -> (str,str) {
     let key = labels(g.actions,device)
-    if g.now.phase == .Won { return if g.now.since > 3.0 { (key.restart.clone(),"Play again") } else { ("","") } }
+    if g.now.phase == .Won { return if g.now.since > 3.0 && !g.flow.on { (key.restart.clone(),"Play again") } else { ("","") } }
     if g.now.phase == .Defeated { return ("","") }
     if g.now.player.act == .Use { return ("","") }
     if g.usable(w) is .Some(u) {
@@ -75,16 +75,17 @@ priv fn interface(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     let dt = frame.time.delta
     let s = g.settings
     w.quality = s.quality
-    w.audio.volume = s.volume.to_f32()/100.0
+    w.audio.volume = s.volume.to_f32()/100.0*g.flow.sound
     w.audio.buses = vena.BusVolumes { effects: s.level(.Effects), voice: s.level(.Voice), music: s.level(.Music), interface: s.level(.Interface) }
     let screen = s.screen(frame.input.aspect)
     screen.begin(mut w.hud)
     let canvas = screen.width()
-    let device = frame.input.device
+    let device = hands(g.flow,frame.input)
     let (mine,his) = (g.now.health(g.now.player.body),g.now.health(g.now.guard.body))
     let slow = 1.0-std.f32.exp(-3.5*dt)
     g.look.mine = if mine > g.look.mine { mine } else { g.look.mine+(mine-g.look.mine)*slow }
     g.look.his = if his > g.look.his { his } else { g.look.his+(his-g.look.his)*slow }
+    if draw_flow(mut w,mut g,frame,screen,device) { return }
     edges(mut w.hud,canvas,0xc03018,0.40*g.look.hurt)
     // Black while a defeat goes back to the lantern.
     let dark = if g.now.phase == .Defeated { ((g.now.since-g.tuning.defeat+0.7)/0.6).clamp(0.0,1.0) } else { g.look.wake }
@@ -115,4 +116,5 @@ priv fn interface(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     g.look.subtitles.captions = s.captions
     g.look.subtitles.tick(dt,camera)
     g.look.subtitles.draw(mut w.hud,screen,camera,top)
+    draw_travel(mut w.hud,g,screen)
 }

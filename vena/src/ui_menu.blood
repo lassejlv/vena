@@ -19,6 +19,19 @@ pub struct MenuRow {
     kind: MenuKind = .Action,
     /// A heading above the row, for the first one of its group.
     section: str = "",
+    /// It throws something away. Red, so that shows before it is chosen.
+    danger: bool = false,
+}
+
+/// Where a menu stands.
+@derive(Copy, Eq, Show)
+pub enum MenuPlace {
+    /// On a panel in the middle.
+    Middle,
+    /// At the left without a panel, under a large title. Darken what is behind it.
+    Left,
+    /// At the lower left without a panel or a title, for one or two rows over something else.
+    Corner,
 }
 
 /// The menu's own words, in the player's language. $ stands for a name.
@@ -58,6 +71,13 @@ pub enum MenuEvent {
 /// recording that opens it plays back the same.
 pub struct Menu {
     title: str = "",
+    /// A sentence or two under the title.
+    body: str = "",
+    place: MenuPlace = .Middle,
+    /// How wide it may be at the normal text size.
+    width: f32 = 720.0,
+    /// The player can leave it. Without this, only its rows lead on.
+    closes: bool = true,
     rows: Vec<MenuRow> = [],
     open: bool = false,
     /// The row with the focus.
@@ -203,7 +223,7 @@ priv fn menu_bind(mut m: Menu, mut actions: Actions, control: Control) -> MenuEv
 pub fn Menu.tick(mut m: Menu, input: Input, mut actions: Actions, hud: Hud, screen: Screen) -> MenuEvent {
     if !m.open { return .None }
     let cancel = input.just_pressed(.Escape) || input.pad.just_pressed(.Start) || (!m.toggle.is_empty() && actions.pressed(input,m.toggle))
-    if m.rows.is_empty() { return if cancel || input.pad.just_pressed(.East) { menu_close(mut m) } else { .None } }
+    if m.rows.is_empty() { return if m.closes && (cancel || input.pad.just_pressed(.East)) { menu_close(mut m) } else { .None } }
     // The game may have changed the rows.
     if m.row >= m.rows.len() {
         m.row = m.rows.len()-1
@@ -221,7 +241,7 @@ pub fn Menu.tick(mut m: Menu, input: Input, mut actions: Actions, hud: Hud, scre
         } else if input.capture() is .Some(control) { return menu_bind(mut m,mut actions,control) }
         return .None
     }
-    if cancel || input.pad.just_pressed(.East) { return menu_close(mut m) }
+    if m.closes && (cancel || input.pad.just_pressed(.East)) { return menu_close(mut m) }
 
     // What the player saw when they moved the mouse.
     let place = menu_layout(m,actions,hud,screen,input.device)

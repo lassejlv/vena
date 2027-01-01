@@ -14,6 +14,10 @@ priv struct Options {
     frames: u64 = 0,
     width: u64 = 1280,
     height: u64 = 720,
+    screen: str = "",
+    text: u64 = 100,
+    then: Vec<str> = [],
+    slow: f32 = 0.0,
 }
 
 priv fn parse(args: [str]) -> Options fails { vena.EngineError } {
@@ -32,6 +36,9 @@ priv fn parse(args: [str]) -> Options fails { vena.EngineError } {
             else if flag == "--record" { cfg.record = arg.to_owned() }
             else if flag == "--replay" { cfg.replay = arg.to_owned() }
             else if flag == "--level" { cfg.level = arg.to_owned() }
+            else if flag == "--screen" { cfg.screen = arg.to_owned() }
+            else if flag == "--then" { cfg.then.push(arg.to_owned()) }
+            else if flag == "--slow" { cfg.slow = (std.num.parse_f32(arg) ?? 0.0).clamp(0.0,60.0) }
             else if flag == "--time" {
                 cfg.time = std.num.parse_f32(arg) ?? -1.0
                 if !cfg.time.is_finite() || cfg.time < 0.0 || cfg.time > 600.0 {
@@ -41,6 +48,7 @@ priv fn parse(args: [str]) -> Options fails { vena.EngineError } {
                 let n = std.num.parse_u64(arg) ?? 0
                 if flag == "--frames" && n > 0 && n <= 1000000 { cfg.frames = n }
                 else if flag == "--width" && n >= 360 && n <= 4096 { cfg.width = n }
+                else if flag == "--text" && n >= 100 && n <= 200 { cfg.text = n }
                 else if flag == "--height" && n >= 240 && n <= 4096 { cfg.height = n }
                 else { fail vena.EngineError { message: "Invalid option $flag $arg" } }
             }
@@ -67,10 +75,59 @@ priv fn record_demo(mut app: vena.App<Vigil>, path: str) needs { std.sys.Fs } fa
     app.stop_recording()?.save(path)?
 }
 
-priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env } fails { vena.EngineError, std.sys.IoError } {
+/// The game as a player starts it: with a title, a pause and a saved game.
+priv fn play_evening(cfg: Options) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { vena.EngineError } {
+    let desk = Desk {
+        controls: vena.player_path("controls.txt","vigil") ?? "", settings: vena.player_path("settings.txt","vigil") ?? "",
+        progress: vena.player_path("progress.txt","vigil") ?? "",
+    }
+    loop {
+        let app = first_level() catch { vena.EngineError { message } => {
+            std.sys.Stdio.eprintln("Vigil: $message")
+            if ask_again(cfg)? { continue }
+            return "Vigil / not started"
+        } }
+        let problem = open_flow(mut app,desk,cfg.then)
+        if !problem.is_empty() { std.sys.Stdio.eprintln("Vigil: $problem") }
+        app.world.audio.muted = cfg.mute
+        app.game.flow.going.seems = cfg.slow
+        // A player has no level to edit, and F or Tab should do nothing.
+        vena.run_between(mut app,vigil_rules,title: "Vigil",width: cfg.width,height: cfg.height,frame_limit: cfg.frames,
+            show_stats: false,debug_keys: false,level_keys: false,exit_on_escape: false) { a, input => flow_frame(mut a,desk,input,std.perf.now_ns()) }?
+        // Lanterns are written as they are lit, so closing the window loses nothing more.
+        if app.game.flow.stage is .Playing | .Paused { let _ = leave(mut app,desk) }
+        keep_choices(mut app,desk,false)
+        return "Vigil / ${app.game.flow.stage} / ${summary(app.game)}"
+    }
+}
+
+/// The player's copy of the level, or the one in the package if that one is damaged.
+priv fn first_level() -> vena.App<Vigil> needs { vena.Platform, std.sys.Fs, std.sys.Env } fails { vena.EngineError } {
+    let spare = vena.asset_path("assets/levels/vigil/$LEVEL")
+    let path = vena.level_path(LEVEL,name: "vigil",source: LEVELS)?
+    game(path,false) catch { vena.EngineError { message } => if spare != path && (std.sys.Fs.exists(spare) ?? false) { game(spare,false)? } else { fail vena.EngineError { message } } }
+}
+
+priv fn save_picture(mut w: vena.World, cfg: Options) needs { vena.Platform, std.sys.Fs } fails { vena.EngineError, std.sys.IoError } {
+    let png = vena.snapshot(mut w,cfg.width,cfg.height)?
+    std.sys.Fs.write_atomic(cfg.output,png)?
+}
+
+priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { vena.EngineError, std.sys.IoError } {
     let own_args = [arg.clone() for arg in args]
     let film = vena.review_options(mut own_args)?
     let cfg = parse(own_args)?
+    let input = vena.Input.new()
+    input.aspect = cfg.width.to_f32()/cfg.height.to_f32()
+    if cfg.screen == "halt" && !cfg.output.is_empty() {
+        let app = halt_app()
+        app.step(0.0,input)
+        save_picture(mut app.world,cfg)?
+        return "Vigil / ${cfg.output}"
+    }
+    // Recordings use the default controls and no screens, so they play back for everyone.
+    let own = film is .None && !cfg.demo && cfg.record.is_empty() && cfg.replay.is_empty() && cfg.output.is_empty()
+    if own && cfg.level.is_empty() { return play_evening(cfg)? }
     let path = if cfg.level.is_empty() { vena.level_path(LEVEL,name: "vigil",source: LEVELS)? } else { cfg.level.clone() }
     if cfg.demo && !cfg.record.is_empty() {
         let app = simulation(path)?
@@ -79,8 +136,6 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env }
     }
     let app = game(path,cfg.demo)?
     app.world.audio.muted = cfg.mute
-    // Recordings use the default controls, so they play back for everyone.
-    let own = !cfg.demo && cfg.record.is_empty() && cfg.replay.is_empty() && cfg.output.is_empty()
     let bindings = if own { vena.player_path("controls.txt","vigil") ?? "" } else { "" }
     let settings = if own { vena.player_path("settings.txt","vigil") ?? "" } else { "" }
     let problem = ""
@@ -88,13 +143,16 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env }
     if !cfg.record.is_empty() { app.record()? }
     if !cfg.replay.is_empty() { app.play(vena.Replay.load(cfg.replay)?)? }
     if film is .Some(r) { return vena.review(mut app,r) { g => [vena.ReviewSubject { name: "player", body: g.now.player.body },vena.ReviewSubject { name: "guard", body: g.now.guard.body }] }? }
-    let input = vena.Input.new()
-    input.aspect = cfg.width.to_f32()/cfg.height.to_f32()
     app.step(0.0,input)
     for _i in 0..(cfg.time*60.0).to_u64() { app.step(1.0/60.0,input) }
     if !cfg.output.is_empty() {
-        let png = vena.snapshot(mut app.world,cfg.width,cfg.height)?
-        std.sys.Fs.write_atomic(cfg.output,png)?
+        if !cfg.screen.is_empty() {
+            app.game.settings.text = cfg.text
+            show_screen(mut app,cfg.screen)?
+            // The air of the title is there after a moment.
+            for _i in 0..90 { app.step(1.0/60.0,input) }
+        }
+        save_picture(mut app.world,cfg)?
         return "Vigil / ${summary(app.game)} / ${cfg.output}"
     }
     // The game handles Escape itself, except in a replay, where it hears only the recording.
@@ -109,7 +167,7 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env }
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let args = std.os.args()
     if args.contains("--help") {
-        std.sys.Stdio.eprintln("Vigil | WASD runs, Shift walks quietly, Space jumps, the mouse or the arrow keys look.\nLeft click swings. Hold right click to aim, then left click casts. E uses a lever or the brazier.\nOn a controller the sticks run and look, RT attacks, LT aims, A jumps, X uses, LB walks.\nR starts again, C or Menu opens the settings and controls, Esc quits. H shows the level keys.\n--level FILE --demo --record FILE --replay FILE --mute --snapshot FILE --time SECONDS --frames N --width W --height H\n--demo --record FILE saves the autopilot's run without a window.")
+        std.sys.Stdio.eprintln("Vigil | WASD runs, Shift walks quietly, Space jumps, the mouse or the arrow keys look.\nLeft click swings. Hold right click to aim, then left click casts. E uses a lever or the brazier.\nOn a controller the sticks run and look, RT attacks, LT aims, A jumps, X uses, LB walks.\nEsc or Menu pauses, and R asks whether to go back to the last lantern. --level FILE --demo --record FILE and --replay FILE start without the title.\nThere Esc quits, C opens the settings, R starts again and H shows the level keys.\n--mute --snapshot FILE --time SECONDS --frames N --width W --height H\n--demo --record FILE saves the autopilot's run without a window.\n--then FILE adds a level after the last one. --slow SECONDS makes loading seem long. --screen NAME --text PERCENT with --snapshot pictures one screen.")
         return 0
     }
     provide { vena.Platform } {
