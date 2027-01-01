@@ -226,7 +226,7 @@ def cistern(materials):
     East: stones in dark water. Both lead to the lever. With the water gone, drowned stairs
     lead down to the floor and into the shrine under the island, and from there up again to
     the door in the north."""
-    l = Level("cistern", "The Cistern", [{**m, "color": "#3c4743", "metallic": 0.7, "roughness": 0.05} if m["id"] == "water" else m for m in materials if m["id"] not in ("turf", "blaze")])
+    l = Level("cistern", "The Cistern", [{**m, "color": "#5a6a64", "metallic": 0.8, "roughness": 0.09, "normal_texture": "textures/wet_normal.png", "normal_scale": 0.22} if m["id"] == "water" else m for m in materials if m["id"] not in ("turf", "blaze")])
     low, spring, rise = -3.6, 6.6, 2.2
     common(l)
     l.put("guard_health", 110)
@@ -339,6 +339,8 @@ def cistern(materials):
     for i, y in enumerate((-0.85, 0, 0.85)):
         l.add(f"grate-band-{i + 1}", (0, y, 0), parent="grate", mesh=l.boxmesh((2.4, 0.1, 0.1), 0.02), material="iron")
     l.bowl("bowl-shrine", (0, -0.92, -32.75), "grate")
+    # The room is small. This keeps the camera out of the fire.
+    l.add("bowl-shrine-stop", (0, -0.95, -32.75), body={"half": vec((0.34, 0.3, 0.34)), "layer": 2})
     l.lantern("lantern-shrine", (0, -3.3, -28.5), (1.1, 0.9), (1.75, -28.0))
     l.steps("north-stair", (-1.5, 1.5), (-34.3, -40), -3.3, 0, 11, "z", low)
     l.box("north-stair-foot", (-1.5, 1.5), (low, -3.3), (-34.3, -33.5), "paving", 0)

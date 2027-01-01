@@ -242,7 +242,7 @@ priv fn kindle_afar(mut g: Vigil) {
         let b: view Bowl = g.course.bowls[i]
         if g.now.lit.contains(b.id) { continue }
         let near = b.at.add(v(0.0,0.15,0.0))
-        let .Some(k) = g.now.combat.bolts.find_index({ x => x.position.sub(near).length() < 0.75 }) else { continue }
+        let .Some(k) = g.now.combat.bolts.find_index({ x => x.position.sub(near).length() < 0.95 }) else { continue }
         let id = g.now.combat.bolts[k].id
         g.now.combat.bolts.retain { x => x.id != id }
         g.wake(i)

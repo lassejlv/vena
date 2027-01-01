@@ -58,7 +58,8 @@ priv fn watch_chapter(w: vena.World, g: Vigil, mut t: vena.RunTrace) {
     // By body and not by who is in front, which changes.
     t.pose("first",w,g.first)
     for i in 0..g.crew.len() { t.pose("crew-$i",w,g.crew[i].0) }
-    for e in gates(w,g.course) { t.pose("part ${e}",w,e) }
+    let parts = gates(w,g.course)
+    for i in 0..parts.len() { t.pose("part-$i",w,parts[i]) }
     for id in g.now.reached { t.reach(id) }
     for id in standing(g) { t.reach(id) }
     for id in g.now.items { t.reach(id) }
@@ -68,8 +69,8 @@ priv fn watch_chapter(w: vena.World, g: Vigil, mut t: vena.RunTrace) {
 
 test "the recorded runs of the later chapters end the same at any frame rate, with and without a look" {
     provide { std.sys.SystemFs, vena.Platform } {
-        let runs: Vec<(str,u64,Vec<str>)> = [("cistern",5796466155265676132,["lantern-gallery","lantern-sluice","water","lantern-shrine","ember","bowl-shrine","bowl-west","bowl-east","on to crown"]),
-            ("crown",1910650267517677973,["lantern-top","seal","bowl-west","bowl-east","bowl-north","lit"])]
+        let runs: Vec<(str,u64,Vec<str>)> = [("cistern",11047604965594112514,["lantern-gallery","lantern-sluice","water","lantern-shrine","ember","bowl-shrine","bowl-west","bowl-east","on to crown"]),
+            ("crown",10303466044857143608,["lantern-top","seal","bowl-west","bowl-east","bowl-north","lit"])]
         for (name,digest,marks) in runs {
             let run = vena.Replay.load("examples/vigil/assets/replays/$name.replay")?
             let first = open_chapter(name)?

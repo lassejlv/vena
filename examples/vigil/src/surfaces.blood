@@ -60,6 +60,12 @@ priv fn furnish(mut w: vena.World, mut shop: Workshop) {
             let _ = w.renderables.edit(e) { r => r.mesh = id }
             continue
         }
+        if o.role == "water" {
+            // Ripples a few metres long.
+            let id = shop.mesh(mut w,"water ${spec.size}",7.0) { => plain_mesh(spec,1) }
+            let _ = w.renderables.edit(e) { r => r.mesh = id }
+            continue
+        }
         let .Some(tile) = tile_of(o.material) else { continue }
         let solid = o.body is .Some(b) && b.shape == "box" && o.rotation is .None && spec.primitive == "box"
         let half = spec.size.mul(0.5)
