@@ -2,7 +2,7 @@
 
 ## Look inside a running game
 
-Press **backquote** (the key left of 1) in any Vena window with `debug_keys` on. Nothing is measured until you do.
+Press **backquote** (the key left of 1) in any Vena window with `debug_keys` on. Nothing is measured until you do. The keys wait while a game asks for [text](input.md#text).
 
 | Key | Does |
 |---|---|
@@ -32,7 +32,7 @@ app.add_system(.FixedUpdate,think,"think")   // the same name, without writing t
 ```
 
 - A dot puts a name inside a group. Keep names the same from frame to frame. The first 127 get a row of their own, the rest count as "other".
-- On another thread, copy `w.spans` into the task and call `vena.span_begin(spans,"decode")`. Each thread has its own track.
+- On another thread, copy `w.spans` into the task and call `vena.span_begin(spans,"decode")`. Each thread has its own track. The threads that [load a level](levels.md#load-a-level-while-the-game-runs) show as `load.read`, `load.build` and `load.decode`.
 - A failure that skips `end` loses that one span and harms no other.
 - Off, a span costs about 1.4 ns. On, about 110 ns.
 - Every name shows its **own** time, without the spans inside it. "between spans" is what no span covers.
@@ -47,7 +47,7 @@ A game with its own loop calls `World.inspect_frame` once per frame. `World.insp
 ./build/vena-inspect compare before.json after.json
 ```
 
-The first command plays the game along a [camera path](#review-frames) and records every span. `lab --bench 1000 --trace FILE` does it for physics alone. In a window, backslash writes `vena-trace-1.json` to the folder the game was started in. Open the files in `chrome://tracing` or [ui.perfetto.dev](https://ui.perfetto.dev).
+`make build` builds both programs. The first command plays the game along a [camera path](#review-frames) and records every span. `lab --bench 1000 --trace FILE` does it for physics alone. In a window, backslash writes `vena-trace-1.json` to the folder the game was started in. Open the files in `chrome://tracing` or [ui.perfetto.dev](https://ui.perfetto.dev).
 
 `compare` names what got slower and ends with status 1 if something did:
 
