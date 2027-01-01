@@ -68,25 +68,51 @@ That is the lab with 13 rounds in the contact solver instead of 10.
 
 ## What costs most today
 
-Own time of the processor in ms per frame at 60 fps, in the recorded runs at high quality and 640 x 360. One cloud machine with 4 cores of an AMD EPYC, llvmpipe, and no GPU. Only the order and the shares carry over to other machines.
+Own time of the processor in ms per frame at 60 fps, in the recorded runs at high quality and 480 x 270. Median of five runs on one cloud machine with 4 cores of an AMD EPYC. The Vulkan driver was one that [draws nothing](#without-a-gpu), so these are Vena and SDL alone. A real driver adds its own share to every pass.
 
 | | Vigil | Relay | Trail |
 |---|---:|---:|---:|
-| Work, mean / p95 | 3.44 / 5.85 | 0.92 / 1.13 | 0.66 / 0.78 |
-| Shape sweeps and rays | **0.86** | 0 | **0.15** |
-| Recording shadow passes | **0.66** | 0.04 | 0.06 |
-| Taking a command buffer from SDL | 0.53 | 0.07 | 0.10 |
-| Visibility and draw lists | 0.35 | 0.27 | 0.08 |
-| Recording the scene pass | 0.26 | 0.04 | 0.04 |
-| Movement and depth pass | 0.18 | 0 | 0 |
-| Placing the hierarchy (`propagate`) | 0.05 | **0.33** | 0.04 |
-| The physics step itself | 0.10 | 0.05 | 0.04 |
+| Work, mean / p95 | 0.57 / 0.87 | 0.17 / 0.20 | 0.14 / 0.19 |
+| Shape sweeps and rays | **0.15** | 0 | **0.03** |
+| Visibility and draw lists | 0.10 | **0.10** | 0.02 |
+| Recording the scene pass | 0.07 | 0.00 | 0.00 |
+| Recording shadow passes | 0.01 | 0.00 | 0.01 |
+| The depth that soft particles read | 0.01 | 0 | 0 |
+| Placing the hierarchy (`propagate`) | 0.01 | 0.02 | 0.00 |
 
-With 1,000 falling spheres a physics tick takes 1.06 ms: the contact solver 42 percent, gathering bodies 15, contacts 13, moving 11, finding pairs 10.
+With 1,000 falling spheres most of a physics tick is the contact solver, then gathering bodies, contacts, moving and finding pairs.
 
-- **A sweep looks at every body.** In Vigil one costs 25 µs with 190 bodies, in Trail 8 µs with 67, and Vigil makes 30 in a frame. The camera that frames both fighters makes 11 of them and the other game rules 10.
-- **Every object is a draw of its own in each shadow map.** Vigil records 547 a frame, and 1,121 at most.
-- Vigil allocates 151 times a frame. 61 come from `NavMesh.track`, which builds its list again although no gate moved, and 47 from the text of the interface.
+## What the renderer does not do again
+
+- **Places.** `World.propagate` makes a matrix again only when the pose changed or something above it moved. It compares poses, so a game can write them in any way it likes.
+- **Objects.** The lists for each pass keep what they know of an object until its place, mesh, material or tint changes.
+- **Shadow maps.** Each face of a lamp and each cascade remembers what it was drawn from, and is drawn again only when that differs. A lamp in a room where nobody moves is drawn once. Cascades follow the camera, so they stay only while it stands still or turns. `shadow maps kept` in a timing report counts them.
+- **Meshes for depth.** Shadow passes read most meshes out of a few shared buffers, which costs 16 bytes a vertex more on the GPU and makes each of their draws far cheaper. A mesh with more than 16,384 vertices or 65,536 indices, with bones or with a cutout is drawn from its own.
+
+`vena --check-lights` draws a changing world with a renderer that remembers and with a new one for every picture, and fails on the first byte that differs.
+
+## Save on what is small in the picture
+
+Both are off until a game asks, because they change the picture.
+
+```blood
+w.assets.set_simpler(tree,[
+    vena.SimplerMesh { mesh: tree_rough, below: 0.2 },   // less than a fifth of the picture's height
+    vena.SimplerMesh { mesh: tree_card, below: 0.05 },
+])
+w.detail = vena.Detail { simpler: 1.0, smallest: 0.004 }
+```
+
+`simpler` multiplies the sizes, so 2.0 changes to the simpler meshes at half the distance. `smallest` leaves out objects below that size together with their shadows. Simpler meshes can come from anywhere: a level, a prefab through `Prefab.node_parts`, or the game itself. A mesh that bones carry is never replaced. The change is at once, without a blend, so choose sizes at which it does not show. Reports count both as `simpler` and `tiny` in `Stats`.
+
+## Without a GPU
+
+Software Vulkan shares the processor with the game, and its own work is larger than Vena's. To measure Vena alone, use the mock driver of [Vulkan-Tools](https://github.com/KhronosGroup/Vulkan-Tools), which accepts every command and draws nothing. Vigil's whole run then takes 8 seconds instead of 13 minutes.
+
+- Build it with `-DBUILD_ICD=ON`. SDL only takes a driver that reports a conformance version, so let `GetPhysicalDeviceProperties2KHR` in `icd/generated/function_definitions.h` fill `VkPhysicalDeviceDriverProperties.conformanceVersion`.
+- Point `VK_DRIVER_FILES` at its JSON file, set `SDL_VIDEO_DRIVER=offscreen` and unset `DISPLAY`.
+
+`prepare.command` is such a case. It takes 0.4 to 0.6 ms with llvmpipe and 0.001 ms with the mock driver. SDL resets the command buffer of an earlier frame there, and Mesa's software driver then frees its commands one by one. The time grows with their number, also when the GPU has been idle, so nothing waits there.
 
 ## Reproducing the measurements
 

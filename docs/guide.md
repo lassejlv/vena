@@ -140,6 +140,7 @@ Nothing here is on until a game asks for it. [Vigil](../examples/vigil/src) uses
 | Want | Set | Guide |
 |---|---|---|
 | What a frame may cost | `world.quality` | [Quality](rendering.md#quality) |
+| Simpler meshes far away, and nothing for the smallest objects | `world.detail` | [Small in the picture](performance.md#save-on-what-is-small-in-the-picture) |
 | Sun shadows that follow the camera | `world.sun.shadow_distance` | [Lamps and shadows](rendering.md#lamps-and-shadows) |
 | A lamp that casts shadows | `PointLight.shadows`, and `priority` when lamps compete | [Lamps and shadows](rendering.md#lamps-and-shadows) |
 | Reflections, and rooms with light of their own | `environment.reflections`, `areas` in the level | [Light from all sides](rendering.md#light-from-all-sides) |
