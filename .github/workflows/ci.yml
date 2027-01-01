@@ -1,0 +1,94 @@
+# Every step is a script or a make target that runs the same by hand.
+# What a pass here does and doesn't prove is in README.md beside this file.
+name: CI
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CACHE: ${{ github.workspace }}/.ci-cache
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: ./scripts/ci-setup.sh
+      - name: Every Metal shader through Apple's compiler
+        run: python3 scripts/ci-metal.py
+      - name: Lint and tests
+        run: make test
+      - name: Captures, lights and picture, on Metal with its checks on
+        run: make smoke
+      - name: Camera paths against the frames stored from Vulkan
+        run: make review
+      - name: Packages, and a start from one
+        run: |
+          make apps
+          tar czf build/Vena-macos-arm64.tar.gz -C build "Vena Lab.app" Relay.app Trail.app Vigil.app Vena.app
+          build=$PWD/build; cd / && "$build/Vigil.app/Contents/MacOS/Vigil" --snapshot "$build/review/packaged.png"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: macos-arm64, path: build/Vena-macos-arm64.tar.gz, retention-days: 7 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: macos-frames, path: build/review, retention-days: 7 }
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: .\scripts\ci-setup.ps1 -System
+      - name: Tests, native build, and frames with software Vulkan
+        run: .\scripts\ci-windows.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: windows-x64, path: build/windows-x64, retention-days: 7 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: windows-frames, path: build/review, retention-days: 7 }
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: { path: .ci-cache, key: "linux-${{ hashFiles('scripts/ci-setup.sh', 'workspace.blood') }}" }
+      - run: ./scripts/ci-setup.sh
+      - name: Shaders, lint and tests
+        run: make test
+      - name: Tests with address checks
+        run: BLOOD_TEST_TIMEOUT_MS=300000 blood test --asan --release --offline
+
+  linux-frames:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: { path: .ci-cache, key: "linux-${{ hashFiles('scripts/ci-setup.sh', 'workspace.blood') }}" }
+      - run: ./scripts/ci-setup.sh
+      - name: Captures, lights and picture, with software Vulkan
+        run: xvfb-run -a make smoke
+      - name: Camera paths against the stored frames
+        run: xvfb-run -a make review
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: linux-frames, path: build/review, retention-days: 7 }
+
+  linux-package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: { path: .ci-cache, key: "package-${{ hashFiles('scripts/ci-setup.sh', 'workspace.blood') }}" }
+      - run: ./scripts/ci-setup.sh package
+      - run: ./scripts/ci-linux-package.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: linux-x64, path: build/Vena-linux-x64.tar.gz, retention-days: 7 }

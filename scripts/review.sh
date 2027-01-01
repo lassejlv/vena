@@ -16,6 +16,9 @@ OUT=${OUT:-build/review/paths}
 SIZE=${SIZE:-1280x720}
 mode=${1:-check}
 failed=0
+# Mesa's software driver guesses how blurred a texture should be, which no GPU
+# does. On a wet floor that shows. This makes it work it out, and changes nothing else.
+export GALLIVM_PERF=no_brilinear,no_rho_approx,no_quad_lod,no_aos_sampling
 
 # name, path file, quality and the options that make the game play by itself. The
 # references of low and medium are in a folder of their own beside those of high.
