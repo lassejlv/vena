@@ -30,7 +30,7 @@ test "the autopilot plays the whole game, and takes along what it found" {
             assert seen == ["Scene.Opening","cistern","Scene.Descent","crown","Scene.Summit","Scene.Ending"]
             assert g.ended && g.now.phase == .Won && here(app) == "crown" && g.now.items == ["ember"] && most == 2
             // Time and defeats run on from chapter to chapter.
-            assert g.now.seconds > 120.0 && g.now.seconds < 600.0 && g.defeats <= 2
+            assert g.seconds > 120.0 && g.seconds < 600.0 && g.defeats <= 2
             assert g.kept.chapter == "crown" && g.kept.items == ["ember"]
         }
     }
@@ -69,8 +69,8 @@ priv fn watch_chapter(w: vena.World, g: Vigil, mut t: vena.RunTrace) {
 
 test "the recorded runs of the later chapters end the same at any frame rate, with and without a look" {
     provide { std.sys.SystemFs, vena.Platform } {
-        let runs: Vec<(str,u64,Vec<str>)> = [("cistern",11047604965594112514,["lantern-gallery","lantern-sluice","water","lantern-shrine","ember","bowl-shrine","bowl-west","bowl-east","on to crown"]),
-            ("crown",10303466044857143608,["lantern-top","seal","bowl-west","bowl-east","bowl-north","lit"])]
+        let runs: Vec<(str,u64,Vec<str>)> = [("cistern",12709361991186203408,["lantern-gallery","lantern-sluice","water","lantern-shrine","ember","bowl-shrine","bowl-west","bowl-east","on to crown"]),
+            ("crown",10303466044857143608,["lantern-top","bowl-west","bowl-east","bowl-north","lit"])]
         for (name,digest,marks) in runs {
             let run = vena.Replay.load("examples/vigil/assets/replays/$name.replay")?
             let first = open_chapter(name)?
@@ -108,7 +108,7 @@ test "the fire in the Ruin opens the wall behind it, and not before" {
         assert app.game.now.doors == [1.0f32]
         // The mouse still turns the camera, and the way on leads to the next chapter with everything.
         assert app.game.pointer
-        app.game.now.seconds = 200.0
+        app.game.seconds = 200.0
         app.game.defeats = 3
         hold(mut app,[.W],120)
         assert app.game.bound == "cistern" && app.game.carried is .Some(p) && p.chapter == "cistern" && p.defeats == 3 && p.seconds > 200.0 && p.checkpoint == "" && p.lit.is_empty()
@@ -332,6 +332,22 @@ test "a player who keeps falling gets a hand: a place to start from nearby, and 
     }
 }
 
+test "a lantern in the middle of a swing does not leave the player swinging" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let app = open()?
+        alone(mut app)
+        stand(mut app,v(0.0,0.0,15.6),0.0)
+        hold(mut app,[],3)
+        hold(mut app,[.MouseLeft],1)
+        assert app.game.now.player.act == .Swing && app.game.now.reached.is_empty()
+        stand(mut app,v(0.0,0.0,18.0),0.0)
+        hold(mut app,[],10)
+        assert app.game.now.reached == ["checkpoint-1"] && app.game.now.player.act == .Free
+        hold(mut app,[.MouseLeft],1)
+        assert app.game.now.player.act == .Swing
+    }
+}
+
 test "every scene can be skipped, and nobody hunts while one plays" {
     provide { std.sys.SystemFs, vena.Platform } {
         for c in CHAPTERS {
@@ -428,4 +444,51 @@ test "every light of the later chapters burns at once, and the camera stays out 
             }
         }
     }
+}
+
+test "an evening from the title through all three chapters to the credits, and a break in the middle of it" {
+    provide { std.sys.Host, vena.Platform } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let e = evening_of_three(desk_in(dir.join("Vena/vigil")?))?
+        choose(mut e,.Keys,"close")
+        choose(mut e,.Keys,"new")
+        // The opening plays, and the name of the chapter waits for it.
+        assert at(e,.Playing) && e.app.game.now.show is .Some(_) && e.app.game.flow.glide == 0.0
+        e.app.game.demo = true
+        let saved: Vec<str> = []
+        let broke = false
+        for _i in 0..60000 {
+            frame(mut e)
+            let p = kept(e.desk)
+            let place = "${p.chapter} ${p.checkpoint} ${p.items}"
+            if !p.chapter.is_empty() && !saved.contains(place) { saved.push(place) }
+            if at(e,.Credits) { break }
+            if !broke && p.checkpoint == "lantern-shrine" {
+                // Save and quit, and come back another day.
+                broke = true
+                let seconds = e.app.game.flow.seconds
+                hit(mut e,.Key(.Escape))
+                choose(mut e,.Keys,"leave")
+                assert e.app.world.exit_requested
+                e = evening_of_three(e.desk)?
+                choose(mut e,.Keys,"continue")
+                frames(mut e,60)
+                assert at(e,.Playing) && here(e.app) == "cistern" && e.app.game.now.drained && e.app.game.now.show is .None
+                assert e.app.game.flow.seconds >= seconds && e.app.game.flow.seconds < seconds+3.0
+                e.app.game.demo = true
+            }
+        }
+        frame(mut e)
+        assert at(e,.Credits) && broke && saves_read(e.desk) is .Empty
+        assert saved == ["ruin checkpoint-1 []","ruin checkpoint-2 []","cistern  []","cistern lantern-gallery []","cistern lantern-sluice []","cistern lantern-shrine []",
+            "crown  [ember]","crown lantern-top [ember]"]
+    }
+}
+
+priv fn evening_of_three(desk: Desk) -> Evening needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let app = game("$LEVELS/$LEVEL",false,CREW)?
+    app.game.story = true
+    let _ = open_flow(mut app,desk)
+    Evening { app: move app, desk: desk.clone() }
 }

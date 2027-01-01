@@ -27,6 +27,8 @@ pub struct Vigil {
     actions: vena.Actions = default_actions(),
     settings: vena.Settings = vena.Settings {},
     menu: vena.Menu = choices_menu(),
+    /// The screens around the game. No tick reads this.
+    flow: Flow = Flow {},
     /// The mouse should belong to the game. World.capture_pointer takes this.
     pointer: bool = false,
     revision: u64 = 0,
@@ -38,6 +40,8 @@ pub struct Vigil {
     story: bool = false,
     /// The last scene is over. What comes after it is up to the title and the credits.
     ended: bool = false,
+    /// Time played, also what a defeat took back.
+    seconds: f64 = 0.0,
     /// Defeats since the last lantern.
     tries: u64 = 0,
     /// What the last lantern kept, and how often one has.
@@ -118,6 +122,8 @@ priv fn begin(mut w: vena.World, mut g: Vigil) {
     g.defeats = 0
     g.tries = 0
     g.ended = false
+    g.bound = ""
+    g.seconds = 0.0
     g.pilot = Pilot { keys: g.pilot.keys }
     if g.story && overture(g.course.id) is .Some(scene) { g.now.show = .Some(Showing { scene }) }
     g.remember(w)
@@ -192,7 +198,7 @@ priv fn screens(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     else if g.actions.pressed(frame.input,"back") { w.exit_requested = true }
     w.physics.paused = g.menu.open
     // Whoever runs the game opens the next level between two steps, see cross.
-    if !g.bound.is_empty() { w.exit_requested = true }
+    if !g.bound.is_empty() && !g.flow.on { w.exit_requested = true }
     g.pointer = !g.menu.open && (g.now.phase == .Playing || (g.now.phase == .Won && g.course.exit is .Some(_)))
     w.capture_pointer = g.pointer
 }
@@ -388,7 +394,7 @@ priv fn play(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
         return
     }
     let dt = frame.time.delta
-    g.now.seconds += frame.time.delta.to_f64()
+    g.seconds += frame.time.delta.to_f64()
     g.now.ticks += 1
     g.now.since += dt
     let _ = g.mesh.track(w,gates(w,g.course))

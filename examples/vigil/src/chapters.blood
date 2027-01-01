@@ -7,7 +7,7 @@ namespace vigil
 /// never an entity or a half-finished swing.
 @derive(Eq, Show, std.Json)
 pub struct Progress {
-    chapter: str = "ruin",
+    chapter: str = "",
     /// The last lantern, or empty for the start of the chapter.
     checkpoint: str = "",
     items: Vec<str> = [],
@@ -19,13 +19,15 @@ pub struct Progress {
     defeats: u64 = 0,
 }
 
-pub struct ChapterFile { name: str, level: str, file: str }
+pub struct ChapterFile { name: str, level: str, file: str,
+    /// What the way there says.
+    title: str, line: str }
 
 /// In order. The level is the id in the file.
 priv const CHAPTERS: [ChapterFile; 3] = [
-    ChapterFile { name: "ruin", level: "vigil", file: "ruin.level.json" },
-    ChapterFile { name: "cistern", level: "cistern", file: "cistern.level.json" },
-    ChapterFile { name: "crown", level: "crown", file: "crown.level.json" },
+    ChapterFile { name: "ruin", level: "vigil", file: "ruin.level.json", title: "The Ruin", line: "The fires have gone out. Light them again." },
+    ChapterFile { name: "cistern", level: "cistern", file: "cistern.level.json", title: "The Cistern", line: "Keep to the dark. The water carries every step." },
+    ChapterFile { name: "crown", level: "crown", file: "crown.level.json", title: "The Crown", line: "The great beacon, and someone who keeps it dark." },
 ]
 
 pub fn chapter_of(level: str) -> Option<u64> { CHAPTERS.find_index({ c => c.level == level }) }
@@ -68,7 +70,7 @@ pub fn Vigil.progress(g: Vigil) -> Progress {
     Progress {
         chapter: if chapter_of(g.course.id) is .Some(i) { CHAPTERS[i].name.clone() } else { g.course.id.clone() },
         checkpoint, items: n.items.clone(), lit: standing(g),
-        health: n.health(n.player.body), seconds: n.seconds, defeats: g.defeats,
+        health: n.health(n.player.body), seconds: g.seconds, defeats: g.defeats,
     }
 }
 
@@ -77,14 +79,15 @@ priv fn standing(g: Vigil) -> Vec<str> {
     if g.now.kindled { all.push(g.course.wick_id.clone()) }
     if g.now.raised is .Some(i) { all.push(g.course.gates[i].id.clone()) }
     if g.now.drained && g.course.flood is .Some(f) { all.push(f.id.clone()) }
-    all
+    // A gate behind the player shuts anew, or someone who comes back stands before it.
+    [id.clone() for id in all if !(g.course.doors.any({ d => d.seal && d.gate.id == id }))]
 }
 
 /// Put the player where a saved game or the chapter before left off. Call it on a
 /// fresh start of the chapter.
 pub fn Vigil.settle(mut g: Vigil, mut w: vena.World, p: Progress) {
     g.now.items = p.items.clone()
-    g.now.seconds = p.seconds
+    g.seconds = p.seconds
     g.defeats = p.defeats
     for id in p.lit {
         if g.course.has_wick && id == g.course.wick_id {
@@ -129,6 +132,8 @@ pub fn Vigil.mend(mut g: Vigil, w: vena.World) {
     let body = g.now.player.body
     let hurt = g.now.player.acting.puppet.hurt.clone()
     enlist(mut g.now.combat,w,body,hurt,g.course.player_health,1,g.tuning.grace)
+    // A fighter who starts anew has no swing and no stagger to come out of.
+    if g.now.player.act is .Swing | .Hurt { g.now.player.begin(.Free) }
     g.remember(w)
     g.tries = 0
     g.kept = g.progress()
@@ -385,7 +390,7 @@ priv fn chapter_advice(w: vena.World, g: Vigil, key: Labels) -> Option<(str,str)
         let topic = if h.id.starts_with("hint-walk") { "hint-walk" } else { h.id.clone() }
         match topic {
             "hint-dark" => return .Some(("","Flames give you away. The dark hides you")),
-            "hint-walk" => if g.now.crept < 1.5 { return .Some((key.walk.clone(),"Walk without a sound")) },
+            "hint-walk" => if g.now.crept < 1.5 { return .Some((key.walk.clone(),"Hold to walk quietly")) },
             "hint-stones" => if !g.now.drained { return .Some((key.jump.clone(),"Jump from stone to stone")) },
             "hint-water" => if g.now.drained { return .Some(("","Water carries every step")) },
             "hint-door" => if g.now.items.contains("ember") { return .Some(("","Two dead fires keep this door")) },

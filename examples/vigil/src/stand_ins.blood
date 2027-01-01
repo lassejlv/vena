@@ -1,0 +1,91 @@
+namespace vigil
+
+// What other parts of Phase 5 bring, in the contract's shapes. Every function here
+// has one caller or two, and goes when the real one is there.
+
+/// The text of a save. It is the game's own, so this stays.
+priv fn progress_from(body: str) -> Option<Progress> {
+    let p = std.json.decode<Progress>(body) catch { std.json.Bad { .. } => return .None }
+    if p.chapter.is_empty() { .None } else { .Some(p) }
+}
+
+// From Save: World.saves, SaveSlot.read and run_saving. The names, the results and
+// the sentences are theirs, and the file is not. The real calls stand beside each.
+
+priv const SAVE_HEADER: str = "vigil 1\n"
+
+/// vena.SaveDesk. Something handed over is written between two frames.
+pub struct Saves { waiting: Option<str> = .None, problem: str = "" }
+
+/// vena.SaveResult.
+@derive(Eq, Show)
+pub enum SaveFound { Empty, Loaded(str), Recovered { body: str, why: str }, Lost { why: str } }
+
+/// w.saves.put(slot,1,std.json.encode(p),note)
+priv fn saves_put(mut g: Vigil, p: Progress, _note: str) { g.flow.saves.waiting = .Some(std.json.encode(p)) }
+
+/// w.saves.clear(slot)
+priv fn saves_clear(mut g: Vigil) { g.flow.saves.waiting = .Some("") }
+
+/// w.saves.busy() and w.saves.problem
+priv fn saves_busy(g: Vigil) -> bool { g.flow.saves.waiting is .Some(_) }
+priv fn saves_problem(g: Vigil) -> str { g.flow.saves.problem.clone() }
+
+/// Nothing calls this any more once the game runs in run_saving. After the window
+/// has closed it is w.saves.settle().
+priv fn saves_serve(mut g: Vigil, desk: Desk) needs { std.sys.Fs } {
+    let .Some(body) = std.mem.replace(mut g.flow.saves.waiting,.None) else { return }
+    if desk.progress.is_empty() { return }
+    g.flow.saves.problem = ""
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(desk.progress) catch { std.NotFound {} => "." })?
+        if body.is_empty() {
+            for name in [".before",""] { if std.sys.Fs.exists("${desk.progress}$name")? { std.sys.Fs.remove("${desk.progress}$name")? } }
+            return
+        }
+        if read_body(desk.progress) is .Some(_) { std.sys.Fs.write_atomic("${desk.progress}.before",std.sys.Fs.read(desk.progress)?)? }
+        std.sys.Fs.write_atomic(desk.progress,"$SAVE_HEADER$body")?
+    } catch { std.sys.IoError { .. } => g.flow.saves.problem = "The disk reported an error, so the game could not be saved and the save before it was kept." }
+}
+
+priv fn read_body(path: str) -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
+    if !text.starts_with(SAVE_HEADER) { return .None }
+    let body = text[SAVE_HEADER.len()..].clone()
+    if progress_from(body) is .Some(_) { .Some(body) } else { .None }
+}
+
+/// slot.read(1,migrate)
+priv fn saves_read(desk: Desk) -> SaveFound needs { std.sys.Fs } {
+    let before = "${desk.progress}.before"
+    if desk.progress.is_empty() || !((std.sys.Fs.exists(desk.progress) ?? true) || (std.sys.Fs.exists(before) ?? false)) { return .Empty }
+    if read_body(desk.progress) is .Some(body) { return .Loaded(body.clone()) }
+    if read_body(before) is .Some(body) { return .Recovered { body: body.clone(), why: "The last save was damaged, so the game continues from an earlier one." } }
+    .Lost { why: "The save is damaged and there is no earlier one, so the file was kept and the game starts over." }
+}
+
+// From Loading: World.begin_load, World.loading and World.finish_load.
+
+/// A level on its way. This one is read in one go when the screen is dark.
+pub struct Going {
+    path: str = "",
+    /// Seconds since it set out, and how long it should seem to take. Only --slow sets that.
+    time: f32 = 0.0,
+    seems: f32 = 0.0,
+}
+
+priv fn begin_load(mut g: Vigil, path: str) { g.flow.going = Going { path: path.clone(), seems: g.flow.going.seems } }
+
+/// 0 to 1 while one is under way.
+priv fn loading(g: Vigil) -> Option<f32> {
+    let go: view Going = g.flow.going
+    if go.path.is_empty() { .None } else if go.seems <= 0.0 { .Some(1.0) } else { .Some((go.time/go.seems).min(1.0)) }
+}
+
+/// Swap the levels. What the game spawned itself stays. If this fails, the old
+/// level is still there.
+priv fn finish_load(mut w: vena.World, mut g: Vigil) needs { std.sys.Fs } fails { vena.EngineError } {
+    let path = std.mem.replace(mut g.flow.going.path,"")
+    w.load_scene(path,vigil_rules)?
+    follow_level(mut w,mut g)
+}

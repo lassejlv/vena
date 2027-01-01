@@ -223,7 +223,7 @@ pub fn Pilot.sneak(mut p: Pilot, w: vena.World, g: Vigil, at: vena.Vec3) -> Plan
     if !g.now.items.contains("ember") {
         // At the head of the drowned stairs until the water is out of the way.
         if g.now.ebb < 0.95 { return p.visit(g,at,v(10.0,0.0,-28.8),false) }
-        let altar = v(ember.x,-3.3,ember.z+1.0)
+        let altar = v(ember.x,-3.3,ember.z+0.85)
         if at.z > -26.4 || at.x.abs() > 1.6 { return Plan { walk: p.toward(g,at,altar) } }
         return p.visit(g,at,altar,true)
     }

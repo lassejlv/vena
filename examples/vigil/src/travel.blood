@@ -1,0 +1,50 @@
+namespace vigil
+
+/// A part of the game: a level, and what its first moments say about it.
+pub struct Chapter { id: str, file: str, name: str, line: str }
+
+/// The game in order. After the last one the credits run.
+priv fn chapters() -> Vec<Chapter> {
+    [Chapter { id: c.name.clone(), file: c.file.clone(), name: c.title.clone(), line: c.line.clone() } for c in CHAPTERS]
+}
+
+priv fn chapter_index(f: Flow, id: str) -> Option<u64> { f.chapters.find_index { c => c.id == id } }
+
+/// Seconds that the name of a chapter stays, and seconds of darkness before and after.
+priv const CARD: f32 = 5.0
+priv const CLOSE: f32 = 0.35
+priv const OPEN: f32 = 0.8
+/// A wait shorter than this needs no explanation.
+priv const PATIENCE: f32 = 1.0
+
+/// Black, and the name of the place on it, which stays while the picture comes back.
+priv fn draw_travel(mut hud: vena.Hud, g: Vigil, screen: vena.Screen) {
+    let f: view Flow = g.flow
+    let canvas = screen.width()
+    let coming = f.stage == .Travelling
+    if f.veil > 0.0 { hud.rect(0.0,0.0,canvas,hud.height,color: vena.splat(0.0),opacity: f.veil) }
+    let shown = if coming { if f.trip == .Home { 0.0 } else { f.veil } } else { ease(0.0,0.9,f.card)*ease(CARD,CARD-0.6,f.card).max(f.veil) }
+    if f.page != .None || f.chapters.is_empty() { return }
+    let c: view Chapter = f.chapters[if coming { f.goal } else { f.here }]
+    let (size,small) = (screen.size(34.0),screen.size(20.0))
+    let safe = screen.safe()
+    let y = safe.y+safe.w*0.2
+    if shown > 0.0 {
+        hud.fade(0.0,0.0,canvas,hud.height*0.7,vena.Fade { color: vena.Vec3 {}, start: 0.86*shown, end: 0.0 })
+        for line in hud.wrap(c.name,safe.z,vena.Label { size }) {
+            hud.text(canvas*0.5,y,line,size: size,opacity: shown,align: .Center)
+            y += size*1.3
+        }
+        for line in hud.wrap(c.line,safe.z,vena.Label { size: small }) {
+            hud.text(canvas*0.5,y,line,size: small,opacity: 0.86*shown,align: .Center)
+            y += small*1.3
+        }
+    }
+    if !coming || f.veil < 1.0 || f.going.time < PATIENCE { return }
+    if loading(g) is .Some(share) {
+        let wide = safe.z.min(260.0)
+        let x = (canvas-wide)*0.5
+        hud.rect(x,y+small,wide,4.0,color: vena.splat(1.0),opacity: 0.28,radius: 2.0)
+        hud.rect(x,y+small,wide*share.clamp(0.0,1.0),4.0,color: vena.splat(1.0),opacity: 0.94,radius: 2.0)
+    }
+}

@@ -1,0 +1,99 @@
+namespace vigil
+
+@derive(Copy, Eq)
+priv enum Print { Name, Heading, Line, Small }
+
+/// What runs after the ending. The second half is what the licences of the parts
+/// in this program ask for. The full texts are in files beside the game.
+priv const CREDITS: [(Print,str); 35] = [
+    (.Name,"Vigil"),
+    (.Line,"A game by Lasse Vestergaard"),
+    (.Heading,"Made in the open"),
+    (.Line,"The ruin, the Warden and the guard"),
+    (.Line,"Every sound, and the voice"),
+    (.Line,"The engine, Vena"),
+    (.Small,"All of it was made here. Nothing was bought or borrowed."),
+    (.Heading,"Written in Blood"),
+    (.Small,"Copyright (c) 2026 Anomaly. MIT License."),
+    (.Small,"Parts of its library come from others, who are named in BLOOD-THIRD-PARTY-NOTICES.md."),
+    (.Small,"Unicode data: Copyright \u{a9} 1991-2026 Unicode, Inc. Unicode License V3."),
+    (.Heading,"Windows, sound and controllers"),
+    (.Line,"SDL"),
+    (.Small,"Copyright (C) 1997-2026 Sam Lantinga. zlib License."),
+    (.Heading,"Type"),
+    (.Line,"Inter and Inter Italic"),
+    (.Small,"Copyright 2020 The Inter Project Authors"),
+    (.Small,"https://github.com/rsms/inter"),
+    (.Line,"Geist Mono"),
+    (.Small,"Copyright 2024 The Geist Project Authors"),
+    (.Small,"https://github.com/vercel/geist-font.git"),
+    (.Line,"Noto Sans Hebrew"),
+    (.Small,"Copyright 2022 The Noto Project Authors"),
+    (.Small,"https://github.com/notofonts/hebrew"),
+    (.Line,"Noto Sans Arabic"),
+    (.Small,"Copyright 2022 The Noto Project Authors"),
+    (.Small,"https://github.com/notofonts/arabic"),
+    (.Small,"The fonts are licensed under the SIL Open Font License, Version 1.1."),
+    (.Small,"https://scripts.sil.org/OFL"),
+    (.Heading,"The full licences"),
+    (.Small,"BLOOD-LICENSE.txt, BLOOD-THIRD-PARTY-NOTICES.md, UNICODE-LICENSE.txt"),
+    (.Small,"and FONT-LICENSES.md are in the folder of the game."),
+    (.Heading,"And you"),
+    (.Line,"Thank you for keeping the watch."),
+    (.Small,""),
+]
+
+/// Units a second at the normal text size.
+priv const ROLL: f32 = 46.0
+/// The way out at the lower left, and how far the widest line reaches from the middle.
+priv const CORNER: f32 = 340.0
+priv const REACH: f32 = 340.0
+/// Where the roll starts, as a share of the height.
+priv const CREDITS_TOP: f32 = 0.3
+
+priv fn credits_menu() -> vena.Menu {
+    let m = way_menu("","",[row("home","Back to the title")])
+    m.place = .Corner
+    m.width = CORNER
+    m
+}
+
+/// How large a line is, and the space above it.
+priv fn print_size(p: Print) -> (f32,f32) {
+    match p { .Name => (56.0,0.0), .Heading => (26.0,64.0), .Line => (20.0,10.0), .Small => (17.0,2.0) }
+}
+
+/// Draws what is in the picture and returns the height of the whole roll.
+priv fn draw_credits(mut hud: vena.Hud, screen: vena.Screen, roll: f32) -> f32 {
+    let canvas = screen.width()
+    let safe = screen.safe()
+    hud.rect(0.0,0.0,canvas,hud.height,color: vena.splat(0.0),opacity: 0.74)
+    // In a narrow window the lines end above the way out, and otherwise beside it.
+    let beside = canvas*0.5-screen.size(REACH) > safe.x+screen.size(CORNER)
+    let (top,bottom) = (safe.y,safe.y+safe.w-(if beside { 0.0 } else { screen.size(130.0) }))
+    // The name is there at once.
+    let y = hud.height*CREDITS_TOP-roll
+    let from = y
+    for (kind,text) in CREDITS {
+        let (base,above) = print_size(kind)
+        let style = vena.Label { size: screen.size(base), align: .Center }
+        y += screen.size(above)
+        // What is far below is as tall as one line until it gets here.
+        if y > hud.height { y += style.size*1.3; continue }
+        for line in hud.wrap(text,safe.z,style) {
+            let edge = ((y-top)/60.0).min((bottom-y-style.size)/60.0).clamp(0.0,1.0)
+            if edge > 0.0 { hud.text(canvas*0.5,y+style.size,line,vena.Label { opacity: edge*(if kind == .Small { 0.86 } else { 1.0 }), ..style }) }
+            y += style.size*1.3
+        }
+    }
+    y-from
+}
+
+/// Faster with a direction held or the wheel, and back again.
+priv fn roll_credits(mut f: Flow, input: vena.Input, screen: vena.Screen, dt: f32) {
+    let pad = input.pad
+    let down = input.down(.Down) || input.down(.S) || pad.down(.DpadDown) || pad.down(.LeftStickDown)
+    let up = input.down(.Up) || input.down(.W) || pad.down(.DpadUp) || pad.down(.LeftStickUp)
+    let pace: f32 = if down { 8.0 } else if up { -8.0 } else { 1.0 }
+    f.roll = (f.roll+screen.size(ROLL)*pace*dt-input.scroll*screen.size(60.0)).max(0.0)
+}

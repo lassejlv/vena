@@ -109,7 +109,6 @@ pub struct Encounter {
     gloom: f32 = 0.0,
     /// Seconds that the player has walked without a sound. The HUD teaches it.
     crept: f32 = 0.0,
-    seconds: f64 = 0.0,
 }
 
 /// A guard that is not in front.
