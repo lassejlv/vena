@@ -207,7 +207,7 @@ test "only the ember lights a dead fire, and the door waits for both of its own"
         hold(mut app,[],200)
         assert app.game.fires() == 2 && app.game.now.doors[1] == 1.0 && app.game.now.doors[0] == 0.0
         // One that goes out shuts it again.
-        app.game.snuff(1)
+        snuff(mut app.game,1)
         hold(mut app,[],90)
         assert app.game.fires() == 1 && app.game.now.doors[1] == 0.0
     }

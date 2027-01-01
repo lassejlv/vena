@@ -223,8 +223,8 @@ pub fn Vigil.wake(mut g: Vigil, i: u64) {
     g.now.noises.push(vena.Noise { at: if g.mesh.nearest(under,0.4) is .Some(p) { p.add(v(0.0,HIP,0.0)) } else { b.at }, reach: b.reach })
 }
 
-/// Put one out again.
-pub fn Vigil.snuff(mut g: Vigil, i: u64) {
+/// Put one out again. For the Keeper, whose gale does it.
+priv fn snuff(mut g: Vigil, i: u64) {
     let id = g.course.bowls[i].id.clone()
     g.now.lit.retain { x => x != id }
 }
