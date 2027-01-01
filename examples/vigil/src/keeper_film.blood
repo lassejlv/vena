@@ -79,6 +79,7 @@ pub fn keeper_film(folder: str, only: str = "", width: u64 = 1280, height: u64 =
         for l in y.lamps { bulbs.push(w.spawn_light(l.at.add(v(0.0,0.6,0.0)),vena.PointLight { light: vena.Vec3 {}, range: 0.0 })) }
         let staff = w.spawn_light(v(0.0,-50.0,0.0),vena.PointLight { light: vena.srgb(0xffd9a0).mul(2.5), range: 7.0 })
         let show = KeeperShow.new(mut w,y.keeper)
+        show.start(mut w)
         let subtitles = vena.Subtitles.new()
         let follow = vena.Follow { yaw: 0.0, height: 1.15, distance: 4.7, fov: 0.98, pitch: 0.16, max_pitch: 1.0, mask: GROUND_LAYER | GATE_LAYER }
         let (skip,was) = (shot.skip,false)

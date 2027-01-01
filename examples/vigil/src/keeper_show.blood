@@ -67,15 +67,14 @@ pub fn KeeperShow.new(mut w: vena.World, b: KeeperBody) -> KeeperShow {
         let r = keeper_recipe(s)
         sounds.push(w.audio.add(render(r),r.voices))
     }
-    let s = KeeperShow {
+    KeeperShow {
         tongue: new_keeper_tongue(mut w), sounds: move sounds, pieces: move pieces, core, skin: [m for m in b.puppet.paints if m != core],
         light: w.spawn_light(NOWHERE,vena.PointLight { light: vena.Vec3 {}, range: 0.0 }), palm: w.spawn_light(NOWHERE,vena.PointLight { light: vena.Vec3 {}, range: 0.0 }),
     }
-    s.start(mut w)
-    s
 }
 
-/// Put its flames and its trail into the world. Call it again after Effects.clear.
+/// Put its flames and its trail into the world. Call it after new, and again after Effects.clear.
+/// Not in new: each source takes a seed, and a chapter without the Keeper must look as it did.
 pub fn KeeperShow.start(mut s: KeeperShow, mut w: vena.World) {
     s.trail = .Some(w.effects.add_trail(vena.Trail { life: 0.22, width: 0.34, color: vena.srgb(0xffd0a0).mul(4.0), color_end: vena.srgb(0xff7a28).mul(1.5) }))
     s.fire = .Some(w.effects.emit(flame_look(0.42,0.0),vena.Transform { translation: NOWHERE }))
