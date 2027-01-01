@@ -18,6 +18,8 @@ pub struct Vigil {
     first: vena.Entity,
     /// Bodies and models for more guards than one. A level uses as many as it names.
     crew: Vec<(vena.Entity,Puppet)> = [],
+    /// The Keeper as it was loaded, if any chapter needs it.
+    titan: Option<KeeperBody> = .None,
     tuning: Tuning = Tuning {},
     now: Encounter,
     /// Where a defeat resumes from.
@@ -64,6 +66,7 @@ priv fn movers(w: vena.World, g: Vigil) -> Vec<vena.Entity> {
         all.push(body)
         puppet.parts(mut all)
     }
+    if g.titan is .Some(b) { keeper_parts(b,mut all) }
     all
 }
 
@@ -80,7 +83,7 @@ pub fn Vigil.resume(mut g: Vigil, mut w: vena.World) {
     g.now = m.now.clone()
     g.mesh = m.mesh.clone()
     stand_bodies(mut w,g.now)
-    g.pilot = Pilot { keys: g.pilot.keys }
+    g.pilot = Pilot { keys: g.pilot.keys, play: g.pilot.play }
 }
 
 // Nobody trips over a guard who is down.
@@ -107,6 +110,7 @@ priv fn begin(mut w: vena.World, mut g: Vigil) {
         let _ = w.physics.bodies.edit(body) { b => b.active = used }
         w.set_visible(root,used)
     }
+    place_keeper(mut w,mut g)
     stand_bodies(mut w,g.now)
     if g.course.open_gate {
         g.now.raised = .Some(g.course.first)
@@ -124,7 +128,7 @@ priv fn begin(mut w: vena.World, mut g: Vigil) {
     g.ended = false
     g.bound = ""
     g.seconds = 0.0
-    g.pilot = Pilot { keys: g.pilot.keys }
+    g.pilot = Pilot { keys: g.pilot.keys, play: g.pilot.play }
     if g.story && overture(g.course.id) is .Some(scene) { g.now.show = .Some(Showing { scene }) }
     g.remember(w)
 }
@@ -168,6 +172,7 @@ priv fn follow_level(mut w: vena.World, mut g: Vigil) {
 /// The floor of the level, with the gates where they are now.
 priv fn survey(w: vena.World, c: Course) -> vena.NavMesh fails { vena.EngineError } {
     let mesh = vena.NavMesh.from_colliders(w,mask: GROUND_LAYER)?
+    if c.keeper is .Some(_) { mesh.prepare(KEEPER_RADIUS+0.05) }
     let _ = mesh.track(w,gates(w,c))
     mesh
 }
@@ -245,7 +250,8 @@ priv fn decide(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
         trade(mut g.now,i)
     }
     if !g.now.others.is_empty() { g.cues.push(.By(g.now.guard.body)) }
-    if g.now.guard.up() || !g.now.others.is_empty() { g.now.noises.clear() }
+    keeper_before(w,mut g,dt)
+    if g.now.guard.up() || !g.now.others.is_empty() || g.now.keeper is .Some(_) { g.now.noises.clear() }
     move_gates(mut w,mut g,dt)
     let _ = move_story(mut w,mut g,dt)
 }
@@ -288,7 +294,7 @@ priv fn rouse(w: vena.World, mut g: Vigil, dt: f32) {
             g.cues.push(.Windup)
         }
     }
-    if g.now.foe.blocks(middle(w,foe)) || warded(g) { let _ = g.now.combat.protect(me,1) }
+    if g.now.foe.blocks(middle(w,foe)) { let _ = g.now.combat.protect(me,1) }
 }
 
 /// What a bolt would hit: the middle of the picture, or the guard if the
@@ -304,6 +310,11 @@ priv fn aim_point(w: vena.World, g: Vigil) -> vena.Vec3 {
         if away.unit().dot(ahead) > std.f32.cos(near)
             && w.cast(vena.Ray { origin: from, direction: away },distance: 30.0,ignore: .Some(g.now.player.body)) is .Some(hit)
             && hit.entity == g.now.guard.body { return hit.point }
+    }
+    if g.now.keeper is .Some(b) && !keeper_beaten(b.mind) {
+        let away = keeper_cage_at(b,w).sub(from)
+        if away.unit().dot(ahead) > std.f32.cos(0.03+0.45/away.length().max(1.0))
+            && w.cast(vena.Ray { origin: from, direction: away },distance: 40.0,ignore: .Some(g.now.player.body)) is .Some(hit) && hit.entity == b.entity { return from.add(away) }
     }
     // The same for a dead fire, once the staff can reach it.
     if g.now.items.contains("ember") {
@@ -330,7 +341,7 @@ priv fn move_gates(mut w: vena.World, mut g: Vigil, dt: f32) {
         if i == raised { up = (up+dt/lift).min(1.0) } else {
             up = (up-dt/fall).max(0.0)
             // It waits for anyone underneath.
-            if beneath(w,g,i,up) { up = g.now.gates[i] }
+            if beneath(w,g,i,up) || props(w,g,i,up) { up = g.now.gates[i] }
         }
         g.now.gates[i] = up
     }
@@ -370,6 +381,7 @@ pub fn Vigil.usable(g: Vigil, w: vena.World) -> Option<Usable> {
     if g.now.phase != .Playing || !g.now.player.walker.grounded { return .None }
     let at = middle(w,g.now.player.body)
     if g.course.has_lever && !g.now.drained && (g.course.stand.y-at.y).abs() < 2.0 && flat(g.course.stand.sub(at)).length() < g.tuning.hand { return .Some(.Lever) }
+    if g.now.keeper is .Some(b) && keeper_offers(b.mind) && flat(middle(w,b.entity).sub(at)).length() < 1.9 { return .Some(.Gift) }
     if g.course.ember is .Some(e) && !g.now.items.contains("ember") && (e.y-at.y).abs() < 1.5 && flat(e.sub(at)).length() < 1.5 { return .Some(.Ember) }
     if g.course.has_brazier && flat(g.course.brazier.sub(at)).length() < g.tuning.warm { return .Some(.Brazier) }
     if g.course.has_wick && !g.now.kindled && (g.course.wick.y-at.y).abs() < 2.0 && flat(g.course.wick.sub(at)).length() < g.tuning.wick { return .Some(.Lamp) }
@@ -408,13 +420,14 @@ priv fn play(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
         trade(mut g.now,i)
     }
     if !g.now.others.is_empty() { g.cues.push(.By(g.now.guard.body)) }
+    keeper_walks(mut w,mut g,dt)
     exchange(w,mut g,dt)
     attend(w,mut g)
     stand_bodies(mut w,g.now)
     let player = g.now.player.body
     g.now.follow.tick(w,player,dt)
     keep(w,mut g)
-    hold_trial(w,mut g,dt)
+    keeper_after(w,mut g)
     step_out(w,mut g,dt)
     if g.story && g.now.phase == .Won && g.course.exit is .None && g.now.since > 1.5 && g.now.show is .None && !g.ended { g.now.show = .Some(Showing { scene: .Ending }) }
     if g.now.phase == .Defeated && g.now.since > g.tuning.defeat {
@@ -447,7 +460,7 @@ priv fn player_turn(mut w: vena.World, mut g: Vigil, dt: f32) {
             let yaw = g.now.follow.yaw
             g.now.player.turn(yaw,18.0,dt)
         } else if intent.direction.length() > 0.05 { g.now.player.turn(yaw_to(intent.direction),13.0,dt) },
-        .Use => { let to = match g.usable(w) { .Some(.Lever) => g.course.stand_yaw, .Some(.Brazier) => yaw_to(g.course.brazier.sub(at)), .Some(.Lamp) => yaw_to(g.course.wick.sub(at)), .Some(.Ember) => yaw_to((g.course.ember ?? at).sub(at)), .None if !g.course.has_wick && g.now.phase != .Won => g.now.player.facing, .None => yaw_to((if g.now.phase == .Won { g.course.brazier } else { g.course.wick }).sub(at)) }; g.now.player.turn(to,10.0,dt) },
+        .Use => { let to = match g.usable(w) { .Some(.Lever) => g.course.stand_yaw, .Some(.Brazier) => yaw_to(g.course.brazier.sub(at)), .Some(.Lamp) => yaw_to(g.course.wick.sub(at)), .Some(.Ember) => yaw_to((g.course.ember ?? at).sub(at)), .Some(.Gift) => if g.now.keeper is .Some(b) { yaw_to(middle(w,b.entity).sub(at)) } else { g.now.player.facing }, .None if !g.course.has_wick && g.now.phase != .Won => g.now.player.facing, .None => yaw_to((if g.now.phase == .Won { g.course.brazier } else { g.course.wick }).sub(at)) }; g.now.player.turn(to,10.0,dt) },
         .Swing | .Hurt | .Down => {},
     }
     if intent.direction.length() > 0.0 && g.now.player.walker.grounded { g.now.learned.walk = true }
@@ -473,7 +486,7 @@ priv fn player_turn(mut w: vena.World, mut g: Vigil, dt: f32) {
 priv fn start_act(w: vena.World, mut g: Vigil, wish: Wish) {
     let at = middle(w,g.now.player.body)
     if wish.use && g.usable(w) is .Some(u) {
-        if u == .Brazier && g.now.guard.up() { g.cues.push(.NotYet) } else { g.now.player.begin(.Use) }
+        if u == .Brazier && (g.now.guard.up() || !keeper_gone(g)) { g.cues.push(.NotYet) } else { g.now.player.begin(.Use) }
         return
     }
     if g.now.pressed > g.tuning.buffer || !g.now.player.walker.grounded { return }
@@ -496,7 +509,8 @@ priv fn start_act(w: vena.World, mut g: Vigil, wish: Wish) {
         let away = middle(w,g.now.guard.body).sub(at)
         // With the one in front too far away, any other that is close will do.
         for x in g.now.others { if x.guard.up() && (!g.now.guard.up() || away.length() >= 3.0) { away = middle(w,x.guard.body).sub(at) } }
-        if (g.now.guard.up() || !g.now.others.is_empty()) && away.length() < 3.0 && wrap(yaw_to(away)-to).abs() < 1.2 { to = yaw_to(away) }
+        if g.now.keeper is .Some(b) { away = middle(w,b.entity).sub(at) }
+        if (g.now.guard.up() || !g.now.others.is_empty() || g.now.keeper is .Some(_)) && away.length() < 3.0 && wrap(yaw_to(away)-to).abs() < 1.2 { to = yaw_to(away) }
         g.now.player.facing = to
         let plan = g.tuning.swing.clone()
         plan.volumes = g.now.player.acting.puppet.blade.clone()
@@ -513,6 +527,11 @@ priv fn operate(w: vena.World, mut g: Vigil) {
     if u == .Lamp {
         g.now.kindled = true
         g.cues.push(.Kindled)
+    } else if u == .Gift {
+        if std.mem.replace(mut g.now.keeper,.None) is .Some(b) {
+            let _ = keeper_take(mut b.mind)
+            g.now.keeper = .Some(move b)
+        }
     } else if u == .Ember {
         g.now.items.push("ember")
         g.cues.push(.Taken)
@@ -532,7 +551,7 @@ priv fn operate(w: vena.World, mut g: Vigil) {
         // A calm guard thinks nothing of a gate. One that looks for someone knows
         // who stands at the lever.
         let reach = g.tuning.lever
-        if g.now.foe.state != .Patrol { g.now.noises.push(vena.Noise { at, reach }) }
+        if g.now.foe.state != .Patrol || g.now.keeper is .Some(_) { g.now.noises.push(vena.Noise { at, reach }) }
     } else {
         g.now.phase = .Won
         g.now.since = 0.0
@@ -587,15 +606,22 @@ priv fn exchange(w: vena.World, mut g: Vigil, dt: f32) {
     let me = g.now.player.body
     let hits = g.now.combat.tick(w,dt)
     kindle_afar(mut g)
+    keeper_struck(w,mut g,hits)
     // Each thing that happens is about one guard at most. It stands in front meanwhile.
     let events = std.mem.replace(mut g.now.combat.events,[])
     for event in events {
         let .Opened { attacker, .. } = event else { continue }
+        if of_keeper(g,attacker) { continue }
         let from = bring(mut g.now,attacker)
         if attacker == g.now.guard.body { g.now.missing = true }
         if from is .Some(i) { trade(mut g.now,i) }
     }
     for hit in hits {
+        // What meets the Keeper is its own affair.
+        if of_keeper(g,hit.victim) {
+            if !hit.bolt { g.now.learned.swing = true }
+            continue
+        }
         let from = bring(mut g.now,if hit.victim == me { hit.attacker } else { hit.victim })
         if from is .Some(_) { g.cues.push(.By(g.now.guard.body)) }
         let him = g.now.guard.body
@@ -623,21 +649,24 @@ priv fn exchange(w: vena.World, mut g: Vigil, dt: f32) {
             .Evaded { victim, .. } => .Some(victim),
             _ => .None,
         }
+        if about is .Some(e) && of_keeper(g,e) { continue }
         let from: Option<u64> = if about is .Some(e) { bring(mut g.now,e) } else { .None }
         if from is .Some(_) { g.cues.push(.By(g.now.guard.body)) }
         let him = g.now.guard.body
         match event {
             .Opened { attacker, .. } => {
                 g.cues.push(.Swing { heavy: attacker == him })
-                if attacker == me { meet_stone(w,g.now.player,g.now.guards(),mut g.cues) }
+                if attacker == me { meet_stone(w,g.now.player,foes_of(g),mut g.cues) }
             },
             .Finished { attacker, cancelled, .. } => {
                 if !cancelled { if attacker == him { g.now.guard.begin(.Free) } else { g.now.player.begin(.Free) } }
             },
-            .Stopped { at, normal, entity, .. } => if entity is .Some(e) && e != me && !g.now.guards().contains(e) {
+            .Stopped { at, normal, entity, .. } => if entity is .Some(e) && e != me && !foes_of(g).contains(e) {
                 g.cues.push(.Clang { at, normal, bolt: true })
                 let reach = g.tuning.impact
-                g.now.noises.push(vena.Noise { at, reach })
+                // On its own side of a wall, for someone who walks to it.
+                let from = if g.now.keeper is .Some(_) { at.add(normal.mul(0.6)) } else { at }
+                g.now.noises.push(vena.Noise { at: from, reach })
             },
             .Staggered { entity, on } => {
                 let act: Act = if on { .Hurt } else { .Free }
@@ -658,7 +687,6 @@ priv fn exchange(w: vena.World, mut g: Vigil, dt: f32) {
                 g.now.combat.bolts.retain { b => b.id != swing }
                 let front = forward_of(g.now.guard.facing).mul(0.55)
                 let at = middle(w,him).add(front).add(v(0.0,0.35,0.0))
-                if warded(g) { g.cues.push(.Warded(at)) }
                 g.cues.push(.Blocked { at, bolt })
             },
             .Swung { .. } | .Fired { .. } | .Hit(_) | .Protected { .. } | .Ready { .. } => {},
@@ -761,7 +789,12 @@ priv fn simulation(level: str, demo: bool = false, crew: u64 = 0) -> vena.App<Vi
         assert w.add_body(body,person)
         more.push((body,load_puppet(mut w,body,true)?))
     }
-    let g = Vigil { crew: move more, first: guard, warden: move warden, sentry: move sentry, course: move course, mesh: move mesh, now: move now, demo, revision: w.scene_revision() }
+    let titan: Option<KeeperBody> = .None
+    if crew > 0 || course.keeper is .Some(_) {
+        let apart = vena.Combat.new()
+        titan = .Some(load_keeper(mut w,mut apart,new_keeper([],1),NOWHERE)?)
+    }
+    let g = Vigil { titan: move titan, crew: move more, first: guard, warden: move warden, sentry: move sentry, course: move course, mesh: move mesh, now: move now, demo, revision: w.scene_revision() }
     begin(mut w,mut g)
     let app = vena.App.new(move g)
     app.world = move w

@@ -11,6 +11,10 @@ pub struct Pilot {
     wait: u64 = 0,
     way: vena.NavAgent = vena.NavAgent.new(stop: 0.05),
     keys: vena.Input = vena.Input.new(),
+    /// How it plays against the Keeper, what it has seen of it, and where it is casting since when.
+    play: KeeperPlay = .Reader,
+    yard: Vec<KeeperYard> = [],
+    target: Option<(vena.Vec3,u64)> = .None,
 }
 
 /// Where to go and what to press.
@@ -308,24 +312,59 @@ pub fn Pilot.fire_at(mut p: Pilot, w: vena.World, g: Vigil, at: vena.Vec3, i: u6
     Plan { look, aim: true, click: on && g.now.combat.cooldown(g.now.player.body,g.tuning.bolt.name) == 0 }
 }
 
-/// The Crown, against the stand-in: dodge while blows glance off, wake a fire in an
-/// opening, and strike in the openings after that. Then up to the beacon.
+/// The Crown. It reads the Keeper's warnings like the player in keeper_yard.blood, and
+/// carries the answers out with the keys and the mouse. Then the fire, and the beacon.
 pub fn Pilot.climb(mut p: Pilot, w: vena.World, g: Vigil, at: vena.Vec3) -> Plan {
-    if !g.now.guard.up() { return p.visit(g,at,v(0.0,0.9,1.35),true) }
-    if at.z > 12.0 { return Plan { walk: flat(v(0.0,0.0,10.0).sub(at)).unit() } }
-    let guard = middle(w,g.now.guard.body)
-    let far = flat(guard.sub(at)).length()
-    let open = g.now.foe.state is .Recover | .Stagger
-    if warded(g) {
-        if open || far > 6.5 {
-            for i in 0..g.course.bowls.len() {
-                // The one in the south half of the court that can be seen from here.
-                let k = (i+1)%g.course.bowls.len()
-                if !g.now.lit.contains(g.course.bowls[k].id) { return p.fire_at(w,g,at,k) }
-            }
-        }
-        return p.fight(w,g,at,guard)
+    let .Some(b) = g.now.keeper.clone() else { return Plan {} }
+    if b.mind.state == .Given { return p.visit(g,at,v(0.0,0.9,1.35),true) }
+    let him = middle(w,b.entity)
+    if keeper_beaten(b.mind) {
+        if !keeper_offers(b.mind) { return Plan {} }
+        if g.usable(w) == .Some(.Gift) { return Plan { use: g.now.player.act == .Free } }
+        return Plan { walk: p.toward(g,at,v(him.x,him.y-KEEPER_HIP,him.z)) }
     }
-    if far > 4.5 && !open { return Plan { look: flat(guard.sub(at)).unit() } }
-    p.fight(w,g,at,guard)
+    if at.z > 11.0 { return Plan { walk: flat(v(0.0,0.0,9.0).sub(at)).unit() } }
+    if p.yard.is_empty() { p.yard.push(pilot_yard(g,b,p.play)) }
+    let y = p.yard[0].clone()
+    follow_fight(mut y,g,b)
+    let wish = y.decide(w)
+    p.yard[0] = move y
+    if wish.jump { p.hold = 12 }
+    let eye = at.add(v(0.0,HIP+g.now.follow.height,0.0)).add(g.now.follow.heading(1.0,0.0).mul(g.tuning.shoulder))
+    if wish.cast is .Some(goal) { p.target = .Some((goal,g.now.ticks)) }
+    // An aim takes a moment, so it is carried through.
+    if p.target is .Some((goal,since)) {
+        if g.now.ticks-since > 50 || g.now.player.act == .Cast || (b.ring is .Some(_) && wish.jump) { p.target = .None }
+        else {
+            let look = goal.sub(eye)
+            let on = wrap(yaw_to(look)-g.now.follow.yaw).abs() < 0.035 && (std.f32.atan2(look.y,flat(look).length())+g.now.follow.pitch).abs() < 0.05
+            return Plan { walk: wish.way, look, aim: true, click: on && g.now.combat.cooldown(g.now.player.body,g.tuning.bolt.name) == 0 }
+        }
+    }
+    // Their lever stands a little nearer to the beacon than the hand needs it.
+    let pull = wish.pull && g.usable(w) == .Some(.Lever)
+    if wish.pull && !pull { return p.visit(g,at,v(g.course.stand.x,0.0,g.course.stand.z),false) }
+    // A key is down or up. Near a goal the way gets shorter and would press none.
+    Plan { walk: if wish.way.length() > 0.05 { wish.way.unit() } else { vena.Vec3 {} }, look: flat(him.sub(at)).unit(), click: wish.swing, use: pull, soft: wish.quiet }
+}
+
+/// The player of the yard, put in this place.
+priv fn pilot_yard(g: Vigil, b: KeeperBody, play: KeeperPlay) -> KeeperYard {
+    KeeperYard {
+        keeper: b.clone(), combat: g.now.combat.clone(), mesh: g.mesh.clone(), hero: g.now.player.body, acting: g.now.player.acting.clone(), warden: g.warden.clone(),
+        walker: g.now.player.walker.clone(), play, seed: 13,
+    }
+}
+
+/// What it knows of the fight, as it is now.
+priv fn follow_fight(mut y: KeeperYard, g: Vigil, b: KeeperBody) {
+    if b.mind.state == .Pinned && y.keeper.mind.state != .Pinned { y.tally.pins += 1 }
+    y.keeper = b.clone()
+    y.combat = g.now.combat.clone()
+    y.mesh = g.mesh.clone()
+    y.walker = g.now.player.walker.clone()
+    y.ticks = g.now.ticks
+    y.raised = g.now.raised ?? 0
+    y.up = [g.now.gates[0],g.now.gates[1]]
+    y.lamps = [KeeperLamp { at: x.at, lit: g.now.lit.contains(x.id) } for x in g.course.bowls]
 }

@@ -79,6 +79,7 @@ priv fn standing(g: Vigil) -> Vec<str> {
     if g.now.kindled { all.push(g.course.wick_id.clone()) }
     if g.now.raised is .Some(i) { all.push(g.course.gates[i].id.clone()) }
     if g.now.drained && g.course.flood is .Some(f) { all.push(f.id.clone()) }
+    if g.now.keeper is .Some(b) && b.mind.stage != .Watch { all.push(if b.mind.stage == .Dark { KEEPER_DARK.clone() } else { KEEPER_BLAZE.clone() }) }
     // A gate behind the player shuts anew, or someone who comes back stands before it.
     [id.clone() for id in all if !(g.course.doors.any({ d => d.seal && d.gate.id == id }))]
 }
@@ -104,6 +105,7 @@ pub fn Vigil.settle(mut g: Vigil, mut w: vena.World, p: Progress) {
             g.now.ebb = 1.0
         }
         if g.course.bowls.any({ b => b.id == id }) { g.now.lit.push(id.clone()) }
+        if id == KEEPER_DARK || id == KEEPER_BLAZE { wake_keeper_at(mut w,mut g,if id == KEEPER_DARK { .Dark } else { .Blaze }) }
     }
     for i in 0..g.course.doors.len() { if door_goal(g,i) { g.now.doors[i] = 1.0 } }
     if g.course.checkpoints.find_index({ c => c.id == p.checkpoint }) is .Some(k) {
@@ -216,7 +218,7 @@ priv fn fit_eyes(mut g: Vigil) {
     g.now.foe.settings.sight.range = if g.now.lit_up { plain.sight.range } else if hunting { g.course.dark.max(8.0) } else { g.course.dark }
 }
 
-// --- Fires, doors and cover --------------------------------------------------
+// --- Fires and doors --------------------------------------------------------
 
 /// Light a dead fire. Whoever watches nearby goes to see.
 pub fn Vigil.wake(mut g: Vigil, i: u64) {
@@ -228,7 +230,7 @@ pub fn Vigil.wake(mut g: Vigil, i: u64) {
     g.now.noises.push(vena.Noise { at: if g.mesh.nearest(under,0.4) is .Some(p) { p.add(v(0.0,HIP,0.0)) } else { b.at }, reach: b.reach })
 }
 
-/// Put one out again. For the Keeper, whose gale does it.
+/// Put one out again. The Keeper does, with its bell and its breath.
 priv fn snuff(mut g: Vigil, i: u64) {
     let id = g.course.bowls[i].id.clone()
     g.now.lit.retain { x => x != id }
@@ -265,7 +267,7 @@ priv fn door_goal(g: Vigil, i: u64) -> bool {
 /// Nobody starts a fight across a gate that is about to shut.
 priv fn sealed_in(g: Vigil) -> bool { !(g.course.doors.any({ d => d.seal && !g.now.lit.contains(d.gate.id) })) }
 
-/// Doors, cover and water on their way. True while anything moves.
+/// Doors and water on their way. True while anything moves.
 priv fn move_story(mut w: vena.World, mut g: Vigil, dt: f32) -> bool {
     let moved = false
     for i in 0..g.course.doors.len() {
@@ -276,12 +278,6 @@ priv fn move_story(mut w: vena.World, mut g: Vigil, dt: f32) -> bool {
         let was = g.now.doors[i]
         g.now.doors[i] = if goal > was { (was+dt/2.6).min(1.0) } else if goal < was { (was-dt/1.2).max(0.0) } else { was }
         if g.now.doors[i] != was { moved = true }
-    }
-    let burning = g.fires()
-    for i in 0..g.course.covers.len() {
-        if g.course.covers[i].fires == 0 || burning < g.course.covers[i].fires || g.now.covers[i] >= 1.0 { continue }
-        g.now.covers[i] = (g.now.covers[i]+dt/2.2).min(1.0)
-        moved = true
     }
     if g.now.drained && g.now.ebb < 1.0 {
         g.now.ebb = (g.now.ebb+dt/5.0).min(1.0)
@@ -297,10 +293,6 @@ priv fn place_story(mut w: vena.World, g: Vigil) {
         let d: view Door = g.course.doors[i]
         if w.scene_entity(d.gate.id) is .Some(e) { let at = d.gate.at.add(v(0.0,d.lift*g.now.doors[i],0.0)); let _ = w.transforms.edit(e) { t => t.translation = at } }
     }
-    for i in 0..g.course.covers.len() {
-        let c: view Cover = g.course.covers[i]
-        if w.scene_entity(c.gate.id) is .Some(e) { let at = c.gate.at.sub(v(0.0,(2.0*c.gate.half.y+0.02)*g.now.covers[i],0.0)); let _ = w.transforms.edit(e) { t => t.translation = at } }
-    }
     if g.course.flood is .Some(f) && w.scene_entity(f.id) is .Some(e) {
         let at = f.at.add(v(0.0,surface(f,g.now.ebb)-f.high,0.0))
         let _ = w.transforms.edit(e) { t => t.translation = at }
@@ -310,30 +302,7 @@ priv fn place_story(mut w: vena.World, g: Vigil) {
 /// Everything in the level that can block a way and moves.
 priv fn story_parts(w: vena.World, c: Course, mut all: Vec<vena.Entity>) {
     for d in c.doors { if w.scene_entity(d.gate.id) is .Some(e) { all.push(e) } }
-    for x in c.covers { if w.scene_entity(x.gate.id) is .Some(e) { all.push(e) } }
     if c.flood is .Some(f) && w.scene_entity(f.id) is .Some(e) { all.push(e) }
-}
-
-// --- The last encounter, until the Keeper moves in ---------------------------
-
-/// Stand-in for the Keeper. Each fire that burns lets the player take another
-/// third of its strength. Until then every blow glances off.
-priv fn warded(g: Vigil) -> bool {
-    if !g.course.trial || g.course.bowls.is_empty() { return false }
-    g.now.health(g.now.guard.body) <= 1.0-g.fires().to_f32()/g.course.bowls.len().to_f32()+0.001
-}
-
-priv fn hold_trial(w: vena.World, mut g: Vigil, dt: f32) {
-    if !g.course.trial { return }
-    let goal: f32 = if g.now.guard.up() && warded(g) { 0.55 } else { 0.0 }
-    g.now.gloom += (goal-g.now.gloom).clamp(-0.5*dt,0.5*dt)
-    for cue in g.cues.clone() {
-        if cue is .Woken(at) && g.now.guard.up() {
-            g.now.hurt = .Some(at)
-            g.mend(w)
-            g.cues.push(.Saved)
-        }
-    }
 }
 
 // --- On to the next chapter --------------------------------------------------
@@ -365,12 +334,9 @@ priv fn chapter_advice(w: vena.World, g: Vigil, key: Labels) -> Option<(str,str)
     if chapter_of(g.course.id) is .Some(0) || chapter_of(g.course.id) is .None { return .None }
     if g.now.phase != .Playing || g.now.player.act == .Use { return .Some(("","")) }
     if g.usable(w) == .Some(.Lever) { return .Some((key.use.clone(),if g.course.flood is .Some(_) { "Let the water out" } else { "Pull the lever" })) }
-    if g.usable(w) == .Some(.Brazier) { return .Some(if g.now.guard.up() { ("","The Keeper still stands") } else { (key.use.clone(),"Light the great fire") }) }
-    if g.course.trial {
-        if !g.now.guard.up() { return .Some(("","Light the great fire")) }
-        if g.look.warned > 0.0 && warded(g) { return .Some(("","The dark turns every blow. Wake a fire")) }
-        if g.now.wish.aiming || g.fires() > 0 { return .Some(("","")) }
-    }
+    if g.usable(w) == .Some(.Brazier) { return .Some(if keeper_gone(g) { (key.use.clone(),"Light the great fire") } else { ("","The Keeper still stands") }) }
+    if g.usable(w) == .Some(.Gift) { return .Some((key.use.clone(),"Take the fire")) }
+    if g.now.keeper is .Some(b) { return .Some(keeper_advice(g,b,key)) }
     // The first thing to do with the ember is right there.
     if g.now.items.contains("ember") && g.fires() == 0 {
         let at = middle(w,g.now.player.body)

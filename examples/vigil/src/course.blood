@@ -37,9 +37,6 @@ pub struct Flood { id: str, at: vena.Vec3, half: vena.Vec3, high: f32, low: f32 
 /// The way to the next chapter.
 pub struct Exit { at: vena.Vec3, half: vena.Vec3, to: str }
 
-/// A piece of cover that sinks into the floor once this many fires burn.
-pub struct Cover { gate: Gateway, fires: u64 }
-
 /// Where the game says something, once for each time someone is there.
 pub struct Hint { id: str, at: vena.Vec3, half: vena.Vec3 }
 
@@ -127,15 +124,16 @@ pub struct Course {
     /// The fire that never went out. Whoever takes it can light things from afar.
     ember: Option<vena.Vec3> = .None,
     exit: Option<Exit> = .None,
-    covers: Vec<Cover> = [],
     places: Vec<Place> = [],
+    /// Where the Keeper walks when it knows of nobody.
+    keeper_rounds: Vec<vena.Vec3> = [],
     hints: Vec<Hint> = [],
     /// The first gate is up when the chapter begins.
     open_gate: bool = false,
     /// How far a guard sees someone who stands in the dark. Zero where there is no dark to hide in.
     dark: f32 = 0.0,
-    /// The guard is the Keeper: blows glance off it until the next fire burns.
-    trial: bool = false,
+    /// The Keeper waits here, and there is no guard.
+    keeper: Option<Post> = .None,
     /// The colors of the sky, and how much it still warms up when the last fire burns.
     horizon: vena.Vec3 = vena.Vec3 {},
     zenith: vena.Vec3 = vena.Vec3 {},
@@ -236,7 +234,11 @@ priv fn read_source(doc: vena.Scene, o: vena.SceneObject, kind: Murmur, name: st
 /// plays a good one with it.
 priv fn read_course(doc: vena.Scene) -> Course fails { vena.EngineError } {
     let spawn = one(doc,"spawn")?
-    let .Some(guard) = doc.objects.find_index({ o => o.role == "guard" }) else { fail refuse(doc.id,"guard","expected at least one object with this role") }
+    // Either guards, or the Keeper by itself. Its place then stands for the guard that is not there.
+    let alone = maybe(doc,"keeper")?
+    let sentry = doc.objects.find_index({ o => o.role == "guard" })
+    if alone is .Some(_) && sentry is .Some(_) { fail refuse(doc.id,"guard","expected no guard beside the Keeper") }
+    let .Some(guard) = (if sentry is .Some(_) { sentry } else { alone }) else { fail refuse(doc.id,"guard","expected at least one object with this role") }
     let c = Course {
         id: doc.id.clone(),
         start: doc.objects[spawn].position, start_yaw: yaw_of(doc.objects[spawn]),
@@ -296,15 +298,14 @@ priv fn read_course(doc: vena.Scene) -> Course fails { vena.EngineError } {
             "water" => c.flood = .Some(read_flood(doc,o)?),
             "ember" => c.ember = .Some(o.position),
             "exit" => c.exit = .Some(Exit { at: o.position, half: sensor(o)?, to: after(doc.id) }),
-            "cover" => c.covers.push(Cover { gate: gateway(o)?, fires: number(doc,"${o.id}.fires",0.0,20.0)?.to_u64() }),
             "keeper-place" => c.places.push(Place { id: o.id.clone(), at: o.position }),
-            "trial" => c.trial = true,
+            "keeper" => c.keeper = .Some(Post { id: o.id.clone(), at: o.position, yaw: yaw_of(o), patrol: [] }),
             "way" => c.route.push(Waypoint { step: .Go, at: o.position }),
             "leap" => c.route.push(Waypoint { step: .Leap, at: o.position }),
             "arm" => if role_of(doc,o.parent) != "lever" { fail refuse(o.id,"parent","expected the lever") },
             "fire" => if role_of(doc,o.parent) != "brazier" { fail refuse(o.id,"parent","expected the brazier") },
             "lamp" => if role_of(doc,o.target) != "checkpoint" { fail refuse(o.id,"target","expected a checkpoint") },
-            _ => fail refuse(o.id,"role","choose spawn, guard, patrol, checkpoint, lamp, gate, lever, handle, arm, brazier, fire, wick, grille, rest, bowl, door, seal, hint, water, ember, exit, cover, keeper-place, trial, far-fire, flame, light-key, light-lamp, light-glow, light-day, area, sun, sound-flame, sound-drip, sound-hum, sound-draught, vault, rib, cloth, pool, way or leap"),
+            _ => fail refuse(o.id,"role","choose spawn, guard, patrol, checkpoint, lamp, gate, lever, handle, arm, brazier, fire, wick, grille, rest, bowl, door, seal, hint, water, ember, exit, keeper, keeper-place, far-fire, flame, light-key, light-lamp, light-glow, light-day, area, sun, sound-flame, sound-drip, sound-hum, sound-draught, vault, rib, cloth, pool, way or leap"),
         }
     }
     for o in doc.objects {
@@ -325,6 +326,10 @@ priv fn read_course(doc: vena.Scene) -> Course fails { vena.EngineError } {
         }
     } else if !c.gates.is_empty() { fail refuse(doc.id,"lever","expected one object with this role, found 0") }
     if !c.has_brazier && c.exit is .None { fail refuse(doc.id,"brazier","expected a brazier to light or an exit") }
+    if c.keeper is .Some(k) {
+        for p in c.places { c.keeper_rounds.push(p.at) }
+        c.patrol.push(k.at)
+    }
     if c.patrol.is_empty() { fail refuse(doc.id,"patrol","expected at least one object with this role") }
     if c.route.is_empty() || c.route[c.route.len()-1].step != .Go { fail refuse(doc.id,"route","expected waypoints that end with a way") }
     c

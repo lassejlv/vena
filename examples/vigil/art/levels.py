@@ -419,7 +419,7 @@ def crown(materials):
     climbed from the south only, and a wall with two gates on either side of it."""
     l = Level("crown", "The Crown", materials)
     common(l)
-    l.put("guard_health", 240)
+    l.put("guard_health", 110)
     for name, value in (("sun.red", 1.25), ("sun.green", 0.48), ("sun.blue", 0.19), ("sun.shadows", 60), ("sky.ambient", 0.60), ("sky.exposure", 1.05), ("sky.dawn", 1),
                         ("horizon.red", 0.25), ("horizon.green", 0.14), ("horizon.blue", 0.10), ("zenith.red", 0.030), ("zenith.green", 0.040), ("zenith.blue", 0.060),
                         ("gates.open", 1)):
@@ -428,8 +428,6 @@ def crown(materials):
     air(l, "stairhead", 0.004, 0.09, 0.15, 0.3, 3.0, 12)
     air(l, "top", 0.0042, 0.08, 0.8, 0.0, 1.2, 0)
     l.put("seal.lift", 3.1)
-    for id, fires in (("cover-1", 1), ("cover-2", 1), ("cover-3", 0), ("cover-4", 0)):
-        l.put(f"{id}.fires", fires)
     l.areas = [{"id": "stairhead", "center": vec((0, 1.7, 17.8)), "half": vec((2, 1.9, 4)), "fade": vec((0.3, 0.3, 1.2)),
                 "horizon": "#4a3626", "zenith": "#1e1814", "ground": "#33281d", "light": 0.5, "panorama": "textures/undercroft_around.png"}]
     l.add("spawn", (0, 0.9, 20.2), role="spawn")
@@ -489,20 +487,18 @@ def crown(materials):
         l.box(f"cross-{s}-lintel-back", span(6.9, 9.7), (3.3, 4.6), (-0.45, -0.2), bevel=0.04)
         l.box(f"gate-{s}", span(6.9, 9.7), (0, 3.4), (-0.17, 0.17), "timber", 0.02, role="gate", body={"motion": "kinematic", "layer": 2})
         l.straps(f"gate-{s}", 2.8, 3.4, 0.38)
-    l.lever((0, 0.6, 4.5), "gate-west")
+    l.lever((0, 0.6, 3.9), "gate-west")
 
     # Cover, and three dead fires on posts.
     for i, (x, z) in enumerate(((-5.5, -7.5), (5.5, -7.5), (-6.0, 7.0), (6.0, 7.0))):
-        l.box(f"cover-{i + 1}", (x - 1.3, x + 1.3), (0, 1.25), (z - 0.3, z + 0.3), "stone", 0.05, role="cover", body={"motion": "kinematic", "layer": 2})
+        l.box(f"cover-{i + 1}", (x - 1.3, x + 1.3), (0, 1.25), (z - 0.3, z + 0.3), "stone", 0.05)
     for id, x, z in (("north", 0, -12.2), ("west", -12.2, 2.6), ("east", 12.2, 2.6)):
         l.box(f"bowl-{id}-post", (x - 0.24, x + 0.24), (0, 2.93), (z - 0.24, z + 0.24), "stone", 0.05)
         l.bowl(f"bowl-{id}", (x, 3.3, z))
 
-    l.add("keeper", (0, 1.8, 1.55), role="guard", rotation=turn(math.pi))
-    l.add("patrol-1", (0, 0.9, 1.55), role="patrol", target="keeper")
-    for id, x, z in (("north", 0, -9.5), ("west", -9.5, -4.5), ("east", 9.5, -4.5), ("south", 0, 8.5)):
+    l.add("keeper", (0, 0.9, 1.7), role="keeper", rotation=turn(math.pi))
+    for id, x, z in (("north", 0, -9.5), ("west", -9.5, -4.5), ("east", 9.5, -4.5), ("south", 0, 8.5), ("south-west", -9.2, 5.2), ("south-east", 9.2, 5.2)):
         l.add(f"place-{id}", (x, 0, z), role="keeper-place")
-    l.add("trial", (0, 0, 0), role="trial")
     l.add("sun", (-0.88, 0.16, 0.40), role="sun")
     l.zone("top", (-60, 60), (-30, 60), (-60, 60), "area")
     l.zone("stairhead", (-2.2, 2.2), (-0.5, 3.6), (13.9, 23), "area")

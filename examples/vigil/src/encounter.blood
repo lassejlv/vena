@@ -16,7 +16,7 @@ pub enum Cue {
     /// What follows in the list is about this guard. Without one it is about the one in front.
     By(vena.Entity),
     /// A dead fire burns, the water goes, and the player is under water and out of it again.
-    Woken(vena.Vec3), Drained, Sunk, Dried, Taken, Warded(vena.Vec3),
+    Woken(vena.Vec3), Drained, Sunk, Dried, Taken,
 }
 
 // Both characters are 1.75 m tall. The middle of the capsule is HIP above the feet.
@@ -91,9 +91,8 @@ pub struct Encounter {
     /// What the player carries, and what burns or stands open in this chapter.
     items: Vec<str> = [],
     lit: Vec<str> = [],
-    /// How far each door of the story and each piece of cover has moved, 0 to 1.
+    /// How far each door of the story has moved, 0 to 1.
     doors: Vec<f32> = [],
-    covers: Vec<f32> = [],
     /// The water goes, and how far it has gone.
     drained: bool = false,
     ebb: f32 = 0.0,
@@ -105,8 +104,8 @@ pub struct Encounter {
     /// A scene that plays by itself, and the way out of the chapter.
     show: Option<Showing> = .None,
     parting: f32 = 0.0,
-    /// How much darker it is than the level says, 0 to 1. The last encounter moves it.
-    gloom: f32 = 0.0,
+    /// The Keeper, in the level that has one. Its guard is then nobody, and down from the start.
+    keeper: Option<KeeperBody> = .None,
     /// Seconds that the player has walked without a sound. The HUD teaches it.
     crept: f32 = 0.0,
 }
@@ -203,7 +202,7 @@ pub struct Tuning {
 
 /// What there is to use within reach.
 @derive(Copy, Eq)
-pub enum Usable { Lever, Brazier, Lamp, Ember }
+pub enum Usable { Lever, Brazier, Lamp, Ember, Gift }
 
 /// Where a body is: the middle of a character, or the place of anything else.
 priv fn middle(w: vena.World, e: vena.Entity) -> vena.Vec3 {
@@ -237,7 +236,7 @@ priv fn new_encounter(w: vena.World, c: Course, t: Tuning, player: (vena.Entity,
         foe: move foe,
         combat: move combat,
         follow: vena.Follow { yaw: c.start_yaw, height: t.high, distance: t.far, fov: t.wide, pitch: 0.28, max_pitch: 1.0, mask: GROUND_LAYER | GATE_LAYER },
-        gates: Vec.filled(c.gates.len(),0.0), doors: Vec.filled(c.doors.len(),0.0), covers: Vec.filled(c.covers.len(),0.0), dry: c.start,
+        gates: Vec.filled(c.gates.len(),0.0), doors: Vec.filled(c.doors.len(),0.0), dry: c.start,
     }
     for i in 0..std.num.min(c.others.len(),crew.len()) {
         enlist(mut e.combat,w,crew[i].0,crew[i].1.hurt,c.guard_health,2,0)

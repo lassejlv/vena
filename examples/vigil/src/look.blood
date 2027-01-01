@@ -69,6 +69,7 @@ priv struct Scenery {
     player: Skin,
     /// In the order of their bodies: the first guard, then the crew.
     guards: Vec<Skin>,
+    keeper: Option<KeeperShow> = .None,
     bodies: Vec<vena.Entity>,
     /// What lies around the level, made for this chapter.
     outside: Vec<vena.Entity> = [],
@@ -212,8 +213,9 @@ priv fn build(mut w: vena.World, g: Vigil) -> Scenery {
         guards.push(Skin.new(w,puppet))
         bodies.push(body)
     }
+    let keeper: Option<KeeperShow> = if g.titan is .Some(b) { .Some(KeeperShow.new(mut w,b)) } else { .None }
     Scenery {
-        player: Skin.new(w,g.warden), guards: move guards, bodies: move bodies,
+        keeper: move keeper, player: Skin.new(w,g.warden), guards: move guards, bodies: move bodies,
         sounds: Sounds.new(mut w), bolts: move bolts, marker, ward,
         shows: Shows { crack: w.assets.add_texture(crack_image()) },
         tongue: Tongue.new(mut w), ambience: Ambience.new(mut w), shop: Workshop {},
@@ -256,6 +258,7 @@ priv fn find_parts(mut w: vena.World, mut s: Scenery, mut g: Vigil) {
     furnish(mut w,mut s.shop)
     s.ambience.start(mut w,g.course.sources)
     start_effects(mut w,mut s.shows,g)
+    light_keeper(mut w,mut s,g)
 }
 
 /// The camera's direction, at the player's place.
@@ -280,7 +283,7 @@ priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
     let guard = middle(w,who)
     let me = middle(w,g.now.player.body)
     g.look.mine_at = [g.look.mine_at[1],me]
-    g.look.his_at = [g.look.his_at[1],guard]
+    g.look.his_at = [g.look.his_at[1],if g.now.keeper is .Some(b) { middle(w,b.entity).add(v(0.0,KEEPER_TALLER,0.0)) } else { guard }]
     let up = v(0.0,1.6,0.0)
     w.audio.listener = listener(w,g)
     for cue in g.cues.clone() {
@@ -434,9 +437,17 @@ priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
                 w.cut()
                 g.look.wake = 1.0
             },
-            .Warded(_) => g.look.warned = 4.0,
         }
         if from is .Some(i) { trade(mut g.now,i) }
+    }
+    if g.now.keeper is .Some(b) && s.keeper is .Some(_) {
+        let shake: f32 = 0.0
+        if std.mem.replace(mut s.keeper,.None) is .Some(show) {
+            show.feel(mut w,b,mut g.look.subtitles)
+            shake = show.shake
+            s.keeper = .Some(move show)
+        }
+        if shake > 0.0 { g.now.follow.shake(shake) }
     }
     // What each of them thinks, said once as it changes its mind.
     for i in 0..=g.now.others.len() {
@@ -460,7 +471,7 @@ priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
     g.look.his_draw = strikes(g.now.guard,g.now.combat)
     // The gates rumble for as long as one of them moves.
     let shifting = g.now.raised is .Some(r) && (g.now.gates[r] < 1.0 || g.now.gates[(r+1)%GATES] > 0.0)
-    let story = between(g.now.doors) || between(g.now.covers) || (g.now.drained && g.now.ebb < 1.0)
+    let story = between(g.now.doors) || (g.now.drained && g.now.ebb < 1.0)
     let moving = !g.menu.open && (shifting || story || (g.now.kindled && g.now.grille < 1.0))
     if moving != g.look.moving {
         g.look.moving = moving
@@ -513,6 +524,7 @@ priv fn dress(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     } else if g.now.phase == .Playing && g.now.ticks < g.look.ticks && g.now.reached.is_empty() {
         // A new game: nothing of the last one is left.
         start_effects(mut w,mut s.shows,g)
+        light_keeper(mut w,mut s,g)
         w.cut()
     }
     g.look.ticks = g.now.ticks
@@ -610,13 +622,17 @@ priv fn dress(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
 
     g.look.fire += ((if g.now.phase == .Won { 1.0f32 } else { 0.0 })-g.look.fire)*(1.0-std.f32.exp(-2.2*dt))
     let bowl = g.course.brazier.add(v(0.0,0.62,0.0))
-    if g.look.fire > 0.0 { lights.push(Burning { at: bowl.add(v(0.0,0.9,0.0)), color: vena.srgb(0xff9340).mul(g.look.fire*(34.0+5.0*std.f32.sin(now*11.0))*(if g.course.trial { 2.6f32 } else { 1.0 })), range: if g.course.trial { 34.0 } else { 16.0 }, shadow: true, priority: 2.0 }) }
+    if g.look.fire > 0.0 { lights.push(Burning { at: bowl.add(v(0.0,0.9,0.0)), color: vena.srgb(0xff9340).mul(g.look.fire*(34.0+5.0*std.f32.sin(now*11.0))*(if g.course.keeper is .Some(_) { 2.6f32 } else { 1.0 })), range: if g.course.keeper is .Some(_) { 34.0 } else { 16.0 }, shadow: true, priority: 2.0 }) }
     let hand = g.now.player.acting.tip(w)
     let at = if g.now.combat.bolts.is_empty() { hand } else { g.now.combat.bolts[0].position }
     let strength = if g.now.combat.bolts.is_empty() { (if g.now.wish.aiming { 1.6*g.look.ready } else { 0.0 }).max(g.look.air.staff*(1.0-0.45*g.look.hidden)) } else { 7.0 }
     let _ = w.transforms.edit(s.lights[LAMPS]) { t => t.translation = at }
     let _ = w.lights.edit(s.lights[LAMPS]) { l => l = vena.PointLight { light: vena.srgb(if flame { 0xffa860 } else { 0xffd9a0 }).mul(strength), range: if strength > 0.0 { 6.0 } else { 0.0 } } }
 
+    if g.now.keeper is .Some(b) && std.mem.replace(mut s.keeper,.None) is .Some(show) {
+        show.dress(mut w,b,dt,ahead)
+        s.keeper = .Some(move show)
+    }
     w.effects.pace = if g.menu.open { 0.0 } else { 1.0 }
     lead_effects(mut w,mut s.shows,g,ahead,frame.time.alpha)
 
@@ -624,7 +640,7 @@ priv fn dress(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     g.now.follow.update(mut w,player,frame.time.delta,frame.time.alpha)
     frame_both(mut w,mut g,frame.time.delta,frame.time.alpha)
     film(mut w,mut g,frame)
-    breathe(mut w,mut g.look.air,g.course,frame.time.delta,g.now.gloom.max(dusk(g)),g.course.dawn*morning(g))
+    breathe(mut w,mut g.look.air,g.course,frame.time.delta,gloom_of(g).max(dusk(g)),g.course.dawn*morning(g))
     g.look.burning = lights.clone()
     light_up(mut w,s.lights,lights)
     w.audio.listener = listener(w,g)
@@ -702,7 +718,9 @@ priv fn frame_both(mut w: vena.World, mut g: Vigil, dt: f32, alpha: f32) {
     let above = v(body.x,eye.y+gaze.y*gap,body.z)
     let pivot = above.add(eye.add(gaze.mul(gap)).sub(above).unit().mul(room_for(w,above,eye.add(gaze.mul(gap)).sub(above))))
     let apart = him.sub(body).length()
-    let close = g.now.guard.up() && !aiming && g.now.foe.state != .Patrol && apart < (if g.look.close { 7.0 } else { 5.5 })
+    // The Keeper reaches farther than a guard, so the two stand farther apart.
+    let wider: f32 = if g.now.keeper is .Some(_) { 1.5 } else { 0.0 }
+    let close = opposed(g) && !aiming && apart < (if g.look.close { 7.0 } else { 5.5 })+wider
     g.look.close = close
 
     // Up in a fight, by as much as is missing behind. Alone, the way ahead matters more.

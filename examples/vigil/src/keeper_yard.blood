@@ -18,7 +18,7 @@ priv enum HeroAct { Free, Swing, Cast, Pull, Hurt, Down }
 priv struct KeeperGlimpse { state: KeeperState, plan: KeeperMove, age: u64, shrouded: bool, broken: bool }
 
 @derive(Copy)
-priv struct HeroWish { way: vena.Vec3 = vena.Vec3 {}, quiet: bool = false, jump: bool = false, swing: bool = false, pull: bool = false, cast: Option<vena.Vec3> = .None }
+pub struct HeroWish { way: vena.Vec3 = vena.Vec3 {}, quiet: bool = false, jump: bool = false, swing: bool = false, pull: bool = false, cast: Option<vena.Vec3> = .None }
 
 /// What happened in one fight.
 priv struct KeeperTally {
@@ -30,7 +30,7 @@ priv struct KeeperTally {
     spent: [u64; 3] = [0,0,0],
 }
 
-priv struct KeeperYard {
+pub struct KeeperYard {
     keeper: KeeperBody,
     combat: vena.Combat,
     mesh: vena.NavMesh,
@@ -184,7 +184,7 @@ priv fn yard_shelter(w: vena.World, mesh: vena.NavMesh, at: vena.Vec3, him: vena
 }
 
 /// What the player wants in this tick.
-priv fn KeeperYard.decide(mut y: KeeperYard, w: vena.World) -> HeroWish {
+pub fn KeeperYard.decide(mut y: KeeperYard, w: vena.World) -> HeroWish {
     let k: view Keeper = y.keeper.mind
     y.seen.push(KeeperGlimpse { state: k.state, plan: k.plan, age: k.age, shrouded: k.shrouded, broken: k.why == .Broken })
     let known = KeeperGlimpse { state: .Wait, plan: .Toll, age: 0, shrouded: false, broken: false }

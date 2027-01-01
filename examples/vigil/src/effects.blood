@@ -110,6 +110,7 @@ priv fn start_effects(mut w: vena.World, mut s: Shows, g: Vigil) {
         vena.Figure { entity: g.now.player.body, center: v(0.0,0.04,0.0), height: 1.86, radius: 0.46 },
         vena.Figure { entity: g.now.guard.body, center: v(0.0,0.06,0.0), height: 1.95, radius: 0.55 },
     ]
+    if g.now.keeper is .Some(b) { w.effects.figures[1] = vena.Figure { entity: b.entity, center: v(0.0,0.05,0.0), height: 2.9, radius: 0.75 } }
     for x in g.now.others { w.effects.figures.push(vena.Figure { entity: x.guard.body, center: v(0.0,0.06,0.0), height: 1.95, radius: 0.55 }) }
     s.mine = .Some(w.effects.add_trail(vena.Trail { life: 0.16, width: 0.10, color: vena.srgb(0xffcf94).mul(3.2), color_end: vena.srgb(0xff9a48).mul(1.6) }))
     s.his = .Some(w.effects.add_trail(vena.Trail { life: 0.18, width: 0.20, color: vena.srgb(0xffa24d).mul(6.0), color_end: vena.srgb(0xff5a18).mul(3.0) }))
@@ -125,7 +126,7 @@ priv fn start_effects(mut w: vena.World, mut s: Shows, g: Vigil) {
     s.wick = .Some(w.effects.emit(flame_look(0.46,0.0),vena.Transform { translation: g.course.wick.sub(v(0.0,0.10,0.0)) }))
     let bowl = vena.Transform { translation: g.course.brazier.add(v(0.0,0.62,0.0)) }
     // The great beacon burns as high as two people.
-    let size: f32 = if g.course.trial { 2.3 } else { 1.05 }
+    let size: f32 = if g.course.keeper is .Some(_) { 2.3 } else { 1.05 }
     s.fire = [(w.effects.emit(flame_look(size,0.0),bowl),80.0),(w.effects.emit(ember_look(0.0),bowl),18.0),(w.effects.emit(smoke_look(0.0),vena.Transform { translation: bowl.translation.add(v(0.0,0.9,0.0)) }),6.0)]
     s.bowls = [w.effects.emit(flame_look(0.62,0.0),vena.Transform { translation: b.at.sub(v(0.0,0.06,0.0)) }) for b in g.course.bowls]
     s.ember = if g.course.ember is .Some(at) { .Some(w.effects.emit(ember_look(0.0),vena.Transform { translation: at })) } else { .None }

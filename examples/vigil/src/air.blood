@@ -23,14 +23,14 @@ priv fn breathe(mut w: vena.World, mut air: Air, c: Course, dt: f32, gloom: f32 
         wind: std.f32.lerp(air.wind,goal.wind,k), room: std.f32.lerp(air.room,goal.room,k), staff: std.f32.lerp(air.staff,goal.staff,k), set: true,
     }
     // Darker while the last encounter wants it, and warmer as the morning comes.
-    w.environment.horizon = c.horizon.mul(1.0-0.62*gloom).lerp(vena.srgb(0xf0b98a),dawn)
-    w.environment.zenith = c.zenith.mul(1.0-0.62*gloom).lerp(vena.srgb(0x8797a0),0.8*dawn)
-    w.environment.ambient = std.f32.lerp(c.ambient*(1.0-0.72*gloom),0.5,dawn)
+    w.environment.horizon = c.horizon.mul(1.0-0.80*gloom).lerp(vena.srgb(0xf0b98a),dawn)
+    w.environment.zenith = c.zenith.mul(1.0-0.80*gloom).lerp(vena.srgb(0x8797a0),0.8*dawn)
+    w.environment.ambient = std.f32.lerp(c.ambient*(1.0-0.55*gloom),0.5,dawn)
     w.environment.exposure = c.exposure
     w.environment.fog = air.fog
     w.environment.bloom = air.bloom
     w.sun = c.sun
-    w.sun.light = c.sun.light.mul(1.0-0.8*gloom).lerp(v(3.6,2.3,1.35),dawn)
+    w.sun.light = c.sun.light.mul(1.0-0.9*gloom).lerp(v(3.6,2.3,1.35),dawn)
 }
 
 /// A light as it is in this frame.

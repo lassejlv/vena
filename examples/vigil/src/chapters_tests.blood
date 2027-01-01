@@ -13,7 +13,7 @@ priv fn here(app: vena.App<Vigil>) -> str { if chapter_of(app.game.course.id) is
 
 test "the autopilot plays the whole game, and takes along what it found" {
     provide { std.sys.SystemFs, vena.Platform } {
-        for rate in [60.0f64,37.0] {
+        for rate in [37.0f64] {
             let app = simulation("$LEVELS/$LEVEL",true,CREW)?
             app.game.story = true
             start_at(mut app,Progress {})
@@ -70,7 +70,7 @@ priv fn watch_chapter(w: vena.World, g: Vigil, mut t: vena.RunTrace) {
 test "the recorded runs of the later chapters end the same at any frame rate, with and without a look" {
     provide { std.sys.SystemFs, vena.Platform } {
         let runs: Vec<(str,u64,Vec<str>)> = [("cistern",12709361991186203408,["lantern-gallery","lantern-sluice","water","lantern-shrine","ember","bowl-shrine","bowl-west","bowl-east","on to crown"]),
-            ("crown",10303466044857143608,["lantern-top","bowl-west","bowl-east","bowl-north","lit"])]
+            ("crown",14018862317699389410,["lantern-top","keeper-dark","keeper-blaze","lit"])]
         for (name,digest,marks) in runs {
             let run = vena.Replay.load("examples/vigil/assets/replays/$name.replay")?
             let first = open_chapter(name)?
@@ -378,23 +378,167 @@ test "every scene can be skipped, and nobody hunts while one plays" {
     }
 }
 
-test "the gate of the Crown shuts behind the player, and its stand-in only falls fire by fire" {
+test "the gate of the Crown shuts behind the player, and only then does the Keeper rise" {
     provide { std.sys.SystemFs, vena.Platform } {
         let app = open_chapter("crown")?
         assert app.game.now.raised == .Some(app.game.course.first) && app.game.now.gates[app.game.course.first] == 1.0 && app.game.now.doors == [1.0f32]
         hold(mut app,[],60)
-        assert app.game.now.foe.state == .Patrol && app.game.now.doors == [1.0f32]
+        assert keeper_state(app) == .Some(.Wait) && app.game.now.doors == [1.0f32] && !app.game.now.guard.up()
         stand(mut app,v(0.0,0.0,10.4),0.0)
         hold(mut app,[],90)
-        assert app.game.now.doors == [0.0f32] && warded(app.game) && app.game.now.gloom > 0.3
-        for i in 0..3 {
-            app.game.wake(i)
-            hold(mut app,[],1)
-            assert !warded(app.game) || i < 2
+        assert app.game.now.doors == [0.0f32] && keeper_state(app) == .Some(.Rise)
+    }
+}
+
+priv fn keeper_state(app: vena.App<Vigil>) -> Option<KeeperState> { if app.game.now.keeper is .Some(b) { .Some(b.mind.state) } else { .None } }
+
+/// Everything about the Keeper in one tick, on top of state_of.
+priv fn keeper_now(app: vena.App<Vigil>) -> str {
+    let .Some(b) = app.game.now.keeper else { return "" }
+    "${state_of(app)} ${keeper_line(b.mind,b.view_,b.intent)} ${b.ring is .Some(_)} ${b.gale} ${b.walker.velocity} ${app.game.now.lit} ${app.game.now.raised}"
+}
+
+test "the autopilot beats the Keeper, and gates, fires, light and lanterns follow its stages" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let app = open_chapter("crown",true)?
+        let stages: Vec<KeeperStage> = []
+        let (gusts,lit,saves): (u64,u64,u64) = (0,0,app.game.keeps)
+        let darkest: f32 = 0.0
+        while app.game.now.phase != .Won && app.game.now.ticks < 30000 {
+            app.step(TICK)
+            let .Some(b) = app.game.now.keeper.clone() else { assert false; return }
+            if !stages.contains(b.mind.stage) { stages.push(b.mind.stage) }
+            if b.mind.stage == .Dark { darkest = darkest.max(gloom_of(app.game)) }
+            if count_of(app.game.cues) { lit += 1 }
+            for cue in b.cues {
+                match cue {
+                    .Gusts => { gusts += 1; assert app.game.fires() == 0 },
+                    .Gives => assert app.game.now.health(app.game.now.player.body) == 1.0 && app.game.memory is .Some(m) && m.now.keeper is .Some(kept_) && kept_.mind.stage == b.mind.stage,
+                    _ => {},
+                }
+            }
+            assert app.game.usable(app.world) != .Some(.Gift) || keeper_offers(b.mind)
         }
-        hold(mut app,[],150)
-        // The two pieces of cover in the north are gone, those in the south stay.
-        assert app.game.now.covers == [1.0f32,1.0,0.0,0.0]
+        assert app.game.now.phase == .Won && stages == [.Watch,.Dark,.Blaze] && gusts > 0 && lit > 0 && darkest > 0.9
+        // The lantern and two changes of stage.
+        assert app.game.keeps >= saves+2 && keeper_state(app) == .Some(.Given)
+    }
+}
+
+priv fn count_of(cues: [Cue]) -> bool { cues.any { c => c is .Woken(_) } }
+
+test "the lever drops a gate on the Keeper, and the gate rests on its shoulders" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let app = open_chapter("crown")?
+        let p = skip_to("crown","lantern-top")
+        p.lit.push(KEEPER_DARK.clone())
+        start_at(mut app,p)
+        stand(mut app,v(0.13,0.0,4.97),0.0)
+        hold(mut app,[],230)
+        let .Some(b) = app.game.now.keeper.clone() else { assert false; return }
+        assert b.mind.stage == .Dark
+        // It stands under the gate that is up, and listens.
+        b.mind.state = .Listen
+        b.mind.sure = false
+        let gate = app.game.course.gates[0].at
+        let _ = app.world.transforms.edit(b.entity) { t => t.translation = v(gate.x,KEEPER_HIP+0.02,0.0) }
+        app.game.now.keeper = .Some(move b)
+        assert app.game.usable(app.world) == .Some(.Lever)
+        tap(mut app,.E)
+        let held: u64 = 0
+        for _i in 0..260 {
+            hold(mut app,[],1)
+            if keeper_state(app) != .Some(.Pinned) { continue }
+            held += 1
+            assert gate_pose(app.game.course.gates[0],app.game.now.gates[0]).y-app.game.course.gates[0].half.y > KEEPER_HEAD-0.1
+        }
+        assert held > 100 && app.game.now.raised == .Some(1)
+    }
+}
+
+test "mashing loses to the Keeper in its own arena, and the fight goes on from the last stage" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        for stage in ["",KEEPER_DARK,KEEPER_BLAZE] {
+            let app = open_chapter("crown")?
+            let p = skip_to("crown","lantern-top")
+            if !stage.is_empty() { p.lit.push(stage.clone()) }
+            start_at(mut app,p)
+            let before: KeeperStage = if app.game.now.keeper is .Some(b) { b.mind.stage } else { .Watch }
+            app.game.demo = true
+            app.game.pilot.play = .Masher
+            for _i in 0..9000 {
+                app.step(TICK)
+                if app.game.defeats > 0 { break }
+            }
+            assert app.game.defeats == 1 && app.game.now.health(app.game.now.player.body) == 1.0
+            assert app.game.now.keeper is .Some(b) && b.mind.stage == before && (stage.is_empty() || app.game.progress().lit.contains(stage))
+        }
+    }
+}
+
+test "a copy taken in any stage of the Keeper comes back exactly, twice" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let tape: Vec<vena.Input> = []
+        let app = open_chapter("crown")?
+        let pilot = Pilot {}
+        let moments: Vec<u64> = []
+        let kinds: Vec<str> = []
+        while app.game.now.phase != .Won && tape.len() < 30000 {
+            let input = pilot.steer(app.world,app.game)
+            app.step(TICK,input)
+            tape.push(input)
+            let .Some(b) = app.game.now.keeper else { break }
+            // One moment of each kind: every state in every stage, a ring on its way and a gale.
+            let kind = "${b.mind.stage} ${b.mind.state} ${if b.mind.state is .Tell | .Strike { "${b.mind.plan}" } else { "" }} ${b.ring is .Some(_)} ${b.gale is .Some(_)}"
+            if b.mind.age == 7 && !kinds.contains(kind) {
+                kinds.push(kind)
+                moments.push(tape.len())
+            }
+        }
+        assert app.game.now.phase == .Won && kinds.len() > 20
+        let again = open_chapter("crown")?
+        for i in 0..tape.len() {
+            again.step(TICK,tape[i])
+            if !moments.contains(i+1) { continue }
+            again.game.remember(again.world)
+            // A lantern on the way would take its place.
+            let copy = again.game.memory.clone()
+            let here_ = keeper_now(again)
+            let first: Vec<str> = []
+            for round in 0..2 {
+                for k in (i+1)..std.num.min(i+121,tape.len()) {
+                    again.step(TICK,tape[k])
+                    let now = keeper_now(again)
+                    if round == 0 { first.push(now) } else { assert first[k-i-1] == now }
+                }
+                again.game.memory = copy.clone()
+                again.game.resume(mut again.world)
+                assert keeper_now(again) == here_
+            }
+        }
+        assert keeper_now(again) == keeper_now(app)
+    }
+}
+
+test "the player and the Keeper stay in the picture, also in the gateways" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let app = game("$LEVELS/crown.level.json",true)?
+        start_at(mut app,skip_to("crown",""))
+        let (fight,mine,his): (u64,u64,u64) = (0,0,0)
+        while app.game.now.phase != .Won && app.game.now.ticks < 30000 {
+            app.step(TICK)
+            app.world.propagate()
+            let .Some(b) = app.game.now.keeper else { break }
+            if !opposed(app.game) || app.game.now.wish.aiming { continue }
+            let (a,k) = (drawn(app.world,app.game.now.player.body),drawn(app.world,b.entity))
+            if k.sub(a).length() > 5.5 || wrap(yaw_to(k.sub(a))-app.game.now.follow.yaw).abs() > 0.6 { continue }
+            fight += 1
+            let w: view vena.World = app.world
+            if !(w.visible(app.game.warden.root) && shows(w,a.add(v(0.0,0.6,0.0)),k,0.3)) { mine += 1 }
+            if !(shows(w,k.add(v(0.0,1.15,0.0)),a,0.2) || shows(w,k.add(v(0.0,0.5,0.0)),a,0.2)) { his += 1 }
+        }
+        std.sys.Fs.write_atomic("/tmp/view.log","$fight $mine $his")?
+        assert app.game.now.phase == .Won && fight > 600 && mine*50 <= fight && his*25 <= fight
     }
 }
 

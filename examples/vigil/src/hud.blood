@@ -84,7 +84,7 @@ priv fn interface(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     screen.begin(mut w.hud)
     let canvas = screen.width()
     let device = hands(g.flow,frame.input)
-    let (mine,his) = (g.now.health(g.now.player.body),g.now.health(g.now.guard.body))
+    let (mine,his) = (g.now.health(g.now.player.body),foe_health(g))
     let slow = 1.0-std.f32.exp(-3.5*dt)
     g.look.mine = if mine > g.look.mine { mine } else { g.look.mine+(mine-g.look.mine)*slow }
     g.look.his = if his > g.look.his { his } else { g.look.his+(his-g.look.his)*slow }
@@ -103,7 +103,7 @@ priv fn interface(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     let low = if s.text == 100 { w.hud.height-EDGE-6.0 } else { EDGE }
     if g.now.phase != .Won { meter(mut w.hud,EDGE,low,METER.min((canvas-1.3*METER)*0.5-2.0*EDGE),mine,g.look.mine,1.0-dark) }
     // The guard's line is there once the two have met.
-    let met = g.now.guard.up() && (g.now.foe.state != .Patrol || his < 1.0)
+    let met = foe_met(g,his)
     g.look.met += ((if met { 1.0f32 } else { 0.0 })-g.look.met)*(1.0-std.f32.exp(-7.0*dt))
     if g.look.met > 0.02 { meter(mut w.hud,(canvas-1.3*METER)*0.5,EDGE,1.3*METER,his,g.look.his,g.look.met*(1.0-dark)) }
     let (key,text) = if g.flow.notice > 0.0 { ("",g.flow.saves.problem.clone()) } else { advice(w,g,device) }
