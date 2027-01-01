@@ -14,6 +14,8 @@ pub struct Vigil {
     /// Both models as they were loaded.
     warden: Puppet,
     sentry: Puppet,
+    /// The body that goes with sentry, whichever guard is in front.
+    first: vena.Entity,
     /// Bodies and models for more guards than one. A level uses as many as it names.
     crew: Vec<(vena.Entity,Puppet)> = [],
     tuning: Tuning = Tuning {},
@@ -50,7 +52,7 @@ pub struct Vigil {
 
 // Everything the encounter moves, down to the bones that carry the weapons.
 priv fn movers(w: vena.World, g: Vigil) -> Vec<vena.Entity> {
-    let all: Vec<vena.Entity> = [g.now.player.body,g.now.guard.body]
+    let all: Vec<vena.Entity> = [g.now.player.body,g.first]
     for e in gates(w,g.course) { all.push(e) }
     g.warden.parts(mut all)
     g.sentry.parts(mut all)
@@ -86,7 +88,7 @@ priv fn stand_bodies(mut w: vena.World, now: Encounter) {
 
 priv fn begin(mut w: vena.World, mut g: Vigil) {
     let player = g.now.player.body
-    let guard = g.now.guard.body
+    let guard = g.first
     g.now = new_encounter(w,g.course,g.tuning,(player,g.warden.clone()),(guard,g.sentry.clone()),g.crew)
     let here = vena.Transform { translation: g.course.start, rotation: vena.Quat.y_rotation(g.course.start_yaw) }
     let there = vena.Transform { translation: g.course.post, rotation: vena.Quat.y_rotation(g.course.post_yaw) }
@@ -257,7 +259,7 @@ priv fn rouse(w: vena.World, mut g: Vigil, dt: f32) {
     let me = g.now.guard.body
     let foe = g.now.player.body
     fit_eyes(mut g)
-    let view = g.now.foe.look(w,me,if g.now.player.up() && g.now.show is .None && g.now.sunk == 0.0 { .Some(foe) } else { .None },g.now.noises)
+    let view = g.now.foe.look(w,me,if g.now.player.up() && g.now.show is .None && g.now.sunk == 0.0 && sealed_in(g) { .Some(foe) } else { .None },g.now.noises)
     view.hurt = g.now.hurt
     g.now.hurt = .None
     let before = g.now.foe.state
@@ -743,7 +745,7 @@ priv fn simulation(level: str, demo: bool = false, crew: u64 = 0) -> vena.App<Vi
         assert w.add_body(body,person)
         more.push((body,load_puppet(mut w,body,true)?))
     }
-    let g = Vigil { crew: move more, warden: move warden, sentry: move sentry, course: move course, mesh: move mesh, now: move now, demo, revision: w.scene_revision() }
+    let g = Vigil { crew: move more, first: guard, warden: move warden, sentry: move sentry, course: move course, mesh: move mesh, now: move now, demo, revision: w.scene_revision() }
     begin(mut w,mut g)
     let app = vena.App.new(move g)
     app.world = move w

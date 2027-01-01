@@ -8,15 +8,30 @@ priv fn open_chapter(name: str, demo: bool = false, at: str = "") -> vena.App<Vi
     app
 }
 
-test "the autopilot gets through the Cistern" {
+/// The chapter that is open.
+priv fn here(app: vena.App<Vigil>) -> str { if chapter_of(app.game.course.id) is .Some(i) { CHAPTERS[i].name.clone() } else { "" } }
+
+test "the autopilot plays the whole game, and takes along what it found" {
     provide { std.sys.SystemFs, vena.Platform } {
-        let app = open_chapter("cistern",true)?
-        let log: Vec<str> = []
-        for i in 0..14000 {
-            app.step(TICK)
-            if i%120 == 0 { log.push("${app.game.now.ticks} ${me(app)} ${app.game.now.foe.state} ${him(app)} ${app.game.now.reached} ${app.game.now.lit} ${app.game.now.items} d${app.game.defeats} h${app.game.now.health(app.game.now.player.body)} n${app.game.pilot.next}\n") }
-            if !app.game.bound.is_empty() { break }
+        for rate in [60.0f64,37.0] {
+            let app = simulation("$LEVELS/$LEVEL",true,CREW)?
+            app.game.story = true
+            start_at(mut app,Progress {})
+            let seen: Vec<str> = []
+            let most: u64 = 0
+            for _i in 0..60000 {
+                app.step(1.0/rate)
+                if app.game.now.show is .Some(s) && !seen.contains("${s.scene}") { seen.push("${s.scene}") }
+                most = std.num.max(most,app.game.now.others.len())
+                if cross(mut app.world,app.game,LEVELS)? { seen.push(app.game.bound.clone()) }
+                if app.game.ended { break }
+            }
+            let g: view Vigil = app.game
+            assert seen == ["Scene.Opening","cistern","Scene.Descent","crown","Scene.Summit","Scene.Ending"]
+            assert g.ended && g.now.phase == .Won && here(app) == "crown" && g.now.items == ["ember"] && most == 2
+            // Time and defeats run on from chapter to chapter.
+            assert g.now.seconds > 120.0 && g.now.seconds < 600.0 && g.defeats <= 2
+            assert g.kept.chapter == "crown" && g.kept.items == ["ember"]
         }
-        assert app.game.bound == std.text.join(log,"")
     }
 }

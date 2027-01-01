@@ -41,10 +41,10 @@ pub fn after(level: str) -> str {
 /// Open the level that the game waits for. Call it between two steps. The game
 /// stands still from the moment it asks until the new level is there, and then
 /// settles in by itself. This is the one place that loading beside the game replaces.
-priv fn cross(mut w: vena.World, mut g: Vigil) -> bool needs { std.sys.Fs, vena.Platform, std.sys.Env } fails { vena.EngineError } {
+/// The folder is where the three files lie.
+priv fn cross(mut w: vena.World, g: Vigil, folder: str) -> bool needs { std.sys.Fs } fails { vena.EngineError } {
     let .Some(i) = chapter_named(g.bound) else { return false }
-    let path = vena.level_path(CHAPTERS[i].file,name: "vigil",source: LEVELS)?
-    w.load_scene(path,vigil_rules)?
+    w.load_scene(std.path.join(folder,CHAPTERS[i].file),vigil_rules)?
     true
 }
 
@@ -256,6 +256,9 @@ priv fn door_goal(g: Vigil, i: u64) -> bool {
     if d.fires { return !(g.course.bowls.any({ b => b.door == d.gate.id && !g.now.lit.contains(b.id) })) }
     g.now.phase == .Won
 }
+
+/// Nobody starts a fight across a gate that is about to shut.
+priv fn sealed_in(g: Vigil) -> bool { !(g.course.doors.any({ d => d.seal && !g.now.lit.contains(d.gate.id) })) }
 
 /// Doors, cover and water on their way. True while anything moves.
 priv fn move_story(mut w: vena.World, mut g: Vigil, dt: f32) -> bool {

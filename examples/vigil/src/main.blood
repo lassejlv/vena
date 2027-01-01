@@ -82,6 +82,9 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env }
     let cfg = parse(own_args)?
     let chapter = chapter_named(cfg.chapter) ?? 0
     let path = if cfg.level.is_empty() { vena.level_path(CHAPTERS[chapter].file,name: "vigil",source: LEVELS)? } else { cfg.level.clone() }
+    // A packaged game copies its levels to the player's folder, each when it is asked for.
+    if cfg.level.is_empty() { for c in CHAPTERS { let _ = vena.level_path(c.file,name: "vigil",source: LEVELS)? } }
+    let folder = std.path.parent(path) catch { std.NotFound {} => "." }
     if cfg.demo && !cfg.record.is_empty() {
         let app = simulation(path)?
         if !cfg.chapter.is_empty() { start_at(mut app,skip_to(cfg.chapter,cfg.at)) }
@@ -106,7 +109,7 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env }
     app.step(0.0,input)
     for _i in 0..(cfg.time*60.0).to_u64() {
         app.step(1.0/60.0,input)
-        let _ = cross(mut app.world,mut app.game)?
+        let _ = cross(mut app.world,app.game,folder)?
     }
     if !cfg.output.is_empty() {
         let png = vena.snapshot(mut app.world,cfg.width,cfg.height)?
@@ -117,7 +120,7 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env }
     let result = try vena.run_live(mut app,vigil_rules,title: "Vigil",width: cfg.width,height: cfg.height,frame_limit: cfg.frames,
         show_stats: false,exit_on_escape: !cfg.replay.is_empty())
     // Until levels load beside the game, each chapter gets its window anew.
-    while result is .Ok(_) && cross(mut app.world,mut app.game)? {
+    while result is .Ok(_) && cross(mut app.world,app.game,folder)? {
         app.world.exit_requested = false
         result = try vena.run_live(mut app,vigil_rules,title: "Vigil",width: cfg.width,height: cfg.height,frame_limit: cfg.frames,
             show_stats: false,exit_on_escape: !cfg.replay.is_empty())
