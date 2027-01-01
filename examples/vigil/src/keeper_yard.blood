@@ -68,7 +68,7 @@ priv struct KeeperYard {
 
 priv const YARD_GATE: vena.Vec3 = vena.Vec3 { x: 1.4,y: 1.7,z: 0.17 }
 priv const YARD_LEVER: vena.Vec3 = vena.Vec3 { x: 0.0,y: 0.875,z: 4.9 }
-priv const KEEPER_POSTS: [vena.Vec3; 4] = [vena.Vec3 { x: 0.0,y: 0.0,z: -9.5 },vena.Vec3 { x: -9.5,y: 0.0,z: -3.0 },vena.Vec3 { x: 9.5,y: 0.0,z: -3.0 },vena.Vec3 { x: 0.0,y: 0.0,z: 8.5 }]
+priv const KEEPER_POSTS: [vena.Vec3; 4] = [vena.Vec3 { x: 0.0,y: 0.0,z: -9.5 },vena.Vec3 { x: -9.5,y: 0.0,z: -4.5 },vena.Vec3 { x: 9.5,y: 0.0,z: -4.5 },vena.Vec3 { x: 0.0,y: 0.0,z: 8.5 }]
 
 /// The solid parts of the yard: middle and half size.
 priv fn yard_blocks() -> Vec<(vena.Vec3,vena.Vec3)> {
@@ -96,7 +96,7 @@ priv fn keeper_yard(mut w: vena.World, seed: u64, play: KeeperPlay, stage: Keepe
     }
     let lamps: Vec<KeeperLamp> = []
     let bodies: Vec<vena.Entity> = []
-    for at in [v(0.0,3.3,-12.2),v(-12.2,3.3,2.0),v(12.2,3.3,2.0)] {
+    for at in [v(0.0,3.3,-12.2),v(-12.2,3.3,2.6),v(12.2,3.3,2.6)] {
         lamps.push(KeeperLamp { at, lit: false })
         let e = w.spawn(vena.Transform { translation: at })
         assert w.add_body(e,shape: .Sphere(0.4),layer: GROUND_LAYER)

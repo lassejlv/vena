@@ -4,7 +4,7 @@ namespace vigil
 
 /// A moment to take a picture of.
 @derive(Copy, Eq)
-priv enum KeeperScene { Tell(KeeperMove), Fall(KeeperMove), Hunt, Pinned, Shrouded, Offer }
+priv enum KeeperScene { Tell(KeeperMove), Fall(KeeperMove), Hunt, Pinned, Offer }
 
 priv struct KeeperShot { name: str, seed: u64, stage: KeeperStage, play: KeeperPlay, scene: KeeperScene,
     /// Ticks into that moment, and how many such moments to let pass.
@@ -40,7 +40,6 @@ priv fn keeper_scene(y: KeeperYard, s: KeeperScene) -> Option<u64> {
         .Fall(m) => if m == .Ring { if y.keeper.ring is .Some(r) && !r.shows { .Some((60.0*r.radius/y.keeper.blows.ring_speed).to_u64()) } else { .None } } else if k.state == .Strike && k.plan == m { .Some(k.age) } else { .None },
         .Hunt => if k.state == .Stalk && k.stage == .Dark { .Some(k.age) } else { .None },
         .Pinned => if k.state == .Pinned { .Some(k.age) } else { .None },
-        .Shrouded => if k.shrouded { .Some(k.age) } else { .None },
         .Offer => if k.state == .Kneel { .Some(k.age) } else { .None },
     }
 }

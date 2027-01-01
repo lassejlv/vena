@@ -83,7 +83,6 @@ pub struct KeeperBody {
     priv hurt: Option<KeeperHurt> = .None,
     priv glanced: Option<vena.Vec3> = .None,
     priv landed: bool = false,
-    priv harmless: bool = false,
     priv clip: str = "idle",
     priv fresh: bool = false,
     /// What the ring and the gale strike with: where they come from, and the part of
@@ -230,7 +229,6 @@ priv fn keeper_think(mut b: KeeperBody, w: vena.World, mut c: vena.Combat, playe
         if m == .Ring { b.launch_ring(mut c,floor,i.shows) }
         if m == .Gale {
             b.gale = .Some(0)
-            b.harmless = i.shows
             b.cues.push(.Gusts)
             if !i.shows { b.launch(mut c,b.blows.gale,a_gale(b),0) }
         }
