@@ -1,0 +1,264 @@
+namespace vigil
+
+// What the Keeper looks and sounds like in a fight: its light, its warnings, the ring,
+// the gale and its voice. Only for eyes and ears. Call feel once in each tick after
+// keeper_meet, and dress once in each frame.
+
+@derive(Copy, Eq)
+priv enum KeeperSound { Raise, Sweep, Knock, Bell, Breath, Rush, Crack, Shut, Open, Glance, Struck, Tread, Kneel }
+
+priv const KEEPER_SOUNDS: [KeeperSound; 13] = [.Raise,.Sweep,.Knock,.Bell,.Breath,.Rush,.Crack,.Shut,.Open,.Glance,.Struck,.Tread,.Kneel]
+
+priv fn keeper_recipe(s: KeeperSound) -> Recipe {
+    match s {
+        // Each warning has its own: a creak that rises, a long breath in, two struck notes.
+        .Raise => Recipe { seconds: 0.85, noise: 0.5, low: 0.03, high: 0.12, swell: 0.8, note: 146.8, bend: 1.5, ring: 1.4, rough: 0.5 },
+        .Sweep => Recipe { seconds: 0.42, noise: 2.6, low: 0.03, high: 0.20, swell: 0.5, note: 110.0, ring: 5.0 },
+        .Knock => Recipe { seconds: 0.9, noise: 1.8, low: 0.14, high: 0.03, note: 98.0, bend: 0.85, ring: 6.0, rough: 0.8, chord: v(233.0,0.0,0.0) },
+        .Bell => Recipe { seconds: 2.6, noise: 0.5, low: 0.20, high: 0.02, note: 146.8, ring: 1.3, rough: 0.5, chord: v(349.2,440.0,739.9) },
+        .Breath => Recipe { seconds: 2.8, noise: 2.4, low: 0.02, high: 0.22, swell: 0.95, note: 73.4, bend: 1.5, ring: 0.5 },
+        .Rush => Recipe { seconds: 1.5, noise: 3.4, low: 0.24, high: 0.06, swell: 0.06, note: 61.7, ring: 1.6 },
+        .Crack => Recipe { seconds: 0.35, noise: 1.8, low: 0.7, high: 0.1, note: 240.0, bend: 0.5, ring: 18.0, rough: 0.9 },
+        .Shut => Recipe { seconds: 0.7, noise: 0.9, low: 0.3, high: 0.06, note: 196.0, ring: 7.0, rough: 0.8, chord: v(155.6,0.0,0.0), gap: 0.12 },
+        .Open => Recipe { seconds: 0.8, noise: 0.9, low: 0.06, high: 0.3, note: 155.6, ring: 5.0, rough: 0.6, chord: v(233.1,311.1,0.0), gap: 0.09 },
+        .Glance => Recipe { seconds: 0.6, noise: 0.5, low: 0.8, high: 0.5, note: 880.0, ring: 7.0, rough: 0.7, chord: v(1318.0,2210.0,0.0) },
+        .Struck => Recipe { seconds: 0.4, noise: 1.8, low: 0.4, high: 0.08, note: 293.7, bend: 0.6, ring: 10.0, rough: 0.5, chord: v(440.0,0.0,0.0) },
+        .Tread => Recipe { seconds: 0.18, noise: 1.3, low: 0.09, high: 0.04, note: 62.0, bend: 0.8, ring: 20.0, voices: 3 },
+        .Kneel => Recipe { seconds: 3.0, noise: 0.6, low: 0.06, high: 0.02, note: 293.7, ring: 1.4, chord: v(220.0,174.6,146.8), gap: 0.35 },
+    }
+}
+
+/// The pieces that the ring is drawn with. A wall hides the ones behind it.
+priv const RING_PIECES: u64 = 56
+
+pub struct KeeperShow {
+    tongue: KeeperTongue,
+    /// How strong the camera should shake for what happened in this tick.
+    shake: f32 = 0.0,
+    priv sounds: Vec<vena.SoundId> = [],
+    priv pieces: Vec<vena.Entity> = [],
+    priv light: vena.Entity,
+    priv palm: vena.Entity,
+    priv core: vena.MaterialId,
+    priv skin: Vec<vena.MaterialId> = [],
+    priv trail: Option<vena.TrailId> = .None,
+    priv fire: Option<vena.EmitterId> = .None,
+    priv held: Option<vena.EmitterId> = .None,
+    priv flash: f32 = 0.0,
+    priv glow: f32 = 1.0,
+    priv time: f32 = 0.0,
+    priv serial: u64 = 0,
+}
+
+pub fn KeeperShow.new(mut w: vena.World, b: KeeperBody) -> KeeperShow {
+    let pale = w.assets.add_material(vena.Material { color: vena.srgb(0xcfe2ff), emission: vena.srgb(0x9cc4ff).mul(2.2) })
+    let bar = w.assets.add_mesh(vena.cuboid(v(1.0,1.0,1.0)))
+    let pieces: Vec<vena.Entity> = []
+    for _i in 0..RING_PIECES {
+        let e = w.spawn_mesh(bar,pale)
+        w.set_visible(e,false)
+        let _ = w.renderables.edit(e) { r => r.casts_shadow = false }
+        pieces.push(e)
+    }
+    let core = b.puppet.paints[0]
+    for m in b.puppet.paints { if w.assets.material(m).emission.length() > 0.0 { core = m } }
+    let sounds: Vec<vena.SoundId> = []
+    for s in KEEPER_SOUNDS {
+        let r = keeper_recipe(s)
+        sounds.push(w.audio.add(render(r),r.voices))
+    }
+    let s = KeeperShow {
+        tongue: new_keeper_tongue(mut w), sounds: move sounds, pieces: move pieces, core, skin: [m for m in b.puppet.paints if m != core],
+        light: w.spawn_light(NOWHERE,vena.PointLight { light: vena.Vec3 {}, range: 0.0 }), palm: w.spawn_light(NOWHERE,vena.PointLight { light: vena.Vec3 {}, range: 0.0 }),
+    }
+    s.start(mut w)
+    s
+}
+
+/// Put its flames and its trail into the world. Call it again after Effects.clear.
+pub fn KeeperShow.start(mut s: KeeperShow, mut w: vena.World) {
+    s.trail = .Some(w.effects.add_trail(vena.Trail { life: 0.22, width: 0.34, color: vena.srgb(0xffd0a0).mul(4.0), color_end: vena.srgb(0xff7a28).mul(1.5) }))
+    s.fire = .Some(w.effects.emit(flame_look(0.42,0.0),vena.Transform { translation: NOWHERE }))
+    s.held = .Some(w.effects.emit(flame_look(0.40,0.0),vena.Transform { translation: NOWHERE }))
+}
+
+priv fn KeeperShow.play(mut s: KeeperShow, mut w: vena.World, sound: KeeperSound, volume: f32, at: vena.Vec3) {
+    let .Some(i) = KEEPER_SOUNDS.find_index({ x => x == sound }) else { return }
+    s.serial += 1
+    let rate = if sound is .Tread | .Glance | .Struck { 0.94+0.12*noise(s.serial) } else { 1.0 }
+    // What warns of a blow goes before everything else in the fight.
+    let priority: u8 = if sound is .Raise | .Breath | .Bell | .Rush { 190 } else { 128 }
+    let _ = w.audio.play(s.sounds[i],vena.Playback { volume, rate, at: .Some(at), near: 5.0, reach: 45.0, blocked: blocked(w,at), priority })
+}
+
+/// Turn what happened in this tick into sound, sparks, subtitles and captions.
+pub fn KeeperShow.feel(mut s: KeeperShow, mut w: vena.World, b: KeeperBody, mut subtitles: vena.Subtitles) {
+    s.shake = 0.0
+    let body = middle(w,b.entity)
+    let cage = keeper_cage_at(b,w)
+    let hidden = unseen(w,cage)
+    for cue in b.cues.clone() {
+        match cue {
+            .Says(line) => {
+                let cuts = s.tongue.left > 0.0
+                if keeper_say(mut s.tongue,mut w,line,body) is .Some(seconds) {
+                    if cuts { subtitles.hush() }
+                    subtitles.say("Keeper",keeper_words(line),seconds)
+                }
+            },
+            .Tells(m) => {
+                s.play(mut w,if m == .Gale { .Breath } else { .Raise },if m == .Gale { 0.8 } else { 0.55 },body)
+                if hidden { subtitles.hear(match m { .Toll => "A bell swings back", .Snuff => "A bell goes up", .Ring => "A bell is turned over", .Gale => "It draws in all the air" },.Some(body),1.5) }
+            },
+            .Falls { blow, at, shows: _ } => match blow {
+                .Toll => s.play(mut w,.Sweep,0.8,body),
+                .Snuff => {
+                    s.play(mut w,.Knock,0.9,at)
+                    burst(mut w,.Dust,14,at.add(v(0.0,0.1,0.0)),v(0.0,1.4,0.0),2.6,0.09,0.6)
+                    let _ = w.mark(vena.Decal { size: 1.3, reach: 0.4, life: 60.0, color: vena.srgb(0x4a453c), opacity: 0.55 },at,v(0.0,1.0,0.0),noise(s.serial)*std.f32.TAU)
+                    s.shake = 0.30
+                },
+                .Ring => {
+                    s.play(mut w,.Bell,0.9,at)
+                    burst(mut w,.Dust,10,at.add(v(0.0,0.1,0.0)),v(0.0,0.9,0.0),2.8,0.07,0.5)
+                    if hidden { subtitles.hear("The floor rings",.Some(at),1.5) }
+                    s.shake = 0.24
+                },
+                .Gale => {
+                    s.play(mut w,.Rush,1.0,cage)
+                    s.shake = 0.40
+                },
+            },
+            .Hit(hit) => {
+                s.flash = 0.5
+                s.play(mut w,.Struck,0.75,hit.at)
+                burst(mut w,.Warm,16,hit.at,hit.direction.mul(-1.4).add(v(0.0,1.6,0.0)),2.8,0.05,0.5)
+                flash(mut w,hit.at,0xffb060,0.6)
+                s.shake = s.shake.max(if hit.bolt { 0.16 } else { 0.26 })
+            },
+            .Glanced { at, bolt } => {
+                s.play(mut w,.Glance,0.6,at)
+                // Cold sparks: nothing got through.
+                burst(mut w,.Pale,16,at,v(0.0,1.2,0.0),4.2,0.04,0.34,6.0)
+                flash(mut w,at,0xdde9ff,0.5)
+                s.shake = s.shake.max(if bolt { 0.04 } else { 0.18 })
+            },
+            .Step(at) => {
+                s.play(mut w,.Tread,0.4,at)
+                if hidden && at.sub(w.audio.listener.translation).length() < 16.0 { subtitles.hear("Slow steps",.Some(body),1.2) }
+            },
+            .Caught => {
+                s.play(mut w,.Knock,1.0,body)
+                burst(mut w,.Dust,20,body.add(v(0.0,1.2,0.0)),v(0.0,0.6,0.0),2.2,0.09,0.8)
+                s.shake = 0.45
+            },
+            .Changes(stage) => s.play(mut w,if stage == .Dark { .Shut } else { .Open },0.8,cage),
+            .Gives => burst(mut w,.Warm,40,cage,v(0.0,2.2,0.0),3.6,0.06,1.3,1.0),
+            .Cracks(at) => {
+                s.play(mut w,.Crack,0.9,at)
+                burst(mut w,.Dust,16,at.add(v(0.0,0.2,0.0)),v(0.0,1.8,0.0),1.6,0.07,0.9)
+                subtitles.hear("Stone cracks",.Some(at),2.0)
+            },
+            .Snuffs(_) => s.play(mut w,.Shut,0.5,body),
+            .Kneels => s.play(mut w,.Kneel,0.7,body),
+            .Gusts => {},
+        }
+    }
+    // Air runs into the cage while it breathes in, and out of it over everything after that.
+    let k: view Keeper = b.mind
+    s.serial += 1
+    if k.state == .Tell && k.plan == .Gale && k.age > 20 && k.age%2 == 0 {
+        for n in 0..3 {
+            let turn = std.f32.TAU*noise(s.serial*3+n)
+            let from = cage.add(v(std.f32.cos(turn),0.5*noise(s.serial*5+n)-0.1,std.f32.sin(turn)).mul(3.0+2.5*noise(s.serial*7+n)))
+            let way = cage.sub(from)
+            w.effects.burst(vena.Emitter { burst: 1, life: 0.55, vary: 0.1, size: 0.05, size_end: 0.02, color: vena.srgb(0xffe0b8).mul(3.0), color_end: vena.srgb(0xff9a3c).mul(6.0), opacity: 0.9, opacity_end: 0.6, fade_in: 0.2, velocity: way.mul(1.7), stretch: 0.10, glow: 1.0 },vena.Transform { translation: from })
+        }
+    }
+    if b.gale is .Some(_) {
+        for n in 0..10 {
+            let turn = std.f32.TAU*noise(s.serial*11+n)
+            let way = v(std.f32.cos(turn),0.22*noise(s.serial*13+n)-0.14,std.f32.sin(turn))
+            // Where stone stops it, it stops.
+            let far: f32 = 17.0
+            if w.cast(vena.Ray { origin: cage, direction: way },distance: far,mask: GROUND_LAYER | GATE_LAYER) is .Some(hit) { far = hit.distance }
+            let warm = n%3 == 0
+            w.effects.burst(vena.Emitter {
+                burst: 1, life: far/b.blows.gale_speed, vary: 0.0, size: if warm { 0.07 } else { 0.55 }, size_end: if warm { 0.03 } else { 1.1 }, color: if warm { vena.srgb(0xffb060).mul(7.0) } else { vena.srgb(0xaab4c0) }, color_end: if warm { vena.srgb(0xff6a1c).mul(4.0) } else { vena.srgb(0x8a929c) },
+                opacity: if warm { 1.0 } else { 0.34 }, opacity_end: if warm { 0.4 } else { 0.05 }, fade_in: 0.08, velocity: way.unit().mul(b.blows.gale_speed), stretch: if warm { 0.07 } else { 0.05 }, sprite: if warm { .Dot } else { .Puff }, glow: if warm { 1.0 } else { 0.25 },
+            },vena.Transform { translation: cage })
+        }
+    }
+}
+
+/// How bright the cage burns. It swells before every blow. In the dark only the seams
+/// between the shutters let some out, enough to see the bell go up.
+priv fn keeper_glow(k: Keeper) -> f32 {
+    let u = if k.state == .Tell { (k.age.to_f32()/keeper_attack(k,k.plan).tell.to_f32()).min(1.0) } else { 0.0 }
+    let base = 0.25+1.5*k.cage
+    match k.state {
+        .Tell => if k.stage == .Dark { 0.22+0.9*u } else if k.plan == .Gale { base+4.5*u*u } else { base+1.6*u },
+        .Strike => if k.plan == .Gale { 4.0 } else { base+1.4 },
+        .Open => if k.plan == .Gale { 0.5 } else { base },
+        .Kneel | .Given => 1.0,
+        _ => if k.stage == .Dark { 0.22 } else { base },
+    }
+}
+
+/// Keep its lights, its flames and the ring with it. Ahead is the time since the last tick.
+pub fn KeeperShow.dress(mut s: KeeperShow, mut w: vena.World, b: KeeperBody, dt: f32, ahead: f32 = 0.0) {
+    s.time += dt
+    keeper_tongue_tick(mut s.tongue,dt)
+    s.tongue.stay(mut w,middle(w,b.entity))
+    let k: view Keeper = b.mind
+    s.glow += (keeper_glow(k)-s.glow)*(1.0-std.f32.exp(-9.0*dt))
+    let beat = 1.0+0.09*std.f32.sin(s.time*9.3)+0.06*std.f32.sin(s.time*15.1+1.0)
+    let cage = keeper_cage_at(b,w)
+    let given = k.state == .Given
+    let m = w.assets.material(s.core)
+    m.emission = vena.srgb(0xff9238).mul(if given { 0.25 } else { 0.5+5.0*s.glow*beat })
+    w.assets.set_material(s.core,m)
+    let (light,palm) = (s.light,s.palm)
+    let bright = if given { 0.0 } else { 9.0*s.glow*beat }
+    let _ = w.transforms.edit(light) { t => t.translation = cage }
+    let _ = w.lights.edit(light) { l => l = vena.PointLight { light: vena.srgb(0xff9340).mul(bright), range: if bright > 0.3 { 12.0 } else { 0.0 }, priority: 2.0 } }
+    s.flash *= std.f32.exp(-13.0*dt)
+    for id in s.skin {
+        let skin = w.assets.material(id)
+        skin.emission = vena.splat(if s.flash > 0.01 { 0.5*s.flash } else { 0.0 })
+        w.assets.set_material(id,skin)
+    }
+    if s.fire is .Some(id) {
+        let _ = w.effects.place(id,vena.Transform { translation: cage.sub(v(0.0,0.12,0.0)) })
+        let _ = w.effects.set_rate(id,if given || s.glow < 0.2 { 0.0 } else { 16.0*s.glow.min(2.5) })
+    }
+    // At the end the fire lies in its hands.
+    let held = k.state == .Kneel && k.age > 126
+    let hands = keeper_hands_at(b,w).add(v(0.0,0.08,0.0))
+    let _ = w.transforms.edit(palm) { t => t.translation = hands.add(v(0.0,0.2,0.0)) }
+    let _ = w.lights.edit(palm) { l => l = vena.PointLight { light: vena.srgb(0xffa552).mul(if held { 16.0*beat } else { 0.0 }), range: if held { 9.0 } else { 0.0 }, priority: 3.0 } }
+    if s.held is .Some(id) {
+        let _ = w.effects.place(id,vena.Transform { translation: hands })
+        let _ = w.effects.set_rate(id,if held { 46.0 } else { 0.0 })
+    }
+    if s.trail is .Some(id) { let _ = if k.state == .Strike && k.plan is .Toll | .Snuff { w.effects.lead(id,keeper_bell_at(b,w)) } else { w.effects.lift(id) } }
+    s.draw_ring(mut w,b,ahead)
+}
+
+priv fn KeeperShow.draw_ring(s: KeeperShow, mut w: vena.World, b: KeeperBody, ahead: f32) {
+    for n in 0..s.pieces.len() {
+        let e = s.pieces[n]
+        let .Some(r) = b.ring else { w.set_visible(e,false); continue }
+        let radius = r.radius+b.blows.ring_speed*ahead
+        let turn = std.f32.TAU*n.to_f32()/RING_PIECES.to_f32()
+        let way = vena.Quat.y_rotation(turn).rotate(v(0.0,0.0,-1.0))
+        let from = r.at.add(v(0.0,0.7,0.0))
+        let point = r.at.add(way.mul(radius))
+        let free = !(w.cast(vena.Ray { origin: from, direction: point.add(v(0.0,0.3,0.0)).sub(from) },distance: radius,mask: GROUND_LAYER | GATE_LAYER) is .Some(_))
+        w.set_visible(e,free)
+        // The one that only shows itself is thinner.
+        let tall: f32 = if r.shows { 0.10 } else { 0.30 }
+        let long = 1.02*std.f32.TAU*radius/RING_PIECES.to_f32()
+        let _ = w.transforms.edit(e) { t => t = vena.Transform { translation: point.add(v(0.0,0.5*tall,0.0)), rotation: vena.Quat.y_rotation(turn), scale: v(long,tall,0.09) } }
+    }
+}
