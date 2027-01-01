@@ -13,7 +13,7 @@ pub struct EditKit<H> {
     escape: bool = true,
 }
 
-pub struct EditWindow { width: u64 = 1440, height: u64 = 900, frame_limit: u64 = 0 }
+pub struct EditWindow { width: u64 = 1440, height: u64 = 900, quality: Quality = .High, frame_limit: u64 = 0 }
 
 /// What the window holds while it edits. A game that plays is kept beside it.
 priv struct EditDesk {
@@ -140,6 +140,7 @@ pub fn edit_level<H: std.Storable>(move editor: Editor, kit: EditKit<H>, rules: 
 pub fn edit_level_beside<H: std.Storable>(move editor: Editor, kit: EditKit<H>, rules: fn(Scene) -> Option<EngineError>, size: EditWindow, open: (str) -> Result<App<H>,EngineError> from {},
     beside: (mut Editor) -> () from {}) -> str needs { Platform, std.sys.Fs } fails { EngineError } {
     let app = edit_desk(move editor,kit.roles)
+    app.world.quality = size.quality
     let games: Vec<App<H>> = []
     let title = "${kit.title}   ·   ${app.game.editor.session.doc.name}"
     app.game.last = std.perf.now_ns()

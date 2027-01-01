@@ -1,13 +1,14 @@
 namespace editor
 
-priv const HELP: str = "editor LEVEL [--game PROGRAM] [--width W] [--height H] [--frames N]
+priv const HELP: str = "editor LEVEL [--game PROGRAM] [--width W] [--height H]
+       [--quality low|medium|high] [--frames N]
   Open a level file, or begin a new one where there is none yet.
   --game PROGRAM  plays the level in a game, started as PROGRAM --level COPY. While
                   it runs, what you change in the editor shows in the game.
                   Without it, Play lets you walk around in the level.
 Right button looks around and W A S D fly. Everything else is on screen. See docs/editor.md."
 
-priv struct Options { level: str = "", game: str = "", width: u64 = 1440, height: u64 = 900, frames: u64 = 0 }
+priv struct Options { level: str = "", game: str = "", width: u64 = 1440, height: u64 = 900, frames: u64 = 0, quality: vena.Quality = .High }
 
 priv fn parse(args: [str]) -> Options fails { vena.EngineError } {
     let out = Options {}
@@ -25,6 +26,10 @@ priv fn parse(args: [str]) -> Options fails { vena.EngineError } {
         i += 1
         if word == "--game" {
             out.game = value
+            continue
+        }
+        if word == "--quality" {
+            out.quality = match value { "low" => .Low, "medium" => .Medium, "high" => .High, _ => fail vena.EngineError { message: "Choose low, medium or high" } }
             continue
         }
         let n = std.num.parse_u64(value) catch { std.Malformed { .. } | std.Overflow {} => 0 }
@@ -84,7 +89,7 @@ priv fn stop(mut running: Vec<std.sys.IoChild>) needs { std.sys.Process } {
 priv fn edit(cfg: Options) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env, std.sys.Process } fails { vena.EngineError } {
     let editor = vena.Editor.open(cfg.level,vena.edit_recovery_path(cfg.level))?
     let kit: vena.EditKit<vena.EditWalk> = vena.EditKit { place: .Some(vena.edit_walk_from) }
-    let size = vena.EditWindow { width: cfg.width, height: cfg.height, frame_limit: cfg.frames }
+    let size = vena.EditWindow { width: cfg.width, height: cfg.height, quality: cfg.quality, frame_limit: cfg.frames }
     if cfg.game.is_empty() { return vena.edit_level(move editor,kit,vena.any_scene,size,{ path => try vena.edit_walk(path) })? }
     let copy = editor.play_path()
     let running: Vec<std.sys.IoChild> = Vec.new_linear()

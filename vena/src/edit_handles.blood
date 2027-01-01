@@ -192,7 +192,7 @@ priv fn edit_on_plane(ray: Ray, origin: Vec3, normal: Vec3) -> Option<Vec3> {
 priv fn edit_pull(h: EditHandles, grip: EditGrip, camera: Camera, ray: Ray, x: f32, y: f32, box: Aabb, move skip: Vec<bool>) -> EditPull {
     let view = camera.target.sub(camera.eye).unit()
     let from = match grip {
-        .Plane(i) => edit_on_plane(ray,h.pivot,h.axes[i]) ?? h.pivot,
+        .Plane(i) | .Ring(i) => edit_on_plane(ray,h.pivot,h.axes[i]) ?? h.pivot,
         .Free => edit_on_plane(ray,h.pivot,view) ?? h.pivot,
         _ => h.pivot,
     }
@@ -292,19 +292,16 @@ priv fn edit_follow(mut p: EditPull, camera: Camera, g: Gizmos, ray: Ray, hit: O
             p.says = "${edit_metres(to.x)}, ${edit_metres(to.y)}, ${edit_metres(to.z)}"
         },
         .Ring(i) => {
-            // The pointer pulls along the ring where it was taken, as on a wheel.
+            // The pointer goes round on the plane of the ring, as on a wheel.
             let .Some(c) = screen_point(g,h.pivot) else { return }
             let .Some(up) = screen_point(g,h.pivot.add(h.axes[i].mul(h.size*0.01))) else { return }
-            let (rx,ry) = (p.x-c.x,p.y-c.y)
             let toward = h.axes[i].dot(camera.eye.sub(h.pivot).unit())
             let angle: f32 = 0.0
-            if toward.abs() > 0.25 {
-                let a = std.f32.atan2(ry,rx)
-                let b = std.f32.atan2(y-c.y,x-c.x)
-                angle = a-b
-                if angle > std.f32.PI { angle -= std.f32.TAU }
-                if angle < -std.f32.PI { angle += std.f32.TAU }
-                if toward < 0.0 { angle = -angle }
+            let from = p.from.sub(h.pivot)
+            if toward.abs() > 0.25 && from.length() > 0.0001 {
+                let .Some(at) = edit_on_plane(ray,h.pivot,h.axes[i]) else { return }
+                let to = at.sub(h.pivot)
+                angle = std.f32.atan2(h.axes[i].dot(from.cross(to)),from.dot(to))
             } else {
                 // Edge on, the ring is a line across its own axis.
                 let (ax,ay) = (up.x-c.x,up.y-c.y)

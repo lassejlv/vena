@@ -378,6 +378,10 @@ pub fn Editor.frame(mut ed: Editor, mut w: World, input: Input, dt: f32, rules: 
             ed.shown = ed.session.revision
         }
         edit_light(mut w,ed.stage.even)
+        if ed.kept_at == 0.0 && ed.ui.clock == 0.0 && !ed.session.doc.objects.is_empty() {
+            edit_frame_rows(mut ed,edit_rows_of(ed.session.doc,edit_ids(ed.session.doc)))
+            if ed.camera.goal is .Some(at) { ed.camera.eye = at }
+        }
     }
     ui_begin(mut ed.ui,mut w.hud,input,dt)
     edit_floor(mut ed,mut w)
