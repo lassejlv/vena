@@ -403,7 +403,7 @@ priv fn play(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     g.now.follow.tick(w,player,dt)
     keep(w,mut g)
     hold_trial(w,mut g,dt)
-    leave(w,mut g,dt)
+    step_out(w,mut g,dt)
     if g.story && g.now.phase == .Won && g.course.exit is .None && g.now.since > 1.5 && g.now.show is .None && !g.ended { g.now.show = .Some(Showing { scene: .Ending }) }
     if g.now.phase == .Defeated && g.now.since > g.tuning.defeat {
         g.defeats += 1

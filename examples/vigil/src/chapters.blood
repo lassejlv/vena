@@ -334,7 +334,7 @@ priv fn hold_trial(w: vena.World, mut g: Vigil, dt: f32) {
 // --- On to the next chapter --------------------------------------------------
 
 /// In the way out, the picture goes black and the game asks for the next level.
-priv fn leave(w: vena.World, mut g: Vigil, dt: f32) {
+priv fn step_out(w: vena.World, mut g: Vigil, dt: f32) {
     let .Some(x) = g.course.exit else { return }
     if g.now.phase == .Defeated || !g.now.player.up() || g.now.sunk > 0.0 { return }
     if g.now.parting == 0.0 {
