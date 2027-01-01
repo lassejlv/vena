@@ -427,7 +427,7 @@ pub fn World.finish_load(mut w: World, wait: bool = false) -> bool {
 /// Give up a load that begin_load started. The running level is not touched.
 pub fn World.cancel_load(mut w: World) { if load_kind(w) == .Some(.Open) { drop_load(mut w) } }
 
-/// True while finish_load(wait: true) holds the simulation.
+/// True while finish_load(true) holds the simulation.
 priv fn load_holds(w: World) -> bool { w.scene.load.waiting && !load_ready(w) }
 
 /// Do the work of begin_load here and now. Call it between frames in a host of

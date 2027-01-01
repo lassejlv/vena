@@ -121,7 +121,7 @@ vena.run_game(mut app,rules,title: "Orbit")?
 ```blood
 priv fn travel(mut w: vena.World, mut g: Game, _f: vena.Frame) {     // a .FixedUpdate system
     if g.leaves { w.begin_load(g.next); g.leaves = false }            // the old level plays on
-    if g.arrives && w.finish_load(wait: true) { g.place_player(mut w) }
+    if g.arrives && w.finish_load(true) { g.place_player(mut w) }
 }
 ```
 
@@ -131,7 +131,7 @@ priv fn travel(mut w: vena.World, mut g: Game, _f: vena.Frame) {     // a .Fixed
 | `loading()` | How much is done, 0 to 1, or `None`. Show it, but don't let a system decide by it, because it depends on the machine |
 | `coming_scene()` | The new level once it is ready. Build meshes of your own from it here, a few per frame, before the swap |
 | `finish_load()` | Swap now if the level is ready. True when it did |
-| `finish_load(wait: true)` | The first call returns false. No tick runs until the level is ready, and the call in the next tick swaps. Frames and `Update` go on, so a loading screen can move |
+| `finish_load(true)` | The first call returns false. No tick runs until the level is ready, and the call in the next tick swaps. Frames and `Update` go on, so a loading screen can move |
 | `cancel_load()` | Give up |
 | `poll_load(rules)` | Do the work here and now, for a headless test or a loop of your own. Call it between frames |
 
@@ -139,7 +139,7 @@ priv fn travel(mut w: vena.World, mut g: Game, _f: vena.Frame) {     // a .Fixed
 
 **If it fails**, `loading()` returns `None`, `scene_problem()` has the same words as `load_scene`, and the running level plays on. A `finish_load` that waits lets the ticks go on. So if `loading()` is `None` after `begin_load` and nothing was opened, turn back.
 
-**Replays.** Call `finish_load` from a fixed system. A recording notes the tick and the content of the level, and its replay opens the same level on the same tick, however fast it loads. Use `App.replay_levels` instead of `App.replay` without a window. A recording stops being valid if a load is refused on the way, because that comes at a different moment each time. With `wait: true` the tick is also the same at every frame rate and on every machine.
+**Replays.** Call `finish_load` from a fixed system. A recording notes the tick and the content of the level, and its replay opens the same level on the same tick, however fast it loads. Use `App.replay_levels` instead of `App.replay` without a window. A recording stops being valid if a load is refused on the way, because that comes at a different moment each time. With `finish_load(true)` the tick is also the same at every frame rate and on every machine.
 
 **How much per frame.** At most 8 MiB, or a single row of a larger texture, and never more than about 250 buffers and textures. 250 MB take half a second at 60 frames a second. Both levels are in memory until the swap.
 
