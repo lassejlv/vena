@@ -290,7 +290,7 @@ priv fn read_course(doc: vena.Scene) -> Course fails { vena.EngineError } {
             "hint" => c.hints.push(Hint { id: o.id.clone(), at: o.position, half: sensor(o)? }),
             "water" => c.flood = .Some(read_flood(doc,o)?),
             "ember" => c.ember = .Some(o.position),
-            "exit" => c.exit = .Some(Exit { at: o.position, half: sensor(o)?, to: o.target.clone() }),
+            "exit" => c.exit = .Some(Exit { at: o.position, half: sensor(o)?, to: after(doc.id) }),
             "cover" => c.covers.push(Cover { gate: gateway(o)?, fires: number(doc,"${o.id}.fires",0.0,20.0)?.to_u64() }),
             "keeper-place" => c.places.push(Place { id: o.id.clone(), at: o.position }),
             "trial" => c.trial = true,

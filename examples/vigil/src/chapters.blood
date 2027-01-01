@@ -32,6 +32,12 @@ pub fn chapter_of(level: str) -> Option<u64> { CHAPTERS.find_index({ c => c.leve
 
 pub fn chapter_named(name: str) -> Option<u64> { CHAPTERS.find_index({ c => c.name == name }) }
 
+/// The name of the chapter that follows a level, or empty after the last one.
+pub fn after(level: str) -> str {
+    let .Some(i) = chapter_of(level) else { return "" }
+    if i+1 < CHAPTERS.len() { CHAPTERS[i+1].name.clone() } else { "" }
+}
+
 /// Open the level that the game waits for. Call it between two steps. The game
 /// stands still from the moment it asks until the new level is there, and then
 /// settles in by itself. This is the one place that loading beside the game replaces.
