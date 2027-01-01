@@ -1,6 +1,8 @@
 vena-path 1
 # The result over the track: relay --demo --review examples/relay/review/finish.path
+# GPUs round the dark shade differently, by one step of 255. On dark colors that
+# counts for 0.016. The blending this is here to catch counted for 0.33.
 size 960 540
 hud on
-tolerance mean=0.01 patch=0.06
+tolerance mean=0.03 patch=0.06
 frame 45 finish
