@@ -1,0 +1,161 @@
+namespace vigil
+
+// Scenes that play by themselves: the opening, the arrival in each chapter and the
+// ending. They run in fixed ticks as part of the encounter, in the level itself,
+// and any of the player's buttons ends them.
+
+@derive(Copy, Eq, Show)
+pub enum Scene { Opening, Descent, Summit, Ending }
+
+/// Which scene plays, and for how long it has.
+@derive(Copy, Eq, Show)
+pub struct Showing { scene: Scene, time: f32 = 0.0 }
+
+/// The camera moves from one place to another and looks from one point to another.
+@derive(Copy)
+priv struct Shot { seconds: f32, from: vena.Vec3, to: vena.Vec3, look: vena.Vec3, look_to: vena.Vec3, fov: f32 = 0.8 }
+
+priv fn shots(scene: Scene) -> Vec<Shot> {
+    match scene {
+        // The far fires, the cold brazier and its guard, and the one who is still awake.
+        .Opening => [
+            Shot { seconds: 7.0, from: v(-7.0,6.2,15.0), to: v(-5.4,6.7,11.5), look: v(6.0,15.0,-90.0), look_to: v(9.0,15.0,-90.0), fov: 0.66 },
+            Shot { seconds: 4.6, from: v(7.2,1.5,-18.6), to: v(6.3,1.7,-17.6), look: v(2.9,1.35,-22.4), look_to: v(3.1,1.25,-22.4), fov: 0.72 },
+            Shot { seconds: 5.0, from: v(1.5,-4.5,70.2), to: v(1.1,-4.2,71.6), look: v(0.0,-4.25,75.6), look_to: v(0.0,-4.0,75.6), fov: 0.72 },
+        ],
+        // What the player will come back to: a shut door, and two dead fires beside it.
+        .Descent => [
+            Shot { seconds: 4.4, from: v(0.0,2.9,-17.0), to: v(0.0,2.5,-24.5), look: v(0.0,1.9,-43.0), look_to: v(0.0,2.3,-43.0), fov: 0.86 },
+            Shot { seconds: 3.4, from: v(3.2,5.2,-8.5), to: v(2.6,5.1,-7.4), look: v(0.0,3.4,0.0), look_to: v(0.0,4.0,0.0), fov: 0.86 },
+        ],
+        .Summit => [
+            Shot { seconds: 4.6, from: v(4.5,1.2,11.0), to: v(3.4,1.5,9.8), look: v(0.0,2.6,1.0), look_to: v(0.0,4.6,0.0), fov: 0.84 },
+        ],
+        .Ending => [
+            Shot { seconds: 4.6, from: v(3.9,2.2,5.2), to: v(4.8,2.7,6.4), look: v(0.0,2.5,0.0), look_to: v(0.0,3.3,0.0), fov: 0.84 },
+            Shot { seconds: 7.6, from: v(0.0,4.6,-9.4), to: v(0.0,5.4,-11.4), look: v(-34.0,3.0,-120.0), look_to: v(26.0,4.0,-120.0), fov: 0.84 },
+            Shot { seconds: 8.4, from: v(-15.0,9.0,24.0), to: v(-26.0,18.0,46.0), look: v(0.0,2.0,0.0), look_to: v(0.0,3.0,-24.0), fov: 0.80 },
+        ],
+    }
+}
+
+/// What is told, and when. There is no voice, so these lines always show.
+priv fn lines(scene: Scene) -> Vec<(f32,str)> {
+    match scene {
+        .Opening => [(0.6,"A fire burned on every height, and the dark stayed away."),(4.6,"One after the other, they went out."),(12.4,"One Warden is left to light them again.")],
+        .Descent => [(0.7,"A shut door, and two dead fires.")],
+        .Summit => [(0.6,"The great beacon. Someone keeps it dark.")],
+        .Ending => [(0.9,"The great fire burns."),(6.0,"And from height to height, the others answer.")],
+    }
+}
+
+priv fn length_of_scene(scene: Scene) -> f32 {
+    let sum: f32 = 0.0
+    for s in shots(scene) { sum += s.seconds }
+    sum
+}
+
+/// The scene that a chapter begins with.
+priv fn overture(level: str) -> Option<Scene> {
+    match level { "vigil" => .Some(.Opening), "cistern" => .Some(.Descent), "crown" => .Some(.Summit), _ => .None }
+}
+
+/// One tick of a scene. Any button ends it. True while it plays.
+priv fn perform(mut g: Vigil, keys: vena.Input, dt: f32) -> bool {
+    let .Some(s) = g.now.show else { return false }
+    let skip = s.time > 0.3 && (g.actions.pressed(keys,"jump") || g.actions.pressed(keys,"use") || g.actions.pressed(keys,"attack"))
+    let time = s.time+dt
+    if !skip && time < length_of_scene(s.scene) {
+        g.now.show = .Some(Showing { scene: s.scene, time })
+        return true
+    }
+    g.now.show = .None
+    if s.scene == .Ending { g.ended = true }
+    g.cues.push(.Dried)
+    false
+}
+
+/// How many of the far fires burn, as a place in their list. They go out from the
+/// first one on, and come back in the same order.
+priv fn far_burning(g: Vigil, i: u64) -> f32 {
+    if g.now.show is .Some(s) && s.scene == .Opening { return 1.0-ease(0.0,0.7,s.time-2.2-1.15*i.to_f32()) }
+    if g.now.show is .Some(s) && s.scene == .Ending { return ease(0.0,0.8,s.time-6.2-0.75*i.to_f32()) }
+    if g.ended { 1.0 } else { 0.0 }
+}
+
+/// How far the morning has come.
+priv fn morning(g: Vigil) -> f32 {
+    if g.now.show is .Some(s) && s.scene == .Ending { ease(5.0,18.0,s.time) } else if g.ended { 1.0 } else { 0.0 }
+}
+
+/// Put the camera where the scene wants it, and say its lines.
+priv fn film(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
+    let .Some(s) = g.now.show else {
+        g.look.shot = 99
+        return
+    }
+    let time = (s.time+(frame.time.alpha-1.0)*0.0166667).max(0.0)
+    let left = time
+    let all = shots(s.scene)
+    let i: u64 = 0
+    while i+1 < all.len() && left >= all[i].seconds {
+        left -= all[i].seconds
+        i += 1
+    }
+    let shot = all[i]
+    let k = (left/shot.seconds).clamp(0.0,1.0)
+    // Slow at both ends.
+    let u = k*k*(3.0-2.0*k)*0.6+k*0.4
+    w.camera.eye = shot.from.lerp(shot.to,u)
+    w.camera.target = shot.look.lerp(shot.look_to,u)
+    w.camera.up = v(0.0,1.0,0.0)
+    w.camera.fov_y = shot.fov
+    w.set_visible(g.warden.root,true)
+    if g.look.shot != i {
+        g.look.shot = i
+        w.cut()
+        if i == 0 { g.look.told = 0 }
+    }
+    let script = lines(s.scene)
+    if g.look.told < script.len() && time >= script[g.look.told].0 {
+        g.look.subtitles.hush()
+        g.look.subtitles.say("",script[g.look.told].1,2.6)
+        g.look.told += 1
+    }
+}
+
+/// How black the picture is: between the shots of a scene, under water, and on the
+/// way from one chapter to the next.
+priv fn curtain(g: Vigil) -> f32 {
+    if g.ended || !g.bound.is_empty() { return 1.0 }
+    let dark = (g.now.parting/0.7).clamp(0.0,1.0).max((g.now.sunk/0.5).clamp(0.0,1.0))
+    let .Some(s) = g.now.show else { return dark }
+    let left = s.time
+    for shot in shots(s.scene) {
+        if left < shot.seconds { return dark.max(1.0-ease(0.0,0.45,left)).max(ease(shot.seconds-0.45,shot.seconds,left)) }
+        left -= shot.seconds
+    }
+    1.0
+}
+
+/// The picture of a scene: two black bars, its lines and how to skip it. True if it
+/// stands in for the rest of the interface.
+priv fn stage_picture(mut w: vena.World, mut g: Vigil, screen: vena.Screen, device: vena.InputDevice, dt: f32) -> bool {
+    let dark = curtain(g)
+    let canvas = screen.width()
+    let .Some(s) = g.now.show else {
+        if dark > 0.0 { w.hud.rect(0.0,0.0,canvas,w.hud.height,color: vena.splat(0.0),opacity: dark) }
+        return g.ended
+    }
+    if dark > 0.0 { w.hud.rect(0.0,0.0,canvas,w.hud.height,color: vena.splat(0.0),opacity: dark) }
+    let bar = w.hud.height*0.075*ease(0.0,0.5,s.time)
+    w.hud.rect(0.0,0.0,canvas,bar,color: vena.splat(0.0))
+    w.hud.rect(0.0,w.hud.height-bar,canvas,bar,color: vena.splat(0.0))
+    let camera = w.camera
+    let top = w.hud.prompt(screen,g.actions.label("jump",device),"Skip",0.6*ease(1.0,1.5,s.time))
+    g.look.subtitles.speech = true
+    g.look.subtitles.captions = false
+    g.look.subtitles.tick(dt,camera)
+    g.look.subtitles.draw(mut w.hud,screen,camera,top)
+    true
+}

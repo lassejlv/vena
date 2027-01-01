@@ -13,6 +13,7 @@ priv fn meter(mut hud: vena.Hud, x: f32, y: f32, width: f32, share: f32, trail: 
 /// What to say now: something to use first, then the next thing to learn.
 priv fn advice(w: vena.World, g: Vigil, device: vena.InputDevice) -> (str,str) {
     let key = labels(g.actions,device)
+    if chapter_advice(w,g,key) is .Some(said) { return said }
     if g.now.phase == .Won { return if g.now.since > 3.0 { (key.restart.clone(),"Play again") } else { ("","") } }
     if g.now.phase == .Defeated { return ("","") }
     if g.now.player.act == .Use { return ("","") }
@@ -46,10 +47,10 @@ priv fn advice(w: vena.World, g: Vigil, device: vena.InputDevice) -> (str,str) {
     ("","")
 }
 
-priv struct Labels { look: str, go: str, jump: str, attack: str, aim: str, use: str, restart: str }
+priv struct Labels { look: str, go: str, walk: str, jump: str, attack: str, aim: str, use: str, restart: str }
 priv fn labels(a: vena.Actions, device: vena.InputDevice) -> Labels {
     Labels {
-        look: if device == .Gamepad { "Right stick" } else { "Mouse" }, go: a.label("move",device), jump: a.label("jump",device),
+        look: if device == .Gamepad { "Right stick" } else { "Mouse" }, go: a.label("move",device), walk: a.label("walk",device), jump: a.label("jump",device),
         attack: a.label("attack",device), aim: a.label("aim",device), use: a.label("use",device), restart: a.label("restart",device),
     }
 }
@@ -93,6 +94,8 @@ priv fn interface(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
         g.menu.draw(mut w.hud,g.actions,screen,device)
         return
     }
+    // A scene has its own picture, and so has the way into the next chapter.
+    if stage_picture(mut w,mut g,screen,device,dt) { return }
     // Larger text needs the whole width at the bottom, so the line moves up.
     let low = if s.text == 100 { w.hud.height-EDGE-6.0 } else { EDGE }
     if g.now.phase != .Won { meter(mut w.hud,EDGE,low,METER.min((canvas-1.3*METER)*0.5-2.0*EDGE),mine,g.look.mine,1.0-dark) }

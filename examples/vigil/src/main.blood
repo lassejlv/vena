@@ -10,6 +10,9 @@ priv struct Options {
     record: str = "",
     replay: str = "",
     level: str = "",
+    chapter: str = "",
+    at: str = "",
+    story: bool = false,
     time: f32 = 0.0,
     frames: u64 = 0,
     width: u64 = 1280,
@@ -24,6 +27,7 @@ priv fn parse(args: [str]) -> Options fails { vena.EngineError } {
         i += 1
         if flag == "--demo" { cfg.demo = true }
         else if flag == "--mute" { cfg.mute = true }
+        else if flag == "--story" { cfg.story = true }
         else {
             if i >= args.len() { fail vena.EngineError { message: "Invalid or incomplete option $flag" } }
             let arg: view str = args[i]
@@ -32,6 +36,11 @@ priv fn parse(args: [str]) -> Options fails { vena.EngineError } {
             else if flag == "--record" { cfg.record = arg.to_owned() }
             else if flag == "--replay" { cfg.replay = arg.to_owned() }
             else if flag == "--level" { cfg.level = arg.to_owned() }
+            else if flag == "--chapter" {
+                if chapter_named(arg.to_owned()) is .None { fail vena.EngineError { message: "Expected --chapter ruin, cistern or crown" } }
+                cfg.chapter = arg.to_owned()
+            }
+            else if flag == "--at" { cfg.at = arg.to_owned() }
             else if flag == "--time" {
                 cfg.time = std.num.parse_f32(arg) ?? -1.0
                 if !cfg.time.is_finite() || cfg.time < 0.0 || cfg.time > 600.0 {
@@ -71,16 +80,20 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env }
     let own_args = [arg.clone() for arg in args]
     let film = vena.review_options(mut own_args)?
     let cfg = parse(own_args)?
-    let path = if cfg.level.is_empty() { vena.level_path(LEVEL,name: "vigil",source: LEVELS)? } else { cfg.level.clone() }
+    let chapter = chapter_named(cfg.chapter) ?? 0
+    let path = if cfg.level.is_empty() { vena.level_path(CHAPTERS[chapter].file,name: "vigil",source: LEVELS)? } else { cfg.level.clone() }
     if cfg.demo && !cfg.record.is_empty() {
         let app = simulation(path)?
+        if !cfg.chapter.is_empty() { start_at(mut app,skip_to(cfg.chapter,cfg.at)) }
         record_demo(mut app,cfg.record)?
         return "Vigil / ${summary(app.game)} / ${cfg.record}"
     }
-    let app = game(path,cfg.demo)?
+    let app = game(path,cfg.demo,if cfg.record.is_empty() && cfg.replay.is_empty() { CREW } else { 0 })?
     app.world.audio.muted = cfg.mute
     // Recordings use the default controls, so they play back for everyone.
     let own = !cfg.demo && cfg.record.is_empty() && cfg.replay.is_empty() && cfg.output.is_empty()
+    app.game.story = cfg.story || (own && cfg.level.is_empty())
+    if !cfg.chapter.is_empty() || app.game.story { start_at(mut app,skip_to(CHAPTERS[chapter].name,cfg.at)) }
     let bindings = if own { vena.player_path("controls.txt","vigil") ?? "" } else { "" }
     let settings = if own { vena.player_path("settings.txt","vigil") ?? "" } else { "" }
     let problem = ""
@@ -91,7 +104,10 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env }
     let input = vena.Input.new()
     input.aspect = cfg.width.to_f32()/cfg.height.to_f32()
     app.step(0.0,input)
-    for _i in 0..(cfg.time*60.0).to_u64() { app.step(1.0/60.0,input) }
+    for _i in 0..(cfg.time*60.0).to_u64() {
+        app.step(1.0/60.0,input)
+        let _ = cross(mut app.world,mut app.game)?
+    }
     if !cfg.output.is_empty() {
         let png = vena.snapshot(mut app.world,cfg.width,cfg.height)?
         std.sys.Fs.write_atomic(cfg.output,png)?
@@ -100,6 +116,12 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env }
     // The game handles Escape itself, except in a replay, where it hears only the recording.
     let result = try vena.run_live(mut app,vigil_rules,title: "Vigil",width: cfg.width,height: cfg.height,frame_limit: cfg.frames,
         show_stats: false,exit_on_escape: !cfg.replay.is_empty())
+    // Until levels load beside the game, each chapter gets its window anew.
+    while result is .Ok(_) && cross(mut app.world,mut app.game)? {
+        app.world.exit_requested = false
+        result = try vena.run_live(mut app,vigil_rules,title: "Vigil",width: cfg.width,height: cfg.height,frame_limit: cfg.frames,
+            show_stats: false,exit_on_escape: !cfg.replay.is_empty())
+    }
     if app.game.menu.changed && !bindings.is_empty() { save_choices(app.game.actions,app.game.settings,bindings,settings)? }
     if !cfg.record.is_empty() { app.stop_recording()?.save(cfg.record)? }
     result?
@@ -109,7 +131,7 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env }
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let args = std.os.args()
     if args.contains("--help") {
-        std.sys.Stdio.eprintln("Vigil | WASD runs, Shift walks quietly, Space jumps, the mouse or the arrow keys look.\nLeft click swings. Hold right click to aim, then left click casts. E uses a lever or the brazier.\nOn a controller the sticks run and look, RT attacks, LT aims, A jumps, X uses, LB walks.\nR starts again, C or Menu opens the settings and controls, Esc quits. H shows the level keys.\n--level FILE --demo --record FILE --replay FILE --mute --snapshot FILE --time SECONDS --frames N --width W --height H\n--demo --record FILE saves the autopilot's run without a window.")
+        std.sys.Stdio.eprintln("Vigil | WASD runs, Shift walks quietly, Space jumps, the mouse or the arrow keys look.\nLeft click swings. Hold right click to aim, then left click casts. E uses a lever or the brazier.\nOn a controller the sticks run and look, RT attacks, LT aims, A jumps, X uses, LB walks.\nR starts again, C or Menu opens the settings and controls, Esc quits. H shows the level keys.\n--chapter ruin|cistern|crown starts there, --at CHECKPOINT at one of its lanterns. --story plays the scenes in a demo as well.\n--level FILE --demo --record FILE --replay FILE --mute --snapshot FILE --time SECONDS --frames N --width W --height H\n--demo --record FILE saves the autopilot's run without a window.")
         return 0
     }
     provide { vena.Platform } {
