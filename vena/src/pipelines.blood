@@ -100,14 +100,14 @@ priv fn metal_begin(g: Gfx, into: PassInto) -> Id needs { Platform } {
         if into.resolve != 0 { Platform.resolve(color, Id { raw: into.resolve }) }
         Platform.store_action(color, if into.resolve != 0 { 2 } else { 1 })
     }
-    if into.depth != 0 { depth_target(desc, Id { raw: into.depth }, into.keep_depth) }
+    if into.depth != 0 { depth_target(desc, Id { raw: into.depth }, into.keep_depth, into.load_depth) }
     Platform.encoder(Id { raw: g.command }, desc)
 }
 
-priv fn depth_target(pass: Id, depth: Id, store: bool) needs { Platform } {
+priv fn depth_target(pass: Id, depth: Id, store: bool, load: bool = false) needs { Platform } {
     let a = Platform.depth_attachment(pass)
     Platform.attach(a, depth)
-    Platform.load_action(a, 2)
+    Platform.load_action(a, if load { 1 } else { 2 })
     Platform.store_action(a, if store { 1 } else { 0 })
     Platform.clear_depth(a, 1.0)
 }

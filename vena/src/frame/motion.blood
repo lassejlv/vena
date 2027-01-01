@@ -56,17 +56,18 @@ priv fn ready_motion(mut r: Renderer, plan: RenderPlan) needs { Platform } fails
     let i = r.motion
     let width = if wanted { r.images.width } else { 0u64 }
     let height = if wanted { r.images.height } else { 0u64 }
-    if i.width != width || i.height != height {
+    if i.width != width || i.height != height || (wanted && plan.moves.on != (i.motion != 0)) {
         free_motion_images(r.gfx,i)
         r.motion = MotionImages {}
         if wanted {
-            r.motion.motion = gfx_target(r.gfx,pixels:.Hdr,width:width,height:height)?
+            // Without anyone who asks for movement, only the depth is drawn.
+            if plan.moves.on { r.motion.motion = gfx_target(r.gfx,pixels:.Hdr,width:width,height:height)? }
             r.motion.depth = gfx_target(r.gfx,pixels:.Depth,width:width,height:height)?
             r.motion.width = width
             r.motion.height = height
         }
     }
-    if !wanted { return }
+    if !plan.moves.on { return }
     let rows = std.num.max(plan.moves.before.len(),1)*std.mem.size_of<Mat4>()
     let dst = gfx_write(r.gfx,mut r.earlier,rows)?
     if !plan.moves.before.is_empty() { let _ = Platform.copy_matrices(dst,plan.moves.before,rows) }
@@ -81,10 +82,20 @@ priv fn motion_image(r: Renderer) -> SamplerBinding { if r.motion.motion != 0 { 
 
 /// Movement and readable depth of the opaque surfaces. The sky keeps depth 1, and
 /// nothing is written to the movement image there.
-priv fn motion_pass(r: Renderer, plan: RenderPlan, u: Uniforms) needs { Platform } {
-    if r.motion.depth == 0 { return }
+priv fn motion_pass(r: Renderer, plan: RenderPlan, u: Uniforms) -> u64 needs { Platform } {
+    if r.motion.depth == 0 { return 0 }
+    if r.motion.motion == 0 {
+        let d = gfx_begin(r.gfx,depth:r.motion.depth,keep_depth:true)
+        let m = plan.clip
+        gfx_vertex_rows(d,0,[m.x,m.y,m.z,m.w])
+        draw_casters(r,d,plan,plan.ahead,false)
+        draw_list(r,d,plan.color,.Ahead,plan.shadow.count)
+        gfx_end(d)
+        return 1
+    }
     let d = gfx_begin(r.gfx,color:r.motion.motion,depth:r.motion.depth,keep_depth:true)
     gfx_frame(d,u)
     draw_list(r,d,plan.color,.Motion,plan.shadow.count)
     gfx_end(d)
+    1
 }

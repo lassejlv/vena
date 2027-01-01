@@ -123,6 +123,8 @@ pub struct World {
     priv clock: f64 = 0.0,
     /// How much a frame may cost. It can change at any time.
     quality: Quality = .High,
+    /// What to save on objects that are small in the picture. Off by default.
+    detail: Detail = Detail {},
     /// Particles, trails and marks. Only for the eyes.
     effects: Effects = Effects {},
     /// Time spent, see span.blood, and what shows it. Only for the eyes.

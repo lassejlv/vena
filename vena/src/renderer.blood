@@ -52,6 +52,8 @@ priv struct Renderer {
     sun_map: ShadowMap = ShadowMap {}, lamp_map: ShadowMap = ShadowMap {},
     images: Images = Images {},
     list_pipes: Vec<Pipe> = [],
+    /// Shared buffers for depth alone, see frame/packs.blood.
+    packs: Packs = Packs {},
     picture: PicturePipes = PicturePipes {},
     surround: SurroundImage = SurroundImage {},
     memory: ImageMemory = ImageMemory {},
@@ -159,6 +161,7 @@ priv fn stop_renderer(mut r: Renderer) needs { Platform } {
     for pipe in r.list_pipes { gfx_free_pipe(r.gfx,pipe) }
     close_picture(mut r)
     close_effects(mut r)
+    close_packs(mut r)
     gfx_free_pipe(r.gfx,r.hud_pipe)
     for id in [r.repeat,r.clamp,r.compare] { gfx_free_sampler(r.gfx,id) }
     for id in r.shaders { gfx_free_shader(r.gfx,id) }
@@ -182,10 +185,10 @@ priv fn draw_frame(mut r: Renderer, mut w: World, mut plan: RenderPlan, output: 
     upload_assets(mut r,w.assets)?
     assets.end()
     let ready = w.span("prepare")
-    ready_shadows(mut r,w.assets,plan)?
+    ready_shadows(mut r,w.assets,mut plan)?
     ready_list(mut r,w.assets,plan.color,.Surface)?
     ready_motion(mut r,plan)?
-    if r.motion.depth != 0 { ready_list(mut r,w.assets,plan.color,.Motion)? }
+    if r.motion.depth != 0 { ready_list(mut r,w.assets,plan.color,if r.motion.motion != 0 { .Motion } else { .Ahead })? }
     ready_effects(mut r,w.assets,plan.effects)?
     ready_surround(mut r,w,plan)?
     ready_memory(mut r,w,mut plan)?
@@ -201,24 +204,44 @@ priv fn draw_frame(mut r: Renderer, mut w: World, mut plan: RenderPlan, output: 
     overlay.end()
     let upload = w.span("uploads.frame")
     send_frame(mut r,plan)?
+    send_casters(mut r,plan)?
     upload.end()
+    plan.stats.bytes = sent_bytes(mut r)
     let canvas = v4(aspect*w.hud.height,w.hud.height,0.0,0.0)
     let picture = r.images.color
     for pass in FRAME_PASSES {
         let span = w.span(pass_word(pass))
-        match pass {
+        plan.stats.passes += match pass {
             .Reflections => reflection_pass(r),
             .SunShadow => sun_shadow_pass(r,plan),
             .LampShadows => lamp_shadow_pass(r,plan),
             .Motion => motion_pass(r,plan,u),
             .Scene => scene_pass(r,plan,u),
             .Exposure => exposure_pass(r),
-            .Temporal => picture = temporal_pass(r,u),
+            .Temporal => {
+                picture = temporal_pass(r,u)
+                if r.memory.width == 0 { 0 } else { 1 }
+            },
             .Bloom => bloom_pass(r,picture,u),
             .Finish => finish_pass(r,picture,u,output,canvas),
         }
         span.end()
     }
+    keep_shadows(mut plan)
+}
+
+/// What was written for this frame alone, without assets that stay. Starts again at 0.
+priv fn sent_bytes(mut r: Renderer) -> u64 {
+    let sum = r.instances.sent+r.palette.sent+r.lamps.sent+r.cells.sent+r.cell_rows.sent+r.hud.sent+r.earlier.sent
+        +r.packs.casters.sent+r.packs.order.sent+r.effects.quads.sent+r.effects.marks.sent+r.effects.glass.sent
+    r.hud.sent = 0
+    r.earlier.sent = 0
+    r.packs.casters.sent = 0
+    r.packs.order.sent = 0
+    r.effects.quads.sent = 0
+    r.effects.marks.sent = 0
+    r.effects.glass.sent = 0
+    sum
 }
 
 // Metal: three frames can be in flight. Each has its own part of every Stream,
@@ -228,7 +251,7 @@ priv fn open_renderer(device: Id, graphics: Graphics) -> Renderer needs { Platfo
     let .Some(queue) = Platform.queue(device) else { fail EngineError { message: "Could not create Metal command queue" } }
     let gfx = Gfx { device: device.raw, queue: queue.raw }
     errdefer Platform.release(queue)
-    gfx.depth_states = [metal_depth_state(device,7,false)?, metal_depth_state(device,1,false)?, metal_depth_state(device,1,true)?]
+    gfx.depth_states = [metal_depth_state(device,7,false)?, metal_depth_state(device,1,false)?, metal_depth_state(device,1,true)?, metal_depth_state(device,7,true)?]
     let r = start_renderer(gfx,graphics)?
     r.flights = [.None,.None,.None]
     r

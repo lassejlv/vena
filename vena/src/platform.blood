@@ -101,6 +101,7 @@ pub extern service Platform {
     @objc("setFragmentBytes:length:atIndex:") fn fragment_uniforms(enc: Id, data: Uniforms, size: u64, slot: u64)
     @objc("setFragmentTexture:atIndex:") fn fragment_texture(enc: Id, texture: Id, slot: u64)
     @objc("drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:") fn indexed(enc: Id, kind: u64, count: u64, index_type: u64, buffer: Id, offset: u64, instances: u64)
+    @objc("drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:") fn indexed_part(enc: Id, kind: u64, count: u64, index_type: u64, buffer: Id, offset: u64, instances: u64, vertex: i64, instance: u64)
     @objc("drawPrimitives:vertexStart:vertexCount:") fn draw(enc: Id, kind: u64, start: u64, count: u64)
     @objc("endEncoding") fn end_encoding(enc: Id)
     @objc("presentDrawable:") fn present(cmd: Id, drawable: Id)

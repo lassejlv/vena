@@ -1,0 +1,187 @@
+namespace vena
+
+// Buffers that many meshes share, for passes that only draw depth. A page holds
+// where the points of its meshes are and the triangles between them, so a pass
+// binds a page once and then only says which part to draw. Meshes come in when
+// something first needs their depth, a few at a time. Until then, and when a mesh
+// is large, its own buffers serve: one draw more does not matter there.
+
+priv const PAGE_POINTS: u64 = 65536
+priv const PAGE_INDICES: u64 = 262144
+/// The first page of a small game is smaller by this.
+priv const PAGE_SHARE: u64 = 4
+/// Bytes that one frame may copy into pages.
+priv const PACK_BUDGET: u64 = 2097152
+
+@derive(Copy, Eq)
+priv enum PlaceState { Unknown, Wanted, Placed, Never }
+
+/// Where a mesh is: its page, its first point there, and its indices.
+@derive(Copy)
+priv struct Place { state: PlaceState = .Unknown, page: u64 = 0, point: u64 = 0, first: u64 = 0, count: u64 = 0 }
+
+@derive(Copy)
+priv struct Page {
+    points: u64 = 0, indices: u64 = 0,
+    /// Room for points and indices, and how much of it is taken.
+    point_room: u64 = 0, index_room: u64 = 0, points_taken: u64 = 0, indices_taken: u64 = 0,
+    /// Its meshes belong to the open level and go with it.
+    level: bool = false,
+}
+
+/// A mesh on its way into a page: where its points and indices are in the scratch lists.
+@derive(Copy)
+priv struct PackItem { place: Place, points: (u64,u64), indices: (u64,u64) }
+
+priv struct Packs {
+    pages: Vec<Page> = [],
+    // By mesh: the store's own, and the level's after them.
+    own: Vec<Place> = [], level: Vec<Place> = [],
+    // The store and level that the places are for, and how many meshes come before the level's.
+    identity: u64 = 0, generation: u64 = 0, base: u64 = 0,
+    wanted: Vec<u64> = [],
+    /// Some mesh of this frame has to use its own buffers.
+    loose: bool = false,
+    points: Vec<Vec4> = [], indices: Vec<u32> = [], items: Vec<PackItem> = [],
+    /// Matrices of the casters of this frame, and the rows that the draws read.
+    casters: Stream = Stream {}, order: Stream = Stream {},
+    /// By faces, with the slope of a shadow map and without.
+    shadow: [Pipe; 3] = [Pipe {}; 3], ahead: [Pipe; 3] = [Pipe {}; 3],
+    /// Makes a square of a shadow map empty again.
+    wipe: Pipe = Pipe {},
+}
+
+priv fn free_pages(mut r: Renderer, all: bool) needs { Platform } {
+    for i in 0..r.packs.pages.len() {
+        let p = r.packs.pages[i]
+        if p.points == 0 || !(all || p.level) { continue }
+        gfx_free_buffer(r.gfx,p.points)
+        gfx_free_buffer(r.gfx,p.indices)
+        r.packs.pages[i] = Page {}
+    }
+}
+
+priv fn close_packs(mut r: Renderer) needs { Platform } {
+    free_pages(mut r,true)
+    gfx_free_stream(r.gfx,r.packs.casters)
+    gfx_free_stream(r.gfx,r.packs.order)
+    for i in 0..3 {
+        gfx_free_pipe(r.gfx,r.packs.shadow[i])
+        gfx_free_pipe(r.gfx,r.packs.ahead[i])
+    }
+    gfx_free_pipe(r.gfx,r.packs.wipe)
+}
+
+/// Let go of what belongs to another store or to a level that is closed.
+priv fn follow_store(mut r: Renderer, assets: Assets) needs { Platform } {
+    r.packs.wanted.clear()
+    r.packs.loose = false
+    if r.packs.identity != assets.identity {
+        free_pages(mut r,true)
+        r.packs.own.clear()
+        r.packs.level.clear()
+    } else if r.packs.generation != assets.bank.generation {
+        free_pages(mut r,false)
+        r.packs.level.clear()
+    }
+    r.packs.identity = assets.identity
+    r.packs.generation = assets.bank.generation
+    r.packs.base = assets.meshes.len()
+    while r.packs.own.len() < assets.meshes.len() { r.packs.own.push(Place {}) }
+    while r.packs.level.len() < assets.bank.meshes.len() { r.packs.level.push(Place {}) }
+}
+
+@inline(always)
+priv fn place_state(p: Packs, mesh: u64) -> Place { if mesh < p.base { p.own[mesh] } else { p.level[mesh-p.base] } }
+@inline(always)
+priv fn place_of(p: Packs, mesh: u64) -> Option<Place> {
+    let at = place_state(p,mesh)
+    if at.state == .Placed { .Some(at) } else { .None }
+}
+priv fn set_place(mut p: Packs, mesh: u64, at: Place) {
+    if mesh < p.base { p.own[mesh] = at } else { p.level[mesh-p.base] = at }
+}
+
+/// This frame draws a mesh. Ask for a place unless it has one.
+priv fn want_place(mut p: Packs, assets: Assets, mesh: u64) {
+    match place_state(p,mesh).state {
+        .Placed | .Wanted => {},
+        .Never => p.loose = true,
+        .Unknown => {
+            let m: view Mesh = mesh_at(assets,mesh)
+            if m.vertices.len() > PAGE_POINTS/4 || m.indices.len() > PAGE_INDICES/4 {
+                set_place(mut p,mesh,state:.Never)
+                p.loose = true
+                return
+            }
+            set_place(mut p,mesh,state:.Wanted)
+            p.wanted.push(mesh)
+        },
+    }
+}
+
+/// A page of the same owner with room for this many points and indices.
+priv fn find_page(mut r: Renderer, level: bool, points: u64, indices: u64) -> u64 needs { Platform } fails { EngineError } {
+    let (empty,first) = (r.packs.pages.len(),true)
+    for i in 0..r.packs.pages.len() {
+        let p = r.packs.pages[i]
+        if p.points == 0 {
+            empty = std.num.min(empty,i)
+            continue
+        }
+        if p.level != level { continue }
+        first = false
+        if p.points_taken+points <= p.point_room && p.indices_taken+indices <= p.index_room { return i }
+    }
+    let share = if first { PAGE_SHARE } else { 1u64 }
+    let page = Page { point_room: PAGE_POINTS/share, index_room: PAGE_INDICES/share, level }
+    page.points = gfx_room(r.gfx,page.point_room*16,false)?
+    page.indices = gfx_room(r.gfx,page.index_room*4,true) catch {
+        e => {
+            gfx_free_buffer(r.gfx,page.points)
+            fail e
+        },
+    }
+    if empty == r.packs.pages.len() { r.packs.pages.push(page) } else { r.packs.pages[empty] = page }
+    empty
+}
+
+/// Copy meshes into pages until the budget of this frame is used up. Returns whether
+/// this frame draws any mesh that has no place.
+priv fn fill_packs(mut r: Renderer, assets: Assets) -> bool needs { Platform } fails { EngineError } {
+    if r.packs.wanted.is_empty() { return r.packs.loose }
+    r.packs.points.clear()
+    r.packs.indices.clear()
+    r.packs.items.clear()
+    for n in 0..r.packs.wanted.len() {
+        let mesh = r.packs.wanted[n]
+        let m: view Mesh = mesh_at(assets,mesh)
+        if (r.packs.points.len()+m.vertices.len())*16+(r.packs.indices.len()+m.indices.len())*4 > PACK_BUDGET {
+            set_place(mut r.packs,mesh,Place {})
+            r.packs.loose = true
+            continue
+        }
+        let page = find_page(mut r,mesh >= r.packs.base,m.vertices.len(),m.indices.len()) catch {
+            e => {
+                for k in n..r.packs.wanted.len() { let missing = r.packs.wanted[k]; set_place(mut r.packs,missing,Place {}) }
+                fail e
+            },
+        }
+        let p = r.packs.pages[page]
+        let place = Place { state: .Placed, page, point: p.points_taken, first: p.indices_taken, count: m.indices.len() }
+        r.packs.pages[page].points_taken += m.vertices.len()
+        r.packs.pages[page].indices_taken += m.indices.len()
+        r.packs.items.push(PackItem { place, points: (r.packs.points.len(),m.vertices.len()), indices: (r.packs.indices.len(),m.indices.len()) })
+        for v in m.vertices { r.packs.points.push(v.position.extend(1.0)) }
+        for i in m.indices { r.packs.indices.push(i) }
+        set_place(mut r.packs,mesh,place)
+    }
+    gfx_fill_pages(r.gfx,r.packs)?
+    r.packs.loose
+}
+
+priv fn pack_memory(r: Renderer) -> u64 {
+    let sum: u64 = 0
+    for p in r.packs.pages { sum += p.point_room*16+p.index_room*4 }
+    sum
+}

@@ -168,8 +168,8 @@ priv fn ready_memory(mut r: Renderer, w: World, mut plan: RenderPlan) needs { Pl
 priv fn eye_image(r: Renderer) -> SamplerBinding { if r.memory.meter != 0 { clamped(r,r.memory.eye[r.memory.turn]) } else { unused_image(r) } }
 
 /// Measure the scene's brightness, and move the eye toward it.
-priv fn exposure_pass(r: Renderer) needs { Platform } {
-    if r.memory.meter == 0 { return }
+priv fn exposure_pass(r: Renderer) -> u64 needs { Platform } {
+    if r.memory.meter == 0 { return 0 }
     gfx_fullscreen(r.gfx,r.picture.meter,r.memory.meter,[clamped(r,r.images.color)])
     let d = gfx_begin(r.gfx,color:r.memory.eye[r.memory.turn])
     gfx_use(d,r.picture.eye)
@@ -177,6 +177,7 @@ priv fn exposure_pass(r: Renderer) needs { Platform } {
     gfx_fragment_rows(d,0,[r.memory.range,r.memory.pace])
     gfx_draw(d,3)
     gfx_end(d)
+    2
 }
 
 /// Blend with earlier frames. Returns the image to go on with.
@@ -198,15 +199,16 @@ priv fn sky_layer(r: Renderer, d: Drawing) needs { Platform } {
     gfx_draw(d,3)
 }
 
-priv fn bloom_pass(r: Renderer, scene: u64, u: Uniforms) needs { Platform } {
-    if u.picture.tone.y <= 0.0 { return }
+priv fn bloom_pass(r: Renderer, scene: u64, u: Uniforms) -> u64 needs { Platform } {
+    if u.picture.tone.y <= 0.0 { return 0 }
     gfx_fullscreen(r.gfx,r.picture.bright,r.images.glow,[clamped(r,scene),eye_image(r)])
     gfx_fullscreen(r.gfx,r.picture.blur_x,r.images.scratch,[clamped(r,r.images.glow)])
     gfx_fullscreen(r.gfx,r.picture.blur_y,r.images.glow,[clamped(r,r.images.scratch)])
+    3
 }
 
 /// Tone mapping and the HUD, straight into the window or capture.
-priv fn finish_pass(r: Renderer, scene: u64, u: Uniforms, output: u64, canvas: Vec4) needs { Platform } {
+priv fn finish_pass(r: Renderer, scene: u64, u: Uniforms, output: u64, canvas: Vec4) -> u64 needs { Platform } {
     let d = gfx_begin(r.gfx,color:output)
     gfx_frame(d,u)
     gfx_use(d,r.picture.finish)
@@ -215,4 +217,5 @@ priv fn finish_pass(r: Renderer, scene: u64, u: Uniforms, output: u64, canvas: V
     gfx_draw(d,3)
     draw_hud(r,d,canvas)
     gfx_end(d)
+    1
 }

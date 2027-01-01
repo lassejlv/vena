@@ -1,0 +1,247 @@
+namespace vena
+
+// From casters to draws. A shadow map needs no more of a mesh than where its
+// points are, so most meshes share buffers that hold only that, see packs.blood.
+// A draw out of them costs a fraction of one that binds its own. All draws of a
+// frame take their matrices from one list with one row for each caster, however
+// many lights see it.
+
+/// Casters of one kind in one view: where their rows begin in RenderPlan.order.
+@derive(Copy)
+priv struct CasterDraw { kind: u64, first: u64, count: u64 }
+
+/// What one square of a shadow map was drawn from.
+priv struct KeptSquare { valid: bool = false, clip: Mat4 = Mat4 {}, stamps: Vec<u64> = [] }
+
+/// What a whole image holds. It counts only for the image with this serial, and for
+/// squares of this size in this arrangement.
+priv struct KeptMap { serial: u64 = 0, tile: u64 = 0, count: u64 = 0, squares: Vec<KeptSquare> = [] }
+
+priv fn same_bits(a: Vec4, b: Vec4) -> bool {
+    a.x.to_bits() == b.x.to_bits() && a.y.to_bits() == b.y.to_bits() && a.z.to_bits() == b.z.to_bits() && a.w.to_bits() == b.w.to_bits()
+}
+priv fn same_matrix(a: Mat4, b: Mat4) -> bool { same_bits(a.x,b.x) && same_bits(a.y,b.y) && same_bits(a.z,b.z) && same_bits(a.w,b.w) }
+
+/// True when it held something that is now lost.
+priv fn forget_map(mut k: KeptMap, serial: u64) -> bool {
+    if k.serial == serial { return false }
+    k.serial = serial
+    wipe_map(mut k)
+}
+priv fn wipe_map(mut k: KeptMap) -> bool {
+    let any = false
+    for s in mut k.squares {
+        any = any || s.valid
+        s.valid = false
+    }
+    any
+}
+/// The same when its squares lie elsewhere now.
+priv fn arrange_map(mut k: KeptMap, tile: u64, count: u64, squares: u64) {
+    if k.tile != tile || k.count != count { let _ = wipe_map(mut k) }
+    k.tile = tile
+    k.count = count
+    while k.squares.len() < squares { k.squares.push(KeptSquare {}) }
+}
+
+priv fn square_holds(k: KeptSquare, known: KnownObjects, clip: Mat4, casts: [u64]) -> bool {
+    if !k.valid || k.stamps.len() != casts.len() || !same_matrix(k.clip,clip) { return false }
+    for i in 0..casts.len() { if k.stamps[i] != known.list[casts[i]].stamp { return false } }
+    true
+}
+priv fn keep_square(mut k: KeptSquare, known: KnownObjects, clip: Mat4, casts: [u64]) {
+    k.valid = true
+    k.clip = clip
+    k.stamps.clear()
+    for i in casts { k.stamps.push(known.list[i].stamp) }
+}
+
+priv fn placed_stale(plan: RenderPlan) -> bool {
+    let k: view KeptMap = plan.shadows.kept_sun
+    k.squares.is_empty() || !square_holds(k.squares[0],plan.known,plan.light_clip,plan.placed)
+}
+
+/// Everything is in its view. Find the squares that have to be drawn again, and put
+/// their casters in the order of the draws.
+priv fn sort_views(mut plan: RenderPlan) {
+    let (sun,lamp,count,used) = (plan.shadows.sun_tile,plan.shadows.lamp_tile,plan.shadows.count,plan.shadows.used)
+    arrange_map(mut plan.shadows.kept_sun,sun,count,std.num.max(count,1))
+    arrange_map(mut plan.shadows.kept_lamps,lamp,0,used-count)
+    plan.casters.clear()
+    plan.caster_objects.clear()
+    plan.order.clear()
+    plan.sorted += 1
+    let kept: u64 = 0
+    for i in 0..used {
+        let v: view ShadowView = plan.shadows.views[i]
+        let held = if i < count { square_holds(plan.shadows.kept_sun.squares[i],plan.known,v.clip,v.casts) }
+            else { square_holds(plan.shadows.kept_lamps.squares[i-count],plan.known,v.clip,v.casts) }
+        if v.shown && held && !v.casts.is_empty() { kept += 1 }
+        plan.shadows.views[i].stale = v.shown && !held
+        if plan.shadows.views[i].stale { sort_view(mut plan,i) } else {
+            plan.shadows.views[i].draws.clear()
+            reset_list(mut plan.shadows.views[i].list,0)
+        }
+    }
+    if plan.wants_depth && !plan.moves.on { sort_ahead(mut plan) }
+    plan.stats.shadow_kept = kept
+    count_shadows(mut plan)
+}
+
+priv fn sort_view(mut plan: RenderPlan, i: u64) {
+    // Taken out for as long as the rest of the plan changes.
+    let v = ShadowView { list: empty_list() }
+    std.mem.swap(mut v,mut plan.shadows.views[i])
+    sort_casters(mut plan,mut v,true)
+    std.mem.swap(mut v,mut plan.shadows.views[i])
+}
+priv fn sort_ahead(mut plan: RenderPlan) {
+    let v = ShadowView { list: empty_list() }
+    std.mem.swap(mut v,mut plan.ahead)
+    sort_casters(mut plan,mut v,false)
+    std.mem.swap(mut v,mut plan.ahead)
+}
+
+/// `others` also lists what shared buffers cannot draw.
+priv fn sort_casters(mut plan: RenderPlan, mut v: ShadowView, others: bool) {
+    v.draws.clear()
+    reset_list(mut v.list,plan.known.heads.len())
+    plan.touched.clear()
+    for i in v.casts {
+        let k = plan.known.list[i].kind
+        if plan.known.kinds[k].count == 0 { plan.touched.push(k) }
+        plan.known.kinds[k].count += 1
+    }
+    // Meshes that share a pipeline come one after the other.
+    for faces in 0..3u64 {
+        for k in plan.touched {
+            let kind = plan.known.kinds[k]
+            if kind.program != 0 || kind.faces != faces { continue }
+            v.draws.push(CasterDraw { kind: k, first: plan.order.len(), count: kind.count })
+            plan.known.kinds[k].at = plan.order.len()
+            for _n in 0..kind.count { plan.order.push(0) }
+        }
+    }
+    for i in v.casts {
+        let k = plan.known.list[i].kind
+        let kind = plan.known.kinds[k]
+        if kind.program != 0 {
+            if others { push_list(mut v.list,kind.mesh,kind.cutout,kind.faces,kind.tris,plan.known.items[i]) }
+            continue
+        }
+        if plan.known.list[i].row_pass != plan.sorted {
+            plan.known.list[i].row_pass = plan.sorted
+            plan.known.list[i].row = plan.casters.len()
+            plan.casters.push(plan.known.items[i].model)
+            plan.caster_objects.push(i)
+        }
+        plan.order[kind.at] = plan.known.list[i].row.to_u32()
+        plan.known.kinds[k].at += 1
+    }
+    for k in plan.touched { plan.known.kinds[k].count = 0 }
+}
+
+/// A mesh has no place in the shared buffers yet, or never gets one. Draw it on its own.
+priv fn loosen(plan: RenderPlan, mut v: ShadowView, packs: Packs) {
+    let n: u64 = 0
+    for at in 0..v.draws.len() {
+        let d = v.draws[at]
+        let kind = plan.known.kinds[d.kind]
+        if place_of(packs,kind.mesh) is .Some(_) {
+            v.draws[n] = d
+            n += 1
+            continue
+        }
+        for j in d.first..d.first+d.count {
+            push_list(mut v.list,kind.mesh,kind.cutout,kind.faces,kind.tris,plan.known.items[plan.caster_objects[plan.order[j].to_u64()]])
+        }
+    }
+    v.draws.truncate(n)
+}
+
+/// Add up what the shadow passes will draw, and say where each list starts in the
+/// instance buffer: after the placed map and the picture.
+priv fn count_shadows(mut plan: RenderPlan) {
+    plan.shadows.instances = 0
+    let drawn = plan.shadow.count > 0 && placed_stale(plan)
+    let (count,draws,tris,views) = (if drawn { plan.shadow.count } else { 0 },if drawn { plan.shadow.draws } else { 0 },if drawn { plan.shadow.triangles } else { 0 },0u64)
+    for i in 0..plan.shadows.used {
+        plan.shadows.views[i].start = plan.shadow.count+plan.color.count+plan.shadows.instances
+        let v: view ShadowView = plan.shadows.views[i]
+        plan.shadows.instances += v.list.count
+        if !v.stale || v.casts.is_empty() { continue }
+        views += 1
+        count += v.casts.len()
+        draws += v.list.draws+v.draws.len()
+        tris += v.list.triangles
+        for d in v.draws { tris += plan.known.kinds[d.kind].tris*d.count }
+    }
+    plan.stats.shadow_instances = count
+    plan.stats.shadow_draws = draws
+    plan.stats.shadow_triangles = tris
+    plan.stats.shadow_views = views
+}
+
+/// Pipelines, and a place for every mesh that is drawn this way for the first time.
+priv fn ready_casters(mut r: Renderer, assets: Assets, mut plan: RenderPlan) needs { Platform } fails { EngineError } {
+    follow_store(mut r,assets)
+    for i in 0..plan.shadows.used { for d in plan.shadows.views[i].draws { want_place(mut r.packs,assets,plan.known.kinds[d.kind].mesh) } }
+    for d in plan.ahead.draws { want_place(mut r.packs,assets,plan.known.kinds[d.kind].mesh) }
+    let waits = fill_packs(mut r,assets)?
+    if waits {
+        for i in 0..plan.shadows.used {
+            let v = ShadowView { list: empty_list() }
+            std.mem.swap(mut v,mut plan.shadows.views[i])
+            loosen(plan,mut v,r.packs)
+            std.mem.swap(mut v,mut plan.shadows.views[i])
+        }
+        count_shadows(mut plan)
+    }
+    if plan.casters.is_empty() { return }
+    for i in 0..3u64 {
+        let faces: Faces = if i == 2 || !r.graphics.backface_culling { .Both } else if i == 1 { .Mirrored } else { .Front }
+        if r.packs.shadow[i].id == 0 { r.packs.shadow[i] = make_pipe(r,vertex:.DepthPackedVs,fragment:.DepthFs,output:.None,depth:.Written,faces:faces,slope:true)? }
+        if r.packs.ahead[i].id == 0 { r.packs.ahead[i] = make_pipe(r,vertex:.DepthPackedVs,fragment:.DepthFs,output:.None,depth:.Written,faces:faces)? }
+    }
+    if r.packs.wipe.id == 0 { r.packs.wipe = make_pipe(r,vertex:.ScreenVs,fragment:.DepthFs,output:.None,depth:.Replaced)? }
+}
+
+/// Copy the matrices and rows, before the first pass.
+priv fn send_casters(mut r: Renderer, plan: RenderPlan) needs { Platform } fails { EngineError } {
+    if plan.casters.is_empty() { return }
+    let bytes = plan.casters.len()*std.mem.size_of<Mat4>()
+    let _ = Platform.copy_matrices(gfx_write(r.gfx,mut r.packs.casters,bytes)?,plan.casters,bytes)
+    gfx_send(r.gfx,r.packs.casters,bytes)
+    send_numbers(r.gfx,mut r.packs.order,plan.order)?
+}
+
+/// Draw what a view takes from the shared buffers.
+priv fn draw_casters(r: Renderer, d: Drawing, plan: RenderPlan, v: ShadowView, light: bool) needs { Platform } {
+    let (faces,page): (u64,u64) = (std.u64.MAX,std.u64.MAX)
+    for c in v.draws {
+        let kind = plan.known.kinds[c.kind]
+        let .Some(place) = place_of(r.packs,kind.mesh) else { continue }
+        if kind.faces != faces {
+            faces = kind.faces
+            gfx_use(d,if light { r.packs.shadow[faces] } else { r.packs.ahead[faces] })
+        }
+        if place.page != page {
+            page = place.page
+            gfx_vertex_buffers(d,[r.packs.pages[page].points,gfx_stream(r.gfx,r.packs.casters),gfx_stream(r.gfx,r.packs.order)])
+            gfx_indices(d,r.packs.pages[page].indices)
+        }
+        gfx_draw_part(d,r.packs.pages[page].indices,place.first,place.point,place.count,c.count,c.first)
+    }
+}
+
+/// The passes are recorded. Remember what the squares hold now.
+priv fn keep_shadows(mut plan: RenderPlan) {
+    let count = plan.shadows.count
+    for i in 0..plan.shadows.used {
+        if !plan.shadows.views[i].stale { continue }
+        let (clip,at) = (plan.shadows.views[i].clip,i-std.num.min(i,count))
+        if i < count { keep_square(mut plan.shadows.kept_sun.squares[i],plan.known,clip,plan.shadows.views[i].casts) }
+        else { keep_square(mut plan.shadows.kept_lamps.squares[at],plan.known,clip,plan.shadows.views[i].casts) }
+    }
+    if count == 0 && plan.shadow.count > 0 { keep_square(mut plan.shadows.kept_sun.squares[0],plan.known,plan.light_clip,plan.placed) }
+}

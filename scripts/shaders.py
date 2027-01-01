@@ -44,6 +44,7 @@ SHADERS = [
     ("depth_vs", "depth.vert", "", None, 0, 5, 2),
     ("depth_skinned_vs", "depth.vert", "SKINNED", None, 0, 5, 2),
     ("depth_masked_vs", "depth.vert", "SKINNED MASKED", None, 0, 5, 2),
+    ("depth_packed_vs", "depth.vert", "PACKED", None, 0, 3, 1),
     ("depth_fs", "depth.frag", "", "depth_vs", 0, 0, 0),
     ("depth_masked_fs", "depth.frag", "MASKED", "depth_masked_vs", 1, 0, 0),
     ("motion_vs", "motion.vert", "", None, 0, 5, 2),

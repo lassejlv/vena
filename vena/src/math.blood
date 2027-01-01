@@ -31,6 +31,7 @@ pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 {
 }
 @inline(always)
 pub fn Vec3.length(a: Vec3) -> f32 { a.dot(a).sqrt() }
+@inline(always)
 pub fn Vec3.unit(a: Vec3) -> Vec3 {
     let n = a.length()
     if n > 0.0000001 { a.mul(1.0 / n) } else { Vec3 {} }
@@ -70,6 +71,7 @@ pub fn Quat.mul(a: Quat, b: Quat) -> Quat {
     }
 }
 
+@inline(always)
 pub fn Quat.unit(q: Quat) -> Quat {
     let n = std.f32.sqrt(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w)
     if n < 0.0000001 { return Quat {} }
@@ -114,6 +116,7 @@ pub struct Transform {
 
 pub fn at(x: f32, y: f32, z: f32) -> Transform { Transform { translation: v3(x, y, z) } }
 
+@inline(always)
 pub fn Transform.matrix(t: Transform) -> Mat4 {
     let q = t.rotation
     let xx = 2.0*q.x*q.x

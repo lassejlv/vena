@@ -39,9 +39,11 @@ priv fn pose_stays(a: Transform, b: Transform) -> bool {
         | (m.x.to_bits() ^ n.x.to_bits()) | (m.y.to_bits() ^ n.y.to_bits()) | (m.z.to_bits() ^ n.z.to_bits())) == 0
 }
 
+@inline(always)
+priv fn same_entity(a: Entity, b: Entity) -> bool { a.slot == b.slot && a.generation == b.generation }
 priv fn same_owners(a: [Entity], b: [Entity]) -> bool {
     if a.len() != b.len() { return false }
-    for i in 0..a.len() { if a[i].slot != b[i].slot || a[i].generation != b[i].generation { return false } }
+    for i in 0..a.len() { if !same_entity(a[i],b[i]) { return false } }
     true
 }
 priv fn note_owners(mut to: Vec<Entity>, from: [Entity]) {
@@ -151,7 +153,7 @@ pub fn World.propagate(mut w: World) {
     for i in 0..n {
         let e = w.transforms.owners[i]
         let pose = if between && w.tree.mixed[i] != 0 { w.tree.mixes[w.tree.mixed[i]-1] } else { w.transforms.values[i] }
-        if w.tree.owners[i] != e {
+        if !same_entity(w.tree.owners[i],e) {
             w.tree.owners[i] = e
             w.tree.above[i] = NOBODY
             changed = true
@@ -171,7 +173,7 @@ pub fn World.propagate(mut w: World) {
     }
     for l in w.tree.links {
         let up = w.tree.owners[l.parent]
-        if w.tree.moved[l.row] != now && w.tree.moved[l.parent] != now && w.tree.above[l.row] == up { continue }
+        if w.tree.moved[l.row] != now && w.tree.moved[l.parent] != now && same_entity(w.tree.above[l.row],up) { continue }
         w.globals[l.row] = w.globals[l.parent].mul(w.tree.own[l.row])
         w.tree.moved[l.row] = now
         w.tree.above[l.row] = up

@@ -111,6 +111,9 @@ pub struct Assets {
     priv textures: Vec<Texture>,
     /// Names for the inspector, see Assets.note_source.
     priv sources: Vec<InspectSource> = [],
+    /// Meshes for far away, see detail.blood, and how often that list changed.
+    priv simpler: Vec<SimplerSet> = [],
+    priv simpler_edits: u64 = 0,
 }
 
 pub fn Assets.new() -> Assets { Assets { identity: std.sync.next_unique_id(), meshes: [], bounds: [], materials: [], textures: [] } }

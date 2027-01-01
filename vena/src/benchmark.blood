@@ -46,10 +46,11 @@ pub struct Timing {
 
 /// The mean or the most of each kind of work over some frames.
 priv fn work_line(work: [Stats], most: bool) -> str {
-    let kinds: [(str,fn(Stats) -> u64); 9] = [
+    let kinds: [(str,fn(Stats) -> u64); 12] = [
         ("objects",{ s => s.visible }), ("draws",{ s => s.draws }), ("triangles",{ s => s.triangles }), ("shadow draws",{ s => s.shadow_draws }),
         ("shadow maps",{ s => s.shadow_views }), ("lamps",{ s => s.lamps }), ("lamps with shadows",{ s => s.lamp_shadows }),
         ("particles and trail pieces",{ s => s.quads }), ("effect draws",{ s => s.effect_draws }),
+        ("shadow maps kept",{ s => s.shadow_kept }), ("passes",{ s => s.passes }), ("bytes sent",{ s => s.bytes }),
     ]
     let parts: Vec<str> = []
     for k in kinds {

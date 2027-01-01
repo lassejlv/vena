@@ -66,7 +66,7 @@ priv fn gpu_memory(r: Renderer, assets: Assets) -> u64 {
     let pixels = r.images.width*r.images.height
     sum += pixels*8+pixels*4*std.num.max(r.samples,1)+pixels
     if r.samples > 1 { sum += pixels*8*r.samples }
-    sum+(r.sun_map.width*r.sun_map.height+r.lamp_map.width*r.lamp_map.height)*4
+    sum+pack_memory(r)+(r.sun_map.width*r.sun_map.height+r.lamp_map.width*r.lamp_map.height)*4
 }
 
 priv fn asset_range(a: Assets, kind: InspectKind, id: u64) -> str {

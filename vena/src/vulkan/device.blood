@@ -41,7 +41,8 @@ priv fn vk_pipeline(g: Gfx, vertex: u64, fragment: u64, spec: PipeSpec) -> u64 n
         raster.bias = 2.0
         raster.slope = 1.4
     }
-    let depth = VkDepth { compare:2,enabled:spec.depth == .Tested || spec.depth == .Written,write:spec.depth == .Written }
+    let writes = spec.depth == .Written || spec.depth == .Replaced
+    let depth = VkDepth { compare:if spec.depth == .Replaced { 8 } else { 2 },enabled:spec.depth == .Tested || writes,write:writes }
     let color = ColorDescription { format:vk_pixels(g,spec.output),blend:spec.blend != .Opaque }
     if spec.premultiplied { color.source = 2 }
     if spec.blend == .Additive {
@@ -63,7 +64,7 @@ priv fn vk_pipeline(g: Gfx, vertex: u64, fragment: u64, spec: PipeSpec) -> u64 n
 
 priv fn vk_begin(g: Gfx, into: PassInto) -> u64 needs { Platform } {
     let color = if into.resolve != 0 { ColorTarget {texture:into.color,store:2,resolve:into.resolve} } else { ColorTarget {texture:into.color,load:if into.keep { 0 } else { 2 }} }
-    let depth = [DepthTarget {texture:into.depth,store:if into.keep_depth { 0 } else { 1 }}]
+    let depth = [DepthTarget {texture:into.depth,load:if into.load_depth { 0 } else { 1 },store:if into.keep_depth { 0 } else { 1 }}]
     let colors = [color]
     if into.color == 0 { Platform.begin_pass(g.command,.None,0,.Some(depth)) }
     else if into.depth == 0 { Platform.begin_pass(g.command,.Some(colors),1,.None) }

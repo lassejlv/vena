@@ -17,6 +17,7 @@ pub struct Entities {
 
 pub fn Entities.new() -> Entities { Entities { slots: [], free: [], count: 0 } }
 pub fn Entities.len(es: Entities) -> u64 { es.count }
+@inline(always)
 pub fn Entities.contains(es: Entities, e: Entity) -> bool {
     let i = e.index()
     i < es.slots.len() && es.slots[i].live && es.slots[i].generation == e.generation
@@ -66,7 +67,7 @@ pub fn Components.row<T>(s: Components<T>, e: Entity) -> Option<u64> {
     let i = e.index()
     if i >= s.sparse.len() { return .None }
     let pos = s.sparse[i].to_u64()
-    if pos == 0 || s.owners[pos - 1] != e { return .None }
+    if pos == 0 || s.owners[pos - 1].slot != e.slot || s.owners[pos - 1].generation != e.generation { return .None }
     .Some(pos - 1)
 }
 

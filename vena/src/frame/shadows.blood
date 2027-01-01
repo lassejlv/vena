@@ -5,7 +5,8 @@ namespace vena
 // The sun draws either the one map a game places itself, or cascades: squares
 // around the eye, each wider and coarser than the last, side by side in one
 // image. Lamps share a second image with six square faces in a row for each.
-// Every square is a ShadowView with a draw list of its own.
+// Every square is a ShadowView with casters of its own. casters.blood sorts them
+// into draws, and knows which squares still hold the right picture.
 
 priv const CASCADES: u64 = 4
 /// Texels at the edge of a cascade that only the filter reads.
@@ -19,8 +20,16 @@ priv struct ShadowPart { clip: [Mat4; 4], splits: Vec4, sun: Vec4, center: Vec4,
 
 /// One square of a shadow map, and what is drawn into it.
 priv struct ShadowView {
+    /// What is in it, by number in RenderPlan.known.
+    casts: Vec<u64> = [],
+    /// How to draw that when the square is `stale`: most meshes out of shared
+    /// buffers, and with buffers of their own those with bones or a cutout.
+    draws: Vec<CasterDraw> = [],
     list: DrawList,
     clip: Mat4 = Mat4 {},
+    /// Nobody can see the shadows of some faces. They keep what they hold.
+    shown: bool = true,
+    stale: bool = true,
     /// Which square of the image.
     column: u64 = 0,
     row: u64 = 0,
@@ -54,6 +63,8 @@ priv struct ShadowPlan {
     views: Vec<ShadowView> = [],
     used: u64 = 0,
     instances: u64 = 0,
+    /// What the squares of both images hold.
+    kept_sun: KeptMap = KeptMap {}, kept_lamps: KeptMap = KeptMap {},
     /// Views that the caster in hand is drawn into.
     hits: Vec<u64> = [],
 }
@@ -145,6 +156,8 @@ priv fn open_views(mut s: ShadowPlan, camera: Frustum, meshes: u64) {
     while s.views.len() < s.used { s.views.push(ShadowView { list: empty_list() }) }
     for i in 0..s.used {
         reset_list(mut s.views[i].list,meshes)
+        s.views[i].casts.clear()
+        s.views[i].shown = true
         if i < s.count {
             let columns = cascade_columns(s.count)
             s.views[i].column = i%columns
@@ -154,6 +167,7 @@ priv fn open_views(mut s: ShadowPlan, camera: Frustum, meshes: u64) {
         let row = (i-s.count)/6
         let face = (i-s.count)%6
         s.lamps[row].faces[face] = face_shows(camera,s.lamps[row],face)
+        s.views[i].shown = s.lamps[row].faces[face]
         s.views[i].column = face
         s.views[i].row = row
         s.views[i].clip = lamp_face(s,s.lamps[row],face)
@@ -204,15 +218,6 @@ priv fn find_views(mut s: ShadowPlan, camera: Frustum, owner: Entity, b: Bounds)
     }
 }
 
-/// Every caster is known. `first` is where the first instance goes in the buffer.
-priv fn close_views(mut s: ShadowPlan, first: u64) {
-    for i in 0..s.count { s.views[i].clip = cascade_clip(s,i) }
-    for i in 0..s.used {
-        s.views[i].start = first+s.instances
-        s.instances += s.views[i].list.count
-    }
-}
-
 priv fn shadow_part(w: World, plan: RenderPlan) -> ShadowPart {
     let s: view ShadowPlan = plan.shadows
     let part = ShadowPart {
@@ -243,13 +248,17 @@ priv fn shadow_part(w: World, plan: RenderPlan) -> ShadowPart {
 
 /// An image of depth that is made again when its size changes.
 @derive(Copy)
-priv struct ShadowMap { id: u64 = 0, width: u64 = 0, height: u64 = 0 }
+priv struct ShadowMap {
+    id: u64 = 0, width: u64 = 0, height: u64 = 0,
+    /// No two images ever have the same, in any renderer.
+    serial: u64 = 0,
+}
 
 priv fn fit_map(g: Gfx, mut m: ShadowMap, width: u64, height: u64) needs { Platform } fails { EngineError } {
     if m.width == width && m.height == height { return }
     let id = gfx_target(g,pixels:.Depth,width:width,height:height)?
     gfx_free_texture(g,m.id)
-    m = ShadowMap { id, width, height }
+    m = ShadowMap { id, width, height, serial: std.sync.next_unique_id() }
 }
 
 /// Before extract, because a cascade has to know how large its texels are.
@@ -261,45 +270,66 @@ priv fn size_shadows(r: Renderer, mut plan: RenderPlan, quality: Quality) {
 
 /// Make the images and pipelines that this frame needs. The lamps' image costs
 /// nothing until a lamp first asks for a shadow.
-priv fn ready_shadows(mut r: Renderer, assets: Assets, plan: RenderPlan) needs { Platform } fails { EngineError } {
-    let s: view ShadowPlan = plan.shadows
-    let tile = s.sun_tile
-    fit_map(r.gfx,mut r.sun_map,tile*cascade_columns(s.count),tile*cascade_rows(s.count))?
-    if !s.lamps.is_empty() { fit_map(r.gfx,mut r.lamp_map,s.lamp_tile*6,s.lamp_tile*s.lamp_rows)? }
+priv fn ready_shadows(mut r: Renderer, assets: Assets, mut plan: RenderPlan) needs { Platform } fails { EngineError } {
+    let tile = plan.shadows.sun_tile
+    let count = plan.shadows.count
+    fit_map(r.gfx,mut r.sun_map,tile*cascade_columns(count),tile*cascade_rows(count))?
+    if !plan.shadows.lamps.is_empty() { fit_map(r.gfx,mut r.lamp_map,plan.shadows.lamp_tile*6,plan.shadows.lamp_tile*plan.shadows.lamp_rows)? }
+    // A new image holds nothing.
+    let lost = forget_map(mut plan.shadows.kept_sun,r.sun_map.serial)
+    if forget_map(mut plan.shadows.kept_lamps,r.lamp_map.serial) || lost { sort_views(mut plan) }
+    ready_casters(mut r,assets,mut plan)?
     ready_list(mut r,assets,plan.shadow,.Depth)?
-    for i in 0..s.used { ready_list(mut r,assets,s.views[i].list,.Depth)? }
+    for i in 0..plan.shadows.used { ready_list(mut r,assets,plan.shadows.views[i].list,.Depth)? }
 }
 
-priv fn sun_shadow_pass(r: Renderer, plan: RenderPlan) needs { Platform } {
-    if plan.shadows.count > 0 {
-        draw_views(r,plan,r.sun_map.id,plan.shadows.sun_tile,0,plan.shadows.count)
-        return
-    }
-    if plan.shadow.count == 0 { return }
+priv fn sun_shadow_pass(r: Renderer, plan: RenderPlan) -> u64 needs { Platform } {
+    if plan.shadows.count > 0 { return draw_views(r,plan,plan.shadows.kept_sun,r.sun_map.id,plan.shadows.sun_tile,0,plan.shadows.count) }
+    if plan.shadow.count == 0 || !placed_stale(plan) { return 0 }
     let d = gfx_begin(r.gfx,depth:r.sun_map.id,keep_depth:true)
     let m = plan.light_clip
     gfx_vertex_rows(d,0,[m.x,m.y,m.z,m.w])
     draw_list(r,d,plan.shadow,.Depth,0)
     gfx_end(d)
+    1
 }
 
-priv fn lamp_shadow_pass(r: Renderer, plan: RenderPlan) needs { Platform } {
+priv fn lamp_shadow_pass(r: Renderer, plan: RenderPlan) -> u64 needs { Platform } {
     let s: view ShadowPlan = plan.shadows
-    if !s.lamps.is_empty() { draw_views(r,plan,r.lamp_map.id,s.lamp_tile,s.count,s.used) }
+    if s.lamps.is_empty() { 0 } else { draw_views(r,plan,s.kept_lamps,r.lamp_map.id,s.lamp_tile,s.count,s.used) }
 }
 
-/// Several squares of one image in one pass.
-priv fn draw_views(r: Renderer, plan: RenderPlan, map: u64, tile: u64, first: u64, end: u64) needs { Platform } {
-    let d = gfx_begin(r.gfx,depth:map,keep_depth:true)
+/// Several squares of one image in one pass. Those that still hold the right picture
+/// are left alone, and without any other there is no pass.
+priv fn draw_views(r: Renderer, plan: RenderPlan, kept: KeptMap, map: u64, tile: u64, first: u64, end: u64) -> u64 needs { Platform } {
+    let any = false
+    // Clearing the whole image is cheapest when none of it is needed any more.
+    let over = false
+    for i in 0..kept.squares.len() {
+        let stale = first+i < end && plan.shadows.views[first+i].stale
+        any = any || stale
+        over = over || (kept.squares[i].valid && !stale)
+    }
+    if !any { return 0 }
+    let d = gfx_begin(r.gfx,depth:map,keep_depth:true,load_depth:over)
     let size = tile.to_f32()
     for i in first..end {
         let v: view ShadowView = plan.shadows.views[i]
-        if v.list.count == 0 { continue }
-        gfx_viewport(d,v.column.to_f32()*size,v.row.to_f32()*size,size,size)
+        if !v.stale { continue }
+        let (x,y) = (v.column.to_f32()*size,v.row.to_f32()*size)
+        if over {
+            gfx_viewport(d,x,y,size,size,1.0)
+            gfx_use(d,r.packs.wipe)
+            gfx_draw(d,3)
+        }
+        if v.casts.is_empty() { continue }
+        gfx_viewport(d,x,y,size,size)
         gfx_vertex_rows(d,0,[v.clip.x,v.clip.y,v.clip.z,v.clip.w])
+        draw_casters(r,d,plan,v,true)
         draw_list(r,d,v.list,.Depth,v.start)
     }
     gfx_end(d)
+    1
 }
 
 priv fn sun_shadow_image(r: Renderer) -> SamplerBinding { SamplerBinding {texture:r.sun_map.id,sampler:r.compare} }
