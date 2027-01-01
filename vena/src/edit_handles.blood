@@ -1,0 +1,343 @@
+namespace vena
+
+// The handles that move, turn and scale what is picked, and what they snap to.
+
+@derive(Copy, Eq, Show)
+pub enum EditTool { Move, Turn, Scale }
+
+@derive(Copy, Eq, Show)
+priv enum EditGrip { Axis(u64), Plane(u64), Free, Ring(u64), Size(u64), SizeAll }
+
+@derive(Copy)
+pub struct EditSnap {
+    /// Metres. Turns go in steps of 15 degrees and sizes in tenths.
+    step: f32 = 0.25,
+    grid: bool = true,
+    /// The middle handle puts things on whatever is under the pointer.
+    surfaces: bool = true,
+    /// Faces and middles of other objects attract.
+    objects: bool = true,
+}
+
+/// Length of a handle on the canvas.
+priv const EDIT_REACH: f32 = 92.0
+priv const EDIT_RINGS: u64 = 48
+
+@derive(Copy)
+priv struct EditHandles { pivot: Vec3, axes: [Vec3;3], tool: EditTool, size: f32 }
+
+priv fn edit_handles(camera: Camera, pivot: Vec3, turn: Quat, tool: EditTool, height: f32) -> EditHandles {
+    let depth = pivot.sub(camera.eye).dot(camera.target.sub(camera.eye).unit()).max(0.05)
+    EditHandles {pivot,axes:[turn.rotate(axis3(0)),turn.rotate(axis3(1)),turn.rotate(axis3(2))],tool,size:EDIT_REACH*2.0*std.f32.tan(camera.fov()*0.5)*depth/height}
+}
+
+/// A line in the world, cut where it goes behind the camera.
+priv fn edit_line(mut hud: Hud, g: Gizmos, a: Vec3, b: Vec3, color: Vec4, width: f32) {
+    let p = g.clip.transform(a.extend(1.0))
+    let q = g.clip.transform(b.extend(1.0))
+    if p.z < 0.0 && q.z < 0.0 { return }
+    let near = p
+    if p.z < 0.0 { near = p.add(q.add(p.mul(-1.0)).mul(p.z/(p.z-q.z))) }
+    let far = q
+    if q.z < 0.0 { far = q.add(p.add(q.mul(-1.0)).mul(q.z/(q.z-p.z))) }
+    if near.w <= 0.00001 || far.w <= 0.00001 { return }
+    hud.line((0.5+0.5*near.x/near.w)*g.width,(0.5-0.5*near.y/near.w)*g.height,(0.5+0.5*far.x/far.w)*g.width,(0.5-0.5*far.y/far.w)*g.height,width,color)
+}
+/// The twelve edges of a box that a matrix turns.
+priv fn edit_cage(mut hud: Hud, g: Gizmos, m: Mat4, lo: Vec3, hi: Vec3, color: Vec4, width: f32) {
+    for i in 0u64..8 {
+        for bit in [1u64,2,4] {
+            if (i&bit) == 0 { edit_line(mut hud,g,m.point(edit_corner(lo,hi,i)),m.point(edit_corner(lo,hi,i|bit)),color,width) }
+        }
+    }
+}
+
+priv fn edit_far(x: f32, y: f32, a: Vec3, b: Vec3) -> f32 {
+    let (dx,dy) = (b.x-a.x,b.y-a.y)
+    let n = dx*dx+dy*dy
+    let t = if n > 0.0001 { (((x-a.x)*dx+(y-a.y)*dy)/n).clamp(0.0,1.0) } else { 0.0 }
+    let (ex,ey) = (a.x+dx*t-x,a.y+dy*t-y)
+    (ex*ex+ey*ey).sqrt()
+}
+
+priv fn edit_others(i: u64) -> (u64,u64) { ((i+1)%3,(i+2)%3) }
+priv fn edit_ring_point(h: EditHandles, i: u64, k: u64) -> Vec3 {
+    let (a,b) = edit_others(i)
+    let (s,c) = std.f32.sin_cos(std.f32.TAU*k.to_f32()/EDIT_RINGS.to_f32())
+    h.pivot.add(h.axes[a].mul(c*h.size)).add(h.axes[b].mul(s*h.size))
+}
+/// The half of a ring that faces the camera.
+priv fn edit_ring_faces(h: EditHandles, eye: Vec3, i: u64, k: u64) -> bool {
+    let p = edit_ring_point(h,i,k).sub(h.pivot)
+    p.dot(eye.sub(h.pivot)) > -0.08*h.size*eye.sub(h.pivot).length()
+}
+
+/// Which handle is under the pointer.
+priv fn edit_grip_at(h: EditHandles, g: Gizmos, eye: Vec3, x: f32, y: f32) -> Option<EditGrip> {
+    let .Some(p) = screen_point(g,h.pivot) else { return .None }
+    let close = edit_far(x,y,p,p)
+    if h.tool == .Turn {
+        let best: Option<EditGrip> = .None
+        let limit: f32 = 7.0
+        for i in 0u64..3 {
+            for k in 0..EDIT_RINGS {
+                if !edit_ring_faces(h,eye,i,k) { continue }
+                let .Some(a) = screen_point(g,edit_ring_point(h,i,k)) else { continue }
+                let .Some(b) = screen_point(g,edit_ring_point(h,i,k+1)) else { continue }
+                let d = edit_far(x,y,a,b)
+                if d < limit {
+                    limit = d
+                    best = .Some(.Ring(i))
+                }
+            }
+        }
+        return best
+    }
+    if close < 11.0 { return .Some(if h.tool == .Scale { .SizeAll } else { .Free }) }
+    if h.tool == .Move {
+        for i in 0u64..3 {
+            let (a,b) = edit_others(i)
+            let .Some(c) = screen_point(g,h.pivot.add(h.axes[a].add(h.axes[b]).mul(h.size*0.32))) else { continue }
+            if edit_far(x,y,c,c) < 9.0 { return .Some(.Plane(i)) }
+        }
+    }
+    let best: Option<EditGrip> = .None
+    let limit: f32 = 9.0
+    for i in 0u64..3 {
+        let .Some(tip) = screen_point(g,h.pivot.add(h.axes[i].mul(h.size))) else { continue }
+        // An axis that points at the camera is a dot, and nobody can pull it.
+        if edit_far(p.x,p.y,tip,tip) < 12.0 { continue }
+        let d = edit_far(x,y,p,tip)
+        if d < limit {
+            limit = d
+            best = .Some(if h.tool == .Scale { .Size(i) } else { .Axis(i) })
+        }
+    }
+    best
+}
+
+priv const EDIT_AXES: [u32;3] = [0xe8705f,0x86b866,0x6d9be8]
+priv const EDIT_AXIS_NAMES: [str;3] = ["X","Y","Z"]
+
+priv fn edit_draw_handles(mut hud: Hud, h: EditHandles, g: Gizmos, eye: Vec3, lit: Option<EditGrip>) {
+    let .Some(p) = screen_point(g,h.pivot) else { return }
+    let white = splat(1.0).extend(1.0)
+    for i in 0u64..3 {
+        let color = srgb(EDIT_AXES[i]).extend(1.0)
+        if h.tool == .Turn {
+            let on = lit == .Some(.Ring(i))
+            for k in 0..EDIT_RINGS {
+                if edit_ring_faces(h,eye,i,k) { edit_line(mut hud,g,edit_ring_point(h,i,k),edit_ring_point(h,i,k+1),if on { white } else { color },if on { 3.5 } else { 2.5 }) }
+            }
+            continue
+        }
+        let .Some(tip) = screen_point(g,h.pivot.add(h.axes[i].mul(h.size))) else { continue }
+        let on = lit == .Some(.Axis(i)) || lit == .Some(.Size(i))
+        let ink = if on { white } else { color }
+        if edit_far(p.x,p.y,tip,tip) < 12.0 { continue }
+        hud.line(p.x,p.y,tip.x,tip.y,if on { 3.5 } else { 2.5 },ink)
+        let n = ((tip.x-p.x)*(tip.x-p.x)+(tip.y-p.y)*(tip.y-p.y)).sqrt().max(1.0)
+        let (dx,dy) = ((tip.x-p.x)/n,(tip.y-p.y)/n)
+        if h.tool == .Scale { hud.rect(tip.x-5.0,tip.y-5.0,10.0,10.0,color:ink.xyz(),radius:2.0) }
+        else {
+            for way in [-1.0f32,1.0] { hud.line(tip.x-dx*9.0-dy*way*5.5,tip.y-dy*9.0+dx*way*5.5,tip.x,tip.y,3.0,ink) }
+            let (a,b) = edit_others(i)
+            if screen_point(g,h.pivot.add(h.axes[a].add(h.axes[b]).mul(h.size*0.32))) is .Some(c) {
+                let here = lit == .Some(.Plane(i))
+                hud.rect(c.x-5.5,c.y-5.5,11.0,11.0,color:if here { splat(1.0) } else { color.xyz() },opacity:if here { 1.0 } else { 0.75 },radius:3.0)
+            }
+        }
+    }
+    if h.tool != .Turn {
+        let on = lit == .Some(.Free) || lit == .Some(.SizeAll)
+        hud.rect(p.x-7.0,p.y-7.0,14.0,14.0,color:srgb(EDIT_GROUND),opacity:0.7,radius:7.0)
+        hud.rect(p.x-5.0,p.y-5.0,10.0,10.0,color:splat(1.0),opacity:if on { 1.0 } else { 0.82 },radius:5.0)
+    }
+}
+
+/// A handle that is held. Everything is measured from where it was taken.
+priv struct EditPull {
+    grip: EditGrip,
+    hold: EditHandles,
+    /// The box around what is picked.
+    box: Aabb,
+    x: f32,
+    y: f32,
+    from: Vec3,
+    start: f32,
+    /// What moves, and so is neither hit nor snapped to.
+    skip: Vec<bool>,
+    motion: EditMotion,
+    /// What is happening, in a few letters, and the place on another object it snapped to.
+    says: str = "",
+    guides: Vec<(Vec3,Vec3)> = [],
+}
+
+/// How far along an axis the pointer is.
+priv fn edit_along(ray: Ray, origin: Vec3, axis: Vec3) -> Option<f32> {
+    let w = origin.sub(ray.origin)
+    let b = axis.dot(ray.direction)
+    let n = 1.0-b*b
+    if n < 0.0004 { return .None }
+    .Some((b*ray.direction.dot(w)-axis.dot(w))/n)
+}
+priv fn edit_on_plane(ray: Ray, origin: Vec3, normal: Vec3) -> Option<Vec3> {
+    let d = ray.direction.dot(normal)
+    if d.abs() < 0.0001 { return .None }
+    let t = origin.sub(ray.origin).dot(normal)/d
+    if t <= 0.0 || t > 5000.0 { return .None }
+    .Some(ray.origin.add(ray.direction.mul(t)))
+}
+
+priv fn edit_pull(h: EditHandles, grip: EditGrip, camera: Camera, ray: Ray, x: f32, y: f32, box: Aabb, move skip: Vec<bool>) -> EditPull {
+    let view = camera.target.sub(camera.eye).unit()
+    let from = match grip {
+        .Plane(i) | .Ring(i) => edit_on_plane(ray,h.pivot,h.axes[i]) ?? h.pivot,
+        .Free => edit_on_plane(ray,h.pivot,view) ?? h.pivot,
+        _ => h.pivot,
+    }
+    let start = match grip { .Axis(i) | .Size(i) => edit_along(ray,h.pivot,h.axes[i]) ?? 0.0, _ => 0.0 }
+    EditPull {grip,hold:h,box,x,y,from,start,skip:move skip,motion:EditMotion {pivot:h.pivot}}
+}
+
+priv fn edit_snapped(v: f32, step: f32) -> f32 { (v/step).round()*step }
+
+/// How far to go along a world axis so that a face or the middle of the box meets
+/// one of another object nearby. Also where that is.
+priv fn edit_attract(boxes: [Aabb], skip: [bool], box: Aabb, k: u64, by: f32, near: f32) -> Option<(f32,f32)> {
+    let best: Option<(f32,f32)> = .None
+    let limit = near
+    let (a,b) = edit_others(k)
+    let room = near*30.0
+    for i in 0..boxes.len() {
+        if i < skip.len() && skip[i] { continue }
+        let o = boxes[i]
+        if o.hi.sub(o.lo).length() < 0.001 { continue }
+        if o.lo.component(a) > box.hi.component(a)+room || o.hi.component(a) < box.lo.component(a)-room { continue }
+        if o.lo.component(b) > box.hi.component(b)+room || o.hi.component(b) < box.lo.component(b)-room { continue }
+        let (lo,hi) = (box.lo.component(k)+by,box.hi.component(k)+by)
+        let (p,q) = (o.lo.component(k),o.hi.component(k))
+        for (mine,theirs) in [(lo,p),(lo,q),(hi,p),(hi,q),((lo+hi)*0.5,(p+q)*0.5)] {
+            let d = theirs-mine
+            if d.abs() >= limit { continue }
+            limit = d.abs()
+            best = .Some((by+d,theirs))
+        }
+    }
+    best
+}
+
+/// The world axis that a direction lies on, if it does.
+priv fn edit_world_axis(v: Vec3) -> Option<u64> {
+    for k in 0u64..3 { if v.component(k).abs() > 0.99999 { return .Some(k) } }
+    .None
+}
+priv fn edit_put_component(v: Vec3, k: u64, to: f32) -> Vec3 { v3(if k == 0 { to } else { v.x },if k == 1 { to } else { v.y },if k == 2 { to } else { v.z }) }
+
+/// Snap a movement along some world axes, to objects first and to the grid otherwise.
+priv fn edit_snap_by(mut p: EditPull, boxes: [Aabb], snap: EditSnap, by: Vec3, axes: [u64]) -> Vec3 {
+    let out = by
+    for k in axes {
+        if snap.objects && edit_attract(boxes,p.skip,p.box,k,out.component(k),p.hold.size*0.09) is .Some(hit) {
+            out = edit_put_component(out,k,hit.0)
+            p.guides.push((edit_put_component(p.box.lo.add(out),k,hit.1),edit_put_component(p.box.hi.add(out),k,hit.1)))
+        } else if snap.grid {
+            let from = p.hold.pivot.component(k)
+            out = edit_put_component(out,k,edit_snapped(from+out.component(k),snap.step)-from)
+        }
+    }
+    out
+}
+
+priv fn edit_metres(v: f32) -> str { ui_number(edit_round(v,1000.0)) }
+/// A number the way a person writes it, without a dot and a zero at the end.
+priv fn ui_number(v: f32) -> str {
+    let s = std.json.encode(v)
+    if s.ends_with(".0") { s[..s.len()-2].clone() } else { s }
+}
+
+/// Follow the pointer. Hit is what lies under it, apart from what moves.
+priv fn edit_follow(mut p: EditPull, camera: Camera, g: Gizmos, ray: Ray, hit: Option<EditHit>, boxes: [Aabb], snap: EditSnap, x: f32, y: f32) {
+    let h = p.hold
+    p.guides.clear()
+    let m = EditMotion {pivot:h.pivot}
+    match p.grip {
+        .Axis(i) => {
+            let .Some(t) = edit_along(ray,h.pivot,h.axes[i]) else { return }
+            let by = t-p.start
+            if edit_world_axis(h.axes[i]) is .Some(k) { m.by = edit_snap_by(mut p,boxes,snap,h.axes[i].mul(by),[k]) }
+            else { m.by = h.axes[i].mul(if snap.grid { edit_snapped(by,snap.step) } else { by }) }
+            p.says = "${EDIT_AXIS_NAMES[i]} ${edit_metres(m.by.dot(h.axes[i]))} m"
+        },
+        .Plane(i) => {
+            let .Some(at) = edit_on_plane(ray,h.pivot,h.axes[i]) else { return }
+            let by = at.sub(p.from)
+            let (a,b) = edit_others(i)
+            if edit_world_axis(h.axes[a]) is .Some(k) && edit_world_axis(h.axes[b]) is .Some(l) { m.by = edit_snap_by(mut p,boxes,snap,by,[k,l]) }
+            else if snap.grid { m.by = h.axes[a].mul(edit_snapped(by.dot(h.axes[a]),snap.step)).add(h.axes[b].mul(edit_snapped(by.dot(h.axes[b]),snap.step))) }
+            else { m.by = by }
+            p.says = "${edit_metres(m.by.dot(h.axes[a]))}, ${edit_metres(m.by.dot(h.axes[b]))} m"
+        },
+        .Free => {
+            if snap.surfaces {
+                let .Some((point,normal)) = edit_ground(ray,hit) else { return }
+                m.by = edit_rest(h.pivot,p.box,point,normal).sub(h.pivot)
+                // Slide along the surface in steps, and stay on it.
+                if edit_world_axis(normal) is .Some(k) { m.by = edit_snap_by(mut p,boxes,snap,m.by,[(k+1)%3,(k+2)%3]) }
+            } else {
+                let .Some(at) = edit_on_plane(ray,h.pivot,camera.target.sub(camera.eye).unit()) else { return }
+                m.by = edit_snap_by(mut p,boxes,snap,at.sub(p.from),[0,1,2])
+            }
+            let to = h.pivot.add(m.by)
+            p.says = "${edit_metres(to.x)}, ${edit_metres(to.y)}, ${edit_metres(to.z)}"
+        },
+        .Ring(i) => {
+            // The pointer goes round on the plane of the ring, as on a wheel.
+            let .Some(c) = screen_point(g,h.pivot) else { return }
+            let .Some(up) = screen_point(g,h.pivot.add(h.axes[i].mul(h.size*0.01))) else { return }
+            let toward = h.axes[i].dot(camera.eye.sub(h.pivot).unit())
+            let angle: f32 = 0.0
+            let from = p.from.sub(h.pivot)
+            if toward.abs() > 0.25 && from.length() > 0.0001 {
+                let .Some(at) = edit_on_plane(ray,h.pivot,h.axes[i]) else { return }
+                let to = at.sub(h.pivot)
+                angle = std.f32.atan2(h.axes[i].dot(from.cross(to)),from.dot(to))
+            } else {
+                // Edge on, the ring is a line across its own axis.
+                let (ax,ay) = (up.x-c.x,up.y-c.y)
+                let n = (ax*ax+ay*ay).sqrt().max(0.0001)
+                angle = ((x-p.x)*(-ay/n)+(y-p.y)*(ax/n))/EDIT_REACH
+            }
+            let step = std.f32.PI/12.0
+            if snap.grid { angle = edit_snapped(angle,step) }
+            m.turn = Quat.axis(h.axes[i],angle)
+            p.says = "${EDIT_AXIS_NAMES[i]} ${ui_number(edit_round(angle*180.0/std.f32.PI,10.0))}°"
+        },
+        .Size(i) => {
+            let .Some(t) = edit_along(ray,h.pivot,h.axes[i]) else { return }
+            let f = edit_factor(1.0+(t-p.start)/h.size,snap)
+            m.scale = edit_put_component(m.scale,i,f)
+            p.says = "${EDIT_AXIS_NAMES[i]} × ${ui_number(edit_round(f,100.0))}"
+        },
+        .SizeAll => {
+            let f = edit_factor(1.0+((x-p.x)-(y-p.y))/EDIT_REACH,snap)
+            m.scale = splat(f)
+            p.says = "× ${ui_number(edit_round(f,100.0))}"
+        },
+    }
+    p.motion = m
+}
+priv fn edit_factor(f: f32, snap: EditSnap) -> f32 { if snap.grid { edit_snapped(f,0.1).max(0.1) } else { f.max(0.01) } }
+
+/// What the pointer is on: a mesh, or else the ground at height zero.
+priv fn edit_ground(ray: Ray, hit: Option<EditHit>) -> Option<(Vec3,Vec3)> {
+    if hit is .Some(h) { return .Some((h.point,h.normal)) }
+    let .Some(at) = edit_on_plane(ray,Vec3 {},axis3(1)) else { return .None }
+    .Some((at,if ray.origin.y >= 0.0 { axis3(1) } else { axis3(1).negated() }))
+}
+/// Where the pivot goes so that the box lies against a surface.
+priv fn edit_rest(pivot: Vec3, box: Aabb, point: Vec3, normal: Vec3) -> Vec3 {
+    let deep: f32 = -1.0e9
+    for i in 0u64..8 { deep = deep.max(pivot.sub(edit_corner(box.lo,box.hi,i)).dot(normal)) }
+    point.add(normal.mul(deep))
+}

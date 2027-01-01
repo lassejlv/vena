@@ -1,0 +1,251 @@
+namespace vena
+
+// The file under the editor: saving, changes that others make, and a copy of
+// unsaved work that survives a crash.
+
+/// Seconds between looks at the disk, and between copies of unsaved work.
+priv const EDIT_POLL: f32 = 0.5
+priv const EDIT_KEEP: f32 = 2.0
+
+@derive(std.Json)
+priv struct EditRecovery { version: u64 = 1, path: str, level: str }
+
+/// Open a level, or begin one that has no file yet. Recovery is a file to keep
+/// unsaved work in, or nothing.
+pub fn Editor.open(file: str, recovery: str) -> Editor needs { std.sys.Fs } fails { EngineError } {
+    let path = forward_slashes(file)
+    let there = std.sys.Fs.exists(path) catch { e => fail EngineError {message:"Cannot open $path: $e"} }
+    let text = ""
+    let stem = std.text.replace(std.text.replace(std.path.file_name(path) catch { std.NotFound {} => path.clone() },".level.json",""),".json","")
+    let doc = edit_blank_level(edit_free([],stem),if stem.is_empty() { "Level" } else { stem })
+    if there {
+        text = edit_file_text(path)?
+        doc = Scene.decode(text) catch { EngineError {message} => fail EngineError {message:"$path: $message"} }
+    }
+    let ed = Editor {session:EditSession.new(move doc,text),path,recovery:recovery.clone()}
+    watch_files(mut ed.files,scene_files(ed.path,ed.session.doc,.None))
+    if edit_recovered(ed) is .Some(level) && level != text { ed.question = .Recovered {level} }
+    ed
+}
+
+priv fn edit_file_text(path: str) -> str needs { std.sys.Fs } fails { EngineError } {
+    let bytes = scene_bytes(path,16777216)?
+    bytes.into_str() catch { std.Malformed {at} => fail scene_error(path,"UTF-8","invalid byte $at") }
+}
+
+priv fn edit_recovered(ed: Editor) -> Option<str> needs { std.sys.Fs } {
+    if ed.recovery.is_empty() || !(std.sys.Fs.exists(ed.recovery) ?? false) { return .None }
+    let text = edit_file_text(ed.recovery) catch { EngineError {..} => return .None }
+    let kept = std.json.decode<EditRecovery>(text) catch { std.json.Bad {..} => return .None }
+    if kept.path != ed.path || (try Scene.decode(kept.level)) is .Err(_) { return .None }
+    .Some(kept.level.clone())
+}
+priv fn edit_forget(mut ed: Editor) needs { std.sys.Fs } {
+    if ed.kept == 0 && !(ed.question is .Recovered {..}) { return }
+    ed.kept = 0
+    if !ed.recovery.is_empty() && (std.sys.Fs.exists(ed.recovery) ?? false) { std.sys.Fs.remove(ed.recovery) catch { std.sys.IoError {..} => return } }
+}
+
+/// Keep unsaved work beside the level's own file, so a crash costs two seconds.
+/// Now is for when the window closes.
+priv fn edit_keep(mut ed: Editor, now: bool) needs { std.sys.Fs } {
+    if ed.recovery.is_empty() || ed.question is .Recovered {..} { return }
+    if !ed.session.dirty() || (ed.session.text.is_empty() && ed.session.steps.is_empty()) {
+        edit_forget(mut ed)
+        return
+    }
+    if ed.kept == ed.session.revision || ed.session.holding() || (!now && ed.ui.clock-ed.kept_at < EDIT_KEEP) { return }
+    ed.kept_at = ed.ui.clock
+    let text = ed.session.encode() catch { EngineError {..} => return }
+    let whole = std.json.encode(EditRecovery {path:ed.path.clone(),level:text})
+    // Without the folder the write below fails, and says so.
+    let _ = try std.sys.Fs.make_dir_all(level_folder(ed.recovery))
+    std.sys.Fs.write_atomic(ed.recovery,whole) catch {
+        e => {
+            edit_tell(mut ed,"Unsaved work cannot be kept: $e",true)
+            return
+        },
+    }
+    ed.kept = ed.session.revision
+}
+
+/// Write the level to its file. Nothing is written over a change that the person has not seen.
+priv fn edit_save(mut ed: Editor, over: bool) needs { std.sys.Fs } {
+    let there = std.sys.Fs.exists(ed.path) ?? false
+    let found = if there { edit_file_text(ed.path) ?? "" } else { "" }
+    if !over && found != ed.session.text {
+        ed.question = .Changed {text:found}
+        return
+    }
+    if there && !ed.session.dirty() && found == ed.session.text {
+        edit_tell(mut ed,"Nothing to save",false)
+        return
+    }
+    let result = try edit_write_level(ed)
+    match result {
+        .Ok(text) => {
+            ed.session.saved(text)
+            edit_rewatch(mut ed)
+            edit_forget(mut ed)
+            ed.question = .None
+            edit_tell(mut ed,"Saved",false)
+        },
+        .Err(e) => edit_tell(mut ed,e.message,true),
+    }
+}
+priv fn edit_write_level(ed: Editor) -> str needs { std.sys.Fs } fails { EngineError } {
+    let text = ed.session.encode()?
+    let folder = level_folder(ed.path)
+    if !folder.is_empty() { std.sys.Fs.make_dir_all(folder) catch { e => fail EngineError {message:"Cannot save ${ed.path}: $e"} } }
+    write_scene(ed.path,text)?
+    text
+}
+/// What is on disk now is known, so it is not news.
+priv fn edit_rewatch(mut ed: Editor) needs { std.sys.Fs } {
+    ed.files = SceneFiles {}
+    watch_files(mut ed.files,scene_files(ed.path,ed.session.doc,.None))
+}
+
+/// Look whether the level or anything it uses changed on disk.
+priv fn edit_poll(mut ed: Editor, mut w: World) needs { std.sys.Fs } {
+    if ed.session.holding() || ed.question is .Changed {..} || ed.ui.clock-ed.polled < EDIT_POLL { return }
+    ed.polled = ed.ui.clock
+    if !files_changed(mut ed.files) { return }
+    let there = std.sys.Fs.exists(ed.path) ?? false
+    if !there && ed.session.text.is_empty() { return }
+    let text = if there { edit_file_text(ed.path) catch { EngineError {..} => return } } else { "" }
+    if text == ed.session.text {
+        // Then it was a texture or a model.
+        if edit_show(mut ed,mut w,true) is .Some(why) { edit_tell(mut ed,why,true) } else { edit_tell(mut ed,"Read a changed file again",false) }
+        return
+    }
+    if !there || ed.session.dirty() {
+        ed.question = .Changed {text}
+        return
+    }
+    edit_take_file(mut ed,mut w,text,false)
+}
+
+priv fn edit_take_file(mut ed: Editor, mut w: World, text: str, keep: bool) needs { std.sys.Fs } {
+    let doc = Scene.decode(text) catch {
+        EngineError {message} => {
+            edit_tell(mut ed,"The file on disk cannot be used. $message",true)
+            return
+        },
+    }
+    let was = ed.session.revision
+    ed.session.rebase(move doc,text,keep)
+    if edit_show(mut ed,mut w,false) is .Some(why) {
+        if ed.session.revision != was { edit_take_back(mut ed.session) }
+        let _ = edit_show(mut ed,mut w,false)
+        edit_tell(mut ed,why,true)
+    } else if !keep { edit_tell(mut ed,"The file changed on disk, and the level with it. Undo brings yours back",false) }
+    ed.asset = edit_still_there(ed.session.doc,ed.asset)
+}
+
+priv fn edit_answer(mut ed: Editor, mut w: World, name: str) needs { std.sys.Fs } {
+    let question = std.mem.replace(mut ed.question,.None)
+    match move question {
+        .None => {},
+        .Recovered {level} => {
+            if name == "recover.take" {
+                let doc = Scene.decode(level) catch { EngineError {..} => return }
+                let _ = edit_act(mut ed,mut w,"Work from last time",{ now, _view => now = doc.clone() })
+            } else {
+                ed.kept = 1
+                edit_forget(mut ed)
+            }
+        },
+        .Changed {text} => {
+            if name == "changed.theirs" {
+                if text.is_empty() { edit_tell(mut ed,"The file is gone. Save writes it again",true) } else { edit_take_file(mut ed,mut w,text,false) }
+            } else if text.is_empty() { ed.session.text = "" }
+            else if (try Scene.decode(text)) is .Ok(_) { edit_take_file(mut ed,mut w,text,true) }
+            else { edit_save(mut ed,true) }
+        },
+    }
+}
+
+/// Where a copy of the level goes for a game to play. It stands in the same
+/// folder, because a level names its files from there.
+pub fn Editor.play_path(ed: Editor) -> str {
+    let folder = level_folder(ed.path)
+    let name = ".${std.path.file_name(ed.path) catch { std.NotFound {} => "level" }}.play"
+    if folder.is_empty() { name } else { std.path.join(folder,name) }
+}
+
+/// What a list offers for a value.
+priv fn edit_options(ed: Editor, at: EditRef) -> Vec<EditOption> needs { std.sys.Fs } {
+    let doc: view Scene = ed.session.doc
+    let none = EditOption {value:"",label:"None"}
+    let out: Vec<EditOption> = []
+    match at.path {
+        "add" => return edit_add_options(ed),
+        "step" => {
+            for s in ["0.05","0.1","0.25","0.5","1","2"] { out.push(EditOption {value:s.clone(),label:"$s m"}) }
+            out.push(EditOption {value:"off",label:"Off"})
+        },
+        "role" => {
+            out.push(none)
+            for r in ed.roles { out.push(EditOption {value:r.role.clone(),label:if r.label.is_empty() { r.role.clone() } else { r.label.clone() },note:r.note.clone()}) }
+            for o in doc.objects { if !o.role.is_empty() && !out.any({ x => x.value == o.role }) { out.push(EditOption {value:o.role.clone(),label:o.role.clone()}) } }
+        },
+        "parent" | "target" => {
+            out.push(none)
+            for o in doc.objects { if o.id != at.id { out.push(EditOption {value:o.id.clone(),label:o.id.clone(),note:o.role.clone()}) } }
+        },
+        "hinge.anchor" => for o in doc.objects { if o.id != at.id && o.body is .Some(_) { out.push(EditOption {value:o.id.clone(),label:o.id.clone(),note:o.role.clone()}) } },
+        "mesh" => {
+            out.push(none)
+            for m in doc.meshes { out.push(EditOption {value:m.id.clone(),label:m.id.clone(),note:m.primitive.clone()}) }
+        },
+        "material" => for m in doc.materials { out.push(EditOption {value:m.id.clone(),label:m.id.clone(),note:m.color.clone()}) },
+        "prefab" => {
+            out.push(none)
+            for p in doc.prefabs { out.push(EditOption {value:p.id.clone(),label:p.id.clone(),note:p.path.clone()}) }
+        },
+        "body.shape" => for s in ["box","sphere","capsule","plane"] { out.push(EditOption {value:s.clone(),label:s.clone()}) },
+        "body.motion" => {
+            out.push(EditOption {value:"static",label:"static",note:"stands still"})
+            out.push(EditOption {value:"kinematic",label:"kinematic",note:"moved by the level or game"})
+            out.push(EditOption {value:"dynamic",label:"dynamic",note:"falls and is pushed"})
+        },
+        "primitive" => for s in ["box","sphere","cylinder","torus"] { out.push(EditOption {value:s.clone(),label:s.clone()}) },
+        "path" => for f in edit_assets(ed.path,[".glb",".prefab.json"]) { out.push(EditOption {value:f.clone(),label:f.clone()}) },
+        _ => if at.path.ends_with("texture") || at.path == "panorama" {
+            out.push(none)
+            for f in edit_assets(ed.path,[".png"]) { out.push(EditOption {value:f.clone(),label:f.clone()}) }
+        },
+    }
+    out
+}
+
+priv fn edit_add_options(ed: Editor) -> Vec<EditOption> needs { std.sys.Fs } {
+    let doc: view Scene = ed.session.doc
+    let out: Vec<EditOption> = []
+    if ed.tab == "assets" {
+        out.push(EditOption {value:"new/material",label:"Material"})
+        for s in ["box","sphere","cylinder","torus"] { out.push(EditOption {value:"new/$s",label:"Mesh: $s"}) }
+        out.push(EditOption {value:"new/area",label:"Area",note:"light from all sides"})
+        return out
+    }
+    for s in ["box","sphere","cylinder","torus"] { out.push(EditOption {value:"shape/$s",label:"${std.text.upper(s[..1])}${s[1..]}",note:"with a body"}) }
+    out.push(EditOption {value:"lamp",label:"Lamp"})
+    out.push(EditOption {value:"empty",label:"Empty",note:"a place with a name"})
+    for p in doc.prefabs { out.push(EditOption {value:"prefab/${p.id}",label:p.id.clone(),note:"prefab"}) }
+    for m in doc.meshes { out.push(EditOption {value:"mesh/${m.id}",label:m.id.clone(),note:"mesh"}) }
+    for f in edit_assets(ed.path,[".glb",".prefab.json"]) {
+        if !doc.prefabs.any({ p => p.path == f }) { out.push(EditOption {value:"file/$f",label:f.clone(),note:"file"}) }
+    }
+    out
+}
+
+/// Files that a level may name: those in its own folder and below.
+priv fn edit_assets(path: str, kinds: [str]) -> Vec<str> needs { std.sys.Fs } {
+    let folder = level_folder(path)
+    let all: Vec<str> = []
+    shipped_files(if folder.is_empty() { "." } else { folder },"",mut all) catch { std.sys.IoError {..} => return [] }
+    let out = [forward_slashes(f) for f in all if kinds.any({ k => f.ends_with(k) })]
+    out.sort()
+    out
+}

@@ -1,0 +1,283 @@
+namespace vena
+
+// What can be done to a level. Plain functions from one level to the next.
+
+/// Four decimals are a tenth of a millimetre, and keep the file short.
+priv fn edit_round(v: f32, digits: f64 = 10000.0) -> f32 {
+    let r = (std.f64.round(v.to_f64()*digits)/digits).to_f32()
+    if r == 0.0 { 0.0 } else { r }
+}
+priv fn edit_round3(v: Vec3) -> Vec3 { v3(edit_round(v.x),edit_round(v.y),edit_round(v.z)) }
+priv fn edit_round_turn(q: Quat) -> Quat {
+    let u = q.unit()
+    let d: f64 = 1000000.0
+    Quat {x:edit_round(u.x,d),y:edit_round(u.y,d),z:edit_round(u.z,d),w:edit_round(u.w,d)}
+}
+
+/// Where a point in the world is in the space of a matrix.
+priv fn edit_unpoint(m: Mat4, p: Vec3) -> Vec3 { edit_undirect(m,p.sub(m.w.xyz())) }
+priv fn edit_undirect(m: Mat4, d: Vec3) -> Vec3 {
+    let (a,b,c) = (m.x.xyz(),m.y.xyz(),m.z.xyz())
+    let det = a.dot(b.cross(c))
+    if det.abs() < 1.0e-12 { return Vec3 {} }
+    v3(d.dot(b.cross(c))/det,d.dot(c.cross(a))/det,d.dot(a.cross(b))/det)
+}
+
+/// Degrees about X, Y and Z. The turn about Y comes last, so it reads as the heading.
+priv fn edit_degrees(q: Quat) -> Vec3 {
+    let u = q.unit()
+    let m = Transform {rotation:u}.matrix()
+    let pitch = std.f32.asin((-m.z.y).clamp(-1.0,1.0))
+    let (yaw,roll) = if m.z.y.abs() < 0.99999 { (std.f32.atan2(m.z.x,m.z.z),std.f32.atan2(m.x.y,m.y.y)) }
+        else { (std.f32.atan2(-m.x.z,m.x.x),0.0f32) }
+    let k = 180.0/std.f32.PI
+    v3(edit_round(pitch*k,100.0),edit_round(yaw*k,100.0),edit_round(roll*k,100.0))
+}
+priv fn edit_turn(degrees: Vec3) -> Quat {
+    let k = std.f32.PI/180.0
+    edit_round_turn(Quat.y_rotation(degrees.y*k).mul(Quat.x_rotation(degrees.x*k)).mul(Quat.z_rotation(degrees.z*k)))
+}
+
+/// The pose of an object in the world: everything above it, and its own turn with theirs.
+priv fn edit_above(doc: Scene, i: u64) -> (Mat4,Quat) {
+    let m = Mat4 {}
+    let q = Quat {}
+    let at = i
+    for _ in 0..doc.objects.len() {
+        if doc.objects[at].parent.is_empty() { break }
+        let .Some(up) = doc.find(doc.objects[at].parent) else { break }
+        let pose = doc.objects[up].pose()
+        m = pose.matrix().mul(m)
+        q = pose.rotation.mul(q)
+        at = up
+    }
+    (m,q)
+}
+priv fn edit_matrix(doc: Scene, i: u64) -> Mat4 { edit_above(doc,i).0.mul(doc.objects[i].pose().matrix()) }
+
+/// Only what differs is written, so an object that never turned gets no turn.
+priv fn edit_set_turn(mut o: SceneObject, q: Quat) {
+    let next = edit_round_turn(q)
+    if o.rotation is .None && next.w.abs() > 0.9999999 { return }
+    if o.rotation is .Some(r) && edit_round_turn(r) == next { return }
+    o.rotation = .Some(next)
+}
+priv fn edit_set_scale(mut o: SceneObject, scale: Vec3) {
+    let next = edit_round3(scale)
+    if o.scale is .None && next == splat(1.0) { return }
+    o.scale = .Some(next)
+}
+
+priv fn edit_is_under(doc: Scene, i: u64, top: str) -> bool {
+    let at = i
+    for _ in 0..doc.objects.len() {
+        if doc.objects[at].parent.is_empty() { return false }
+        if doc.objects[at].parent == top { return true }
+        let .Some(up) = doc.find(doc.objects[at].parent) else { return false }
+        at = up
+    }
+    false
+}
+
+/// The picked objects that no other picked object carries along.
+priv fn edit_tops(doc: Scene, ids: [str]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for id in ids {
+        let .Some(i) = doc.find(id) else { continue }
+        if !ids.any({ other => other != id && edit_is_under(doc,i,other) }) { out.push(i) }
+    }
+    out
+}
+
+/// The objects and everything that hangs on them, in the order of the file.
+priv fn edit_family(doc: Scene, ids: [str]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..doc.objects.len() {
+        if ids.any({ id => id == doc.objects[i].id || edit_is_under(doc,i,id) }) { out.push(i) }
+    }
+    out
+}
+
+/// A name that is free: wall, wall-2, wall-3.
+priv fn edit_free(taken: [str], like: str) -> str {
+    let clean = ""
+    for c in like.chars() {
+        let good = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+        if clean.len() < 80 { std.text.push_char(mut clean,std.text.Char(if good { c } else { '-' })) }
+    }
+    if clean.is_empty() { clean = "object" }
+    if !taken.any({ t => t == clean }) { return clean }
+    let stem = clean.clone()
+    let cut = std.text.rfind(clean,"-") catch { std.NotFound {} => 0 }
+    if cut > 0 && (std.num.parse_u64(clean[cut+1..]) catch { std.Malformed {..} | std.Overflow {} => 0 }) > 0 { stem = clean[..cut].clone() }
+    for n in 2u64..1000000 { if !taken.any({ t => t == "$stem-$n" }) { return "$stem-$n" } }
+    stem
+}
+priv fn edit_ids(doc: Scene) -> Vec<str> { [o.id.clone() for o in doc.objects] }
+
+/// Call an object something else, everywhere it is named.
+priv fn edit_rename(mut doc: Scene, mut view: EditView, old: str, new: str) {
+    for o in mut doc.objects {
+        if o.id == old { o.id = new.clone() }
+        if o.parent == old { o.parent = new.clone() }
+        if o.target == old { o.target = new.clone() }
+        if o.hinge is .Some(h) && h.anchor == old { o.hinge = .Some(SceneHinge {anchor:new.clone(),..h.clone()}) }
+    }
+    for id in mut view.picked { if id == old { id = new.clone() } }
+    for id in mut view.hidden { if id == old { id = new.clone() } }
+    for id in mut view.locked { if id == old { id = new.clone() } }
+}
+
+/// The same for a mesh, a material or a prefab, by the name of its list.
+priv fn edit_rename_asset(mut doc: Scene, section: str, old: str, new: str) {
+    for m in mut doc.meshes { if section == "meshes" && m.id == old { m.id = new.clone() } }
+    for m in mut doc.materials { if section == "materials" && m.id == old { m.id = new.clone() } }
+    for m in mut doc.prefabs { if section == "prefabs" && m.id == old { m.id = new.clone() } }
+    for m in mut doc.areas { if section == "areas" && m.id == old { m.id = new.clone() } }
+    for o in mut doc.objects {
+        if section == "meshes" && o.mesh == old { o.mesh = new.clone() }
+        if section == "materials" && o.material == old { o.material = new.clone() }
+        if section == "prefabs" && o.prefab == old { o.prefab = new.clone() }
+    }
+}
+
+/// Objects go with everything that hangs on them. Whatever pointed at one lets go.
+priv fn edit_delete(mut doc: Scene, ids: [str]) {
+    let gone = [doc.objects[i].id.clone() for i in edit_family(doc,ids)]
+    doc.objects.retain { o => !gone.contains(o.id) }
+    for i in 0..doc.objects.len() {
+        if gone.contains(doc.objects[i].target) { doc.objects[i].target = "" }
+        let loose = doc.objects[i].hinge is .Some(h) && gone.contains(h.anchor)
+        if loose { doc.objects[i].hinge = .None }
+    }
+}
+
+/// Copies stand after the last of their originals and point at each other where the originals did.
+/// Gives the copies of what was asked for, without what hangs on them.
+priv fn edit_duplicate(mut doc: Scene, ids: [str]) -> Vec<str> {
+    let rows = edit_family(doc,ids)
+    if rows.is_empty() { return [] }
+    let taken = edit_ids(doc)
+    let names: Map<str,str> = Map.new()
+    for i in rows {
+        let next = edit_free(taken,doc.objects[i].id)
+        taken.push(next.clone())
+        names.insert(doc.objects[i].id.clone(),next)
+    }
+    let at = rows[rows.len()-1]+1
+    let copies: Vec<SceneObject> = []
+    for i in rows {
+        let o = doc.objects[i].clone()
+        o.id = names.lookup(o.id) ?? o.id.clone()
+        o.parent = names.lookup(o.parent) ?? o.parent.clone()
+        o.target = names.lookup(o.target) ?? o.target.clone()
+        if o.hinge is .Some(h) { o.hinge = .Some(SceneHinge {anchor:names.lookup(h.anchor) ?? h.anchor.clone(),..h.clone()}) }
+        copies.push(move o)
+    }
+    let next: Vec<SceneObject> = Vec.with_capacity(doc.objects.len()+copies.len())
+    for i in 0..at { next.push(doc.objects[i].clone()) }
+    for o in move copies { next.push(move o) }
+    for i in at..doc.objects.len() { next.push(doc.objects[i].clone()) }
+    doc.objects = move next
+    let out: Vec<str> = []
+    for id in ids { if names.get_view(id) is .Some(copy) { out.push(copy.to_owned()) } }
+    out
+}
+
+/// Hang an object on another one, or on nothing, without moving it in the world.
+priv fn edit_set_parent(mut doc: Scene, id: str, parent: str) {
+    let .Some(i) = doc.find(id) else { return }
+    if doc.objects[i].parent == parent { return }
+    let (old,turn) = edit_above(doc,i)
+    let pose = doc.objects[i].pose()
+    let place = old.point(pose.translation)
+    let world = turn.mul(pose.rotation)
+    let size = edit_scale_above(doc,i)
+    doc.objects[i].parent = parent.clone()
+    // A circle is refused by the check that follows. Its pose does not matter.
+    if doc.find(parent) is .Some(p) && (p == i || edit_is_under(doc,p,id)) { return }
+    let (now,base) = edit_above(doc,i)
+    let under = edit_scale_above(doc,i)
+    doc.objects[i].position = edit_round3(edit_unpoint(now,place))
+    edit_set_turn(mut doc.objects[i],base.conjugate().mul(world))
+    edit_set_scale(mut doc.objects[i],v3(pose.scale.x*size.x/under.x,pose.scale.y*size.y/under.y,pose.scale.z*size.z/under.z))
+}
+priv fn edit_scale_above(doc: Scene, i: u64) -> Vec3 {
+    let out = splat(1.0)
+    let at = i
+    for _ in 0..doc.objects.len() {
+        let .Some(up) = doc.find(doc.objects[at].parent) else { break }
+        out = out.hadamard(doc.objects[up].pose().scale)
+        at = up
+    }
+    out
+}
+
+/// A door that moved, or whose post did, keeps its pivot on itself and finds the
+/// place on the post again. Without this the engine refuses every such move.
+priv fn edit_mend_hinges(mut doc: Scene, moved: [str]) {
+    for i in 0..doc.objects.len() {
+        let .Some(h) = doc.objects[i].hinge else { continue }
+        if !moved.any({ id => id == h.anchor || id == doc.objects[i].id }) { continue }
+        let .Some(p) = doc.find(h.anchor) else { continue }
+        let pivot = hinge_pivot(doc.objects[i],h.anchor_b)
+        let post = doc.objects[p].pose()
+        let center = if doc.objects[p].body is .Some(b) { b.offset } else { Vec3 {} }
+        let next = edit_round3(post.rotation.inverse_rotate(pivot.sub(post.translation)).sub(center))
+        if next.sub(h.anchor_a).length() > 0.001 { doc.objects[i].hinge = .Some(SceneHinge {anchor_a:next,..h.clone()}) }
+    }
+}
+
+/// How a handle moves things, in the world. Turn and scale are about the pivot.
+@derive(Copy)
+priv struct EditMotion { by: Vec3 = Vec3 {}, pivot: Vec3 = Vec3 {}, turn: Quat = Quat {}, scale: Vec3 = Vec3 {x:1.0,y:1.0,z:1.0} }
+
+/// Scale is along each object's own axes. A collider grows with the object it is
+/// on, because the engine does not scale colliders.
+priv fn edit_move(mut doc: Scene, ids: [str], m: EditMotion) {
+    let turned = m.turn.w.abs() < 0.9999999
+    let scaled = m.scale != splat(1.0)
+    for i in edit_tops(doc,ids) {
+        let (above,base) = edit_above(doc,i)
+        let pose = doc.objects[i].pose()
+        let place = above.point(pose.translation)
+        let arm = place.sub(m.pivot)
+        if scaled { arm = arm.hadamard(if m.scale.x == m.scale.y && m.scale.y == m.scale.z { m.scale } else { splat(1.0) }) }
+        let next = m.pivot.add(m.turn.rotate(arm)).add(m.by)
+        if next.sub(place).length() > 0.00001 { doc.objects[i].position = edit_round3(if doc.objects[i].parent.is_empty() { next } else { edit_unpoint(above,next) }) }
+        if turned { edit_set_turn(mut doc.objects[i],base.conjugate().mul(m.turn).mul(base).mul(pose.rotation)) }
+        if !scaled { continue }
+        edit_set_scale(mut doc.objects[i],pose.scale.hadamard(m.scale))
+        if doc.objects[i].body is .Some(b) { doc.objects[i].body = .Some(edit_body_scaled(b,m.scale.abs())) }
+    }
+    edit_mend_hinges(mut doc,ids)
+}
+
+/// Only the sizes that the shape uses, so the file gets no others.
+priv fn edit_body_scaled(b: SceneBody, s: Vec3) -> SceneBody {
+    let out = SceneBody {offset:edit_round3(b.offset.hadamard(s)),..b.clone()}
+    match b.shape {
+        "sphere" => out.radius = edit_round(b.radius*s.x.max(s.y).max(s.z)),
+        "capsule" => {
+            out.radius = edit_round(b.radius*s.x.max(s.z))
+            out.half_length = edit_round(b.half_length*s.y)
+        },
+        _ => out.half = edit_round3(b.half.hadamard(s)),
+    }
+    out
+}
+
+/// A collider around a mesh of the level, as the object scales it.
+priv fn edit_fit(doc: Scene, o: SceneObject) -> SceneBody {
+    let size = o.pose().scale.abs()
+    for m in doc.meshes {
+        if m.id != o.mesh { continue }
+        return match m.primitive {
+            "box" => SceneBody {half:edit_round3(m.size.mul(0.5).hadamard(size))},
+            "sphere" => SceneBody {shape:"sphere",radius:edit_round(m.radius*size.x.max(size.y).max(size.z))},
+            "cylinder" => SceneBody {half:edit_round3(v3(m.radius,m.height*0.5,m.radius).hadamard(size))},
+            _ => SceneBody {half:edit_round3(v3(m.radius+m.minor,m.minor,m.radius+m.minor).hadamard(size))},
+        }
+    }
+    SceneBody {half:edit_round3(size.mul(0.5))}
+}

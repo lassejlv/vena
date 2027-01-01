@@ -1,0 +1,223 @@
+namespace vena
+
+// Reading and changing one value of a record by its path, such as body.half.x.
+// A record goes through the file format on the way, so a field accepts exactly
+// what a file may say, and a new field of the format needs nothing here but a row.
+
+priv fn edit_dig(text: str, path: str) -> Option<(u64,u64)> {
+    let s = edit_spans(text,0)
+    for part in path.split(".") {
+        let .Some(i) = s.names.find_index({ n => n == part }) else { return .None }
+        let next = s.kids[i].clone()
+        s = next
+    }
+    .Some((s.from,s.to))
+}
+
+/// The record as text, with a scale also when the file leaves it out.
+priv fn edit_record_text(doc: Scene, at: EditRef) -> Option<str> {
+    match at.section {
+        "objects" => {
+            let .Some(i) = doc.find(at.id) else { return .None }
+            let o = doc.objects[i].clone()
+            o.scale = .Some(o.pose().scale)
+            .Some(std.json.encode(o))
+        },
+        "meshes" => {
+            for m in doc.meshes { if m.id == at.id { return .Some(std.json.encode(m)) } }
+            .None
+        },
+        "materials" => {
+            for m in doc.materials { if m.id == at.id { return .Some(std.json.encode(m)) } }
+            .None
+        },
+        "prefabs" => {
+            for m in doc.prefabs { if m.id == at.id { return .Some(std.json.encode(m)) } }
+            .None
+        },
+        "areas" => {
+            for m in doc.areas { if m.id == at.id { return .Some(std.json.encode(m)) } }
+            .None
+        },
+        "settings" => {
+            for m in doc.settings { if m.key == at.id { return .Some(std.json.encode(m)) } }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+priv fn edit_read(doc: Scene, at: EditRef) -> str {
+    if at.section == "level" { return if at.path == "id" { doc.id.clone() } else { doc.name.clone() } }
+    if at.section == "objects" && at.path.starts_with("degrees.") {
+        let .Some(i) = doc.find(at.id) else { return "" }
+        return ui_number(edit_degrees(doc.objects[i].pose().rotation).component(edit_axis(at.path)))
+    }
+    let .Some(text) = edit_record_text(doc,at) else { return "" }
+    edit_read_text(text,at.path)
+}
+priv fn edit_read_text(text: str, path: str) -> str {
+    let .Some((from,to)) = edit_dig(text,path) else { return "" }
+    let raw: view str = text[from..to]
+    if raw.starts_with("\"") { return std.json.decode<str>(raw) ?? "" }
+    if raw.ends_with(".0") { raw[..raw.len()-2].clone() } else { raw.to_owned() }
+}
+priv fn edit_axis(path: str) -> u64 { if path.ends_with(".x") { 0 } else if path.ends_with(".y") { 1 } else { 2 } }
+
+priv fn edit_number(at: EditRef, text: str) -> f32 fails { EngineError } {
+    let n = std.num.parse_f32(std.text.replace(text.trim(),",",".")) catch { _ => fail scene_error(at.id,at.path,"'$text' is not a number") }
+    if !n.is_finite() { fail scene_error(at.id,at.path,"'$text' is not a number") }
+    n
+}
+
+/// What is typed, as the file writes it. The value that stands there says what kind it is.
+priv fn edit_literal(at: EditRef, text: str, now: str) -> str fails { EngineError } {
+    if at.path.ends_with(".layer") || at.path.ends_with(".mask") {
+        let n = std.num.parse_u64(text.trim()) catch { _ => fail scene_error(at.id,at.path,"'$text' is not a whole number") }
+        return "$n"
+    }
+    if now == "true" || now == "false" { return if text == "true" { "true" } else { "false" } }
+    if !now.is_empty() && !now.starts_with("\"") { return std.json.encode(edit_number(at,text)?) }
+    // A color may be typed without its sign.
+    let word = text.trim()
+    if now.starts_with("\"#") && word.len() == 6 && !word.starts_with("#") { return std.json.encode("#$word") }
+    std.json.encode(word)
+}
+
+priv fn edit_set_text(at: EditRef, record: str, text: str) -> str fails { EngineError } {
+    if edit_dig(record,at.path) is .Some((from,to)) {
+        let out = record[..from].clone()
+        out.push(edit_literal(at,text,record[from..to])?)
+        out.push(record[to..])
+        return out
+    }
+    // Only names are left out of a record, and only at its top.
+    if at.path.contains(".") { fail scene_error(at.id,at.path,"add that part first") }
+    let out = "{${std.json.encode(at.path)}:${std.json.encode(text.trim())},"
+    out.push(record[1..])
+    out
+}
+
+priv fn edit_decoded<T: std.Json>(at: EditRef, text: str) -> T fails { EngineError } {
+    std.json.decode<T>(text) catch { bad => fail scene_error(at.id,at.path,"expected ${bad.expected}") }
+}
+
+/// Change one value. Names change everywhere they are used.
+priv fn edit_write(mut doc: Scene, mut view: EditView, at: EditRef, text: str) fails { EngineError } {
+    if at.section == "level" {
+        if at.path == "id" { doc.id = text.trim() } else { doc.name = text.trim() }
+        return
+    }
+    if at.path == "id" {
+        let next = text.trim()
+        if at.section == "objects" {
+            if next != at.id && doc.find(next) is .Some(_) { fail scene_error(at.id,"name","another object is called '$next'") }
+            edit_rename(mut doc,mut view,at.id,next)
+        } else { edit_rename_asset(mut doc,at.section,at.id,next) }
+        return
+    }
+    if at.section == "objects" {
+        let .Some(i) = doc.find(at.id) else { return }
+        edit_write_object(mut doc,i,at,text)?
+        return
+    }
+    let .Some(record) = edit_record_text(doc,at) else { return }
+    let next = edit_set_text(at,record,text)?
+    for m in mut doc.meshes { if at.section == "meshes" && m.id == at.id { m = edit_decoded<SceneMesh>(at,next)? } }
+    for m in mut doc.materials { if at.section == "materials" && m.id == at.id { m = edit_decoded<SceneMaterial>(at,next)? } }
+    for m in mut doc.prefabs { if at.section == "prefabs" && m.id == at.id { m = edit_decoded<ScenePrefab>(at,next)? } }
+    for m in mut doc.areas { if at.section == "areas" && m.id == at.id { m = edit_decoded<SceneArea>(at,next)? } }
+    for m in mut doc.settings { if at.section == "settings" && m.key == at.id { m = edit_decoded<SceneSetting>(at,next)? } }
+}
+
+priv fn edit_write_object(mut doc: Scene, i: u64, at: EditRef, text: str) fails { EngineError } {
+    let id = doc.objects[i].id.clone()
+    if at.path.starts_with("degrees.") {
+        let turn = edit_put_component(edit_degrees(doc.objects[i].pose().rotation),edit_axis(at.path),edit_number(at,text)?)
+        edit_set_turn(mut doc.objects[i],edit_turn(turn))
+        edit_mend_hinges(mut doc,[id])
+        return
+    }
+    if at.path == "parent" {
+        if !text.is_empty() && doc.find(text) is .None { fail scene_error(id,"parent","there is no object '$text'") }
+        edit_set_parent(mut doc,id,text)
+        return
+    }
+    let .Some(record) = edit_record_text(doc,at) else { return }
+    let next = edit_decoded<SceneObject>(at,edit_set_text(at,record,text)?)?
+    let was = doc.objects[i].scale
+    next.scale = if was is .None && next.pose().scale == splat(1.0) { .None } else { .Some(next.pose().scale) }
+    // A collider does not follow the scale by itself, here as little as on a handle.
+    let old = doc.objects[i].pose().scale
+    let grown = next.pose().scale
+    if at.path.starts_with("scale.") && old != grown && next.body is .Some(b) {
+        next.body = .Some(edit_body_scaled(b,v3(grown.x/old.x,grown.y/old.y,grown.z/old.z).abs()))
+    }
+    // A mesh and a prefab exclude each other, and a mesh needs a material.
+    if at.path == "mesh" {
+        next.prefab = ""
+        if text.is_empty() { next.material = "" } else if next.material.is_empty() && !doc.materials.is_empty() { next.material = doc.materials[0].id.clone() }
+    }
+    if at.path == "prefab" && !text.is_empty() {
+        next.mesh = ""
+        next.material = ""
+    }
+    doc.objects[i] = move next
+    if at.path.starts_with("position.") { edit_mend_hinges(mut doc,[id]) }
+}
+
+/// Give an object a body, a lamp, a path to travel or a hinge, or take it away.
+priv fn edit_part(mut doc: Scene, id: str, part: str, on: bool) fails { EngineError } {
+    let .Some(i) = doc.find(id) else { return }
+    let o = doc.objects[i].clone()
+    match part {
+        "body" => {
+            o.body = if on { .Some(edit_fit(doc,o)) } else { .None }
+            // Neither works without a body.
+            if !on {
+                o.travel = .None
+                o.hinge = .None
+            }
+        },
+        "lamp" => o.lamp = if on { .Some(SceneLamp {}) } else { .None },
+        "travel" => {
+            if on {
+                // Only a kinematic body travels.
+                let b = if o.body is .Some(own) { own.clone() } else { edit_fit(doc,o) }
+                b.motion = "kinematic"
+                o.body = .Some(move b)
+                o.hinge = .None
+            }
+            o.travel = if on { .Some(SceneTravel {delta:v3(0.0,0.0,2.0),period:4.0}) } else { .None }
+        },
+        "hinge" => {
+            if on {
+                let post = edit_post(doc,i)
+                if post.is_empty() { fail scene_error(id,"hinge","needs another object with a body to hang on") }
+                let b = if o.body is .Some(own) { own.clone() } else { edit_fit(doc,o) }
+                b.motion = "dynamic"
+                b.lock_rotation = false
+                o.hinge = .Some(SceneHinge {anchor:post,anchor_b:v3(-edit_body_reach(b).x,0.0,0.0)})
+                o.body = .Some(move b)
+                o.travel = .None
+            } else { o.hinge = .None }
+        },
+        _ => {},
+    }
+    doc.objects[i] = move o
+    edit_mend_hinges(mut doc,[id.clone()])
+}
+/// The nearest object that a door can hang on.
+priv fn edit_post(doc: Scene, i: u64) -> str {
+    let best = ""
+    let limit: f32 = 1.0e9
+    for k in 0..doc.objects.len() {
+        if k == i || doc.objects[k].body is .None { continue }
+        let d = doc.objects[k].position.sub(doc.objects[i].position).length()
+        if d < limit {
+            limit = d
+            best = doc.objects[k].id.clone()
+        }
+    }
+    best
+}

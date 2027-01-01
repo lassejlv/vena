@@ -1,0 +1,85 @@
+namespace vena
+
+// Something to play in any level, for when there is no game: a person to walk
+// around as. Platforms move, doors swing and crates fall.
+
+pub struct EditWalk {
+    priv body: Entity,
+    priv walker: Walker = Walker {},
+    priv follow: Follow = Follow {height:0.75,distance:4.0},
+    priv home: Vec3 = Vec3 {},
+}
+
+priv const EDIT_WALK_HALF: f32 = 0.55
+priv const EDIT_WALK_RADIUS: f32 = 0.3
+
+/// Open a level to walk in. The person starts at the first object whose role or
+/// name says spawn, start or player, and above the middle of the level without one.
+pub fn edit_walk(path: str) -> App<EditWalk> needs { std.sys.Fs } fails { EngineError } {
+    let w = World.new()
+    w.load_scene(path,any_scene)?
+    let home = v3(0.0,2.0,0.0)
+    let yaw: f32 = 0.0
+    if w.scene_doc() is .Some(doc) {
+        for word in ["player","start","spawn"] {
+            for o in doc.objects {
+                if o.role != word && o.id != word { continue }
+                home = o.position.add(v3(0.0,0.2,0.0))
+                let ahead = o.pose().rotation.rotate(v3(0.0,0.0,-1.0))
+                yaw = std.f32.atan2(-ahead.x,-ahead.z)
+            }
+        }
+    }
+    let mesh = w.assets.add_mesh(lathe([profile(0.0,-0.85,0.0,-1.0),profile(0.26,-0.8,0.7,-0.7),profile(0.3,-0.5,1.0,0.0),profile(0.3,0.5,1.0,0.0),profile(0.2,0.78,0.7,0.7),profile(0.0,0.85,0.0,1.0)],32))
+    let ink = w.assets.add_material(Material {color:srgb(0xd8d8d8),roughness:0.5})
+    let body = w.spawn_mesh(mesh,ink,Transform {translation:home})
+    let _ = w.add_body(body,shape:.Capsule {radius:EDIT_WALK_RADIUS,half_length:EDIT_WALK_HALF},motion:.Kinematic)
+    w.blend_motion = true
+    // The game's own lamps and sky are not here, so the level gets light enough to walk in.
+    edit_light(mut w,true)
+    w.scene.areas.clear()
+    let app = App.new(EditWalk {body,home,follow:Follow {height:0.75,distance:4.0,yaw}})
+    app.world = move w
+    app.add_system(.FixedUpdate,edit_walk_step)
+    app.add_system(.AfterPhysics,edit_walk_camera)
+    app.add_system(.Update,edit_walk_draw)
+    app
+}
+
+/// Stand at a place, looking along a heading.
+pub fn edit_walk_from(mut a: App<EditWalk>, at: Vec3, yaw: f32) {
+    let e = a.game.body
+    // The feet go on what is below, if anything is near.
+    let to = at
+    if a.world.cast(Ray {origin:at,direction:v3(0.0,-1.0,0.0)},distance:60.0,ignore:.Some(e)) is .Some(hit) { to = hit.point.add(v3(0.0,EDIT_WALK_HALF+EDIT_WALK_RADIUS+0.02,0.0)) }
+    a.game.home = to
+    a.game.follow.yaw = yaw
+    edit_walk_to(mut a.world,mut a.game,to)
+}
+priv fn edit_walk_to(mut w: World, mut g: EditWalk, to: Vec3) {
+    let _ = w.transforms.edit(g.body) { t => t.translation = to }
+    g.walker = Walker.new()
+    g.follow.snap()
+}
+
+priv fn edit_walk_step(mut w: World, mut g: EditWalk, frame: Frame) {
+    let i = frame.input
+    g.follow.look(-i.dx*0.003-i.pad.right_x*0.05,i.dy*0.003-i.pad.right_y*0.04)
+    let side = (if i.down(.D) || i.down(.Right) { 1.0f32 } else { 0.0 })-(if i.down(.A) || i.down(.Left) { 1.0f32 } else { 0.0 })+i.pad.left_x
+    let ahead = (if i.down(.W) || i.down(.Up) { 1.0f32 } else { 0.0 })-(if i.down(.S) || i.down(.Down) { 1.0f32 } else { 0.0 })+i.pad.left_y
+    let jump = i.just_pressed(.Space) || i.pad.just_pressed(.South)
+    let _ = w.walk(g.body,mut g.walker,WalkIntent {direction:g.follow.heading(side,ahead),jump_pressed:jump,jump_held:i.down(.Space) || i.pad.down(.South)},frame.time.delta)
+    let low = if w.transforms.get(g.body) is .Some(t) { t.translation.y < g.home.y-40.0 } else { false }
+    if low || i.just_pressed(.R) {
+        let home = g.home
+        edit_walk_to(mut w,mut g,home)
+    }
+}
+priv fn edit_walk_camera(mut w: World, mut g: EditWalk, frame: Frame) { g.follow.tick(w,g.body,frame.time.delta) }
+priv fn edit_walk_draw(mut w: World, mut g: EditWalk, frame: Frame) {
+    w.capture_pointer = true
+    let e = g.body
+    g.follow.update(mut w,e,frame.time.delta,frame.time.alpha)
+    w.hud.clear()
+    w.hud.text(w.hud.height*ui_aspect(frame.input.aspect)*0.5,30.0,"W A S D  walk     Space  jump     R  back to the start",size:15.0,opacity:0.82,align:.Center)
+}
