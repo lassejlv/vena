@@ -213,8 +213,10 @@ priv fn load_exchange(mut w: World, rules: fn(Scene) -> Option<EngineError>, des
             },
         }
     }
-    if load_start(mut w) is .Some(order) { let _ = desk.jobs.send(LoadJob.Read(move order)) }
+    // An answer above can have started a new order. The worker skips what is not wanted.
     let ticket = w.scene.load.ticket
+    desk.gauge.with { g => g.wanted.store(ticket,.SeqCst) }
+    if load_start(mut w) is .Some(order) { let _ = desk.jobs.send(LoadJob.Read(move order)) }
     if w.scene.load.order is .Some(_) { w.scene.load.part = w.scene.load.part.max(desk.gauge.with { g => gauge_part(g,ticket) }) }
     if !w.scene.load.retired.is_empty() {
         let _ = desk.jobs.send(LoadJob.Retire(std.mem.replace(mut w.scene.load.retired,[])))

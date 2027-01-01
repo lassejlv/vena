@@ -345,6 +345,19 @@ test "the worker notices a changed file, and an edit in the meantime is not lost
         }
         assert w.scene_problem().contains("PNG") && w.assets.bank.textures[1].rgba[0] == 200
         std.sys.Fs.write_atomic("$at/tile1.png",load_tile(90))?
+        // Slow frames give the worker time to see an order before the next one begins.
+        for shade in 91u64..120 {
+            std.sys.Fs.write_atomic("$at/tile1.png",load_tile(shade.to_u8()))?
+            let turns: u64 = 0
+            while w.assets.bank.textures[1].rgba[0] != shade.to_u8() {
+                now += POLL_NS
+                load_turn(mut w,desk,now)
+                load_pause(200000)
+                turns += 1
+                assert turns < 5000
+            }
+        }
+        std.sys.Fs.write_atomic("$at/tile1.png",load_tile(90))?
         // Edit the level at the very moment that the worker reads the texture.
         while load_kind(w) is .None {
             now += POLL_NS
