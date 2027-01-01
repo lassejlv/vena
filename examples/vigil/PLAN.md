@@ -8,7 +8,7 @@ The fires that kept the dark away have gone out. The Warden climbs to light them
 |---|---|---|---:|---:|
 | The Ruin | `ruin.level.json` | One guard, and a fight that is won in its openings | 5 min | 65 s |
 | The Cistern | `cistern.level.json` | Three guards that are not worth fighting: dark, water, height, and fires as bait | 5 min | 35 s |
-| The Crown | `crown.level.json` | Everything so far, against the Keeper | 4 min | 55 s |
+| The Crown | `crown.level.json` | Everything so far, against the Keeper | 5 min | 85 s |
 
 The times for a new player are what the sections are built for. Nobody new has played it yet.
 
@@ -28,7 +28,10 @@ The times for a new player are what the sections are built for. Nobody new has p
 | The basin | Water is loud and slow | Splashes, a hint | 40 s |
 | The shrine | The ember: a bolt now lights what the hand cannot reach | One dead fire over a grille, with nobody around | 30 s |
 | The landing | Fires are bait. Each one that wakes brings the guard to it, and both open the door | The door from the first scene | 1 min |
-| The Crown, each fire | Cover, gates, bolts under pressure, strikes in an opening | Blows glance off until the next fire burns | 1 min each |
+| The Crown, Watch | Read a blow and answer it, as with the guard. New: a ring over the floor | Each blow has its pose, its line and its time. The first ring does no harm | 1 min |
+| The Crown, Dark | Walk without a sound, throw a noise, come from behind, drop a gate on it | It goes dark. A stone cracks, and it strikes there | 1 to 2 min |
+| The Crown, Blaze | Stone against the gale, the ember for light to hurt it in | "You strike at the night. Bring light." | 1 to 2 min |
+| The gift | It was never about killing | It kneels and holds the fire out. Take it, then light the beacon | 30 s |
 | Ending | The great fire, and the others answer | Nine fires on the heights, morning | 21 s |
 
 ### Rules that only some levels have
@@ -39,7 +42,7 @@ The times for a new player are what the sections are built for. Nobody new has p
 | **Water.** Shallow: slower, and heard at 3.6 m walking and 13 m running. Deeper than 1.25 m: black for a moment, then back on the last dry floor, without harm. Guards keep out of it while it is deep | `wade`, `footing` |
 | **Dead fires.** Role `bowl`. A player who carries the ember lights them with a bolt. Who hears or sees one wake goes there | `kindle_afar`, `wake` |
 | **Doors.** Role `door` opens when all bowls that name it burn, or at the end of the chapter if none does. Role `seal` stands open and shuts behind the player. `NAME.lift` is how far it moves | `move_story` |
-| **Cover.** Role `cover` sinks when `NAME.fires` fires burn. 0 stays | `move_story` |
+| **The Keeper.** Role `keeper` instead of a guard, and `keeper-place` for where it walks when it knows of nobody. It may put bowls out, it holds up a gate that comes down on it, and it says how dark the place is | `summit.blood`, `keeper*.blood` |
 | **More guards than one.** `Encounter.guard`, `foe`, `way` and `intent` belong to the one that matters most right now, the rest wait in `Encounter.others`. Each of them is brought to the front for its own turn | `trade`, `attend` |
 
 ### What carries over
@@ -57,7 +60,7 @@ Nothing says so, and nothing is counted on screen.
 - From the second defeat since the last lantern, places with the role `rest` keep the encounter as a lantern does. There is one at the end of the bridge and one at the foot of the drowned stairs.
 - From then on blows do less harm, down to 60 percent after the fourth, and a guard takes longer to be sure of what it sees.
 - A lantern sets all of it back.
-- Each fire in the Crown heals and is a place to come back to, for everybody.
+- At each change of its stage the Keeper gives some of the fire back. That heals, and is a place to come back to, for everybody. A saved game names the stage as `keeper-dark` or `keeper-blaze` in `lit`.
 
 ### Scenes
 
