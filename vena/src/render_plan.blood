@@ -176,6 +176,8 @@ priv fn map_number(a: Assets, id: Option<TextureId>) -> u64 {
 
 /// Camera and light visibility are independent. Off-camera objects can cast shadows.
 pub fn RenderPlan.extract(mut plan: RenderPlan, w: World, aspect: f32) {
+    let span = w.span("visibility")
+    defer span.end()
     if plan.identity != w.assets.identity || plan.generation != w.assets.bank.generation {
         plan.generation = w.assets.bank.generation
         plan.color = DrawList.new()
@@ -197,7 +199,9 @@ pub fn RenderPlan.extract(mut plan: RenderPlan, w: World, aspect: f32) {
     let camera = Frustum.from_clip(still)
     plan_surround(mut plan.surround,w,camera)
     let sun = Frustum.from_clip(plan.light_clip)
+    let part = w.span("visibility.lamps")
     gather_lamps(mut plan,w,camera)
+    part.end()
     fill_cells(mut plan.lamps,w.camera,aspect)
     plan_cascades(mut plan.shadows,w)
     open_views(mut plan.shadows,camera,w.assets.mesh_count())
@@ -260,7 +264,9 @@ pub fn RenderPlan.extract(mut plan: RenderPlan, w: World, aspect: f32) {
         }
     }
     close_views(mut plan.shadows,plan.shadow.count+plan.color.count)
+    let effects = w.span("visibility.effects")
     if gather_effects(mut plan.effects,w,camera) { plan.wants_depth = true }
+    effects.end()
     plan.stats = Stats {
         visible: plan.color.count, culled, draws: plan.color.draws, triangles: plan.color.triangles,
         shadow_instances: plan.shadow.count, shadow_draws: plan.shadow.draws, shadow_triangles: plan.shadow.triangles,

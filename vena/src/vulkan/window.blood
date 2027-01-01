@@ -192,6 +192,8 @@ priv fn vk_run<G: std.Storable>(mut app: App<G>, options: Window, between: (mut 
     while !app.world.exit_requested && (options.frame_limit == 0 || shown < options.frame_limit) {
         pointer.asked = wants_pointer(app)
         if !sdl_poll(win,mut input,mut pads,mut pointer,options) { break }
+        let given = inspect_host(mut app.world,input,options.debug_keys,plan.stats)
+        let wait = app.world.span("wait")
         let cmd = vk_need(Platform.begin_gpu(device),"Acquire Vulkan command buffer")?
         let target: u64 = 0
         let width: u32 = 0
@@ -200,31 +202,38 @@ priv fn vk_run<G: std.Storable>(mut app: App<G>, options: Window, between: (mut 
             let _ = Platform.cancel(cmd)
             fail sdl_failure("Acquire window image")
         }
+        wait.end()
         if target == 0 || width == 0 || height == 0 {
             let _ = Platform.submit(cmd)
             Platform.delay(12)
             last = std.perf.now_ns()
             continue
         }
-        if options.debug_keys && input.just_pressed(.F) { renderer.graphics.wireframe = !renderer.graphics.wireframe }
-        if options.debug_keys && input.just_pressed(.Tab) {
+        if options.debug_keys && given.just_pressed(.F) { renderer.graphics.wireframe = !renderer.graphics.wireframe }
+        if options.debug_keys && given.just_pressed(.Tab) {
             stats = !stats
             if !stats { sdl_title(win,options.title) }
         }
         let now = std.perf.now_ns()
         input.aspect = width.to_f32()/height.to_f32()
-        between(mut app,input)
-        app.step((now-last).to_f64()*0.000000001,input)
+        given.aspect = input.aspect
+        between(mut app,given)
+        app.step((now-last).to_f64()*0.000000001,given)
         input.clear_edges()
         last = now
+        let mixing = app.world.span("sound")
         stream_audio(mut sound,app.world.audio,input.focused)?
+        mixing.end()
+        app.world.inspect.voices = mixed_voices(sound)
         vk_frame(mut renderer,mut app.world,mut plan,cmd,target,width,height) catch {
             e => {
                 let _ = Platform.submit(cmd)
                 fail e
             },
         }
+        let submit = app.world.span("present")
         if !Platform.submit(cmd) { fail sdl_failure("Submit Vulkan frame") }
+        submit.end()
         frames += 1
         shown += 1
         if now-period >= 500000000 {

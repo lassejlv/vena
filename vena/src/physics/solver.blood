@@ -196,6 +196,8 @@ priv fn separate(mut states: Vec<Rigid>, mut row: Constraint, slop: f32) {
 }
 
 priv fn solve(mut p: Physics) {
+    let span = span_begin(p.spans,"physics.solve")
+    defer span.end()
     std.mem.swap(mut p.joint_history,mut p.joint_rows)
     p.joint_rows.clear()
     let recalled: u64 = 0

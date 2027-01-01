@@ -73,6 +73,8 @@ pub struct Physics {
     sleep_linear: f32 = 0.035,
     sleep_angular: f32 = 0.055,
     stats: PhysicsStats = PhysicsStats {},
+    /// App.step copies World.spans here.
+    spans: Spans = Spans {},
     priv joints: Vec<Binding>, priv joint_rows: Vec<JointRow>, priv joint_history: Vec<JointRow>, priv next_joint: u64 = 1,
     priv compounds: Components<Compound>,
     priv surfaces: Components<SurfaceTree>, priv patches: Vec<Patch>,
@@ -190,6 +192,8 @@ priv fn finish_contacts(mut p: Physics) {
 }
 
 pub fn Physics.step(mut p: Physics, mut poses: Components<Transform>, dt: f32) {
+    let span = span_begin(p.spans,"physics")
+    defer span.end()
     p.events.clear()
     if p.paused || !dt.is_finite() || dt <= 0.0 { return }
     p.stats = PhysicsStats {}

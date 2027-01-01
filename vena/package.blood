@@ -2,7 +2,7 @@ Package {
     name: "vena"
     version: "0.2.0"
     caps: []
-    test_caps: [.Fs, .Env, .Clock, .Stdio]
+    test_caps: [.Fs, .Env, .Clock, .Stdio, .Scheduler]
     ffi: Ffi {
         symbols: [
             // Studio device changes. The AudioObject calls and the ones after them are for its test.

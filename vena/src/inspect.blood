@@ -1,0 +1,345 @@
+namespace vena
+
+// Why is this slow, and what is this? The inspector reads the spans and counters
+// of the last seconds and the world as it is. It never writes to anything that a
+// fixed tick reads. inspect_view.blood draws it, inspect_pick.blood answers for one
+// object, inspect_assets.blood for files, and inspect_trace.blood for two runs.
+
+@derive(Copy, Eq, Show)
+pub enum InspectPane { Frames, Object, Assets }
+
+/// Frames the graph and the ranking look back on. Five seconds at 60 fps.
+priv const INSPECT_KEPT: u64 = 300
+
+/// What is counted in every frame, in the order of InspectLevel.mean and most.
+/// Times are in microseconds and memory in bytes.
+pub const INSPECT_COUNTS: [str; 16] = [
+    "frame","work","ticks","allocations","contacts","bodies","awake bodies","objects","draws","triangles",
+    "lamps","shadow draws","particles","voices","asset memory","gpu memory",
+]
+priv const COUNT_FRAME: u64 = 0
+priv const COUNT_WORK: u64 = 1
+priv const COUNT_BYTES: u64 = 14
+
+/// Where the work of a frame went, for the colors of the graph.
+priv const INSPECT_GROUPS: [str; 5] = ["Physics","Characters","Game","Drawing","Inspector"]
+priv fn inspect_group(name: str) -> u64 {
+    if name.starts_with("physics") { return 0 }
+    for word in ["animation","limbs","navigation","senses","walking","combat","camera"] { if name.starts_with(word) { return 1 } }
+    for word in ["propagate","visibility","uploads","prepare","overlay","pass.","submit"] { if name.starts_with(word) { return 3 } }
+    if name == "inspector" { 4 } else { 2 }
+}
+
+@derive(Copy)
+priv struct InspectFrame { whole: u64 = 0, work: u64 = 0, groups: [u64; 5] = [0; 5] }
+
+/// Time that the processor spends waiting for the GPU or the screen. Handing a
+/// picture to the screen waits too, with most drivers.
+priv fn inspect_waits(name: str) -> bool { name == "wait" || name == "present" }
+
+/// One name in one frame.
+@derive(Copy)
+priv struct InspectCost { own: u32 = 0, calls: u32 = 0, allocations: u32 = 0 }
+
+/// The slowest frame since the last reset, with everything that ran in it.
+priv struct HeldFrame { number: u64 = 0, start: u64 = 0, whole: u64 = 0, work: u64 = 0, level: str = "", events: Vec<SpanEvent> = [] }
+
+/// Times in steps of 0.05 ms, the last one for everything from 100 ms.
+priv struct LevelTally {
+    level: str, frames: u64 = 0, sums: [u64; 16] = [0; 16], most: [u64; 16] = [0; 16],
+    whole: Vec<u32> = Vec.filled(2001,0), work: Vec<u32> = Vec.filled(2001,0),
+}
+
+/// The counters of one level since the inspector was switched on.
+pub struct InspectLevel {
+    level: str, frames: u64,
+    /// In the order of INSPECT_COUNTS.
+    mean: [u64; 16], most: [u64; 16],
+    /// Milliseconds from frame to frame, and without waiting for the screen or the GPU.
+    frame_ms: Percentiles, work_ms: Percentiles,
+}
+
+/// What a system costs per frame, over the last seconds.
+pub struct InspectSystem {
+    name: str,
+    /// Milliseconds without the spans inside it.
+    mean_ms: f64, worst_ms: f64,
+    calls: f64, allocations: f64,
+}
+
+pub struct Inspect {
+    shown: bool = false,
+    pane: InspectPane = .Frames,
+    /// What the host's mixer plays at the moment.
+    priv voices: u64 = 0,
+    /// Memory on the GPU, estimated from sizes and formats.
+    priv gpu_bytes: u64 = 0,
+    priv asset_bytes: u64 = 0,
+    priv picked: Option<Entity> = .None,
+    /// What the ray met, which may be a part of the picked object.
+    priv part: Option<Entity> = .None,
+    priv clips: Vec<InspectClips> = [],
+    /// The counters of the last frame.
+    priv now: [u64; 16] = [0; 16],
+    priv names: Vec<str> = [],
+    priv groups: Vec<u64> = [],
+    priv events: Vec<SpanEvent> = [],
+    priv sums: Vec<SpanSum> = [],
+    priv start: u64 = 0,
+    priv allocations: u64 = 0,
+    priv number: u64 = 0,
+    priv frames: Vec<InspectFrame> = [],
+    /// SPAN_NAMES for each of the frames.
+    priv costs: Vec<InspectCost> = [],
+    priv held: HeldFrame = HeldFrame {},
+    priv levels: Vec<LevelTally> = [],
+    priv tape: TraceTape = TraceTape {},
+    priv span_ns: f64 = 0.0,
+    priv spans: u64 = 0,
+    priv lost: u64 = 0,
+    /// Its part of everything drawn on top of the picture.
+    priv share: f64 = 0.0,
+    /// The text of the view, which changes four times a second.
+    priv text: Vec<HudOp> = [],
+    priv text_at: u64 = 0,
+    priv text_for: Option<InspectPane> = .None,
+    priv seen: InspectAssets = InspectAssets {},
+}
+
+/// Measure from now on. It costs about a tenth of a microsecond for each span.
+pub fn World.start_inspecting(mut w: World) {
+    if w.spans.on() { return }
+    w.spans = Spans.start()
+    w.inspect = Inspect { span_ns: span_cost(), shown: w.inspect.shown, pane: w.inspect.pane, picked: w.inspect.picked, part: w.inspect.part }
+}
+
+pub fn World.stop_inspecting(mut w: World) {
+    w.spans.stop()
+    w.physics.spans = Spans {}
+    w.inspect = Inspect {}
+}
+
+/// Show the view, which also starts measuring, or hide it.
+pub fn World.show_inspector(mut w: World, pane: InspectPane = .Frames, shown: bool = true) {
+    if shown { w.start_inspecting() }
+    w.inspect.shown = shown
+    w.inspect.pane = pane
+    w.inspect.text_for = .None
+}
+
+priv fn inspect_level_name(w: World) -> str { if w.scene_doc() is .Some(doc) { doc.id.clone() } else { "no level" } }
+
+priv fn inspect_sum(names: [str], sums: [SpanSum], name: str) -> SpanSum {
+    for i in 0..names.len() { if names[i] == name && i < sums.len() { return sums[i] } }
+    SpanSum {}
+}
+
+/// End one frame and begin the next. The hosts of vena.run call it. A game with a
+/// loop of its own calls it once per frame, in the same place every time.
+pub fn World.inspect_frame(mut w: World, stats: Stats = Stats {}) {
+    if !w.spans.on() { return }
+    let now = std.perf.now_ns()
+    let allocations = std.perf.heap_allocs()
+    let own = w.span("inspector")
+    w.inspect.lost += w.spans.take(mut w.inspect.events,mut w.inspect.names)
+    for i in w.inspect.groups.len()..w.inspect.names.len() { w.inspect.groups.push(inspect_group(w.inspect.names[i])) }
+    if w.inspect.start != 0 {
+        if w.inspect.number%30 == 0 { w.inspect.asset_bytes = inspect_memory(w) }
+        let active = stats_bodies(w)
+        let level = inspect_level_name(w)
+        let counts: [u64; 16] = [0; 16]
+        for (i,n) in [(4u64,w.physics.contacts.len()),(5,w.physics.bodies.len()),(6,active),(7,stats.visible+stats.glass),(8,stats.draws+stats.effect_draws),(9,stats.triangles),
+            (10,stats.lamps),(11,stats.shadow_draws),(12,w.effects.count()),(13,w.inspect.voices),(14,w.inspect.asset_bytes),(15,w.inspect.gpu_bytes)] { counts[i] = n }
+        inspect_close(mut w.inspect,mut counts,level,now,allocations)
+    }
+    w.inspect.start = now
+    w.inspect.allocations = allocations
+    own.end()
+}
+
+priv fn stats_bodies(w: World) -> u64 {
+    let s = w.physics.stats
+    if s.dynamic_bodies > s.sleeping { s.dynamic_bodies-s.sleeping } else { 0 }
+}
+
+priv fn inspect_close(mut i: Inspect, mut counts: [u64; 16], level: str, now: u64, allocations: u64) {
+    for s in mut i.sums { s = SpanSum {} }
+    while i.sums.len() < i.names.len() { i.sums.push(SpanSum {}) }
+    sum_spans(i.events,mut i.sums)
+    let whole = now-i.start
+    let wait = inspect_sum(i.names,i.sums,"wait").whole+inspect_sum(i.names,i.sums,"present").whole
+    let work = whole-std.num.min(wait,whole)
+    // What no span covers on the thread of the game.
+    let covered: u64 = 0
+    for root in span_roots(i.events) { covered += root.end-root.start }
+    i.sums[0].own += whole-std.num.min(covered,whole)
+    counts[COUNT_FRAME] = whole/1000
+    counts[COUNT_WORK] = work/1000
+    counts[2] = inspect_sum(i.names,i.sums,"physics").calls
+    let mine = inspect_sum(i.names,i.sums,"inspector").allocations
+    counts[3] = allocations-i.allocations-std.num.min(mine,allocations-i.allocations)
+    i.now = counts
+    i.spans = i.events.len()
+    if i.frames.is_empty() {
+        i.frames = Vec.filled(INSPECT_KEPT,InspectFrame {})
+        i.costs = Vec.filled(INSPECT_KEPT*SPAN_NAMES,InspectCost {})
+    }
+    let slot = i.number%INSPECT_KEPT
+    let frame = InspectFrame { whole, work }
+    for n in 0..SPAN_NAMES {
+        let s = if n < i.sums.len() { i.sums[n] } else { SpanSum {} }
+        if s.calls+s.own > 0 && !inspect_waits(i.names[n]) { frame.groups[i.groups[n]] += s.own }
+        i.costs[slot*SPAN_NAMES+n] = InspectCost { own: s.own.to_u32(), calls: s.calls.to_u32(), allocations: s.allocations.to_u32() }
+    }
+    i.frames[slot] = frame
+    inspect_tally(mut i,counts,level)
+    tape_frame(mut i.tape,i.start,whole,counts,i.events,level)
+    // The first frames pay for the recorder's own memory.
+    if i.number >= 10 && work > i.held.work {
+        std.mem.swap(mut i.events,mut i.held.events)
+        i.held.number = i.number
+        i.held.start = i.start
+        i.held.whole = whole
+        i.held.work = work
+        i.held.level = level.clone()
+    }
+    i.number += 1
+}
+
+/// The spans of the first thread that lie in no other one.
+priv fn span_roots(events: [SpanEvent]) -> Vec<SpanEvent> {
+    let roots: Vec<SpanEvent> = []
+    for e in events {
+        if e.thread != 0 { continue }
+        while !roots.is_empty() && roots[roots.len()-1].start >= e.start { roots.truncate(roots.len()-1) }
+        roots.push(e)
+    }
+    roots
+}
+
+priv fn inspect_tally(mut i: Inspect, counts: [u64; 16], level: str) {
+    let at = i.levels.len()
+    for k in 0..i.levels.len() { if i.levels[k].level == level { at = k } }
+    if at == i.levels.len() { i.levels.push(LevelTally { level: level.clone() }) }
+    i.levels[at].frames += 1
+    for k in 0..16 {
+        i.levels[at].sums[k] += counts[k]
+        i.levels[at].most[k] = std.num.max(i.levels[at].most[k],counts[k])
+    }
+    i.levels[at].whole[std.num.min(counts[COUNT_FRAME]/50,2000)] += 1
+    i.levels[at].work[std.num.min(counts[COUNT_WORK]/50,2000)] += 1
+}
+
+/// The upper edge of the step that a share of all frames stays within.
+priv fn tally_share(steps: [u32], frames: u64, percent: u64) -> f64 {
+    let need = (frames*percent+99)/100
+    let seen: u64 = 0
+    for k in 0..steps.len() {
+        seen += steps[k].to_u64()
+        if seen >= need && seen > 0 { return (k+1).to_f64()*0.05 }
+    }
+    0.0
+}
+priv fn tally_shares(steps: [u32], frames: u64) -> Percentiles {
+    Percentiles { p50: tally_share(steps,frames,50), p95: tally_share(steps,frames,95), p99: tally_share(steps,frames,99) }
+}
+
+/// The counters of every level played so far, in the order they were opened.
+pub fn World.inspect_levels(w: World) -> Vec<InspectLevel> {
+    let out: Vec<InspectLevel> = []
+    for t in w.inspect.levels {
+        let mean = t.sums
+        for k in 0..16 { mean[k] = (t.sums[k]+t.frames/2)/std.num.max(t.frames,1) }
+        out.push(InspectLevel { level: t.level.clone(), frames: t.frames, mean, most: t.most, frame_ms: tally_shares(t.whole,t.frames), work_ms: tally_shares(t.work,t.frames) })
+    }
+    out
+}
+
+/// What costs most over the last seconds, the worst first. Waiting is left out.
+pub fn World.inspect_systems(w: World) -> Vec<InspectSystem> {
+    let i: view Inspect = w.inspect
+    let out: Vec<InspectSystem> = []
+    let kept = std.num.min(i.number,INSPECT_KEPT)
+    if kept == 0 { return out }
+    for n in 0..i.names.len() {
+        if inspect_waits(i.names[n]) { continue }
+        let (own,worst,calls,allocations): (u64,u64,u64,u64) = (0,0,0,0)
+        for f in 0..kept {
+            let c = i.costs[f*SPAN_NAMES+n]
+            own += c.own.to_u64()
+            worst = std.num.max(worst,c.own.to_u64())
+            calls += c.calls.to_u64()
+            allocations += c.allocations.to_u64()
+        }
+        if own == 0 { continue }
+        let share = 1.0/kept.to_f64()
+        out.push(InspectSystem {
+            name: if n == 0 { "between spans" } else { i.names[n].clone() }, mean_ms: own.to_f64()*0.000001*share, worst_ms: worst.to_f64()*0.000001,
+            calls: calls.to_f64()*share, allocations: allocations.to_f64()*share,
+        })
+    }
+    out.sort_by { a, b => if a.mean_ms > b.mean_ms { .Less } else if a.mean_ms < b.mean_ms { .Greater } else { a.name.cmp(b.name) } }
+    out
+}
+
+/// Milliseconds the inspector itself took in the last frame: its bookkeeping, every
+/// span, and the view with its part of laying out text.
+pub fn World.inspect_own_ms(w: World) -> f64 {
+    let text = inspect_sum(w.inspect.names,w.inspect.sums,"overlay").whole.to_f64()*w.inspect.share
+    (inspect_sum(w.inspect.names,w.inspect.sums,"inspector").whole.to_f64()+text)*0.000001+w.inspect.spans.to_f64()*w.inspect.span_ns*0.000001
+}
+
+/// Forget the slowest frame and the counters of the levels.
+pub fn World.reset_inspector(mut w: World) {
+    w.inspect.held = HeldFrame {}
+    w.inspect.levels.clear()
+}
+
+/// Sounds that a mixer plays right now.
+priv fn mixed_voices(m: PortableMixer) -> u64 {
+    let n: u64 = 0
+    for v in m.voices { if v.live { n += 1 } }
+    n
+}
+
+// The host side. Keys work where Window.debug_keys is on: backquote shows and
+// hides, the brackets change what is shown, backslash records, backspace resets.
+
+/// True while a click picks an object, so the game must not hold the pointer.
+priv fn inspect_points(w: World) -> bool { w.inspect.shown && w.inspect.pane == .Object }
+
+/// Handle the keys at the top of a frame, and close the frame before it. Returns
+/// the input for the game, without what the inspector used.
+priv fn inspect_host(mut w: World, input: Input, keys: bool, stats: Stats) -> Input {
+    let game = input
+    if keys {
+        if input.just_pressed(.Backquote) {
+            let pane = w.inspect.pane
+            w.show_inspector(pane,!w.inspect.shown)
+            if !w.inspect.shown && !w.inspect.tape.on { w.spans.stop() }
+        }
+        inspect_mask(mut game,.Backquote)
+        if w.inspect.shown {
+            if input.just_pressed(.RightBracket) { w.show_inspector(match w.inspect.pane { .Frames => .Object, .Object => .Assets, .Assets => .Frames }) }
+            if input.just_pressed(.LeftBracket) { w.show_inspector(match w.inspect.pane { .Frames => .Assets, .Object => .Frames, .Assets => .Object }) }
+            if input.just_pressed(.Backspace) { w.reset_inspector() }
+            if input.just_pressed(.Backslash) { if w.inspect.tape.on { w.inspect.tape.on = false } else { w.start_trace() } }
+            for k in [Key.LeftBracket,.RightBracket,.Backspace,.Backslash] { inspect_mask(mut game,k) }
+        }
+    }
+    if inspect_points(w) {
+        if input.just_pressed(.MouseLeft) { w.inspect_at(w.camera.ray(input.x,input.y,input.aspect)) }
+        for k in [Key.MouseLeft,.MouseRight,.MouseMiddle] { inspect_mask(mut game,k) }
+        game.dx = 0.0
+        game.dy = 0.0
+    }
+    w.inspect_frame(stats)
+    game
+}
+
+priv fn inspect_mask(mut input: Input, key: Key) {
+    let keep = std.u64.MAX ^ key_bit(key)
+    input.held = input.held & keep
+    input.pressed = input.pressed & keep
+    input.released = input.released & keep
+}

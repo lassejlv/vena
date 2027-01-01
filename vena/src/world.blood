@@ -125,6 +125,9 @@ pub struct World {
     quality: Quality = .High,
     /// Particles, trails and marks. Only for the eyes.
     effects: Effects = Effects {},
+    /// Time spent, see span.blood, and what shows it. Only for the eyes.
+    spans: Spans = Spans {},
+    inspect: Inspect = Inspect {},
 }
 
 pub fn World.new() -> World {
@@ -229,6 +232,8 @@ pub fn World.keep_poses(mut w: World) {
 /// Resolve even reverse-ordered chains without recursion. Each local transform
 /// is converted once and each edge is followed at most once per pass.
 pub fn World.propagate(mut w: World) {
+    let span = w.span("propagate")
+    defer span.end()
     let n = w.transforms.len()
     w.globals.clear()
     w.globals.reserve(n)

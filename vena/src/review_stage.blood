@@ -92,14 +92,18 @@ priv fn stage_draw(mut s: ReviewStage, mut w: World) needs { Platform } fails { 
         render_frame(mut s.metal[0].renderer,mut w,mut s.plan,dst,.None)?
     } else {
         let (device,dst) = (s.vk[0].device,s.vk[0].dst)
+        let begin = w.span("prepare.command")
         let cmd = vk_need(Platform.begin_gpu(device),"Begin frame")?
+        begin.end()
         vk_frame(mut s.vk[0].renderer,mut w,mut s.plan,cmd,dst,s.width.to_u32(),s.height.to_u32()) catch {
             e => {
                 let _ = Platform.cancel(cmd)
                 fail e
             },
         }
+        let submit = w.span("submit")
         if !Platform.submit(cmd) { fail sdl_failure("Submit frame") }
+        submit.end()
     }
 }
 

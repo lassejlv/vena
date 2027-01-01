@@ -7,6 +7,8 @@ priv struct Interval { index: u64, bounds: Aabb, lo: f32, hi: f32 }
 priv struct Candidate { i: u64, j: u64, key: u64 }
 
 priv fn gather(mut p: Physics, poses: Components<Transform>, dt: f32) {
+    let span = span_begin(p.spans,"physics.gather")
+    defer span.end()
     p.states.clear()
     p.states.reserve(p.bodies.len())
     for i in 0..p.bodies.len() {
@@ -99,6 +101,8 @@ priv fn accepts(a: Body, b: Body) -> bool {
 }
 
 priv fn broad_phase(mut p: Physics, horizon: f32) {
+    let span = span_begin(p.spans,"physics.pairs")
+    defer span.end()
     p.intervals.clear()
     p.pairs.clear()
     p.intervals.reserve(p.states.len())
@@ -171,6 +175,8 @@ priv fn report_patch(mut p: Physics, i: u64, j: u64, result: Patch, cursor: u64)
 }
 
 priv fn narrow_phase(mut p: Physics) {
+    let span = span_begin(p.spans,"physics.contacts")
+    defer span.end()
     p.rows.clear()
     p.near_ready = false
     let cursor: u64 = 0
@@ -225,6 +231,8 @@ priv fn narrow_phase(mut p: Physics) {
 }
 
 priv fn finish_tick(mut p: Physics, mut poses: Components<Transform>, dt: f32) {
+    let span = span_begin(p.spans,"physics.finish")
+    defer span.end()
     let v2 = p.sleep_linear*p.sleep_linear
     let w2 = p.sleep_angular*p.sleep_angular
     for i in 0..p.states.len() {

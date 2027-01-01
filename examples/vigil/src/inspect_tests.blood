@@ -1,0 +1,71 @@
+namespace vigil
+
+// Looking must not change the fight. The recorded run is played with everything
+// that measures switched on: spans, counters, a trace, the three views, and a new
+// object picked every second. Every bone has to be where it was, in every tick.
+priv fn watched(frames: [f64], look: bool) -> vena.App<Vigil> needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let app = if look { game("$LEVELS/$LEVEL",false)? } else { open()? }
+    app.watch(watch_vigil)
+    app.play(vena.Replay.load(ROUTE)?)?
+    app.world.show_inspector()
+    app.world.start_trace(100000)
+    let plan = vena.RenderPlan.new()
+    let aspect: f32 = 16.0/9.0
+    let i: u64 = 0
+    while app.playing() {
+        app.world.inspect_frame(plan.stats)
+        app.step(frames[i%frames.len()])
+        app.world.propagate()
+        plan.extract(app.world,aspect)
+        app.world.show_inspector(match i/20%3 { 0 => .Frames, 1 => .Object, _ => .Assets })
+        if i%60 == 0 {
+            let spot = (i/60%10).to_f32()
+            let _ = app.world.inspect_at(app.world.camera.ray(0.05+0.1*spot,0.3+0.05*spot,aspect))
+        }
+        if i%240 == 30 { app.world.inspect_pick(app.game.now.guard.body) }
+        app.world.draw_inspector(aspect)
+        i += 1
+    }
+    app.stop_playing()?
+    app
+}
+
+test "the recorded run is the same in every tick with every measurement on" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let plain = open()?
+        plain.watch(watch_vigil)
+        plain.replay(vena.Replay.load(ROUTE)?,[TICK])?
+        for (frames,look) in [([1.0f64/60.0,1.0/60.0],true),([1.0/144.0,1.0/144.0],false),([0.041,0.003],true)] {
+            let app = watched(frames,look)?
+            assert plain.trace.difference(app.trace) == .None
+            assert app.trace.digest() == plain.trace.digest() && app.trace.reached == plain.trace.reached && state_of(app) == state_of(plain)
+            let levels = app.world.inspect_levels()
+            assert levels.len() == 1 && levels[0].level == "vigil" && levels[0].frames > 1000
+            let .Some(t) = app.world.stop_trace() else { assert false; return }
+            let names = [c.name.clone() for c in t.costs().costs]
+            for name in ["physics.solve","animation","limbs","navigation","senses.sight","visibility","walking","combat","propagate"] { assert names.contains(name) }
+            app.world.stop_inspecting()
+        }
+    }
+}
+
+test "point at the guard, a gate and the floor, and ask what they are" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let app = game("$LEVELS/$LEVEL",false)?
+        let guard = app.game.now.guard.body
+        app.world.inspect_pick(guard)
+        hold(mut app,[],30)
+        app.world.propagate()
+        let lines = app.world.inspect_entity(guard)
+        assert lines.any({ l => l.label == "Body" && l.text.starts_with("kinematic, capsule") })
+        assert lines.any({ l => l.label == "Clip" && l.text.contains("base:") })
+        assert lines.any({ l => l.label == "Draws" && l.text.contains("joints") })
+        let gate = app.game.course.gates[0].id.clone()
+        let .Some(e) = app.world.scene_entity(gate) else { assert false; return }
+        let found = app.world.inspect_entity(e)
+        assert found[0].label == "Level" && found[0].text.starts_with("ruin.level.json, objects[") && found[1].text.contains(gate)
+        let assets = app.world.inspect_assets()
+        assert assets.items[0].kind == .Level && assets.items[0].name == "vigil" && assets.items[0].needs.len() > 10
+        assert assets.total(0).0 > 1000
+    }
+}

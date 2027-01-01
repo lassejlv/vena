@@ -109,6 +109,8 @@ pub struct Assets {
     priv bounds: Vec<Bounds>,
     priv materials: Vec<Material>,
     priv textures: Vec<Texture>,
+    /// Names for the inspector, see Assets.note_source.
+    priv sources: Vec<InspectSource> = [],
 }
 
 pub fn Assets.new() -> Assets { Assets { identity: std.sync.next_unique_id(), meshes: [], bounds: [], materials: [], textures: [] } }

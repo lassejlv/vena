@@ -20,9 +20,9 @@ pub fn Camera.ray(camera: Camera, x: f32, y: f32, aspect: f32) -> Ray {
 }
 
 @derive(Copy)
-priv struct Span { enter: f32, exit: f32, normal: Vec3 }
+priv struct SlabRange { enter: f32, exit: f32, normal: Vec3 }
 
-priv fn slab(mut s: Span, point: f32, dir: f32, radius: f32, axis: Vec3) -> bool {
+priv fn slab(mut s: SlabRange, point: f32, dir: f32, radius: f32, axis: Vec3) -> bool {
     if dir.abs() < 0.0000001 { return point.abs() <= radius }
     let a = (-radius - point)/dir
     let b = (radius - point)/dir
@@ -73,7 +73,7 @@ priv fn ray_primitive(origin: Vec3, d: Vec3, g: Geometry, limit: f32) -> Option<
     let n = Vec3 {}
     match g.shape {
         .Box => {
-            let s = Span { enter: 0.0,exit: limit,normal: Vec3 {} }
+            let s = SlabRange { enter: 0.0,exit: limit,normal: Vec3 {} }
             for k in 0..3 {
                 if !slab(mut s,o.component(k),v.component(k),g.half.component(k),axis3(k)) { return .None }
             }
@@ -120,6 +120,8 @@ priv fn ray_primitive(origin: Vec3, d: Vec3, g: Geometry, limit: f32) -> Option<
 }
 
 pub fn World.cast(w: World, ray: Ray, query: Query = Query {}) -> Option<Hit> {
+    let span = w.span("physics.rays")
+    defer span.end()
     let d = ray.direction.unit()
     if d.dot(d) < 0.5 || query.distance < 0.0 { return .None }
     if query.half.dot(query.half) > 0.0 {
@@ -148,6 +150,8 @@ pub fn World.cast(w: World, ray: Ray, query: Query = Query {}) -> Option<Hit> {
 }
 
 priv fn sweep_world(w: World, g: Geometry, dir: Vec3, length: f32, query: Query, slide: bool) -> Option<Hit> {
+    let span = w.span("physics.sweeps")
+    defer span.end()
     let nearest: Option<Hit> = .None
     let limit = length.min(query.distance)
     let start = geometry_bounds(g)
@@ -182,6 +186,8 @@ pub fn World.sweep(w: World, body: Body, from_pose: Transform, delta: Vec3, quer
 
 /// Clear and refill the caller's result vector, preserving capacity.
 pub fn World.overlaps(w: World, body: Body, pose: Transform, mut results: Vec<Entity>, query: Query = Query {}) {
+    let span = w.span("physics.overlaps")
+    defer span.end()
     results.clear()
     let g = body_geometry(body,pose)
     for i in 0..w.physics.bodies.len() {

@@ -82,6 +82,8 @@ priv fn closing_speed(hit: Patch, va: Vec3, wa: Vec3, center_a: Vec3, vb: Vec3, 
 
 priv fn next_impact(mut p: Physics, dt: f32) -> f32 {
     if p.stats.continuous_bodies == 0 { return dt }
+    let span = span_begin(p.spans,"physics.impacts")
+    defer span.end()
     broad_phase(mut p,dt)
     p.near_ready = false
     let duration = dt

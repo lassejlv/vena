@@ -6,6 +6,7 @@ priv struct Options {
     verify: bool = false,
     debug: bool = false,
     bench: u64 = 0,
+    trace: str = "",
     output: str = "",
     seconds: f32 = 0.0,
     frames: u64 = 0,
@@ -18,7 +19,7 @@ priv fn usage() -> str {
   --demo --time SECONDS --snapshot FILE   Capture deterministic gameplay
   --frames N --width W --height H         Window or image options
   --verify                                Check all scenes without graphics
-  --bench N                               Time N falling rigid bodies on CPU
+  --bench N [--trace FILE]                Time N falling rigid bodies on CPU, and write every span
 1-4 select, B debug overlay, R reset, P pause, N single step, right drag orbit, wheel zoom, Escape quit."#
 }
 
@@ -37,6 +38,7 @@ priv fn parse(args: [str]) -> Options fails { vena.EngineError } {
             i += 1
             let n = std.num.parse_u64(value) ?? 0
             if key == "--snapshot" { c.output = value.to_owned() }
+            else if key == "--trace" { c.trace = value.to_owned() }
             else if key == "--scene" {
                 c.scene = match value {
                     "impact" => .Impact,"cradle" => .Cradle,"motor" => .Motor,"traverse" => .Traverse,
@@ -57,7 +59,8 @@ priv fn parse(args: [str]) -> Options fails { vena.EngineError } {
     c
 }
 
-priv fn benchmark(count: u64) -> str {
+/// A trace adds the cost of its spans to the times.
+priv fn benchmark(count: u64, trace: bool) -> (str,Option<vena.SpanTrace>) {
     let w = vena.World.new()
     let ground = w.spawn()
     assert w.add_body(ground,shape:.Plane)
@@ -69,6 +72,9 @@ priv fn benchmark(count: u64) -> str {
     }
     w.physics.reserve(count+1,count,count)
     for _i in 0..20 { w.physics.step(mut w.transforms,1.0/120.0) }
+    if trace { w.start_trace(360) }
+    w.physics.spans = w.spans
+    w.inspect_frame()
     let ns: Vec<u64> = Vec.with_capacity(360)
     let before = std.perf.heap_allocs()
     let rows: u64 = 0
@@ -77,12 +83,14 @@ priv fn benchmark(count: u64) -> str {
         w.physics.step(mut w.transforms,1.0/120.0)
         ns.push(std.perf.now_ns()-t)
         rows += w.physics.stats.solver_contacts
+        w.inspect_frame()
     }
     let allocations = std.perf.heap_allocs()-before
     ns.sort_by { a,b => a.cmp(b) }
     let p50 = std.text.fmt_f64_fixed(ns[179].to_f64()*0.000001,3)
     let p95 = std.text.fmt_f64_fixed(ns[341].to_f64()*0.000001,3)
-    "Vena CPU | $count dynamic spheres, 360 ticks at 120 Hz, $rows contact rows, $allocations allocations | p50 $p50 ms, p95 $p95 ms"
+    let text = "Vena CPU | $count dynamic spheres, 360 ticks at 120 Hz, $rows contact rows, $allocations allocations | p50 $p50 ms, p95 $p95 ms"
+    (text,w.stop_trace())
 }
 
 priv fn verify() -> str fails { vena.EngineError } {
@@ -133,7 +141,11 @@ priv fn verify() -> str fails { vena.EngineError } {
 
 priv fn run(c: Options) -> str needs { vena.Platform,std.sys.Fs } fails { vena.EngineError,std.sys.IoError } {
     if c.verify { return verify()? }
-    if c.bench != 0 { return benchmark(c.bench) }
+    if c.bench != 0 {
+        let (text,trace) = benchmark(c.bench,!c.trace.is_empty())
+        if trace is .Some(t) { std.sys.Fs.write_atomic(c.trace,t.text())? }
+        return text
+    }
     let app = laboratory(c.scene,c.demo)
     app.game.debug = c.debug
     let input = vena.Input.new()

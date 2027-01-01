@@ -27,6 +27,8 @@ pub struct NavMesh {
     priv blocks: Vec<NavSolid> = [],
     /// Changes with the obstacles. Equal obstacles give an equal stamp.
     priv stamp: u64 = 0,
+    /// Copied from World.spans in track.
+    priv spans: Spans = Spans {},
 }
 
 @derive(Copy, Eq, Show)
@@ -103,6 +105,9 @@ pub fn NavMesh.nearest(n: NavMesh, point: Vec3, radius: f32) -> Option<Vec3> {
 /// that are gone, inactive or sensors do not count, and neither do parts lower
 /// than a step or higher than the agents. Returns true when the mesh changed.
 pub fn NavMesh.track(mut n: NavMesh, w: World, obstacles: [Entity]) -> bool {
+    let span = w.span("navigation.track")
+    defer span.end()
+    n.spans = w.spans
     let blocks: Vec<NavSolid> = []
     let stamp: u64 = 0
     for e in obstacles {

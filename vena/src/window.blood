@@ -283,15 +283,21 @@ priv fn metal_run<G: std.Storable>(mut app: App<G>, options: Window, between: (m
             last = std.perf.now_ns()
             continue
         }
+        let given = inspect_host(mut app.world,input,options.debug_keys,plan.stats)
+        let wait = app.world.span("wait")
         let .Some(drawable) = Platform.drawable(desktop.layer_id) else { continue }
-        debug_keys(mut desktop, input, options)
+        wait.end()
+        debug_keys(mut desktop, given, options)
         let now = std.perf.now_ns()
         let delta = (now - last).to_f64() * 0.000000001
         last = now
-        between(mut app, input)
-        app.step(delta, input)
+        between(mut app, given)
+        app.step(delta, given)
         input.clear_edges()
+        let mixing = app.world.span("sound")
         sync_audio(mut mixer,app.world.audio,input.focused)?
+        mixing.end()
+        app.world.inspect.voices = mixed_voices(mixer.mix)
         r.graphics.wireframe = desktop.wire
         render_frame(mut r, mut app.world, mut plan, Platform.drawable_texture(drawable), .Some(drawable))?
         shown += 1

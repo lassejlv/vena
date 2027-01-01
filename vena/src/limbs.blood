@@ -85,6 +85,8 @@ pub fn Limbs.new(move rig: LimbRig) -> Limbs { Limbs { rig:move rig } }
 /// Correct the pose for one fixed tick. Call it in .AfterPhysics, once the
 /// body has walked and the animation is applied, and before anything reads a bone.
 pub fn Limbs.tick(mut l: Limbs, mut w: World, goal: LimbGoal, dt: f32) {
+    let span = w.span("limbs")
+    defer span.end()
     if !w.alive(l.rig.root) || !w.alive(l.rig.hips) || !dt.is_finite() || dt <= 0.0 { return }
     l.restore(mut w)
     limb_note(w,mut l.state.touched,.Some(l.rig.hips))
@@ -100,7 +102,9 @@ pub fn Limbs.tick(mut l: Limbs, mut w: World, goal: LimbGoal, dt: f32) {
     if w.blend_motion && !w.bones.contains(l.rig.root) && !w.physics.bodies.contains(l.rig.root) {
         if w.transforms.get(l.rig.root) is .Some(t) { put(mut w.bones,l.rig.root,t) }
     }
+    let feet = w.span("limbs.feet")
     limb_feet_tick(mut w,l.rig,l.feet,mut l.state.feet,goal,dt)
+    feet.end()
     limb_aim_tick(mut w,l.rig,l.aim,mut l.state.aim,goal.aim,dt)
     for i in 0..l.state.touched.len() {
         if w.transforms.get(l.state.touched[i].entity) is .Some(t) { l.state.touched[i].after = t }

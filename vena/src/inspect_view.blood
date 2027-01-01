@@ -1,0 +1,328 @@
+namespace vena
+
+// The inspector on top of the game, on a canvas 720 units high. Two panels at the
+// sides and one below leave the middle of the picture free.
+
+priv const PANE_TEXT_NS: u64 = 250000000
+priv const PANE_EDGE: f32 = 24.0
+priv fn pane_color(group: u64) -> Vec3 {
+    match group { 0 => srgb(0xf2a65a), 1 => srgb(0x7fc8a9), 2 => srgb(0xe6e1d6), 3 => srgb(0x6ea8d8), _ => srgb(0xc88bd0) }
+}
+
+@derive(Copy)
+priv struct PaneBox { x: f32, y: f32, width: f32, height: f32 }
+
+priv fn pane_panel(mut ops: Vec<HudOp>, b: PaneBox) {
+    ops.push(.Rect { rect: v4(b.x,b.y,b.width,b.height), fill: Fill { color: srgb(0x161616), opacity: 0.92, radius: 12.0 } })
+}
+priv fn pane_text(mut ops: Vec<HudOp>, x: f32, y: f32, text: str, style: Label = Label { size: 14.0 }) {
+    if !text.is_empty() { ops.push(.Text { x, y, text: text.clone(), style }) }
+}
+priv fn pane_number(mut ops: Vec<HudOp>, x: f32, y: f32, text: str, opacity: f32 = 1.0) {
+    pane_text(mut ops,x,y,text,Label { size: 14.0, font: .Mono, align: .Right, opacity })
+}
+priv fn pane_title(mut ops: Vec<HudOp>, x: f32, y: f32, text: str) { pane_text(mut ops,x,y,text,Label { size: 15.0 }) }
+priv fn pane_note(mut ops: Vec<HudOp>, x: f32, y: f32, text: str, align: Align = .Left) { pane_text(mut ops,x,y,text,Label { size: 13.0, opacity: 0.66, align }) }
+
+/// Cut a name to a width, counting on the widest usual letters.
+priv fn pane_fit(text: str, width: f32, size: f32 = 14.0) -> str {
+    let most = std.num.max((width/(size*0.55)).to_u64(),4)
+    if text.len() <= most { return text.clone() }
+    let cut = most-2
+    while !text.is_char_boundary(cut) { cut -= 1 }
+    "${text[..cut]}.."
+}
+
+priv fn pane_ms(ns: u64) -> str { std.text.fmt_f64_fixed(ns.to_f64()*0.000001,2) }
+priv fn pane_count(n: u64) -> str { if n >= 1000000 { "${std.text.fmt_f64_fixed(n.to_f64()*0.000001,1)}M" } else if n >= 100000 { "${n/1000}k" } else { "$n" } }
+
+/// Lay out the engine's messages and the inspector, as the renderer does in every
+/// frame. For a test without one.
+pub fn World.draw_inspector(mut w: World, aspect: f32) {
+    draw_scene_notices(mut w,aspect)
+    draw_inspect(mut w,aspect)
+}
+
+/// Called by the renderer after the game's own overlay and before text is laid out.
+priv fn draw_inspect(mut w: World, aspect: f32) {
+    if !w.inspect.shown || !w.spans.on() { return }
+    let own = w.span("inspector")
+    defer own.end()
+    let before = w.hud.notices.len()
+    let wide = w.hud.height*aspect
+    let now = std.perf.now_ns()
+    if w.inspect.text_for != .Some(w.inspect.pane) || now-w.inspect.text_at > PANE_TEXT_NS {
+        let ops = std.mem.replace(mut w.inspect.text,[])
+        ops.clear()
+        match w.inspect.pane {
+            .Frames => pane_frames_text(w,wide,mut ops),
+            .Object => pane_object_text(w,wide,mut ops),
+            .Assets => {
+                w.inspect.seen = w.inspect_assets()
+                pane_assets_text(w,wide,mut ops)
+            },
+        }
+        w.inspect.text = move ops
+        w.inspect.text_at = now
+        w.inspect.text_for = .Some(w.inspect.pane)
+    }
+    if w.inspect.pane == .Object { pane_outline(mut w,aspect) }
+    for op in w.inspect.text { w.hud.notices.push(op.clone()) }
+    if w.inspect.pane == .Frames { pane_graph(mut w.hud.notices,w.inspect,wide) }
+    w.inspect.share = (w.hud.notices.len()-before).to_f64()/std.num.max(w.hud.notices.len()+w.hud.ops.len(),1).to_f64()
+}
+
+priv fn pane_head(w: World, mut ops: Vec<HudOp>, wide: f32, width: f32) {
+    let (x,y) = (PANE_EDGE,PANE_EDGE)
+    let word = match w.inspect.pane { .Frames => "Frames", .Object => "Object", .Assets => "Assets" }
+    pane_title(mut ops,x+16.0,y+26.0,word)
+    pane_note(mut ops,x+width-16.0,y+26.0,"[ ] changes the view",.Right)
+}
+
+priv fn pane_bottom(wide: f32) -> PaneBox { PaneBox { x: PANE_EDGE, y: 488.0, width: wide-2.0*PANE_EDGE, height: 208.0 } }
+priv const PANE_GRAPH: f32 = 600.0
+
+priv fn pane_frames_text(w: World, wide: f32, mut ops: Vec<HudOp>) {
+    let i: view Inspect = w.inspect
+    let left = PaneBox { x: PANE_EDGE, y: PANE_EDGE, width: 344.0, height: 444.0 }
+    pane_panel(mut ops,left)
+    pane_head(w,mut ops,wide,left.width)
+    let x = left.x+16.0
+    let right = left.x+left.width-16.0
+    let level = inspect_level_name(w)
+    let y = left.y+54.0
+    pane_text(mut ops,x,y,pane_fit(level,150.0))
+    for (word,at) in [("p50",right-144.0),("p95",right-72.0),("p99",right)] { pane_note(mut ops,at,y,word,.Right) }
+    for l in w.inspect_levels() {
+        if l.level != level { continue }
+        for (word,p) in [("frame, ms",l.frame_ms),("work, ms",l.work_ms)] {
+            y += 21.0
+            pane_text(mut ops,x,y,word,Label { size: 14.0, opacity: 0.82 })
+            for (share,at) in [(p.p50,right-144.0),(p.p95,right-72.0),(p.p99,right)] { pane_number(mut ops,at,y,if share > 100.0 { "100+" } else { std.text.fmt_f64_fixed(share,1) }) }
+        }
+        y += 28.0
+        for (word,at) in [("now",right-144.0),("mean",right-72.0),("most",right)] { pane_note(mut ops,at,y,word,.Right) }
+        for k in 3..16 {
+            y += 20.0
+            pane_text(mut ops,x,y,std.text.replace(INSPECT_COUNTS[k],"gpu","GPU"),Label { size: 14.0, opacity: 0.82 })
+            let cells = if k >= COUNT_BYTES { [megabytes(i.now[k]),megabytes(l.mean[k]),megabytes(l.most[k])] } else { [pane_count(i.now[k]),pane_count(l.mean[k]),pane_count(l.most[k])] }
+            for (n,at) in [(0u64,right-144.0),(1,right-72.0),(2,right)] { pane_number(mut ops,at,y,cells[n],if n == 0 { 1.0 } else { 0.72 }) }
+        }
+    }
+    y = left.y+left.height-16.0
+    pane_note(mut ops,x,y,"Inspector ${std.text.fmt_f64_fixed(w.inspect_own_ms(),2)} ms, ${i.spans} spans${if i.lost > 0 { ", ${i.lost} LOST" } else { "" }}")
+    let width: f32 = 400.0
+    let side = PaneBox { x: wide-PANE_EDGE-width, y: PANE_EDGE, width, height: 444.0 }
+    pane_panel(mut ops,side)
+    let end = side.x+side.width-16.0
+    pane_title(mut ops,side.x+16.0,side.y+26.0,"Most expensive")
+    for (word,at) in [("ms",end-136.0),("worst",end-76.0),("calls",end)] { pane_note(mut ops,at,side.y+26.0,word,.Right) }
+    let row = side.y+32.0
+    let systems = w.inspect_systems()
+    for k in 0..std.num.min(systems.len(),18) {
+        row += 22.0
+        let s: view InspectSystem = systems[k]
+        let group = if s.name == "between spans" { 2 } else { inspect_group(s.name) }
+        ops.push(.Rect { rect: v4(side.x+16.0,row-10.0,10.0,10.0), fill: Fill { color: pane_color(group), radius: 2.0 } })
+        pane_text(mut ops,side.x+34.0,row,pane_fit(s.name,190.0))
+        pane_number(mut ops,end-136.0,row,std.text.fmt_f64_fixed(s.mean_ms,2))
+        pane_number(mut ops,end-76.0,row,std.text.fmt_f64_fixed(s.worst_ms,1),0.72)
+        pane_number(mut ops,end,row,std.text.fmt_f64_fixed(s.calls,if s.calls < 100.0 { 1 } else { 0 }),0.72)
+    }
+    let low = pane_bottom(wide)
+    pane_panel(mut ops,low)
+    pane_title(mut ops,low.x+16.0,low.y+24.0,"Last ${INSPECT_KEPT} frames")
+    let key = low.x+150.0
+    for g in 0..5 {
+        ops.push(.Rect { rect: v4(key,low.y+14.0,10.0,10.0), fill: Fill { color: pane_color(g), radius: 2.0 } })
+        pane_note(mut ops,key+15.0,low.y+24.0,INSPECT_GROUPS[g])
+        key += 34.0+INSPECT_GROUPS[g].len().to_f32()*7.2
+    }
+    pane_held(w,PaneBox { x: low.x+PANE_GRAPH+52.0, y: low.y, width: low.width-PANE_GRAPH-68.0, height: low.height },mut ops)
+}
+
+/// The part of a name after its first dot.
+priv fn pane_short(name: str) -> str {
+    let dot = name.find(".") catch { std.NotFound {} => return name.clone() }
+    name[dot+1..].clone()
+}
+
+priv fn megabytes(n: u64) -> str { "${std.text.fmt_f64_fixed(n.to_f64()/1048576.0,1)}M" }
+
+/// The slowest frame as a timeline: what ran inside what, on the thread of the game.
+priv fn pane_held(w: World, b: PaneBox, mut ops: Vec<HudOp>) {
+    let h: view HeldFrame = w.inspect.held
+    if h.events.is_empty() || b.width < 120.0 { return }
+    let ago = (std.perf.now_ns()-h.start).to_f64()*0.000000001
+    pane_title(mut ops,b.x,b.y+24.0,"Slowest frame, ${pane_ms(h.work)} ms")
+    pane_note(mut ops,b.x+b.width,b.y+24.0,"${std.text.fmt_f64_fixed(ago,0)} s ago, ${pane_fit(h.level,110.0,13.0)}",.Right)
+    let order = [e for e in h.events if e.thread == 0 && e.start >= h.start]
+    order.sort_by { x, y => x.start.cmp(y.start).then(y.end.cmp(x.end)) }
+    let open: Vec<u64> = []
+    let scale = b.width/h.whole.to_f32()
+    for e in order {
+        while !open.is_empty() && open[open.len()-1] <= e.start { open.truncate(open.len()-1) }
+        let depth = open.len()
+        open.push(e.end)
+        if depth > 5 { continue }
+        let x = b.x+(e.start-h.start).to_f32()*scale
+        let width = (e.end-e.start).to_f32()*scale
+        if width < 0.6 { continue }
+        let y = b.y+38.0+depth.to_f32()*23.0
+        let name = w.inspect.names[e.name.to_u64()].clone()
+        let waits = inspect_waits(name)
+        let color = if waits { splat(0.25) } else { pane_color(inspect_group(name)) }
+        ops.push(.Rect { rect: v4(x,y,(width-1.0).max(0.6),21.0), fill: Fill { color, opacity: if depth%2 == 0 { 0.95 } else { 0.72 }, radius: 2.0 } })
+        let short = pane_short(name)
+        if width > short.len().to_f32()*7.2+8.0 { pane_text(mut ops,x+5.0,y+15.0,short,Label { size: 12.0, color: if waits { splat(1.0) } else { srgb(0x161616) } }) }
+    }
+    let sums: Vec<SpanSum> = []
+    sum_spans(h.events,mut sums)
+    let rank = [n for n in 0..sums.len() if !inspect_waits(w.inspect.names[n])]
+    rank.sort_by { x, y => sums[y].own.cmp(sums[x].own) }
+    let parts = [ "${w.inspect.names[n]} ${pane_ms(sums[n].own)}" for n in rank[..std.num.min(rank.len(),4)]]
+    pane_note(mut ops,b.x,b.y+b.height-12.0,pane_fit(std.text.join(parts,", "),b.width,13.0))
+}
+
+/// A bar for each frame: the work in the colors of its parts, and the wait in gray.
+priv fn pane_graph(mut ops: Vec<HudOp>, i: Inspect, wide: f32) {
+    let b = pane_bottom(wide)
+    let (x,base,height) = (b.x+16.0,b.y+b.height-14.0,150.0f32)
+    let top: u64 = 20000000
+    for f in i.frames { top = std.num.max(top,f.whole) }
+    // One long hitch must not flatten the rest. It runs off the top instead.
+    let limit = std.num.min(top,50000000).to_f32()
+    let scale = height/limit
+    let bar = PANE_GRAPH/INSPECT_KEPT.to_f32()
+    let kept = std.num.min(i.number,INSPECT_KEPT)
+    for k in 0..kept {
+        let f = i.frames[(i.number-kept+k)%INSPECT_KEPT]
+        let left = x+PANE_GRAPH-(kept-k).to_f32()*bar
+        let whole = (f.whole.to_f32()*scale).min(height)
+        ops.push(.Rect { rect: v4(left,base-whole,bar,whole), fill: Fill { color: splat(1.0), opacity: 0.10 } })
+        let y = base
+        for g in 0..5 {
+            let size = (f.groups[g].to_f32()*scale).min(y-(base-height))
+            if size < 0.2 { continue }
+            y -= size
+            ops.push(.Rect { rect: v4(left,y,bar,size), fill: Fill { color: pane_color(g) } })
+        }
+    }
+    for (ms,word) in [(16.667f32,"16.7"),(33.333,"33.3")] {
+        let y = base-ms*1000000.0*scale
+        if y < base-height { continue }
+        ops.push(.Rect { rect: v4(x,y,PANE_GRAPH,1.0), fill: Fill { color: splat(1.0), opacity: 0.45 } })
+        ops.push(.Text { x: x+4.0, y: y-4.0, text: "$word ms", style: Label { size: 12.0, opacity: 0.82 } })
+    }
+}
+
+priv fn pane_object_text(w: World, wide: f32, mut ops: Vec<HudOp>) {
+    let lines: Vec<InspectLine> = []
+    if w.inspect.picked is .Some(e) { lines = w.inspect_entity(e,w.inspect.part) }
+    let width: f32 = 432.0
+    let size: f32 = 14.0
+    let rows: Vec<(str,str)> = []
+    for l in lines {
+        let parts = wrap_text(l.text,((width-120.0)/(size*0.5)).to_u64())
+        for k in 0..parts.len() { rows.push((if k == 0 { l.label.clone() } else { "" },parts[k].clone())) }
+    }
+    let most: u64 = 28
+    let shown = std.num.min(rows.len(),most)
+    let box = PaneBox { x: PANE_EDGE, y: PANE_EDGE, width, height: 74.0+shown.to_f32()*20.0 }
+    pane_panel(mut ops,box)
+    pane_head(w,mut ops,wide,width)
+    if rows.is_empty() { pane_text(mut ops,box.x+16.0,box.y+54.0,"Click something in the world",Label { size, opacity: 0.82 }) }
+    for k in 0..shown {
+        let y = box.y+56.0+k.to_f32()*20.0
+        pane_note(mut ops,box.x+16.0,y,rows[k].0)
+        pane_text(mut ops,box.x+104.0,y,rows[k].1)
+    }
+}
+
+/// The colliders of the picked object and the joints of its model, through walls.
+priv fn pane_outline(mut w: World, aspect: f32) {
+    let .Some(e) = w.inspect.picked else { return }
+    if !w.alive(e) { return }
+    let g = Gizmos { clip: w.camera.clip(aspect), width: w.hud.height*aspect, height: w.hud.height, budget: 1200 }
+    let color = srgb(0xffcd48).extend(0.95)
+    // The lines go with the engine's own messages, which are cleared every frame.
+    std.mem.swap(mut w.hud.ops,mut w.hud.notices)
+    if w.physics.bodies.get(e) is .Some(b) && w.transforms.get(e) is .Some(t) {
+        for k in 0..part_count(w.physics,e) { debug_shape(mut w.hud,mut g,world_shape(w.physics,e,body_geometry(b,t),k),color) }
+    }
+    for i in 0..w.renderables.len() {
+        let at = w.renderables.owners[i]
+        if w.physics.bodies.contains(e) || inspect_owner(w,at) != e || !w.assets.has_mesh(w.renderables.values[i].mesh) { continue }
+        let .Some(model) = w.global(at) else { continue }
+        let ball = w.assets.mesh(w.renderables.values[i].mesh).bounds().transformed(model)
+        debug_circle(mut w.hud,mut g,ball.center,v3(ball.radius,0.0,0.0),v3(0.0,ball.radius,0.0),color,false)
+        debug_circle(mut w.hud,mut g,ball.center,v3(ball.radius,0.0,0.0),v3(0.0,0.0,ball.radius),color,false)
+    }
+    std.mem.swap(mut w.hud.ops,mut w.hud.notices)
+}
+
+priv fn pane_assets_text(w: World, wide: f32, mut ops: Vec<HudOp>) {
+    let a: view InspectAssets = w.inspect.seen
+    let left = PaneBox { x: PANE_EDGE, y: PANE_EDGE, width: 620.0, height: 672.0 }
+    pane_panel(mut ops,left)
+    pane_head(w,mut ops,wide,left.width)
+    let x = left.x+16.0
+    let right = left.x+left.width-16.0
+    let y = left.y+52.0
+    pane_note(mut ops,x,y,"Needs, with everything below it")
+    for (word,at) in [("meshes",right-264.0),("textures",right-196.0),("memory",right-122.0),("GPU",right-54.0),("users",right)] { pane_note(mut ops,at,y,word,.Right) }
+    let groups = [i for i in 0..a.items.len() if a.items[i].kind == .Level || a.items[i].kind == .Prefab]
+    for i in groups {
+        if y > left.y+left.height-300.0 { break }
+        y += 21.0
+        let item: view InspectAsset = a.items[i]
+        let (bytes,gpu) = a.total(i)
+        pane_text(mut ops,if item.kind == .Level { x } else { x+14.0 },y,pane_fit(item.name,300.0))
+        pane_number(mut ops,right-264.0,y,"${asset_count(a,i,.Mesh)}")
+        pane_number(mut ops,right-196.0,y,"${asset_count(a,i,.Texture)}")
+        pane_number(mut ops,right-122.0,y,byte_text(bytes))
+        pane_number(mut ops,right-54.0,y,byte_text(gpu))
+        pane_number(mut ops,right,y,if item.kind == .Level { "" } else { "${item.users}" })
+    }
+    y += 32.0
+    pane_title(mut ops,x,y,"Largest, and who needs it")
+    let order = [i for i in 0..a.items.len() if a.items[i].bytes > 0]
+    order.sort_by { p, q => a.items[q].bytes.cmp(a.items[p].bytes).then(p.cmp(q)) }
+    for i in order {
+        if y > left.y+left.height-32.0 { break }
+        y += 21.0
+        let item: view InspectAsset = a.items[i]
+        pane_note(mut ops,x,y,item.kind.word())
+        pane_text(mut ops,x+62.0,y,pane_fit(item.name,230.0))
+        let by = [a.items[n].name.clone() for n in a.needed_by(i)]
+        pane_note(mut ops,x+300.0,y,pane_fit(if by.is_empty() { "the game" } else { std.text.join(by,", ") },200.0,13.0))
+        pane_number(mut ops,right,y,byte_text(item.bytes))
+    }
+    let side = PaneBox { x: wide-PANE_EDGE-432.0, y: PANE_EDGE, width: 432.0, height: 672.0 }
+    pane_panel(mut ops,side)
+    let unused = a.unused()
+    let (waste,gpu): (u64,u64) = (0,0)
+    for i in unused { waste += a.items[i].bytes; gpu += a.items[i].gpu_bytes }
+    pane_title(mut ops,side.x+16.0,side.y+26.0,"Loaded, but nothing shows it")
+    pane_note(mut ops,side.x+16.0,side.y+48.0,"${unused.len()} assets, ${byte_text(waste)} and ${byte_text(gpu)} on the GPU")
+    let row = side.y+54.0
+    for k in 0..std.num.min(unused.len(),28) {
+        row += 21.0
+        let item: view InspectAsset = a.items[unused[k]]
+        pane_note(mut ops,side.x+16.0,row,item.kind.word())
+        pane_text(mut ops,side.x+82.0,row,pane_fit(item.name,230.0))
+        pane_number(mut ops,side.x+side.width-16.0,row,byte_text(item.bytes))
+    }
+}
+
+priv fn asset_count(a: InspectAssets, i: u64, kind: InspectKind) -> u64 {
+    let seen: Vec<u64> = [i]
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < seen.len() {
+        for k in a.items[seen[at]].needs { if !seen.contains(k) { seen.push(k) } }
+        if a.items[seen[at]].kind == kind { n += 1 }
+        at += 1
+    }
+    n
+}

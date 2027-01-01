@@ -26,6 +26,12 @@ priv enum FramePass {
     /// frame/picture.blood: tone mapping, then the HUD of frame/overlay.blood.
     Finish,
 }
+priv fn pass_word(pass: FramePass) -> str {
+    match pass {
+        .Reflections => "pass.reflections", .SunShadow => "pass.sun shadow", .LampShadows => "pass.lamp shadows", .Motion => "pass.motion",
+        .Scene => "pass.scene", .Exposure => "pass.exposure", .Temporal => "pass.temporal", .Bloom => "pass.bloom", .Finish => "pass.finish",
+    }
+}
 priv const FRAME_PASSES: [FramePass; 9] = [.Reflections, .SunShadow, .LampShadows, .Motion, .Scene, .Exposure, .Temporal, .Bloom, .Finish]
 
 /// What the scene pass draws, in order. The last two are frame/effects.blood.
@@ -172,7 +178,10 @@ priv fn draw_frame(mut r: Renderer, mut w: World, mut plan: RenderPlan, output: 
     plan.extract(w,aspect)
     w.fresh_view = false
     resize_images(mut r,width,height)?
+    let assets = w.span("uploads.assets")
     upload_assets(mut r,w.assets)?
+    assets.end()
+    let ready = w.span("prepare")
     ready_shadows(mut r,w.assets,plan)?
     ready_list(mut r,w.assets,plan.color,.Surface)?
     ready_motion(mut r,plan)?
@@ -180,13 +189,23 @@ priv fn draw_frame(mut r: Renderer, mut w: World, mut plan: RenderPlan, output: 
     ready_effects(mut r,w.assets,plan.effects)?
     ready_surround(mut r,w,plan)?
     ready_memory(mut r,w,mut plan)?
+    ready.end()
+    let light = w.span("prepare.light")
     let u = uniforms(w,plan,width.to_f32(),height.to_f32())
+    light.end()
+    if w.spans.on() && w.inspect.number%30 == 0 { w.inspect.gpu_bytes = gpu_memory(r,w.assets) }
     draw_scene_notices(mut w,aspect)
+    draw_inspect(mut w,aspect)
+    let overlay = w.span("overlay")
     prepare_overlay(mut r,w.hud,height)?
+    overlay.end()
+    let upload = w.span("uploads.frame")
     send_frame(mut r,plan)?
+    upload.end()
     let canvas = v4(aspect*w.hud.height,w.hud.height,0.0,0.0)
     let picture = r.images.color
     for pass in FRAME_PASSES {
+        let span = w.span(pass_word(pass))
         match pass {
             .Reflections => reflection_pass(r),
             .SunShadow => sun_shadow_pass(r,plan),
@@ -198,6 +217,7 @@ priv fn draw_frame(mut r: Renderer, mut w: World, mut plan: RenderPlan, output: 
             .Bloom => bloom_pass(r,picture,u),
             .Finish => finish_pass(r,picture,u,output,canvas),
         }
+        span.end()
     }
 }
 
@@ -242,7 +262,9 @@ priv fn flush_renderer(mut r: Renderer) needs { Platform } fails { EngineError }
 priv fn render_frame(mut r: Renderer, mut w: World, mut plan: RenderPlan, dst: Id, drawable: Option<Id>)
     needs { Platform } fails { EngineError } {
     let slot = r.gfx.slot
+    let wait = w.span("wait")
     reclaim(mut r,slot)?
+    wait.end()
     let cmd = Platform.command(Id { raw: r.gfx.queue })
     r.gfx.command = cmd.raw
     draw_frame(mut r,mut w,mut plan,dst.raw,Platform.width(dst),Platform.height(dst))?

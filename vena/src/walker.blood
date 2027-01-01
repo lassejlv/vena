@@ -187,6 +187,8 @@ priv fn walker_slope(w: World, entity: Entity, mut p: Walker, m: Movement, skin:
 /// with no velocity of its own. Call it in .AfterPhysics, where moving ground
 /// has reached its place for the tick, or in .FixedUpdate, one tick behind it.
 pub fn World.walk(mut w: World, entity: Entity, mut walker: Walker, intent: WalkIntent, dt: f32) -> Movement {
+    let span = w.span("walking")
+    defer span.end()
     let .Some(body) = w.physics.bodies.get(entity) else { return Movement {} }
     let .Some(start) = w.transforms.get(entity) else { return Movement {} }
     if body.motion != .Kinematic || !body.active || !dt.is_finite() || dt <= 0.0 { return Movement {} }

@@ -40,6 +40,8 @@ pub struct Timing {
     gpu_times: Option<Percentiles>,
     /// What the renderer had to do in each frame, for a camera path.
     work: Vec<Stats> = [],
+    /// Every span after the warmup, when asked for.
+    trace: Option<SpanTrace> = .None,
 }
 
 /// The mean or the most of each kind of work over some frames.
@@ -69,7 +71,8 @@ priv fn work_line(work: [Stats], most: bool) -> str {
 /// after it, warmup included. It is not timed.
 /// `alone` lets the GPU finish between frames where that is the only way to keep
 /// it from disturbing the processor times.
-priv fn measure<G: std.Storable>(mut app: App<G>, cfg: Benchmark, alone: bool, around: (mut World, u64, bool) -> () from {}) -> Timing
+/// `trace` records every frame after the warmup, which adds the cost of the spans to the times.
+priv fn measure<G: std.Storable>(mut app: App<G>, cfg: Benchmark, alone: bool, trace: bool, around: (mut World, u64, bool) -> () from {}) -> Timing
     needs { Platform } fails { EngineError } {
     if cfg.frames == 0 || cfg.frames > 1000000 || cfg.warmup > 1000000 { fail EngineError { message: "Invalid benchmark frame count" } }
     let stage = open_stage(cfg.width,cfg.height,cfg.graphics,false)?
@@ -81,14 +84,21 @@ priv fn measure<G: std.Storable>(mut app: App<G>, cfg: Benchmark, alone: bool, a
     let cpu: Vec<f64> = Vec.with_capacity(cfg.frames)
     let work: Vec<Stats> = []
     let start: u64 = 0
+    if trace { app.world.start_inspecting() }
     for i in 0..cfg.warmup+cfg.frames {
+        app.world.inspect_frame(stage.plan.stats)
         if i == cfg.warmup {
+            if trace { app.world.start_trace(cfg.frames) }
+            let drain = app.world.span("wait")
             stage_finish(mut stage)?
+            drain.end()
             stage.gpu_ms.clear()
             start = std.perf.now_ns()
         }
         let t0 = std.perf.now_ns()
+        let wait = app.world.span("wait")
         stage_room(mut stage,alone)?
+        wait.end()
         let t1 = std.perf.now_ns()
         app.step(1.0/60.0,input)
         let t2 = std.perf.now_ns()
@@ -102,6 +112,7 @@ priv fn measure<G: std.Storable>(mut app: App<G>, cfg: Benchmark, alone: bool, a
         cpu.push((end-t3+(t2-t1)).to_f64()/1000000.0)
         if alone { work.push(stage.plan.stats) }
     }
+    app.world.inspect_frame(stage.plan.stats)
     stage_finish(mut stage)?
     let elapsed = std.perf.now_ns()-start
     let none = Percentiles { p50: 0.0, p95: 0.0, p99: 0.0 }
@@ -109,7 +120,16 @@ priv fn measure<G: std.Storable>(mut app: App<G>, cfg: Benchmark, alone: bool, a
     let total: f64 = 0.0
     for ms in stage.gpu_ms { total += ms }
     let name = stage_name(stage)
+    let taken: Option<SpanTrace> = .None
+    let found = app.world.stop_trace()
+    if move found is .Some(run) {
+        let t = move run
+        t.note("gpu",name.gpu)
+        t.note("size","${cfg.width} x ${cfg.height}")
+        taken = .Some(move t)
+    }
     Timing {
+        trace: move taken,
         software: name.software(), gpu: name.gpu.clone(), driver: name.driver.clone(), stats: stage.plan.stats,
         throughput: cfg.frames.to_f64()*1000000000.0/elapsed.to_f64().max(1.0),
         gpu_ms: if stage.gpu_ms.is_empty() { .None } else { .Some(total/stage.gpu_ms.len().to_f64()) }, samples: stage_samples(stage),

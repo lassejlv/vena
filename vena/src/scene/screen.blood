@@ -18,7 +18,10 @@ priv struct SceneScreen {
 pub fn run_live<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<EngineError>, options: Window)
     needs { Platform, std.sys.Fs } fails { EngineError } {
     let keys = options.level_keys
-    run_host(mut app,options) { a, input => scene_frame(mut a.world,rules,input,keys,std.perf.now_ns()) }?
+    run_host(mut app,options) { a, input =>
+        scene_frame(mut a.world,rules,input,keys,std.perf.now_ns())
+        save_live_trace(mut a.world)
+    }?
 }
 
 priv fn scene_frame(mut w: World, rules: fn(Scene) -> Option<EngineError>, input: Input, keys: bool, now: u64) needs { std.sys.Fs } {
