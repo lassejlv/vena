@@ -25,7 +25,7 @@ priv fn shots(scene: Scene) -> Vec<Shot> {
         ],
         // What the player will come back to: a shut door, and two dead fires beside it.
         .Descent => [
-            Shot { seconds: 4.4, from: v(0.0,2.9,-17.0), to: v(0.0,2.5,-24.5), look: v(0.0,1.9,-43.0), look_to: v(0.0,2.3,-43.0), fov: 0.86 },
+            Shot { seconds: 4.4, from: v(0.0,3.0,-31.0), to: v(0.0,2.8,-35.0), look: v(0.0,2.0,-45.0), look_to: v(0.0,2.2,-45.0), fov: 1.05 },
             Shot { seconds: 3.4, from: v(3.2,5.2,-8.5), to: v(2.6,5.1,-7.4), look: v(0.0,3.4,0.0), look_to: v(0.0,4.0,0.0), fov: 0.86 },
         ],
         .Summit => [
@@ -33,7 +33,7 @@ priv fn shots(scene: Scene) -> Vec<Shot> {
         ],
         .Ending => [
             Shot { seconds: 4.6, from: v(3.9,2.2,5.2), to: v(4.8,2.7,6.4), look: v(0.0,2.5,0.0), look_to: v(0.0,3.3,0.0), fov: 0.84 },
-            Shot { seconds: 7.6, from: v(0.0,4.6,-9.4), to: v(0.0,5.4,-11.4), look: v(-34.0,3.0,-120.0), look_to: v(26.0,4.0,-120.0), fov: 0.84 },
+            Shot { seconds: 7.6, from: v(0.0,7.4,-7.0), to: v(0.0,8.0,-10.0), look: v(-34.0,-3.0,-120.0), look_to: v(26.0,-3.0,-120.0), fov: 0.78 },
             Shot { seconds: 8.4, from: v(-15.0,9.0,24.0), to: v(-26.0,18.0,46.0), look: v(0.0,2.0,0.0), look_to: v(0.0,3.0,-24.0), fov: 0.80 },
         ],
     }
@@ -82,6 +82,9 @@ priv fn far_burning(g: Vigil, i: u64) -> f32 {
     if g.now.show is .Some(s) && s.scene == .Ending { return ease(0.0,0.8,s.time-6.2-0.75*i.to_f32()) }
     if g.ended { 1.0 } else { 0.0 }
 }
+
+/// How much darker it gets while the far fires go out.
+priv fn dusk(g: Vigil) -> f32 { if g.now.show is .Some(s) && s.scene == .Opening && s.time < 11.6 { 0.75*ease(2.0,7.0,s.time) } else { 0.0 } }
 
 /// How far the morning has come.
 priv fn morning(g: Vigil) -> f32 {

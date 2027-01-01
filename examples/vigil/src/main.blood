@@ -71,7 +71,8 @@ priv fn record_demo(mut app: vena.App<Vigil>, path: str) needs { std.sys.Fs } fa
     while after < 180 && app.game.now.ticks < 36000 {
         let input = pilot.steer(app.world,app.game)
         app.step(app.fixed_dt,input)
-        if app.game.now.phase == .Won { after += 1 }
+        // A chapter without a fire at its end is over on the way out.
+        if app.game.now.phase == .Won || !app.game.bound.is_empty() { after += 1 }
     }
     app.stop_recording()?.save(path)?
 }

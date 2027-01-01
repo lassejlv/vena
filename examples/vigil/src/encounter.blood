@@ -16,7 +16,7 @@ pub enum Cue {
     /// What follows in the list is about this guard. Without one it is about the one in front.
     By(vena.Entity),
     /// A dead fire burns, the water goes, and the player is under water and out of it again.
-    Woken(vena.Vec3), Drained, Sunk, Dried, Splash { at: vena.Vec3, loud: bool }, Taken, Warded(vena.Vec3),
+    Woken(vena.Vec3), Drained, Sunk, Dried, Taken, Warded(vena.Vec3),
 }
 
 // Both characters are 1.75 m tall. The middle of the capsule is HIP above the feet.
@@ -202,7 +202,7 @@ pub struct Tuning {
 
 /// What there is to use within reach.
 @derive(Copy, Eq)
-pub enum Usable { Lever, Brazier, Lamp, Ember, Bowl(u64) }
+pub enum Usable { Lever, Brazier, Lamp, Ember }
 
 /// Where a body is: the middle of a character, or the place of anything else.
 priv fn middle(w: vena.World, e: vena.Entity) -> vena.Vec3 {

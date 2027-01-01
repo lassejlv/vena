@@ -185,7 +185,7 @@ priv fn room(w: vena.World, g: Vigil, way: vena.Vec3, far: f32) -> bool {
 }
 
 /// After the end of a chapter: on through the way out, once the fire has had its moment.
-priv fn Pilot.go_on(mut p: Pilot, w: vena.World, g: Vigil) -> Plan {
+pub fn Pilot.go_on(mut p: Pilot, w: vena.World, g: Vigil) -> Plan {
     let .Some(x) = g.course.exit else { return Plan {} }
     if g.now.phase != .Won || g.now.since < 3.6 { return Plan {} }
     let at = middle(w,g.now.player.body)
@@ -211,8 +211,9 @@ priv fn nearest_guard(w: vena.World, g: Vigil, at: vena.Vec3) -> f32 {
 
 /// The Cistern: over the stones in the dark, let the water out, down and through the
 /// shrine, and then the two fires and the door.
-priv fn Pilot.sneak(mut p: Pilot, w: vena.World, g: Vigil, at: vena.Vec3) -> Plan {
+pub fn Pilot.sneak(mut p: Pilot, w: vena.World, g: Vigil, at: vena.Vec3) -> Plan {
     if g.now.sunk > 0.0 { return Plan {} }
+    if g.course.exit is .Some(x) && at.z < -38.5 && at.y > -0.5 && g.now.doors[1] > 0.62 { return Plan { walk: flat(v(0.0,0.0,x.at.z-0.4).sub(at)).unit() } }
     if hunted(w,g,at,4.5) { return p.fight(w,g,at,middle(w,g.now.guard.body)) }
     if !g.now.drained {
         if at.z > -16.6 { return p.hop(w,g,at) }
@@ -243,9 +244,8 @@ priv fn Pilot.sneak(mut p: Pilot, w: vena.World, g: Vigil, at: vena.Vec3) -> Pla
         if at.z > -39.4 { return Plan { walk: p.toward(g,at,v(0.0,0.0,-40.2)), soft: true } }
         return p.fire_at(w,g,at,i)
     }
-    let .Some(x) = g.course.exit else { return Plan {} }
-    if at.z > -40.5 && (g.now.doors[1] < 0.62 || !aside) { return Plan { soft: true,..p.visit(g,at,low,false) } }
-    Plan { walk: flat(v(0.0,0.0,x.at.z-0.4).sub(at)).unit() }
+    // The door is on its way up. Nobody has to win a fight for it.
+    Plan {}
 }
 
 /// Where along the landing a guard is, if there is one, and whether it walks to an end.
@@ -260,8 +260,19 @@ priv fn on_landing(w: vena.World, g: Vigil) -> Option<(f32,bool)> {
     least
 }
 
+/// A guard on the bridge comes this way and looks along the lit bank.
+priv fn looks_over(w: vena.World, g: Vigil) -> bool {
+    let all: Vec<(vena.Entity,f32)> = [(g.now.guard.body,g.now.guard.facing)]
+    for x in g.now.others { all.push((x.guard.body,x.guard.facing)) }
+    for (e,yaw) in all {
+        let at = middle(w,e)
+        if (at.z+17.2).abs() < 2.6 && at.x > -8.5 && forward_of(yaw).x > -0.3 { return true }
+    }
+    false
+}
+
 /// From stone to stone. It waits on the last one while a guard is close.
-priv fn Pilot.hop(mut p: Pilot, w: vena.World, g: Vigil, at: vena.Vec3) -> Plan {
+pub fn Pilot.hop(mut p: Pilot, w: vena.World, g: Vigil, at: vena.Vec3) -> Plan {
     if p.next >= g.course.route.len() || flat(g.course.route[p.next].at.sub(at)).length() > 6.0 {
         // Lost, after a fall or a new start: on from the nearest point.
         let least = std.f32.INFINITY
@@ -280,12 +291,12 @@ priv fn Pilot.hop(mut p: Pilot, w: vena.World, g: Vigil, at: vena.Vec3) -> Plan 
         p.hold = 20
     } else if step.step == .Go && away.length() < 0.35 && g.now.player.walker.grounded { p.next += 1 }
     if p.next >= g.course.route.len() { return Plan {} }
-    if at.z < -13.0 && at.z > -15.8 && nearest_guard(w,g,at) < 8.5 { return Plan {} }
+    if at.z < -13.0 && at.z > -15.4 && (nearest_guard(w,g,at) < 8.5 || looks_over(w,g)) { return Plan {} }
     Plan { walk: flat(g.course.route[p.next].at.sub(at)).unit() }
 }
 
 /// Aim at a dead fire and cast. It walks closer while something is in the way.
-priv fn Pilot.fire_at(mut p: Pilot, w: vena.World, g: Vigil, at: vena.Vec3, i: u64) -> Plan {
+pub fn Pilot.fire_at(mut p: Pilot, w: vena.World, g: Vigil, at: vena.Vec3, i: u64) -> Plan {
     let b = g.course.bowls[i].at.add(v(0.0,0.15,0.0))
     let from = at.add(v(0.0,HIP+g.now.follow.height,0.0)).add(g.now.follow.heading(1.0,0.0).mul(g.tuning.shoulder))
     let look = b.sub(from)
@@ -299,7 +310,7 @@ priv fn Pilot.fire_at(mut p: Pilot, w: vena.World, g: Vigil, at: vena.Vec3, i: u
 
 /// The Crown, against the stand-in: dodge while blows glance off, wake a fire in an
 /// opening, and strike in the openings after that. Then up to the beacon.
-priv fn Pilot.climb(mut p: Pilot, w: vena.World, g: Vigil, at: vena.Vec3) -> Plan {
+pub fn Pilot.climb(mut p: Pilot, w: vena.World, g: Vigil, at: vena.Vec3) -> Plan {
     if !g.now.guard.up() { return p.visit(g,at,v(0.0,0.9,1.35),true) }
     if at.z > 12.0 { return Plan { walk: flat(v(0.0,0.0,10.0).sub(at)).unit() } }
     let guard = middle(w,g.now.guard.body)

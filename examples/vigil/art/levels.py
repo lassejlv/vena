@@ -154,6 +154,20 @@ class Level:
         self.add(f"{id}-rim", (x, y - 0.16, z), mesh=self.mesh("ring-0_36-0_035", primitive="torus", radius=0.36, minor=0.035), material="iron")
         self.ball(id, at, 0.15, "flame", (0.8, 1.7, 0.8), role="bowl", target=target)
 
+    def tower(self, i, x, y, z, wide, low):
+        """A beacon on a height far off: a shaft, four posts under a ring, and its fire."""
+        if not any(m["id"] == "blaze" for m in self.materials):
+            self.materials.append({"id": "blaze", "color": "#ff6a1e", "emission": 9.0})
+        self.box(f"far-tower-{i}", (x - wide, x + wide), (low, y - 1.0 * wide), (z - wide, z + wide), "dark", 0, False)
+        for k, (a, b) in enumerate(((-1, -1), (1, -1), (-1, 1), (1, 1))):
+            px, pz, r = x + a * wide * 0.85, z + b * wide * 0.85, wide * 0.13
+            self.box(f"far-tower-{i}-post-{k + 1}", (px - r, px + r), (y - wide, y + 1.3 * wide), (pz - r, pz + r), "dark", 0, False)
+        for k, b in enumerate((-1, 1)):
+            r = wide * 0.16
+            self.box(f"far-tower-{i}-beam-{k + 1}", (x - wide, x + wide), (y + 1.3 * wide, y + 1.55 * wide), (z + b * wide * 0.85 - r, z + b * wide * 0.85 + r), "dark", 0, False)
+        size = 0.62 * wide if wide > 2 else 0.95
+        self.ball(f"far-fire-{i}", (x, y, z), round(size, 3), "blaze", (1, 1.6, 1), role="far-fire")
+
     def backs(self, id, x, z, spring, width, rise, pieces=6):
         """What the camera meets behind a vault."""
         r = (width * width / 4 + rise * rise) / (2 * rise)
@@ -212,7 +226,7 @@ def cistern(materials):
     East: stones in dark water. Both lead to the lever. With the water gone, drowned stairs
     lead down to the floor and into the shrine under the island, and from there up again to
     the door in the north."""
-    l = Level("cistern", "The Cistern", [{**m, "color": "#3c4743", "metallic": 0.7, "roughness": 0.05} if m["id"] == "water" else m for m in materials if m["id"] != "turf"])
+    l = Level("cistern", "The Cistern", [{**m, "color": "#3c4743", "metallic": 0.7, "roughness": 0.05} if m["id"] == "water" else m for m in materials if m["id"] not in ("turf", "blaze")])
     low, spring, rise = -3.6, 6.6, 2.2
     common(l)
     l.put("guard_health", 110)
@@ -229,7 +243,7 @@ def cistern(materials):
     l.put("bowl-shrine.reach", 7)
     l.areas = [
         {"id": "hall", "center": vec((0, 2.6, -24)), "half": vec((12.2, 6.3, 25.2)), "fade": vec((0.3, 0.3, 0.3)),
-         "horizon": "#262d2a", "zenith": "#131413", "ground": "#1a1e1c", "light": 1.5},
+         "horizon": "#262d2a", "zenith": "#131413", "ground": "#1a1e1c", "light": 2.1},
         {"id": "shrine", "center": vec((0, -1.9, -30.3)), "half": vec((2.2, 1.6, 2.9)), "fade": vec((0.2, 0.2, 0.8)),
          "horizon": "#5a3a22", "zenith": "#241811", "ground": "#3c2a1b", "light": 0.6}]
     l.add("spawn", (0, 3.9, -1.3), role="spawn")
@@ -346,6 +360,8 @@ def cistern(materials):
     l.zone("way-up", (-1.5, 1.5), (0, 2.4), (-48.6, -46.6), "exit")
     for s, x in (("west", -8.0), ("east", 8.0)):
         l.bowl(f"bowl-{s}", (x, 3.3, -44.35), "great-door")
+        # Just enough to see that there is a bowl, and that it is dead.
+        l.add(f"bowl-{s}-gleam", (x * 1.1, 2.5, -44.2), role="light-glow")
         l.box(f"bowl-{s}-corbel", (x - 0.2, x + 0.2), (2.6, 2.93), (-45, -44.1), "stone", 0.05, False)
 
     # Light: flames on the guarded way, caps on the others.
@@ -402,8 +418,8 @@ def crown(materials):
     l = Level("crown", "The Crown", materials)
     common(l)
     l.put("guard_health", 240)
-    for name, value in (("sun.red", 1.5), ("sun.green", 0.62), ("sun.blue", 0.26), ("sun.shadows", 60), ("sky.ambient", 0.62), ("sky.exposure", 1.05), ("sky.dawn", 1),
-                        ("horizon.red", 0.40), ("horizon.green", 0.25), ("horizon.blue", 0.17), ("zenith.red", 0.065), ("zenith.green", 0.085), ("zenith.blue", 0.115),
+    for name, value in (("sun.red", 1.25), ("sun.green", 0.48), ("sun.blue", 0.19), ("sun.shadows", 60), ("sky.ambient", 0.60), ("sky.exposure", 1.05), ("sky.dawn", 1),
+                        ("horizon.red", 0.25), ("horizon.green", 0.14), ("horizon.blue", 0.10), ("zenith.red", 0.030), ("zenith.green", 0.040), ("zenith.blue", 0.060),
                         ("gates.open", 1)):
         l.put(name, value)
     kinds(l)
@@ -421,7 +437,7 @@ def crown(materials):
     l.box("floor-north", (-7.4, 7.4), (-1.2, 0), (-13.8, -7.4), "paving", 0)
     l.box("floor-south", (-7.4, 7.4), (-1.2, 0), (7.4, 13.8), "paving", 0)
     for i, yaw in enumerate((math.pi / 4, -math.pi / 4)):
-        l.box(f"floor-corner-{i + 1}", (-4.9, 4.9), (-1.2, -0.008), (-14.6, 14.6), "dark", 0, yaw=yaw)
+        l.box(f"floor-corner-{i + 1}", (-4.9, 4.9), (-1.2, -0.008), (-14.6, 14.6), "paving", 0, yaw=yaw)
     tops = iter((3.4, 4.2, 3.0, 3.8, 4.6, 3.2, 3.6, 4.4, 3.1, 4.0, 3.5, 4.3, 3.0, 3.7, 4.1, 3.3))
     for s, x in (("west", -13), ("east", 13)):
         for i in range(3):
@@ -493,8 +509,7 @@ def crown(materials):
         l.glow(f"caps-{i + 1}", (x, 0, z), 3)
     # Fires on the heights around, for the ending.
     for i, (x, y, z) in enumerate(((-58, -6, -98), (-20, -8, -118), (22, -5, -104), (62, -7, -88), (-96, -4, -40), (98, -3, -34), (6, 2, -168), (-70, -6, 70), (80, -5, 66))):
-        l.box(f"far-tower-{i + 1}", (x - 1.3, x + 1.3), (-38, y - 1.2), (z - 1.3, z + 1.3), "dark", 0, False)
-        l.ball(f"far-fire-{i + 1}", (x, y, z), 1.5, "flame", role="far-fire")
+        l.tower(i + 1, x, y, z, 1.3, -38)
     for i, at in enumerate(((0, 0, 15.0), (0, 0, 10.5))):
         l.add(f"route-{i + 1}", at, role="way")
     l.write("crown.level.json")
@@ -520,8 +535,7 @@ def ruin(doc):
     l.box("way-on-lintel", (0.5, 6.5), (0.5, 1.5), (-32.9, -31.6), "stone", 0.07, False)
     l.box("way-on-dark", (1.1, 5.9), (-2.6, 0.6), (-32.7, -32.3), "dark", 0, False)
     for i, (x, top, z, wide) in enumerate(((-64, 15, -128, 1.3), (-18, 12, -152, 1.3), (58, 14, -138, 1.3), (17, 31, -116, 4.6))):
-        l.box(f"far-tower-{i + 1}", (x - wide, x + wide), (-4, top - 1), (z - wide, z + wide), "dark", 0, False)
-        l.ball(f"far-fire-{i + 1}", (x, top + (1.2 if wide > 2 else 0), z), 1.4 if wide < 2 else 2.3, "flame", role="far-fire")
+        l.tower(i + 1, x, top, z, wide, -4)
     doc["meshes"] = list(l.meshes.values())
     (OUT / "ruin.level.json").write_text(json.dumps(doc, indent=1) + "\n")
     return True

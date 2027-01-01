@@ -221,7 +221,7 @@
   ],
   "prefabs": [],
   "areas": [
-    {"id": "hall", "center": {"x":0.0,"y":2.6,"z":-24.0}, "half": {"x":12.2,"y":6.3,"z":25.2}, "horizon": "#262d2a", "zenith": "#131413", "ground": "#1a1e1c", "light": 1.5},
+    {"id": "hall", "center": {"x":0.0,"y":2.6,"z":-24.0}, "half": {"x":12.2,"y":6.3,"z":25.2}, "horizon": "#262d2a", "zenith": "#131413", "ground": "#1a1e1c", "light": 2.1},
     {"id": "shrine", "center": {"x":0.0,"y":-1.9,"z":-30.3}, "half": {"x":2.2,"y":1.6,"z":2.9}, "fade": {"x":0.2,"y":0.2,"z":0.8}, "horizon": "#5a3a22", "zenith": "#241811", "ground": "#3c2a1b", "light": 0.6}
   ],
   "objects": [
@@ -493,10 +493,12 @@
     {"id": "bowl-west-dish", "position": {"x":-8.0,"y":3.04,"z":-44.35}, "mesh": "drum-0_36-0_22-b0_08", "material": "iron"},
     {"id": "bowl-west-rim", "position": {"x":-8.0,"y":3.14,"z":-44.35}, "mesh": "ring-0_36-0_035", "material": "iron"},
     {"id": "bowl-west", "role": "bowl", "target": "great-door", "position": {"x":-8.0,"y":3.3,"z":-44.35}, "scale": {"x":0.8,"y":1.7,"z":0.8}, "mesh": "ball-0_15", "material": "flame"},
+    {"id": "bowl-west-gleam", "role": "light-glow", "position": {"x":-8.8,"y":2.5,"z":-44.2}},
     {"id": "bowl-west-corbel", "position": {"x":-8.0,"y":2.765,"z":-44.55}, "mesh": "box-0_4-0_33-0_9-b0_05", "material": "stone"},
     {"id": "bowl-east-dish", "position": {"x":8.0,"y":3.04,"z":-44.35}, "mesh": "drum-0_36-0_22-b0_08", "material": "iron"},
     {"id": "bowl-east-rim", "position": {"x":8.0,"y":3.14,"z":-44.35}, "mesh": "ring-0_36-0_035", "material": "iron"},
     {"id": "bowl-east", "role": "bowl", "target": "great-door", "position": {"x":8.0,"y":3.3,"z":-44.35}, "scale": {"x":0.8,"y":1.7,"z":0.8}, "mesh": "ball-0_15", "material": "flame"},
+    {"id": "bowl-east-gleam", "role": "light-glow", "position": {"x":8.8,"y":2.5,"z":-44.2}},
     {"id": "bowl-east-corbel", "position": {"x":8.0,"y":2.765,"z":-44.55}, "mesh": "box-0_4-0_33-0_9-b0_05", "material": "stone"},
     {"id": "lamp-gallery-arm", "position": {"x":-5.6,"y":5.06,"z":0.86}, "mesh": "box-0_05-0_05-0_38-b0_015", "material": "iron"},
     {"id": "lamp-gallery-bowl", "position": {"x":-5.6,"y":5.14,"z":0.71}, "mesh": "drum-0_13-0_12-b0_05", "material": "iron"},

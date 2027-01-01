@@ -364,10 +364,6 @@ pub fn Vigil.usable(g: Vigil, w: vena.World) -> Option<Usable> {
     let at = middle(w,g.now.player.body)
     if g.course.has_lever && !g.now.drained && (g.course.stand.y-at.y).abs() < 2.0 && flat(g.course.stand.sub(at)).length() < g.tuning.hand { return .Some(.Lever) }
     if g.course.ember is .Some(e) && !g.now.items.contains("ember") && (e.y-at.y).abs() < 1.5 && flat(e.sub(at)).length() < 1.5 { return .Some(.Ember) }
-    for i in 0..g.course.bowls.len() {
-        let b: view Bowl = g.course.bowls[i]
-        if !g.now.lit.contains(b.id) && (b.at.y-at.y).abs() < 1.2 && flat(b.at.sub(at)).length() < 1.3 { return .Some(.Bowl(i)) }
-    }
     if g.course.has_brazier && flat(g.course.brazier.sub(at)).length() < g.tuning.warm { return .Some(.Brazier) }
     if g.course.has_wick && !g.now.kindled && (g.course.wick.y-at.y).abs() < 2.0 && flat(g.course.wick.sub(at)).length() < g.tuning.wick { return .Some(.Lamp) }
     .None
@@ -439,7 +435,7 @@ priv fn player_turn(mut w: vena.World, mut g: Vigil, dt: f32) {
             let yaw = g.now.follow.yaw
             g.now.player.turn(yaw,18.0,dt)
         } else if intent.direction.length() > 0.05 { g.now.player.turn(yaw_to(intent.direction),13.0,dt) },
-        .Use => { let to = match g.usable(w) { .Some(.Lever) => g.course.stand_yaw, .Some(.Brazier) => yaw_to(g.course.brazier.sub(at)), .Some(.Lamp) => yaw_to(g.course.wick.sub(at)), .Some(.Ember) => yaw_to((g.course.ember ?? at).sub(at)), .Some(.Bowl(i)) => yaw_to(g.course.bowls[i].at.sub(at)), .None if !g.course.has_wick && g.now.phase != .Won => g.now.player.facing, .None => yaw_to((if g.now.phase == .Won { g.course.brazier } else { g.course.wick }).sub(at)) }; g.now.player.turn(to,10.0,dt) },
+        .Use => { let to = match g.usable(w) { .Some(.Lever) => g.course.stand_yaw, .Some(.Brazier) => yaw_to(g.course.brazier.sub(at)), .Some(.Lamp) => yaw_to(g.course.wick.sub(at)), .Some(.Ember) => yaw_to((g.course.ember ?? at).sub(at)), .None if !g.course.has_wick && g.now.phase != .Won => g.now.player.facing, .None => yaw_to((if g.now.phase == .Won { g.course.brazier } else { g.course.wick }).sub(at)) }; g.now.player.turn(to,10.0,dt) },
         .Swing | .Hurt | .Down => {},
     }
     if intent.direction.length() > 0.0 && g.now.player.walker.grounded { g.now.learned.walk = true }
@@ -505,8 +501,7 @@ priv fn operate(w: vena.World, mut g: Vigil) {
     if u == .Lamp {
         g.now.kindled = true
         g.cues.push(.Kindled)
-    } else if u is .Bowl(i) { g.wake(i) }
-    else if u == .Ember {
+    } else if u == .Ember {
         g.now.items.push("ember")
         g.cues.push(.Taken)
     } else if u == .Lever && g.course.gates.is_empty() {
@@ -533,6 +528,15 @@ priv fn operate(w: vena.World, mut g: Vigil) {
     }
 }
 
+/// Whom a guard on its rounds makes room for. Among several guards only who is
+/// near, or one that waits at a narrow place would wait for somebody far inside it.
+priv fn company(w: vena.World, g: Vigil, at: vena.Vec3) -> Vec<vena.Vec3> {
+    let all: Vec<vena.Vec3> = [middle(w,g.now.player.body)]
+    if g.now.others.is_empty() { return all }
+    for x in g.now.others { if x.guard.up() { all.push(middle(w,x.guard.body)) } }
+    [p for p in all if p.sub(at).length() < 2.6]
+}
+
 priv fn guard_turn(mut w: vena.World, mut g: Vigil, dt: f32) {
     let me = g.now.guard.body
     let at = middle(w,me)
@@ -543,7 +547,7 @@ priv fn guard_turn(mut w: vena.World, mut g: Vigil, dt: f32) {
         let blind = if g.now.intent.step.length() > 0.0 { g.now.foe.forward() } else { vena.Vec3 {} }
         if g.now.intent.go is .Some(goal) {
             // On its rounds it makes room. Hunting, it goes for whoever stands in a doorway.
-            let others: Vec<vena.Vec3> = if g.now.foe.state == .Patrol { [middle(w,g.now.player.body)] } else { [] }
+            let others: Vec<vena.Vec3> = if g.now.foe.state == .Patrol { company(w,g,at) } else { [] }
             g.now.way.go(goal)
             heading = g.now.way.steer(g.mesh,at,others,dt)
             // The player stands on something. It goes as close as it can.
@@ -731,7 +735,7 @@ priv fn simulation(level: str, demo: bool = false, crew: u64 = 0) -> vena.App<Vi
     w.load_scene(level,vigil_rules)?
     let .Some(doc) = w.scene_doc() else { fail vena.EngineError { message: "No level in $level" } }
     let course = read_course(doc)?
-    let person = vena.Body { shape: .Capsule { radius: RADIUS, half_length: HIP-RADIUS }, motion: .Kinematic, layer: PEOPLE_LAYER }
+    let person = vena.Body { shape: .Capsule { radius: RADIUS, half_length: HIP-RADIUS }, motion: .Kinematic, layer: PEOPLE_LAYER, mask: std.u32.MAX ^ WATER_LAYER }
     let player = w.spawn(vena.Transform { translation: course.start })
     let guard = w.spawn(vena.Transform { translation: course.post })
     assert w.add_body(player,person)

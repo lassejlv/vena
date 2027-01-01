@@ -124,7 +124,9 @@ priv fn start_effects(mut w: vena.World, mut s: Shows, g: Vigil) {
     for at in flames { let _ = w.effects.emit(flame_look(0.34,34.0),vena.Transform { translation: at.sub(v(0.0,0.08,0.0)) }) }
     s.wick = .Some(w.effects.emit(flame_look(0.46,0.0),vena.Transform { translation: g.course.wick.sub(v(0.0,0.10,0.0)) }))
     let bowl = vena.Transform { translation: g.course.brazier.add(v(0.0,0.62,0.0)) }
-    s.fire = [(w.effects.emit(flame_look(1.05,0.0),bowl),80.0),(w.effects.emit(ember_look(0.0),bowl),18.0),(w.effects.emit(smoke_look(0.0),vena.Transform { translation: bowl.translation.add(v(0.0,0.9,0.0)) }),6.0)]
+    // The great beacon burns as high as two people.
+    let size: f32 = if g.course.trial { 2.3 } else { 1.05 }
+    s.fire = [(w.effects.emit(flame_look(size,0.0),bowl),80.0),(w.effects.emit(ember_look(0.0),bowl),18.0),(w.effects.emit(smoke_look(0.0),vena.Transform { translation: bowl.translation.add(v(0.0,0.9,0.0)) }),6.0)]
     s.bowls = [w.effects.emit(flame_look(0.62,0.0),vena.Transform { translation: b.at.sub(v(0.0,0.06,0.0)) }) for b in g.course.bowls]
     s.ember = if g.course.ember is .Some(at) { .Some(w.effects.emit(ember_look(0.0),vena.Transform { translation: at })) } else { .None }
     for a in g.course.areas { if a.motes > 0.0 { let _ = w.effects.emit(mote_look(a.half,a.motes),vena.Transform { translation: a.at }) } }

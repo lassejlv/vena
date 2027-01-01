@@ -51,7 +51,7 @@ priv fn cross(mut w: vena.World, g: Vigil, folder: str) -> bool needs { std.sys.
 /// What a player has with them who starts in the middle of the game. For tests and for looking at one part.
 priv fn skip_to(chapter: str, checkpoint: str) -> Progress {
     let late = chapter == "crown" || checkpoint == "lantern-shrine"
-    Progress { chapter: chapter.clone(), checkpoint: checkpoint.clone(), items: if late { ["ember"] } else { [] }, lit: if checkpoint == "lantern-shrine" { ["water"] } else if checkpoint == "checkpoint-2" { ["lamp-stand-flame","gate-west"] } else if checkpoint == "checkpoint-1" { ["lamp-stand-flame"] } else { [] } }
+    Progress { chapter: chapter.clone(), checkpoint: checkpoint.clone(), items: if late { ["ember"] } else { [] }, lit: if checkpoint == "lantern-shrine" { ["water"] } else if checkpoint == "checkpoint-2" { ["lamp-stand-flame","gate-west"] } else if checkpoint == "checkpoint-1" { ["lamp-stand-flame"] } else if chapter == "crown" { ["gate-west"] } else { [] } }
 }
 
 /// Start the open chapter from a saved game.
@@ -269,7 +269,7 @@ priv fn move_story(mut w: vena.World, mut g: Vigil, dt: f32) -> bool {
         if d.seal && !g.now.lit.contains(d.gate.id) && middle(w,g.now.player.body).z < d.gate.at.z-2.2 { g.now.lit.push(d.gate.id.clone()) }
         let goal: f32 = if door_goal(g,i) { 1.0 } else { 0.0 }
         let was = g.now.doors[i]
-        g.now.doors[i] = if goal > was { (was+dt/2.6).min(1.0) } else { (was-dt/1.2).max(0.0) }
+        g.now.doors[i] = if goal > was { (was+dt/2.6).min(1.0) } else if goal < was { (was-dt/1.2).max(0.0) } else { was }
         if g.now.doors[i] != was { moved = true }
     }
     let burning = g.fires()
@@ -339,6 +339,7 @@ priv fn leave(w: vena.World, mut g: Vigil, dt: f32) {
     if g.now.phase == .Defeated || !g.now.player.up() || g.now.sunk > 0.0 { return }
     if g.now.parting == 0.0 {
         if g.course.has_brazier && g.now.phase != .Won { return }
+        for i in 0..g.course.doors.len() { if !g.course.doors[i].seal && !g.course.doors[i].fires && g.now.doors[i] < 0.9 { return } }
         let d = middle(w,g.now.player.body).sub(x.at).abs()
         if d.x > x.half.x || d.y > x.half.y || d.z > x.half.z { return }
     }
@@ -352,7 +353,6 @@ priv fn leave(w: vena.World, mut g: Vigil, dt: f32) {
 priv fn chapter_advice(w: vena.World, g: Vigil, key: Labels) -> Option<(str,str)> {
     if g.usable(w) is .Some(u) && g.now.player.act != .Use {
         if u == .Ember { return .Some((key.use.clone(),"Take the ember")) }
-        if u is .Bowl(_) { return .Some((key.use.clone(),"Light the fire")) }
     }
     if g.course.exit is .Some(x) && g.now.phase == .Won {
         return .Some(("",if g.now.parting == 0.0 && g.now.since > 2.0 && g.now.since < 14.0 && !x.to.is_empty() { "The wall behind the fire is open" } else { "" }))

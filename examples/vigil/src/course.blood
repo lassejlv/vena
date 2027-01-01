@@ -22,8 +22,7 @@ pub struct Gateway { id: str, at: vena.Vec3, half: vena.Vec3 }
 /// A guard, where it stands when the level begins, and its rounds.
 pub struct Post { id: str, at: vena.Vec3, yaw: f32, patrol: Vec<vena.Vec3> }
 
-/// A dead fire. A hand lights it from close by, and a bolt from anywhere once the
-/// player carries the ember. The door it belongs to opens when all of its fires burn.
+/// A dead fire, out of reach. A bolt lights it once the player carries the ember. The door it belongs to opens when all of its fires burn.
 pub struct Bowl { id: str, at: vena.Vec3, door: str,
     /// How far off a guard notices it when it wakes.
     reach: f32 }
@@ -147,6 +146,8 @@ priv const GATES: u64 = 2
 /// Guards beside the first one. The game makes this many when it starts.
 priv const CREW: u64 = 2
 priv const GATE_LAYER: u32 = 2
+/// Nobody stands on water.
+priv const WATER_LAYER: u32 = 8
 /// A fire that wakes is noticed from here, unless the level says otherwise.
 priv const FIRE: f32 = 34.0
 
@@ -357,7 +358,7 @@ priv fn read_bowl(doc: vena.Scene, o: vena.SceneObject) -> Bowl fails { vena.Eng
 /// out of for as long as the water is deep.
 priv fn read_flood(doc: vena.Scene, o: vena.SceneObject) -> Flood fails { vena.EngineError } {
     let .Some(b) = o.body else { fail refuse(o.id,"body","expected a kinematic box") }
-    if b.motion != "kinematic" || b.shape != "box" || b.mask != 0 { fail refuse(o.id,"body","expected a kinematic box that touches nothing, with mask 0") }
+    if b.motion != "kinematic" || b.shape != "box" || b.mask != 0 || b.layer != WATER_LAYER { fail refuse(o.id,"body","expected a kinematic box that touches nothing, with layer $WATER_LAYER and mask 0") }
     let low = number(doc,"${o.id}.low",-100.0,100.0)?
     Flood { id: o.id.clone(), at: o.position, half: b.half, high: o.position.y+b.half.y, low }
 }
