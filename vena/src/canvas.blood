@@ -18,6 +18,7 @@ pub struct Canvas {
     priv options: Window,
     priv desktop: Desktop,
     priv ports: PadPorts = PadPorts {},
+    priv typing: HostText = HostText {},
     priv session: Id,
     priv pool: Option<Id> = .None,
     priv flights: Vec<Option<Id>>,
@@ -51,7 +52,7 @@ priv fn mac_canvas(move options: Window, source: str) -> Canvas needs { Platform
 /// returns true must be followed by present or skip.
 pub fn Canvas.poll(mut s: Canvas) -> bool needs { Platform } {
     let p = pool()
-    let ready = poll_window(mut s.desktop, mut s.input, mut s.ports, s.options)
+    let ready = poll_window(mut s.desktop, mut s.input, mut s.ports, mut s.typing, s.options)
     if s.desktop.quit { s.open = false }
     if !ready {
         Platform.drain(p)

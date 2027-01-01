@@ -17,6 +17,8 @@ Check 'Building the review tool'
 $env:GALLIVM_PERF = 'no_brilinear,no_rho_approx,no_quad_lod,no_aos_sampling'
 New-Item -ItemType Directory -Force build\review | Out-Null
 $games = 'build\windows-x64'
+& "$games\Vena.exe" --check-typing
+Check 'Typing'
 & "$games\Lab.exe" --demo --time 2.15 --snapshot build/review/impact.png
 Check 'Lab'
 foreach ($path in @(

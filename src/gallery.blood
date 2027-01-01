@@ -3,7 +3,7 @@ namespace gallery
 @derive(Copy, Eq, Show)
 priv enum Scene { Cube, Wave, Model, Surfaces, Vault, Court, Effects, Compare, Rooms, Moving, Panels }
 @derive(Copy, Eq)
-priv enum Mode { Window, Snapshot, Film, Check, Cpu, Gpu, Lights, Help }
+priv enum Mode { Window, Snapshot, Film, Check, Cpu, Gpu, Lights, Typing, Help }
 
 priv struct Config {
     scene: Scene = .Model,
@@ -46,6 +46,7 @@ priv fn help() -> str {
   --time SECONDS     Initial scene time
   --view 0|1|2       Where vault and court are seen from
   --check-lights     Measure lamps and shadows, and fail if one is out of bounds
+  --check-typing     Type æ, ø and å in a small window, and use the clipboard
   --bench            Time rendered frames offscreen
   --bench-cpu        Time the CPU simulation and render plan only
   --frames N         Frame limit (benchmark default 180)
@@ -91,6 +92,7 @@ priv fn options(args: [str]) -> Config fails { Usage } {
             "--bench" => c.mode = .Gpu,
             "--bench-cpu" => c.mode = .Cpu,
             "--check-lights" => c.mode = .Lights,
+            "--check-typing" => c.mode = .Typing,
             "--no-retina" => c.retina = false,
             "--no-vsync" => c.vsync = false,
             "--no-shadows" => c.no_shadows = true,
@@ -172,6 +174,7 @@ priv fn stats(s: vena.Stats) -> str {
 priv fn run(cfg: Config, film: Option<vena.Review>) -> str needs { vena.Platform, std.sys.Fs } fails { vena.EngineError, std.sys.IoError } {
     if cfg.mode == .Help { return help() }
     if cfg.mode == .Lights { return check_lights()? }
+    if cfg.mode == .Typing { return vena.check_typing()? }
     let app = make_app(cfg)?
     if film is .Some(r) { return vena.review(mut app,r) { _g => [] }? }
     let samples = vena.Graphics { samples: cfg.samples }
@@ -215,7 +218,7 @@ priv fn run(cfg: Config, film: Option<vena.Review>) -> str needs { vena.Platform
             let gpu_time = if gpu.gpu_ms is .Some(ms) { "${fmt(ms)} ms GPU, " } else { "" }
             "${gpu.gpu} | ${cfg.width} x ${cfg.height} | ${gpu.samples}x MSAA | ${bench.frames} frames after ${bench.warmup} warmup\n${stats(gpu.stats)}\n${fmt(gpu.throughput)} fps offscreen, ${gpu_time}${fmt(gpu.p50_ms)}/${fmt(gpu.p95_ms)} ms submission p50/p95"
         },
-        .Lights | .Help => help(),
+        .Lights | .Typing | .Help => help(),
     }
 }
 

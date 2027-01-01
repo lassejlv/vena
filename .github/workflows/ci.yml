@@ -25,6 +25,8 @@ jobs:
         run: make test
       - name: Captures, lights and picture, on Metal with its checks on
         run: make smoke
+      - name: Keys into text, and the clipboard, in a window
+        run: ./build/vena --check-typing
       - name: Camera paths against the frames stored from Vulkan
         run: make review
       - name: Packages, and a start from one
@@ -75,6 +77,8 @@ jobs:
       - run: ./scripts/ci-setup.sh
       - name: Captures, lights and picture, with software Vulkan
         run: xvfb-run -a make smoke
+      - name: Text and the clipboard, in a window
+        run: xvfb-run -a ./build/vena --check-typing
       - name: Camera paths against the stored frames
         run: xvfb-run -a make review
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

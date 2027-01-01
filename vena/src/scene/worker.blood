@@ -101,7 +101,9 @@ priv fn bench_read(b: LoadBench, move order: ReadOrder) needs { std.sys.Fs } {
     if !bench_wants(b,ticket) { return }
     b.gauge.with { g => gauge_start(g,ticket) }
     try {
+        let span = b.gauge.with { g => gauge_span(g,"load.read") }
         let page = read_level_step(order)?
+        span.end()
         let _ = b.news.send(LoadNews.Page {ticket,page:move page})
     } catch { EngineError {message} => { let _ = b.news.send(LoadNews.Refused {ticket,why:message.clone()}) } }
 }
@@ -109,7 +111,9 @@ priv fn bench_read(b: LoadBench, move order: ReadOrder) needs { std.sys.Fs } {
 priv fn bench_build(b: LoadBench, move order: BuildOrder) needs { std.sys.Fs, std.sys.Threads } {
     let ticket = order.ticket
     if !bench_wants(b,ticket) { return }
+    let span = b.gauge.with { g => gauge_span(g,"load.build") }
     let result = b.gauge.with { g => try build_level_step(move order.clone(),g) { move images => decode_beside(move images,b.gauge,b.helpers) } }
+    span.end()
     match move result {
         .Ok(level) => { let _ = b.news.send(LoadNews.Level {ticket,level:move level}) },
         .Err(e) => { let _ = b.news.send(LoadNews.Refused {ticket,why:e.message.clone()}) },
@@ -142,7 +146,9 @@ priv fn decode_rest(b: DecodeBench) -> u64 {
         let pixels = p.pixels
         // The load may have been dropped. What is left in the channel goes with it.
         if b.gauge.with({ g => (try gauge_check(g)) is .Err(_) }) { break }
+        let span = b.gauge.with { g => gauge_span(g,"load.decode") }
         let _ = b.done.send(decode_packed(move p))
+        span.end()
         b.gauge.with { g => let _ = g.work.fetch_add(pixels,.Relaxed) }
         count += 1
     }
@@ -192,7 +198,10 @@ priv fn decode_beside(move images: Vec<PackedImage>, gauge: std.sync.Shared<Load
 priv fn load_exchange(mut w: World, rules: fn(Scene) -> Option<EngineError>, desk: LoadDesk) {
     w.scene.load.beside = true
     load_look(mut w)
-    desk.gauge.with { g => g.wanted.store(w.scene.load.ticket,.SeqCst) }
+    desk.gauge.with { g =>
+        g.wanted.store(w.scene.load.ticket,.SeqCst)
+        g.spans.store(w.spans.store,.Relaxed)
+    }
     while desk.news.try_recv() is .Ok(news) {
         match move news {
             .Page {ticket,page} => if load_judge(mut w,ticket,move page,rules) is .Some(order) { let _ = desk.jobs.send(LoadJob.Build(move order)) },

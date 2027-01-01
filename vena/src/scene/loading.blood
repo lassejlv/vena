@@ -26,12 +26,14 @@ priv struct LoadGauge {
     read_size: std.sync.Atomic<u64>,
     work: std.sync.Atomic<u64>,
     work_size: std.sync.Atomic<u64>,
+    /// Where the worker's spans go, see Spans. It changes when the inspector does.
+    spans: std.sync.Atomic<u64>,
 }
 
 priv fn new_gauge() -> LoadGauge {
     LoadGauge {
         wanted:std.sync.Atomic.new(0),ticket:std.sync.Atomic.new(0),read:std.sync.Atomic.new(0),
-        read_size:std.sync.Atomic.new(0),work:std.sync.Atomic.new(0),work_size:std.sync.Atomic.new(0),
+        read_size:std.sync.Atomic.new(0),work:std.sync.Atomic.new(0),work_size:std.sync.Atomic.new(0),spans:std.sync.Atomic.new(0),
     }
 }
 
@@ -39,6 +41,8 @@ priv fn new_gauge() -> LoadGauge {
 priv fn gauge_check(g: LoadGauge) fails { EngineError } {
     if g.wanted.load(.Relaxed) != g.ticket.load(.Relaxed) { fail EngineError {message:LOAD_DROPPED} }
 }
+
+priv fn gauge_span(g: LoadGauge, name: str) -> Span { span_begin(Spans {store:g.spans.load(.Relaxed)},name) }
 
 priv fn gauge_start(g: LoadGauge, ticket: u64) {
     // Nobody reads the counters until they see the new ticket.

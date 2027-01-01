@@ -456,6 +456,27 @@ pub extern service Platform {
     @objc("clearContents") fn clear_board(board: Id) -> i64
     @objc("setString:forType:") fn write_board(board: Id, text: Id, kind: Id) -> bool
     @objc("stringForType:") fn read_board(board: Id, kind: Id) -> Option<Id>
+    @objc_class("NSTextView") fn text_view_class() -> Id
+    @objc("initWithFrame:") fn init_view(obj: Id, move rect: Rect) -> Id
+    @objc("addSubview:") fn add_view(view: Id, child: Id)
+    @objc("makeFirstResponder:") fn first_responder(win: Id, view: Option<Id>) -> bool
+    @objc("setAutomaticQuoteSubstitutionEnabled:") fn smart_quotes(view: Id, on: bool)
+    @objc("setAutomaticDashSubstitutionEnabled:") fn smart_dashes(view: Id, on: bool)
+    @objc("setAutomaticTextReplacementEnabled:") fn smart_words(view: Id, on: bool)
+    @objc("setAutomaticSpellingCorrectionEnabled:") fn smart_spelling(view: Id, on: bool)
+    @objc("interpretKeyEvents:") fn interpret(view: Id, events: Id)
+    @objc("hasMarkedText") fn composing(view: Id) -> bool
+    @objc("string") fn view_text(view: Id) -> Id
+    @objc("setString:") fn set_view_text(view: Id, text: Id)
+    @objc_class("NSArray") fn array_class() -> Id
+    @objc("arrayWithObject:") fn array_of(cls: Id, item: Id) -> Id
+    @objc_class("NSUserDefaults") fn defaults_class() -> Id
+    @objc("standardUserDefaults") fn defaults(cls: Id) -> Id
+    @objc("registerDefaults:") fn register_defaults(defaults: Id, values: Id)
+    // For the check in typing_check.blood.
+    fn key_event(source: u64, code: u16, down: bool) -> Id = "CGEventCreateKeyboardEvent"
+    fn key_flags(event: Id, flags: u64) = "CGEventSetFlags"
+    @objc("eventWithCGEvent:") fn event_of(cls: Id, event: Id) -> Option<Id>
 
     // Sound: the Mac's output, and files that are read while they play.
     fn new_queue(format: SoundFormat, done: u64, context: u64, runloop: u64, mode: u64, flags: u32, mut queue: u64) -> i32 = "AudioQueueNewOutput"

@@ -40,7 +40,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
 }
 ```
 
-See [desktop setup](desktop.md) for the platform libraries and build tools. The workspace package needs `Dep { name: "vena", allow_ffi: true }`. The generated game already includes it. Only the application entry point supplies `vena.Platform`. Game systems themselves have no host service requirement. Load files before calling `vena.run` if startup code needs filesystem access. For a level that reloads while you play, use `vena.run_live` and see [levels](levels.md).
+See [desktop setup](desktop.md) for the platform libraries and build tools. The workspace package needs `Dep { name: "vena", allow_ffi: true }`. The generated game already includes it. Only the application entry point supplies `vena.Platform`. Game systems themselves have no host service requirement. Load files before calling `vena.run` if startup code needs filesystem access. For a level that reloads while you play, use `vena.run_live` and see [levels](levels.md). For one that loads without a pause, and for saves, use `vena.run_game`.
+
+Build the level itself in the [editor](editor.md), by hand and with the game beside it. To see where a frame's time goes and what an object is made of, press the key left of 1 in the running game. See [performance](performance.md#look-inside-a-running-game).
 
 ## Schedule
 
@@ -89,7 +91,7 @@ For typed notifications put `vena.Events<T>` and one `vena.Reader` per consumer 
 
 ## Input and physics
 
-`frame.input.down`, `just_pressed` and `just_released` support letters, numbers, arrows, punctuation, Space, Shift, Control, Alt, Return, Tab, Backspace and mouse buttons. `frame.input.pad` is the controller. Name your actions with `vena.Actions` to give each one keys, mouse and controller buttons that a player can rebind. See [input](input.md). The fixed loop carries edges across frames with zero ticks and consumes them once on catch-up. `x` and `y` are normalized with a top-left origin. `dx`, `dy`, `scroll`, `focused` and `aspect` support camera and UI behavior. In tests, construct `vena.Input.new()`, call `set`, then `clear_edges` between frames.
+`frame.input.down`, `just_pressed` and `just_released` support letters, numbers, arrows, punctuation, Space, Shift, Control, Alt, Command, Return, Tab, Backspace, Delete and mouse buttons. `frame.input.pad` is the controller. Name your actions with `vena.Actions` to give each one keys, mouse and controller buttons that a player can rebind. See [input](input.md), also for [text](input.md#text) that a person types. The fixed loop carries edges across frames with zero ticks and consumes them once on catch-up. `x` and `y` are normalized with a top-left origin. `dx`, `dy`, `scroll`, `focused` and `aspect` support camera and UI behavior. In tests, construct `vena.Input.new()`, call `set`, then `clear_edges` between frames.
 
 ```blood
 let player = world.spawn(vena.at(0.0, 2.0, 0.0))

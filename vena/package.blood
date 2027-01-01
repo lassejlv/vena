@@ -24,6 +24,10 @@ Package {
             "SDL_GetNumLogicalCPUCores", "activeProcessorCount",
             // Text from the keyboard, and the clipboard
             "NSPasteboard", "clearContents", "generalPasteboard", "setString:forType:", "stringForType:",
+            "NSArray", "NSTextView", "NSUserDefaults", "addSubview:", "arrayWithObject:", "hasMarkedText", "initWithFrame:", "interpretKeyEvents:",
+            "makeFirstResponder:", "registerDefaults:", "setAutomaticDashSubstitutionEnabled:", "setAutomaticQuoteSubstitutionEnabled:",
+            "setAutomaticSpellingCorrectionEnabled:", "setAutomaticTextReplacementEnabled:", "setString:", "standardUserDefaults", "string",
+            "CGEventCreateKeyboardEvent", "CGEventSetFlags", "eventWithCGEvent:",
             "SDL_GetClipboardText", "SDL_SetClipboardText", "SDL_StartTextInput", "SDL_StopTextInput",
             // Quit from the Dock
             "NSAppleEventManager", "setEventHandler:andSelector:forEventClass:andEventID:", "sharedAppleEventManager",

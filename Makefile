@@ -11,6 +11,8 @@ build:
 	blood build trail.main --release --opt 3 -o build/trail
 	blood build vigil.main --release --opt 3 -o build/vigil
 	blood build lab.main --release --opt 3 -o build/lab
+	blood build editor.main --release --opt 3 -o build/editor
+	blood build inspect.main --release --opt 3 -o build/vena-inspect
 
 lab:
 	blood run lab.main --release
@@ -53,6 +55,8 @@ check:
 	blood lint custom
 	blood lint game_starter
 	blood lint review
+	blood lint inspect
+	blood lint editor
 
 test: check
 	BLOOD_NO_VERDICT_CACHE=1 blood test --release --offline

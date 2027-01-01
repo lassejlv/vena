@@ -3,7 +3,7 @@
 Build and change [level files](levels.md) by hand. The editor opens the level of any game, and writes the same file you would write in a text editor.
 
 ```sh
-blood build editor.main --release --opt 3 -o build/editor
+make build                             # or: blood build editor.main --release --opt 3 -o build/editor
 ./build/editor examples/vigil/assets/levels/vigil/ruin.level.json --game ./build/vigil
 ./build/editor new.level.json          # a new level, which has no file until you save
 ```
@@ -31,13 +31,14 @@ Everything is on screen. Rest the pointer on a button to see what it does and it
 | Line up | With Objects on, faces and middles catch those of other objects nearby |
 | Arrow keys | Move by one step. Shift and up or down for height |
 | Add | A. Shapes come with a body around them. A copy of a mesh that is in use gets the same material and body |
-| Copy, remove | Ctrl D, Backspace. What hangs on an object goes with it |
+| Copy in place, remove | Ctrl D, Delete or Backspace. What hangs on an object goes with it |
+| Clipboard | Ctrl C, X and V. Objects take their meshes, materials and prefabs along into another level. A name that is taken there keeps what it has |
 | Hide, lock | H, L, or the words in the list. Shift H shows everything. Neither is saved in the level |
 | Undo, redo | Ctrl Z, Ctrl Shift Z. A whole drag is one step |
 | Save | Ctrl S |
 | Size of everything on screen | Ctrl minus, Ctrl plus |
 
-These are also the keys on a Mac, with Control and not Command. Keys go by their place on a US keyboard. In names and numbers the key for `/` writes a dash, where many other keyboards have it.
+On a Mac, press Command instead of Ctrl. Shortcuts go by their place on a US keyboard. Text is what your own keyboard writes. The level's name and the search take any letter, while ids take `a-z`, `A-Z`, `0-9`, dot, dash and underscore, as the file does. In a field, Ctrl A, C, X and V work on its text.
 
 The right side holds the values of what is picked, or of all that are picked at once. Enter keeps a value, Tab goes on, Esc leaves it. With nothing picked it holds the level's name and its settings. Materials, meshes, prefabs and areas are under Assets.
 
@@ -69,7 +70,7 @@ let kit: vena.EditKit<Game> = vena.EditKit {
     title: "Orbit",
     roles: [vena.EditRole { role: "goal", label: "Way out", note: "one in each level" }],
     place: .Some(stand_at),      // fn(mut vena.App<Game>, vena.Vec3, f32), for Shift P
-    escape: false,               // the game uses Esc itself, so Ctrl P leads back
+    escape: false,               // the game uses Esc itself, so Ctrl P, or Command P, leads back
 }
 let editor = vena.Editor.open(path, vena.edit_recovery_path(path))?
 let said = vena.edit_level(move editor, kit, rules, vena.EditWindow {}, { path => try open_game(path) })?
