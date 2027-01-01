@@ -100,7 +100,7 @@ priv fn read_choice(path: str) -> Option<str> needs { std.sys.Fs } fails { vena.
 
 priv fn save_choices(actions: vena.Actions, settings: vena.Settings, controls: str, path: str) needs { std.sys.Fs } fails { vena.EngineError } {
     try {
-        let folder = std.path.parent(controls) catch { std.NotFound {} => "." }
+        let folder = std.path.parent_in(std.path.host_flavor(),controls) catch { std.NotFound {} => "." }
         std.sys.Fs.make_dir_all(folder)?
         std.sys.Fs.write_atomic(controls,actions.save())?
         std.sys.Fs.write_atomic(path,settings.save())?

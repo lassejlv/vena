@@ -40,7 +40,7 @@ priv fn read_mark(path: str) -> Option<FileMark> needs { std.sys.Fs } {
     .Some(file_mark(bytes))
 }
 
-priv fn level_folder(path: str) -> str { if std.path.parent_view(path) is .Some(folder) { folder.to_owned() } else { "" } }
+priv fn level_folder(path: str) -> str { if std.path.parent_view_in(std.path.host_flavor(),path) is .Some(folder) { folder.to_owned() } else { "" } }
 
 // Keep what is known about files that stay on the list. New ones start from
 // their stamp now, and settle covers a write that races this read.
