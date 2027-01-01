@@ -18,10 +18,10 @@ priv enum PlaceState { Unknown, Wanted, Placed, Never }
 
 /// Where a mesh is: its page, its first point there, and its indices.
 @derive(Copy)
-priv struct Place { state: PlaceState = .Unknown, page: u64 = 0, point: u64 = 0, first: u64 = 0, count: u64 = 0 }
+priv struct PackPlace { state: PlaceState = .Unknown, page: u64 = 0, point: u64 = 0, first: u64 = 0, count: u64 = 0 }
 
 @derive(Copy)
-priv struct Page {
+priv struct PackPage {
     points: u64 = 0, indices: u64 = 0,
     /// Room for points and indices, and how much of it is taken.
     point_room: u64 = 0, index_room: u64 = 0, points_taken: u64 = 0, indices_taken: u64 = 0,
@@ -31,12 +31,12 @@ priv struct Page {
 
 /// A mesh on its way into a page: where its points and indices are in the scratch lists.
 @derive(Copy)
-priv struct PackItem { place: Place, points: (u64,u64), indices: (u64,u64) }
+priv struct PackItem { place: PackPlace, points: (u64,u64), indices: (u64,u64) }
 
 priv struct Packs {
-    pages: Vec<Page> = [],
+    pages: Vec<PackPage> = [],
     // By mesh: the store's own, and the level's after them.
-    own: Vec<Place> = [], level: Vec<Place> = [],
+    own: Vec<PackPlace> = [], level: Vec<PackPlace> = [],
     // The store and level that the places are for, and how many meshes come before the level's.
     identity: u64 = 0, generation: u64 = 0, base: u64 = 0,
     wanted: Vec<u64> = [],
@@ -57,7 +57,7 @@ priv fn free_pages(mut r: Renderer, all: bool) needs { Platform } {
         if p.points == 0 || !(all || p.level) { continue }
         gfx_free_buffer(r.gfx,p.points)
         gfx_free_buffer(r.gfx,p.indices)
-        r.packs.pages[i] = Page {}
+        r.packs.pages[i] = PackPage {}
     }
 }
 
@@ -87,18 +87,18 @@ priv fn follow_store(mut r: Renderer, assets: Assets) needs { Platform } {
     r.packs.identity = assets.identity
     r.packs.generation = assets.bank.generation
     r.packs.base = assets.meshes.len()
-    while r.packs.own.len() < assets.meshes.len() { r.packs.own.push(Place {}) }
-    while r.packs.level.len() < assets.bank.meshes.len() { r.packs.level.push(Place {}) }
+    while r.packs.own.len() < assets.meshes.len() { r.packs.own.push(PackPlace {}) }
+    while r.packs.level.len() < assets.bank.meshes.len() { r.packs.level.push(PackPlace {}) }
 }
 
 @inline(always)
-priv fn place_state(p: Packs, mesh: u64) -> Place { if mesh < p.base { p.own[mesh] } else { p.level[mesh-p.base] } }
+priv fn place_state(p: Packs, mesh: u64) -> PackPlace { if mesh < p.base { p.own[mesh] } else { p.level[mesh-p.base] } }
 @inline(always)
-priv fn place_of(p: Packs, mesh: u64) -> Option<Place> {
+priv fn place_of(p: Packs, mesh: u64) -> Option<PackPlace> {
     let at = place_state(p,mesh)
     if at.state == .Placed { .Some(at) } else { .None }
 }
-priv fn set_place(mut p: Packs, mesh: u64, at: Place) {
+priv fn set_place(mut p: Packs, mesh: u64, at: PackPlace) {
     if mesh < p.base { p.own[mesh] = at } else { p.level[mesh-p.base] = at }
 }
 
@@ -134,7 +134,7 @@ priv fn find_page(mut r: Renderer, level: bool, points: u64, indices: u64) -> u6
         if p.points_taken+points <= p.point_room && p.indices_taken+indices <= p.index_room { return i }
     }
     let share = if first { PAGE_SHARE } else { 1u64 }
-    let page = Page { point_room: PAGE_POINTS/share, index_room: PAGE_INDICES/share, level }
+    let page = PackPage { point_room: PAGE_POINTS/share, index_room: PAGE_INDICES/share, level }
     page.points = gfx_room(r.gfx,page.point_room*16,false)?
     page.indices = gfx_room(r.gfx,page.index_room*4,true) catch {
         e => {
@@ -157,18 +157,18 @@ priv fn fill_packs(mut r: Renderer, assets: Assets) -> bool needs { Platform } f
         let mesh = r.packs.wanted[n]
         let m: view Mesh = mesh_at(assets,mesh)
         if (r.packs.points.len()+m.vertices.len())*16+(r.packs.indices.len()+m.indices.len())*4 > PACK_BUDGET {
-            set_place(mut r.packs,mesh,Place {})
+            set_place(mut r.packs,mesh,PackPlace {})
             r.packs.loose = true
             continue
         }
         let page = find_page(mut r,mesh >= r.packs.base,m.vertices.len(),m.indices.len()) catch {
             e => {
-                for k in n..r.packs.wanted.len() { let missing = r.packs.wanted[k]; set_place(mut r.packs,missing,Place {}) }
+                for k in n..r.packs.wanted.len() { let missing = r.packs.wanted[k]; set_place(mut r.packs,missing,PackPlace {}) }
                 fail e
             },
         }
         let p = r.packs.pages[page]
-        let place = Place { state: .Placed, page, point: p.points_taken, first: p.indices_taken, count: m.indices.len() }
+        let place = PackPlace { state: .Placed, page, point: p.points_taken, first: p.indices_taken, count: m.indices.len() }
         r.packs.pages[page].points_taken += m.vertices.len()
         r.packs.pages[page].indices_taken += m.indices.len()
         r.packs.items.push(PackItem { place, points: (r.packs.points.len(),m.vertices.len()), indices: (r.packs.indices.len(),m.indices.len()) })
