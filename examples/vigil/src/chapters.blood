@@ -5,7 +5,7 @@ namespace vigil
 
 /// The only thing that is worth saving. Names from the level files and numbers,
 /// never an entity or a half-finished swing.
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct Progress {
     chapter: str = "ruin",
     /// The last lantern, or empty for the start of the chapter.
@@ -19,13 +19,13 @@ pub struct Progress {
     defeats: u64 = 0,
 }
 
-pub struct Chapter { name: str, level: str, file: str }
+pub struct ChapterFile { name: str, level: str, file: str }
 
 /// In order. The level is the id in the file.
-priv const CHAPTERS: [Chapter; 3] = [
-    Chapter { name: "ruin", level: "vigil", file: "ruin.level.json" },
-    Chapter { name: "cistern", level: "cistern", file: "cistern.level.json" },
-    Chapter { name: "crown", level: "crown", file: "crown.level.json" },
+priv const CHAPTERS: [ChapterFile; 3] = [
+    ChapterFile { name: "ruin", level: "vigil", file: "ruin.level.json" },
+    ChapterFile { name: "cistern", level: "cistern", file: "cistern.level.json" },
+    ChapterFile { name: "crown", level: "crown", file: "crown.level.json" },
 ]
 
 pub fn chapter_of(level: str) -> Option<u64> { CHAPTERS.find_index({ c => c.level == level }) }
