@@ -4,6 +4,7 @@ test "SDL physical letters, number, arrow, tab and escape scan codes" {
     assert sdl_key(4) == .Some(.A) && sdl_key(26) == .Some(.W)
     assert sdl_key(30) == .Some(.One) && sdl_key(39) == .Some(.Zero)
     assert sdl_key(82) == .Some(.Up) && sdl_key(41) == .Some(.Escape) && sdl_key(43) == .Some(.Tab)
+    assert sdl_key(76) == .Some(.Delete) && sdl_key(42) == .Some(.Backspace) && sdl_key(227) == .Some(.Command)
     assert sdl_key(0) is .None
 }
 

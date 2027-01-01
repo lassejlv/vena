@@ -79,6 +79,7 @@ priv fn scene_note(mut w: World, text: str, now: u64) {
 }
 
 priv fn scene_keys(mut w: World, input: Input, now: u64) needs { std.sys.Fs } {
+    if w.typing.wanted { return }
     let shift = input.down(.Shift)
     if input.just_pressed(.H) { w.scene.screen.panel = !w.scene.screen.panel }
     if input.just_pressed(.J) {

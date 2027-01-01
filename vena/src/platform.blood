@@ -446,6 +446,17 @@ pub extern service Platform {
     @objc("activeProcessorCount") fn processors(process: Id) -> u64
     fn sdl_processors() -> i32 = "SDL_GetNumLogicalCPUCores"
 
+    // Text from the keyboard, and the clipboard
+    fn start_text(win: u64) -> bool = "SDL_StartTextInput"
+    fn stop_text(win: u64) -> bool = "SDL_StopTextInput"
+    fn sdl_copy(@ptr text: [u8]) -> bool = "SDL_SetClipboardText"
+    fn sdl_paste() -> u64 = "SDL_GetClipboardText"
+    @objc_class("NSPasteboard") fn pasteboard_class() -> Id
+    @objc("generalPasteboard") fn pasteboard(cls: Id) -> Id
+    @objc("clearContents") fn clear_board(board: Id) -> i64
+    @objc("setString:forType:") fn write_board(board: Id, text: Id, kind: Id) -> bool
+    @objc("stringForType:") fn read_board(board: Id, kind: Id) -> Option<Id>
+
     // Sound: the Mac's output, and files that are read while they play.
     fn new_queue(format: SoundFormat, done: u64, context: u64, runloop: u64, mode: u64, flags: u32, mut queue: u64) -> i32 = "AudioQueueNewOutput"
     fn queue_buffer(queue: u64, size: u32, mut buffer: u64) -> i32 = "AudioQueueAllocateBuffer"

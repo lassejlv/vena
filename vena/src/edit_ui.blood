@@ -50,6 +50,13 @@ priv struct EditUi {
     down: bool = false,
     wheel: f32 = 0.0,
     input: Input = Input {},
+    /// What came from the keyboard and the clipboard, and what goes to it. The editor carries it to the window.
+    typed: str = "",
+    pasted: Option<str> = .None,
+    copies: Option<str> = .None,
+    asks: bool = false,
+    /// The key that shortcuts are pressed with.
+    command: Key = .Control,
     clock: f32 = 0.0,
     /// How long the key that repeats has been down.
     priv held: f32 = 0.0,
@@ -114,7 +121,7 @@ priv fn ui_begin(mut ui: EditUi, mut hud: Hud, input: Input, dt: f32) {
     if ui.typing is .Some(t) {
         typing = true
         let next = EditTyping {at:t.at.clone(),text:t.text.clone(),first:t.first.clone(),caret:t.caret,mark:t.mark,letters:t.letters,rect:t.rect}
-        ui_keys(mut next,input,again)
+        ui_keys(mut ui,mut next,input,again)
         // A search runs while it is typed.
         if next.at.section == "ui" && next.text != t.text { ui.events.push(.Set {at:next.at.clone(),text:next.text.clone()}) }
         ui.typing = .Some(move next)
@@ -124,7 +131,7 @@ priv fn ui_begin(mut ui: EditUi, mut hud: Hud, input: Input, dt: f32) {
 
 /// Whether the keys that repeat count once more. They wait first and then go quickly.
 priv fn ui_again(mut ui: EditUi, input: Input, dt: f32) -> bool {
-    let holds = input.down(.Backspace) || input.down(.Left) || input.down(.Right) || input.down(.Up) || input.down(.Down)
+    let holds = input.down(.Backspace) || input.down(.Delete) || input.down(.Left) || input.down(.Right) || input.down(.Up) || input.down(.Down)
     let before = ui.held
     ui.held = if holds { ui.held+dt } else { 0.0 }
     ui.held > 0.4 && (ui.held/0.04).floor() != (before/0.04).floor()
@@ -135,67 +142,68 @@ priv fn ui_type(mut ui: EditUi, at: EditRef, text: str, letters: EditLetters) {
     ui.typing = .Some(EditTyping {at:at.clone(),text:text.clone(),first:text.clone(),caret:text.len(),letters})
 }
 
-/// What a key writes. Keys are known by their place on a US keyboard. A Danish
-/// one has its dash where the slash is, and neither names nor numbers use a slash.
-priv fn ui_letter(key: Key, shift: bool, letters: EditLetters) -> str {
-    let names = "abcdefghijklmnopqrstuvwxyz"
-    let n = key_bit(key).trailing_zeros()
-    if n < 26 {
-        let low = names[n..n+1].clone()
-        if letters == .Number { return if low == "e" { low } else { "" } }
-        if letters == .Color && n > 5 { return "" }
-        return if shift { std.text.upper(low) } else { low }
+/// What a field takes of a letter. A comma in a number is a point, as many people write it.
+priv fn ui_letter(c: u32, letters: EditLetters) -> Option<u32> {
+    let digit = c >= '0' && c <= '9'
+    let low = (c >= 'a' && c <= 'z')
+    let high = (c >= 'A' && c <= 'Z')
+    let good = match letters {
+        .Any => typed_letter(c),
+        .Name => digit || low || high || c == '-' || c == '_' || c == '.',
+        .Color => digit || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == '#',
+        .Number => digit || c == '-' || c == '.' || c == ',' || c == 'e' || c == 'E',
     }
-    if n < 36 {
-        let digits = "0123456789"
-        if !shift { return digits[n-26..n-25].clone() }
-        let marks = ")!@#$$%^&*("
-        return if letters == .Any || (letters == .Color && n == 29) { marks[n-26..n-25].clone() } else { "" }
+    if !good { return .None }
+    .Some(if letters == .Number && c == ',' { '.' } else { c })
+}
+priv fn ui_insert(mut t: EditTyping, text: str) {
+    let out = ""
+    for c in text.chars() {
+        if t.text.len()+out.len() >= 200 { break }
+        if ui_letter(c,t.letters) is .Some(letter) { std.text.push_char(mut out,std.text.Char(letter)) }
     }
-    match key {
-        .Minus => if shift && letters != .Number { "_" } else { "-" },
-        .Slash => if letters == .Any { if shift { "?" } else { "/" } } else if shift && letters != .Number { "_" } else { "-" },
-        .Period => ".",
-        .Comma => if letters == .Number { "." } else if letters == .Any { "," } else { "" },
-        .Space => if letters == .Any { " " } else { "" },
-        .Semicolon => if letters == .Any { if shift { ":" } else { ";" } } else { "" },
-        .Quote => if letters == .Any { if shift { "\"" } else { "'" } } else { "" },
-        .Equals => if letters == .Any { if shift { "+" } else { "=" } } else { "" },
-        _ => "",
-    }
+    if !out.is_empty() { ui_write(mut t,out) }
 }
 
-priv const EDIT_KEYS: [Key;47] = [.A,.B,.C,.D,.E,.F,.G,.H,.I,.J,.K,.L,.M,.N,.O,.P,.Q,.R,.S,.T,.U,.V,.W,.X,.Y,.Z,
-    .Zero,.One,.Two,.Three,.Four,.Five,.Six,.Seven,.Eight,.Nine,.Space,.Minus,.Equals,.Semicolon,.Quote,.Comma,.Period,.Slash,.LeftBracket,.RightBracket,.Backslash]
-
-priv fn ui_keys(mut t: EditTyping, input: Input, again: bool) {
+/// What was typed and pasted, and the keys that do something else. Every letter of the
+/// text counts, also of a key that repeats. The caret's keys go by their place.
+priv fn ui_keys(mut ui: EditUi, mut t: EditTyping, input: Input, again: bool) {
     let shift = input.down(.Shift)
-    if input.down(.Control) {
+    let (from,to) = (std.num.min(t.caret,t.mark),std.num.max(t.caret,t.mark))
+    // Control and Alt together are AltGr, which writes letters on many keyboards.
+    if input.down(ui.command) && !input.down(.Alt) {
         if input.just_pressed(.A) {
             t.mark = 0
             t.caret = t.text.len()
         }
-        return
+        let cuts = input.just_pressed(.X)
+        if (cuts || input.just_pressed(.C)) && from != to {
+            ui.copies = .Some(t.text[from..to].clone())
+            if cuts { ui_write(mut t,"") }
+        }
+        if input.just_pressed(.V) { ui.asks = true }
+    } else {
+        if input.just_pressed(.Left) || (again && input.down(.Left)) {
+            t.caret = if from != to && !shift { from } else if t.caret > 0 { t.text.floor_char_boundary(t.caret-1) } else { 0 }
+            if !shift { t.mark = t.caret }
+        }
+        if input.just_pressed(.Right) || (again && input.down(.Right)) {
+            t.caret = if from != to && !shift { to } else { ui_next_letter(t.text,t.caret) }
+            if !shift { t.mark = t.caret }
+        }
+        if input.just_pressed(.Up) { t.caret = 0; if !shift { t.mark = 0 } }
+        if input.just_pressed(.Down) { t.caret = t.text.len(); if !shift { t.mark = t.caret } }
+        if input.just_pressed(.Backspace) || (again && input.down(.Backspace)) {
+            if t.caret == t.mark && t.caret > 0 { t.mark = t.text.floor_char_boundary(t.caret-1) }
+            ui_write(mut t,"")
+        }
+        if input.just_pressed(.Delete) || (again && input.down(.Delete)) {
+            if t.caret == t.mark { t.mark = ui_next_letter(t.text,t.caret) }
+            ui_write(mut t,"")
+        }
     }
-    let (from,to) = (std.num.min(t.caret,t.mark),std.num.max(t.caret,t.mark))
-    if input.just_pressed(.Left) || (again && input.down(.Left)) {
-        t.caret = if from != to && !shift { from } else if t.caret > 0 { t.text.floor_char_boundary(t.caret-1) } else { 0 }
-        if !shift { t.mark = t.caret }
-    }
-    if input.just_pressed(.Right) || (again && input.down(.Right)) {
-        t.caret = if from != to && !shift { to } else { ui_next_letter(t.text,t.caret) }
-        if !shift { t.mark = t.caret }
-    }
-    if input.just_pressed(.Up) { t.caret = 0; if !shift { t.mark = 0 } }
-    if input.just_pressed(.Down) { t.caret = t.text.len(); if !shift { t.mark = t.caret } }
-    if input.just_pressed(.Backspace) || (again && input.down(.Backspace)) {
-        if t.caret == t.mark && t.caret > 0 { t.mark = t.text.floor_char_boundary(t.caret-1) }
-        ui_write(mut t,"")
-    }
-    for k in EDIT_KEYS { if input.just_pressed(k) {
-        let s = ui_letter(k,shift,t.letters)
-        if !s.is_empty() && t.text.len() < 200 { ui_write(mut t,s) }
-    } }
+    ui_insert(mut t,ui.typed)
+    if std.mem.replace(mut ui.pasted,.None) is .Some(text) { ui_insert(mut t,text) }
 }
 priv fn ui_next_letter(text: str, at: u64) -> u64 {
     let i = std.num.min(at+1,text.len())
@@ -350,7 +358,7 @@ priv fn ui_popup(mut ui: EditUi, mut hud: Hud) {
     let fresh = pop.fresh
     pop.fresh = false
     let typed = EditTyping {at:pop.at.clone(),text:pop.query.clone(),first:"",caret:pop.query.len(),mark:pop.query.len(),letters:.Any}
-    if !input.just_pressed(.Left) && !input.just_pressed(.Right) && !input.just_pressed(.Up) && !input.just_pressed(.Down) { ui_keys(mut typed,input,false) }
+    if !input.just_pressed(.Left) && !input.just_pressed(.Right) && !input.just_pressed(.Up) && !input.just_pressed(.Down) { ui_keys(mut ui,mut typed,input,false) }
     if typed.text != pop.query {
         pop.query = typed.text.clone()
         pop.row = 0
@@ -413,6 +421,9 @@ priv fn ui_popup(mut ui: EditUi, mut hud: Hud) {
     pop.options.truncate(own)
     ui.popup = .Some(move pop)
 }
+
+/// The name of the key that shortcuts are pressed with.
+priv fn ui_command(ui: EditUi) -> str { if ui.command == .Command { "Cmd" } else { "Ctrl" } }
 
 /// What a button does, once the pointer has rested on it for a moment.
 priv fn ui_tip(mut ui: EditUi, mut hud: Hud) {

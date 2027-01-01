@@ -23,6 +23,7 @@ pub fn Editor.open(file: str, recovery: str) -> Editor needs { std.sys.Fs } fail
         doc = Scene.decode(text) catch { EngineError {message} => fail EngineError {message:"$path: $message"} }
     }
     let ed = Editor {session:EditSession.new(move doc,text),path,recovery:recovery.clone()}
+    ed.ui.command = shortcut_key()
     watch_files(mut ed.files,scene_files(ed.path,ed.session.doc,.None))
     if edit_recovered(ed) is .Some(level) && level != text { ed.question = .Recovered {level} }
     ed

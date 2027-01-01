@@ -11,6 +11,9 @@ pub struct Window {
     exit_on_escape: bool = true,
     /// J, K, L and H control the open level in run_live.
     level_keys: bool = true,
+    /// On a Mac, a key pressed with Command reaches the game too. Command Q and W
+    /// always close the window.
+    command_keys: bool = false,
     frame_limit: u64 = 0,
     graphics: Graphics = Graphics {},
 }

@@ -156,7 +156,7 @@ priv fn edit_role_label(ed: Editor, role: str) -> str {
     role.clone()
 }
 
-/// A click picks one, Shift all from there to here, Control one more. Twice looks at it.
+/// A click picks one, Shift all from there to here, Control or Command one more. Twice looks at it.
 priv fn edit_click_row(mut ed: Editor, id: str, at: u64) {
     ed.asset = .None
     let input = ed.ui.input
@@ -168,7 +168,7 @@ priv fn edit_click_row(mut ed: Editor, id: str, at: u64) {
                 if !ed.session.view.picked.contains(next) { ed.session.view.picked.push(next) }
             }
         }
-    } else { ed.session.pick(id,input.down(.Control)) }
+    } else { ed.session.pick(id,input.down(ed.ui.command)) }
     ed.picked_last = id.clone()
     if ed.clicked == id && ed.ui.clock-ed.clicked_at < 0.4 { ed.ui.events.push(.Do("frame")) }
     ed.clicked = id.clone()
@@ -230,7 +230,7 @@ priv fn edit_bar(mut ed: Editor, mut hud: Hud) {
     if ui_next_button(mut ed.ui,mut hud,mut x,y,"axes",label:if ed.own_axes { "Own axes" } else { "World axes" },tip:"Handles along the world or along the object   X") { ed.ui.events.push(.Do("axes")) }
     x += 12.0
     let at = x
-    if ui_next_button(mut ed.ui,mut hud,mut x,y,"step",label:if ed.snap.grid { "Grid ${ui_number(ed.snap.step)}" } else { "Grid off" },on:ed.snap.grid,tip:"Steps to move in. G turns them on and off, Ctrl does while you drag") {
+    if ui_next_button(mut ed.ui,mut hud,mut x,y,"step",label:if ed.snap.grid { "Grid ${ui_number(ed.snap.step)}" } else { "Grid off" },on:ed.snap.grid,tip:"Steps to move in. G turns them on and off, ${ui_command(ed.ui)} does while you drag") {
         ed.ui.events.push(.Choose {at:EditRef {section:"ui",path:"step"},under:v4(at,y,x-at,EDIT_ROW)})
     }
     if ui_next_button(mut ed.ui,mut hud,mut x,y,"surfaces",label:"Surfaces",on:ed.snap.surfaces,tip:"The middle handle puts things on what the pointer is on") { ed.ui.events.push(.Do("surfaces")) }
@@ -240,9 +240,9 @@ priv fn edit_bar(mut ed: Editor, mut hud: Hud) {
     let right = ed.ui.width-8.0
     let ends: [(str,str,str,bool,bool);5] = [
         ("play","Play","Play the level as it is now   P,  or from here  Shift P",false,false),
-        ("save","Save","Save   Ctrl S",!ed.session.dirty(),false),
-        ("redo","Redo",if ed.session.redo_label() is .Some(l) { "$l   Ctrl Shift Z" } else { "Nothing to do again" },ed.session.redo_label() is .None,false),
-        ("undo","Undo",if ed.session.undo_label() is .Some(l) { "$l   Ctrl Z" } else { "Nothing to undo" },ed.session.undo_label() is .None,false),
+        ("save","Save","Save   ${ui_command(ed.ui)} S",!ed.session.dirty(),false),
+        ("redo","Redo",if ed.session.redo_label() is .Some(l) { "$l   ${ui_command(ed.ui)} Shift Z" } else { "Nothing to do again" },ed.session.redo_label() is .None,false),
+        ("undo","Undo",if ed.session.undo_label() is .Some(l) { "$l   ${ui_command(ed.ui)} Z" } else { "Nothing to undo" },ed.session.undo_label() is .None,false),
         ("light",if ed.stage.even { "Even light" } else { "Level light" },"Light of the editor, or with the areas of the level",false,false),
     ]
     for (name,label,tip,off,_on) in ends {

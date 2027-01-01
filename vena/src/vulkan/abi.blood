@@ -96,10 +96,10 @@ priv struct SamplerBinding { texture: u64, sampler: u64 }
 @repr(C) @derive(Copy)
 priv struct AudioSpec { format: u32 = 0x8120, channels: i32 = 2, rate: i32 = 48000 }
 
-priv fn read_c_string(addr: u64) -> str needs { Platform } {
+priv fn read_c_string(addr: u64, most: u64 = 65536) -> str needs { Platform } {
     if addr == 0 { return "" }
     let size = Platform.c_length(addr)
-    if size == 0 || size > 65536 { return "" }
+    if size == 0 || size > most { return "" }
     let data = Vec.zeroed_u8(size)
     let _ = Platform.copy_pixels(mut data,addr,size)
     data.into_str_lossy()

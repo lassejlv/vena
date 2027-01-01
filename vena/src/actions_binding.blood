@@ -1,12 +1,13 @@
 namespace vena
 
-priv const ALL_KEYS: [Key; 62] = [
+// Without Command, which belongs to the system.
+priv const ALL_KEYS: [Key; 63] = [
     .A, .B, .C, .D, .E, .F, .G, .H, .I, .J, .K, .L, .M, .N, .O, .P, .Q, .R, .S, .T, .U, .V, .W, .X, .Y, .Z,
     .Zero, .One, .Two, .Three, .Four, .Five, .Six, .Seven, .Eight, .Nine,
     .Left, .Right, .Down, .Up, .Space, .Escape, .Return, .Shift, .Tab,
     .MouseLeft, .MouseRight, .MouseMiddle,
     .Control, .Alt, .Backspace, .Minus, .Equals, .LeftBracket, .RightBracket, .Backslash,
-    .Semicolon, .Quote, .Backquote, .Comma, .Period, .Slash,
+    .Semicolon, .Quote, .Backquote, .Comma, .Period, .Slash, .Delete,
 ]
 priv const ALL_PAD_BUTTONS: [PadButton; 24] = [
     .South, .East, .West, .North, .Back, .Start,

@@ -105,6 +105,8 @@ pub struct World {
     /// Hide the pointer and hold it while the window has focus. Movement keeps
     /// arriving as input.dx and dy, and input.x and y stay where they were.
     capture_pointer: bool = false,
+    /// What the person types and the clipboard, see typing.blood. Only for the screen.
+    typing: Typing = Typing {},
     /// The fixed ticks stand still, behind a title or a pause. Update and
     /// PostUpdate go on, and nothing pressed meanwhile reaches a tick.
     hold: bool = false,

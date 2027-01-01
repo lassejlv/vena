@@ -281,7 +281,7 @@ test "every control has its own bit and a name that reads back" {
         assert Control.parse(Control.Pad(b).name()) == .Some(.Pad(b))
     }
     for m in ALL_MOTIONS { assert Control.parse(Control.Motion(m).name()) == .Some(.Motion(m)) }
-    assert keys == (1u64 << 62)-1 && buttons == (1u32 << 24)-1
+    assert keys == (1u64 << 63)-1 && key_bit(.Command) == 1u64 << 63 && buttons == (1u32 << 24)-1
     assert Control.Pad(.South).name() == "PadSouth" && Control.Key(.MouseLeft).name() == "MouseLeft" && Control.Motion(.WheelUp).name() == "WheelUp"
 }
 

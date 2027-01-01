@@ -232,6 +232,12 @@ priv fn edit_do(mut ed: Editor, mut w: World, name: str) needs { std.sys.Fs } {
         "copy" => if !ids.is_empty() {
             if edit_act(mut ed,mut w,"Copy $count",{ doc, view => view.picked = edit_duplicate(mut doc,ids) }) { edit_tell(mut ed,"Copied in place. Drag a handle to move the copy",false) }
         },
+        "clip.copy" | "clip.cut" => if !ids.is_empty() {
+            ed.ui.copies = .Some(std.json.encode(edit_clip(ed.session.doc,ids)))
+            let did = name == "clip.copy" || edit_act(mut ed,mut w,"Cut $count",{ doc, _view => edit_delete(mut doc,ids) })
+            if did { edit_tell(mut ed,"${if name == "clip.copy" { "Copied" } else { "Cut" }} $count",false) }
+        },
+        "clip.paste" => ed.ui.asks = true,
         "remove" => {
             if ed.asset is .Some(at) {
                 let gone = at.clone()
@@ -273,6 +279,20 @@ priv fn edit_do(mut ed: Editor, mut w: World, name: str) needs { std.sys.Fs } {
                 let _ = edit_act(mut ed,mut w,"Remove the setting $key",{ doc, _view => doc.settings.retain { s => s.key != key } })
             }
         },
+    }
+}
+
+/// Objects from the clipboard, from this level or another one. They keep their place.
+priv fn edit_paste(mut ed: Editor, mut w: World, text: str) needs { std.sys.Fs } {
+    let clip = std.json.decode<EditClip>(text) catch { std.json.Bad {..} => {
+        edit_tell(mut ed,"There are no objects on the clipboard",false)
+        return
+    } }
+    let count = clip.objects.len()
+    let what = if count == 1 { clip.objects[0].id.clone() } else { "$count objects" }
+    if edit_act(mut ed,mut w,"Paste $what",{ doc, view => view.picked = edit_put_clip(mut doc,clip) }) {
+        ed.asset = .None
+        edit_tell(mut ed,"Pasted in the same place. Drag a handle to move it",false)
     }
 }
 

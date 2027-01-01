@@ -184,6 +184,63 @@ priv fn edit_duplicate(mut doc: Scene, ids: [str]) -> Vec<str> {
     out
 }
 
+/// Objects on the clipboard, as text, with what they are made of.
+@derive(std.Json)
+priv struct EditClip {
+    vena_objects: u64 = 1,
+    meshes: Vec<SceneMesh>,
+    materials: Vec<SceneMaterial>,
+    prefabs: Vec<ScenePrefab>,
+    /// What hung on something that is not here stands free, and its old parent is noted.
+    objects: Vec<SceneObject>,
+    parents: Vec<str>,
+}
+
+priv fn edit_clip(doc: Scene, ids: [str]) -> EditClip {
+    let free = doc.clone()
+    let rows = edit_family(doc,ids)
+    let names = [doc.objects[i].id.clone() for i in rows]
+    let parents = [if names.contains(doc.objects[i].parent) { "" } else { doc.objects[i].parent.clone() } for i in rows]
+    for k in 0..rows.len() { if !parents[k].is_empty() { edit_set_parent(mut free,names[k],"") } }
+    let objects = [free.objects[i].clone() for i in rows]
+    EditClip {
+        meshes:[m.clone() for m in doc.meshes if objects.any({ o => o.mesh == m.id })],
+        materials:[m.clone() for m in doc.materials if objects.any({ o => o.material == m.id })],
+        prefabs:[p.clone() for p in doc.prefabs if objects.any({ o => o.prefab == p.id })],
+        objects,parents,
+    }
+}
+
+/// Add them under free names. What the level already has under a name is used as it is,
+/// and ties to objects that this level does not have are cut. Gives those that hang on no other.
+priv fn edit_put_clip(mut doc: Scene, clip: EditClip) -> Vec<str> {
+    for m in clip.meshes { if !doc.meshes.any({ x => x.id == m.id }) { doc.meshes.push(m.clone()) } }
+    for m in clip.materials { if !doc.materials.any({ x => x.id == m.id }) { doc.materials.push(m.clone()) } }
+    for p in clip.prefabs { if !doc.prefabs.any({ x => x.id == p.id }) { doc.prefabs.push(p.clone()) } }
+    let taken = edit_ids(doc)
+    let names: Map<str,str> = Map.new()
+    for id in taken { names.insert(id.clone(),id.clone()) }
+    for o in clip.objects {
+        let next = edit_free(taken,o.id)
+        taken.push(next.clone())
+        names.insert(o.id.clone(),next)
+    }
+    let tops: Vec<str> = []
+    for o in clip.objects {
+        let copy = o.clone()
+        copy.id = names.lookup(o.id) ?? o.id.clone()
+        copy.parent = names.lookup(o.parent) ?? ""
+        copy.target = names.lookup(o.target) ?? ""
+        if o.hinge is .Some(h) { copy.hinge = if names.lookup(h.anchor) is .Some(post) { .Some(SceneHinge {anchor:post,..h.clone()}) } else { .None } }
+        if copy.parent.is_empty() { tops.push(copy.id.clone()) }
+        doc.objects.push(move copy)
+    }
+    for k in 0..std.num.min(clip.objects.len(),clip.parents.len()) {
+        if !clip.parents[k].is_empty() && doc.find(clip.parents[k]) is .Some(_) { edit_set_parent(mut doc,names.lookup(clip.objects[k].id) ?? "",clip.parents[k]) }
+    }
+    tops
+}
+
 /// Hang an object on another one, or on nothing, without moving it in the world.
 priv fn edit_set_parent(mut doc: Scene, id: str, parent: str) {
     let .Some(i) = doc.find(id) else { return }

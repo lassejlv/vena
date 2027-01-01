@@ -4,15 +4,21 @@ priv const RUIN: str = "examples/vigil/assets/levels/vigil/ruin.level.json"
 priv fn repo_file(path: str) -> str needs { std.sys.Fs } { if std.sys.Fs.exists(path) ?? false { path.clone() } else { "../$path" } }
 
 /// The editor without a window. Frames are a sixtieth of a second.
-priv struct Bench { ed: Editor, w: World, input: Input }
+priv struct Bench { ed: Editor, w: World, input: Input, clipboard: str = "", host: HostText = HostText {} }
 priv fn bench(path: str, recovery: str = "") -> Bench needs { std.sys.Fs } fails { EngineError } {
     let b = Bench {ed:Editor.open(path,recovery)?,w:World.new(),input:Input {aspect:1.6}}
+    // The same keys on every system. Command has a test of its own.
+    b.ed.ui.command = .Control
     b.turn(1)
     b
 }
 priv fn Bench.turn(mut b: Bench, frames: u64) needs { std.sys.Fs } {
     for _i in 0..frames {
+        b.host.on = b.w.typing.wanted
+        give_text(mut b.w,mut b.host)
         b.ed.frame(mut b.w,b.input,1.0/60.0,any_scene)
+        if std.mem.replace(mut b.w.typing.copied,.None) is .Some(text) { b.clipboard = text }
+        if std.mem.replace(mut b.w.typing.asked,false) { b.host.arrived = .Some(b.clipboard.clone()) }
         b.w.propagate()
         b.input.clear_edges()
     }
@@ -55,17 +61,19 @@ priv fn Bench.key(mut b: Bench, k: Key, with: [Key] = []) needs { std.sys.Fs } {
 /// Type into a field by its name and press Enter.
 priv fn Bench.fill(mut b: Bench, name: str, text: str) -> bool needs { std.sys.Fs } {
     if !b.click(name) { return false }
-    for c in text.chars() {
-        for k in EDIT_KEYS {
-            let low = ui_letter(k,false,.Any)
-            if low.len() == 1 && low.byte(0).to_u32() == c {
-                b.key(k)
-                break
-            }
-        }
-    }
+    b.types(text)
     b.key(.Return)
     true
+}
+/// Type letters the way a window passes them on, one in each frame.
+priv fn Bench.types(mut b: Bench, text: str) needs { std.sys.Fs } {
+    b.turn(1)
+    for c in text.chars() {
+        let one = ""
+        std.text.push_char(mut one,std.text.Char(c))
+        host_typed(mut b.host,one)
+        b.turn(1)
+    }
 }
 /// Where a point of the level is on the canvas.
 priv fn Bench.spot(b: Bench, p: Vec3) -> Vec3 { screen_point(edit_gizmos(b.ed,b.w,1.6),p) ?? Vec3 {} }
@@ -200,7 +208,7 @@ test "a level is built from nothing with the pointer and the keys, saved and ope
         assert b.click("option/shape/sphere")
         assert b.object("sphere").position.y == 1.5
         assert b.click("objects/sphere/role")
-        for k in [Key.S,.P,.A,.W,.N] { b.key(k) }
+        b.types("spawn")
         b.key(.Return)
         assert b.object("sphere").role == "spawn"
         b.key(.S,[.Control])
@@ -334,7 +342,10 @@ test "fields refuse what the engine refuses, and nothing changes" {
         // Tab goes on to the next field of the same object, also when it was its name that changed.
         let _ = b.click("row/b")
         let _ = b.click("objects/b/id")
-        for k in [Key.C,.Tab,.Seven,.Return] { b.key(k) }
+        b.types("c")
+        b.key(.Tab)
+        b.types("7")
+        b.key(.Return)
         assert b.object("c").position.x == 7.0
         b.key(.Z,[.Control])
         b.key(.Z,[.Control])
@@ -512,5 +523,138 @@ test "play the level as it is now, and come back to the edit as it was" {
         assert app.world.len() == count && app.world.camera.eye == camera.eye && !app.world.capture_pointer
         assert app.world.scene_entity("b") is .Some(e) && app.world.transforms.get(e) is .Some(t) && t.translation == v3(5.0,6.0,0.0)
         assert app.game.editor.session.undo() is .Some(_) && !app.game.editor.session.dirty()
+    }
+}
+
+test "letters of any keyboard, and what each field takes of them" {
+    provide { std.sys.MemFs } {
+        let b = bench("grotte.level.json")?
+        assert b.fill("level//name","Rødgrød på Ærø, é")
+        assert b.ed.session.doc.name == "Rødgrød på Ærø, é"
+        // An id is for files and code, and takes only what the format allows.
+        assert b.fill("level//id","Æske 1/b_2")
+        assert b.ed.session.doc.id == "ske1b_2"
+        // Keys alone write nothing, so a shortcut leaves no letter behind.
+        let _ = b.click("level//name")
+        b.key(.Q)
+        b.types("ø")
+        assert b.ed.ui.typing is .Some(t) && t.text == "ø"
+        // The keys of a control character or of an arrow on a Mac.
+        b.types("\n\t\u{f700}\u{7f}")
+        assert b.ed.ui.typing is .Some(t) && t.text == "ø"
+        b.key(.Escape)
+        assert !b.w.typing.wanted
+        std.sys.Fs.write_atomic("two.level.json",two_boxes().encode()?)?
+        let two = bench("two.level.json")?
+        let _ = two.click("row/a")
+        assert two.fill("objects/a/position.x","-1,25m") && two.object("a").position.x == -1.25
+    }
+}
+
+test "copy, cut, paste and Delete in a field" {
+    provide { std.sys.MemFs } {
+        let b = bench("grotte.level.json")?
+        let _ = b.fill("level//name","Blå grotte")
+        let _ = b.click("level//name")
+        b.key(.A,[.Control])
+        b.key(.C,[.Control])
+        assert b.clipboard == "Blå grotte"
+        b.key(.Down)
+        b.key(.V,[.Control])
+        assert b.ed.ui.typing is .Some(t) && t.text == "Blå grotteBlå grotte"
+        // Delete takes the letter after the caret, whole.
+        b.key(.Up)
+        b.key(.Right)
+        b.key(.Right)
+        b.key(.Delete)
+        assert b.ed.ui.typing is .Some(t) && t.text == "Bl grotteBlå grotte"
+        b.key(.Right,[.Shift])
+        b.key(.X,[.Control])
+        assert b.clipboard == " " && b.ed.ui.typing is .Some(t) && t.text == "BlgrotteBlå grotte"
+        // Only what fits the field, and never more than it holds.
+        b.clipboard = "en\nlinje"
+        b.key(.V,[.Control])
+        assert b.ed.ui.typing is .Some(t) && t.text == "BlenlinjegrotteBlå grotte"
+        b.clipboard = "æ".repeat(5000)
+        b.key(.V,[.Control])
+        assert b.ed.ui.typing is .Some(t) && t.text.len() <= 201
+        b.key(.Escape)
+        assert b.ed.session.doc.name == "Blå grotte" && b.ed.session.doc.objects.is_empty()
+    }
+}
+
+test "objects go to the clipboard and into another level" {
+    provide { std.sys.MemFs } {
+        let b = bench("one.level.json")?
+        b.ed.session = EditSession.new(two_boxes(),"")
+        b.turn(2)
+        let start = b.ed.session.doc.clone()
+        b.key(.A,[.Control])
+        b.key(.C,[.Control])
+        assert b.ed.session.doc == start
+        b.key(.V,[.Control])
+        b.turn(1)
+        // Beside the old ones, in the same places, as one step.
+        assert b.ed.session.doc.objects.len() == start.objects.len()*2 && b.ed.session.view.picked.len() == start.objects.len()
+        assert b.object("a-2").position == b.object("a").position && b.ed.session.doc.meshes == start.meshes
+        b.key(.Z,[.Control])
+        assert b.ed.session.doc == start
+        // Cut leaves the level, and another level gets what the objects need.
+        b.ed.session.view.picked = ["a"]
+        b.key(.X,[.Control])
+        assert b.ed.session.doc.find("a") is .None && b.ed.session.undo_label() == .Some("Cut a")
+        let other = bench("two.level.json")?
+        other.clipboard = b.clipboard.clone()
+        other.key(.V,[.Control])
+        other.turn(1)
+        assert other.object("a") == start.objects[start.find("a") ?? 99] && other.ed.session.doc.meshes.len() == 1 && other.ed.session.doc.materials.len() == 1
+        // Delete removes them as Backspace does.
+        other.key(.Delete)
+        assert other.ed.session.doc.objects.is_empty()
+        // Other text is no object.
+        other.clipboard = "{}"
+        let was = other.ed.session.doc.clone()
+        other.key(.V,[.Control])
+        other.turn(1)
+        assert other.ed.session.doc == was
+    }
+}
+
+test "what hung on an object that is not copied keeps its place" {
+    let doc = two_boxes()
+    doc.objects[0].position = v3(3.0,1.0,0.0)
+    doc.objects[0].body = .None
+    doc.objects[0].rotation = .Some(edit_turn(v3(0.0,90.0,0.0)))
+    doc.objects[1].body = .None
+    edit_set_parent(mut doc,doc.objects[1].id.clone(),doc.objects[0].id.clone())
+    let id = doc.objects[1].id.clone()
+    let place = edit_matrix(doc,1).w.xyz()
+    let clip = edit_clip(doc,[id])
+    let same = doc.clone()
+    let _ = edit_put_clip(mut same,clip)
+    assert same.objects[2].parent == doc.objects[0].id && edit_matrix(same,2).w.xyz().sub(place).length() < 0.001
+    let blank = edit_blank_level("blank","Blank")
+    let _ = edit_put_clip(mut blank,clip)
+    assert blank.objects[0].parent.is_empty() && edit_matrix(blank,0).w.xyz().sub(place).length() < 0.001
+    blank.validate()?
+}
+
+test "on a Mac shortcuts are pressed with Command" {
+    provide { std.sys.MemFs } {
+        let b = bench("mac.level.json")?
+        b.ed.ui.command = .Command
+        b.ed.session = EditSession.new(two_boxes(),"")
+        b.turn(2)
+        let count = b.ed.session.doc.objects.len()
+        b.key(.A,[.Command])
+        assert b.ed.session.view.picked.len() == count
+        b.key(.D,[.Control])
+        assert b.ed.session.doc.objects.len() == count
+        b.key(.D,[.Command])
+        assert b.ed.session.doc.objects.len() == count*2
+        b.key(.Z,[.Command])
+        assert b.ed.session.doc.objects.len() == count
+        b.key(.S,[.Command])
+        assert !b.ed.session.dirty()
     }
 }

@@ -9,7 +9,7 @@ pub struct EditKit<H> {
     roles: Vec<EditRole> = [],
     /// Put the player at a place, looking along a heading in radians. For playing from here.
     place: Option<fn(mut App<H>, Vec3, f32) -> ()> = .None,
-    /// Escape ends the game. Say no for a game that uses it itself. Ctrl P always does.
+    /// Escape ends the game. Say no for a game that uses it itself. Ctrl P, or Cmd P on a Mac, always does.
     escape: bool = true,
 }
 
@@ -44,7 +44,7 @@ priv fn edit_step_game<H: std.Storable>(mut w: World, mut desk: EditDesk, mut ga
     desk.drawn = game.world.hud.ops.len()
     let middle = game.world.hud.height*ui_aspect(input.aspect)*0.5
     game.world.hud.rect(middle-112.0,game.world.hud.height-34.0,224.0,26.0,color:srgb(EDIT_GROUND),opacity:0.6,radius:9.0)
-    game.world.hud.text(middle,game.world.hud.height-16.0,if desk.escape { "Esc  back to the editor" } else { "Ctrl P  back to the editor" },size:13.0,opacity:0.82,align:.Center)
+    game.world.hud.text(middle,game.world.hud.height-16.0,if desk.escape { "Esc  back to the editor" } else { "${ui_command(desk.editor.ui)} P  back to the editor" },size:13.0,opacity:0.82,align:.Center)
     std.mem.swap(mut w,mut game.world)
 }
 
@@ -113,7 +113,7 @@ priv fn edit_between<H: std.Storable>(mut a: App<EditDesk>, mut games: Vec<App<H
     open: (str) -> Result<App<H>,EngineError> from {}, beside: (mut Editor) -> () from {}) needs { std.sys.Fs } {
     let quiet = input
     if !games.is_empty() {
-        let leave = (input.down(.Control) && input.just_pressed(.P)) || (kit.escape && input.just_pressed(.Escape))
+        let leave = (input.down(a.game.editor.ui.command) && input.just_pressed(.P)) || (kit.escape && input.just_pressed(.Escape))
         // Its own way out leads back here as well.
         if leave || a.world.exit_requested {
             games.clear()
@@ -151,7 +151,7 @@ pub fn edit_level_beside<H: std.Storable>(move editor: Editor, kit: EditKit<H>, 
     let games: Vec<App<H>> = []
     let title = "${kit.title}   ·   ${app.game.editor.session.doc.name}"
     app.game.last = std.perf.now_ns()
-    let result = try run_host(mut app,.{title,width:size.width,height:size.height,show_stats:false,debug_keys:false,exit_on_escape:false,level_keys:false,frame_limit:size.frame_limit}) { a, input =>
+    let result = try run_host(mut app,.{title,width:size.width,height:size.height,show_stats:false,debug_keys:false,exit_on_escape:false,level_keys:false,command_keys:true,frame_limit:size.frame_limit}) { a, input =>
         let now = std.perf.now_ns()
         let dt = (now-a.game.last).to_f64()*0.000000001
         a.game.last = now

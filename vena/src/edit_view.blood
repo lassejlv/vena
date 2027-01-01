@@ -104,7 +104,7 @@ priv fn edit_point(mut ed: Editor, mut w: World, g: Gizmos, aspect: f32) -> Opti
             return .None
         }
         let snap = ed.snap
-        if input.down(.Control) { snap.grid = !snap.grid; snap.objects = false }
+        if input.down(ed.ui.command) { snap.grid = !snap.grid; snap.objects = false }
         let hit: Option<EditHit> = if pull.grip == .Free && snap.surfaces { stage_ray(ed.stage,w,ray,pull.skip) } else { .None }
         edit_follow(mut pull,w.camera,g,ray,hit,ed.stage.boxes,snap,ed.ui.x,ed.ui.y)
         let ids = edit_picked(ed)
@@ -149,7 +149,7 @@ priv fn edit_point(mut ed: Editor, mut w: World, g: Gizmos, aspect: f32) -> Opti
     if input.down(.MouseLeft) { return .None }
     ed.press = .None
     ed.asset = .None
-    let more = input.down(.Shift) || input.down(.Control)
+    let more = input.down(.Shift) || input.down(ed.ui.command)
     if !ed.boxing {
         if edit_under(ed,w,g,aspect) is .Some(i) {
             let id = ed.session.doc.objects[i].id.clone()
@@ -291,17 +291,18 @@ priv fn edit_light(mut w: World, even: bool) {
 priv fn edit_shortcuts(mut ed: Editor, flying: bool) {
     let i = ed.ui.input
     if ed.ui.typing is .Some(_) || ed.ui.popup is .Some(_) || flying || ed.pull is .Some(_) { return }
-    let (shift,control) = (i.down(.Shift),i.down(.Control))
+    let (shift,control) = (i.down(.Shift),i.down(ed.ui.command))
     let act = if control {
         if i.just_pressed(.Z) { if shift { "redo" } else { "undo" } }
         else if i.just_pressed(.Y) { "redo" } else if i.just_pressed(.S) { "save" }
-        else if i.just_pressed(.D) { "copy" } else if i.just_pressed(.A) { "all" }
+        else if i.just_pressed(.D) { "copy" } else if i.just_pressed(.C) { "clip.copy" } else if i.just_pressed(.X) { "clip.cut" }
+        else if i.just_pressed(.V) { "clip.paste" } else if i.just_pressed(.A) { "all" }
         else if i.just_pressed(.Minus) { "smaller" } else if i.just_pressed(.Equals) { "larger" } else { "" }
     } else if i.just_pressed(.W) { "move" } else if i.just_pressed(.E) { "turn" } else if i.just_pressed(.R) { "scale" }
         else if i.just_pressed(.X) { "axes" } else if i.just_pressed(.G) { "grid" } else if i.just_pressed(.F) { "frame" }
         else if i.just_pressed(.H) { if shift { "show.all" } else { "hide" } } else if i.just_pressed(.L) { "lock" }
         else if i.just_pressed(.P) { if shift { "play.here" } else { "play" } }
-        else if i.just_pressed(.Backspace) { "remove" } else if i.just_pressed(.Escape) { "none" } else { "" }
+        else if i.just_pressed(.Backspace) || i.just_pressed(.Delete) { "remove" } else if i.just_pressed(.Escape) { "none" } else { "" }
     if !act.is_empty() { ed.ui.events.push(.Do(act)) }
     if !control && i.just_pressed(.A) {
         ed.ui.events.push(.Choose {at:EditRef {section:"ui",path:"add"},under:edit_add_spot()})
@@ -330,9 +331,9 @@ priv fn edit_nudge(mut ed: Editor, mut w: World, flying: bool) needs { std.sys.F
 priv fn edit_foot(mut ed: Editor, mut hud: Hud) {
     let v = edit_viewport(ed)
     let hint = if ed.flying { "W A S D  fly     E Q  up and down     Shift  faster     Wheel  ${ui_number(edit_round(ed.camera.speed,10.0))} m/s" }
-        else if ed.pull is .Some(_) { "Ctrl  without steps     Esc  put it back" }
+        else if ed.pull is .Some(_) { "${ui_command(ed.ui)}  without steps     Esc  put it back" }
         else if ed.ui.typing is .Some(_) { "Enter  done     Tab  next     Esc  leave it as it was" }
-        else if ed.asset is .None && !ed.session.view.picked.is_empty() { "F  look at it     Ctrl D  copy     Backspace  remove     H  hide     L  lock     Arrows  move a step" }
+        else if ed.asset is .None && !ed.session.view.picked.is_empty() { "F  look at it     ${ui_command(ed.ui)} D  copy     Delete  remove     H  hide     L  lock     Arrows  move a step" }
         else { "Right button  look, and fly with W A S D     Click  pick     Drag  pick several     A  add     F  see it all" }
     let wide = ui_width(mut ed.ui,hud,hint,13.0)+28.0
     let x = v.x+12.0
@@ -381,6 +382,8 @@ pub fn Editor.frame(mut ed: Editor, mut w: World, input: Input, dt: f32, rules: 
         }
     }
     w.hud.height = ed.tall.max(1100.0/aspect)
+    ed.ui.typed = w.typing.text.clone()
+    ed.ui.pasted = w.typing.pasted.clone()
     ui_begin(mut ed.ui,mut w.hud,input,dt)
     edit_floor(mut ed,mut w)
     edit_poll(mut ed,mut w)
@@ -413,6 +416,11 @@ pub fn Editor.frame(mut ed: Editor, mut w: World, input: Input, dt: f32, rules: 
             },
         }
     }
+    // No field was open to take it, so it was meant for the level.
+    if std.mem.replace(mut ed.ui.pasted,.None) is .Some(text) { edit_paste(mut ed,mut w,text) }
+    if std.mem.replace(mut ed.ui.copies,.None) is .Some(text) { w.copy_text(text) }
+    if std.mem.replace(mut ed.ui.asks,false) { w.paste_text() }
+    w.typing.wanted = ed.ui.typing is .Some(_) || ed.ui.popup is .Some(_)
     let _ = edit_show(mut ed,mut w,false)
     edit_keep(mut ed,false)
 }

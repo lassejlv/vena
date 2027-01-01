@@ -22,6 +22,9 @@ Package {
             "NSProcessInfo", "SDL_GetGPUDeviceProperties", "SDL_GetStringProperty", "operatingSystemVersionString", "processInfo",
             // Levels beside the game: how many threads may decode
             "SDL_GetNumLogicalCPUCores", "activeProcessorCount",
+            // Text from the keyboard, and the clipboard
+            "NSPasteboard", "clearContents", "generalPasteboard", "setString:forType:", "stringForType:",
+            "SDL_GetClipboardText", "SDL_SetClipboardText", "SDL_StartTextInput", "SDL_StopTextInput",
             // Quit from the Dock
             "NSAppleEventManager", "setEventHandler:andSelector:forEventClass:andEventID:", "sharedAppleEventManager",
             // Sound: the Mac's output and streamed files
