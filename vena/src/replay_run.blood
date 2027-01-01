@@ -12,7 +12,12 @@ priv struct ReplayTape {
     /// Level revision after the last tick, and the tick before which it moved.
     revision: u64 = 0,
     broken: Option<u64> = .None,
+    why: str = TAPE_LEVEL,
+    /// Loads that had been refused when this began.
+    refusals: u64 = 0,
 }
+
+priv const TAPE_LEVEL: str = "the level changed outside a fixed tick, before"
 
 priv fn replay_tape_begin_frame(mut t: ReplayTape) { t.shown.clear_edges() }
 
@@ -21,6 +26,43 @@ priv fn replay_tape_holds(mut t: ReplayTape, tick: u64, revision: u64) -> bool {
     if !t.recording && !t.playing { return false }
     if t.broken is .None && revision != t.revision { t.broken = .Some(tick) }
     t.playing && (tick >= t.source.ticks || t.broken is .Some(_))
+}
+
+priv fn replay_tape_break(mut t: ReplayTape, tick: u64, why: str) {
+    if t.broken is .Some(_) { return }
+    t.broken = .Some(tick)
+    t.why = why.clone()
+}
+
+/// Levels that the game opens with finish_load. A playback opens each on the tick
+/// of the recording, neither earlier nor later. True while it has to wait for one.
+priv fn replay_tape_load(mut t: ReplayTape, mut w: World, tick: u64) -> bool {
+    w.scene.load.swapped = false
+    w.scene.load.gate = .Free
+    if !t.recording && !t.playing { return false }
+    // The game can see a refusal, and it comes when it comes.
+    if w.scene.load.refusals != t.refusals { replay_tape_break(mut t,tick,"a level could not be loaded, before") }
+    if !t.playing { return false }
+    w.scene.load.gate = .Shut
+    let .Some(i) = t.source.swaps.find_index({ s => s.tick == tick }) else { return t.broken is .Some(_) }
+    if load_kind(w) != .Some(.Open) {
+        replay_tape_break(mut t,tick,"the recording opens level ${t.source.swaps[i].level}, but the game is not loading one, at")
+        return true
+    }
+    if !load_ready(w) { return true }
+    if w.scene.load.level is .Some(level) && (level.hash != t.source.swaps[i].hash || level.next.doc.id != t.source.swaps[i].level) {
+        replay_tape_break(mut t,tick,"level ${t.source.swaps[i].level} is not the one that was recorded, at")
+        return true
+    }
+    w.scene.load.gate = .Due
+    t.broken is .Some(_)
+}
+
+/// Note a level that opened in this tick.
+priv fn replay_tape_swap(mut t: ReplayTape, w: World, tick: u64) {
+    if !t.recording || !w.scene.load.swapped { return }
+    let .Some(m) = w.scene.mounted else { return }
+    t.taken.swaps.push(ReplaySwap {tick,level:m.doc.id.clone(),hash:w.scene.load.hash.clone()})
 }
 
 priv fn replay_tape_input(mut t: ReplayTape, tick: u64, live: Input) -> Input {
@@ -43,13 +85,13 @@ priv fn replay_tape_frame_input(t: ReplayTape, live: Input) -> Input {
 
 priv fn replay_tape_check(t: ReplayTape) fails { EngineError } {
     if t.broken is .Some(tick) {
-        fail EngineError {message:"replay: the level changed outside a fixed tick, before tick $tick"}
+        fail EngineError {message:"replay: ${t.why} tick $tick"}
     }
 }
 
 priv fn replay_level(w: World) -> (str,str) fails { EngineError } {
     let .Some(doc) = w.scene_doc() else { return ("","") }
-    (doc.id.clone(),std.text.fmt_hex_u64(std.hash.xxh64(doc.encode()?,0),16))
+    (doc.id.clone(),scene_hash(doc)?)
 }
 
 priv fn replay_rate(seconds: f64) -> str { std.text.fmt_f64_fixed(1.0/seconds,2) }
@@ -63,6 +105,8 @@ pub fn App.record<G: std.Storable>(mut a: App<G>) fails { EngineError } {
     a.tape.taken = Replay {fixed_dt:a.fixed_dt,level,level_hash}
     a.tape.recording = true
     a.tape.broken = .None
+    a.tape.why = TAPE_LEVEL
+    a.tape.refusals = a.world.scene.load.refusals
     a.tape.revision = a.world.scene_revision()
 }
 
@@ -96,6 +140,8 @@ pub fn App.play<G: std.Storable>(mut a: App<G>, move replay: Replay) fails { Eng
     a.tape.playing = true
     a.tape.shown = Input {}
     a.tape.broken = .None
+    a.tape.why = TAPE_LEVEL
+    a.tape.refusals = a.world.scene.load.refusals
     a.tape.revision = a.world.scene_revision()
 }
 
@@ -114,14 +160,33 @@ pub fn App.stop_playing<G: std.Storable>(mut a: App<G>) fails { EngineError } {
 }
 
 /// Play a whole recording headless. Frame times in seconds repeat in order,
-/// so one value is a steady rate and several are an uneven one.
+/// so one value is a steady rate and several are an uneven one. Use replay_levels
+/// for a game that opens more levels on the way.
 pub fn App.replay<G: std.Storable>(mut a: App<G>, replay: Replay, frames: [f64]) fails { EngineError } {
+    if !replay.swaps.is_empty() { fail EngineError {message:"replay: this recording opens more levels. Play it with replay_levels"} }
     if !(frames.any { dt => dt.is_finite() && dt > 0.0 }) {
         fail EngineError {message:"replay: expected at least one frame time above zero"}
     }
     a.play(replay.clone())?
     let i: u64 = 0
     while a.playing() {
+        a.step(frames[i%frames.len()])
+        i += 1
+    }
+    a.stop_playing()?
+}
+
+/// The same for a game that opens more levels with begin_load. They are read
+/// between the frames, so this needs the files.
+pub fn App.replay_levels<G: std.Storable>(mut a: App<G>, replay: Replay, rules: fn(Scene) -> Option<EngineError>, frames: [f64])
+    needs { std.sys.Fs } fails { EngineError } {
+    if !(frames.any { dt => dt.is_finite() && dt > 0.0 }) {
+        fail EngineError {message:"replay: expected at least one frame time above zero"}
+    }
+    a.play(replay.clone())?
+    let i: u64 = 0
+    while a.playing() {
+        a.world.poll_load(rules)
         a.step(frames[i%frames.len()])
         i += 1
     }

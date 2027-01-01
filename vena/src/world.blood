@@ -105,6 +105,9 @@ pub struct World {
     /// Hide the pointer and hold it while the window has focus. Movement keeps
     /// arriving as input.dx and dy, and input.x and y stay where they were.
     capture_pointer: bool = false,
+    /// The fixed ticks stand still, behind a title or a pause. Update and
+    /// PostUpdate go on, and nothing pressed meanwhile reaches a tick.
+    hold: bool = false,
     commands: Commands,
     audio: Audio,
     hud: Hud,
@@ -130,6 +133,8 @@ pub struct World {
     /// Time spent, see span.blood, and what shows it. Only for the eyes.
     spans: Spans = Spans {},
     inspect: Inspect = Inspect {},
+    /// Progress on its way to the disk.
+    saves: SaveDesk = SaveDesk {},
 }
 
 pub fn World.new() -> World {

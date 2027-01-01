@@ -1,0 +1,343 @@
+namespace vigil
+
+/// The player's own files. An empty path is never read or written.
+pub struct Desk { controls: str = "", settings: str = "", progress: str = "" }
+
+priv fn desk_in(folder: str) -> Desk { Desk { controls: "$folder/controls.txt", settings: "$folder/settings.txt", progress: "$folder/progress.txt" } }
+
+/// Seconds that the last fire burns before the game goes on.
+priv const AFTERGLOW: f32 = 6.0
+priv const MENU_TICK: f32 = 1.0/60.0
+/// Seconds that a failed save is on the screen, and that leaving waits for the disk.
+priv const NOTICE: f32 = 8.0
+priv const PATIENT_DISK: f32 = 10.0
+
+/// Read the player's files, and open the title.
+priv fn open_flow(mut app: vena.App<Vigil>, desk: Desk, more: [str] = []) -> str needs { std.sys.Fs } {
+    let problem = ""
+    app.game.flow.chapters = chapters()
+    for path in more {
+        let name = std.text.replace(std.path.file_name(path) catch { std.NotFound {} => path.clone() },".level.json","")
+        app.game.flow.chapters.push(Chapter { id: path.clone(), file: path.clone(), name, line: "" })
+    }
+    let fresh = !desk.settings.is_empty() && !(std.sys.Fs.exists(desk.settings) ?? true)
+    load_choices(mut app.game.actions,mut app.game.settings,desk.controls,desk.settings) catch { vena.EngineError { message } => {
+        problem = message.clone()
+        app.game.flow.troubles.push(.Choices)
+    } }
+    let found = ""
+    match saves_read(desk) {
+        .Empty => {},
+        .Loaded(body) => found = body.clone(),
+        .Recovered { body, why } => {
+            found = body.clone()
+            app.game.flow.why = why.clone()
+            app.game.flow.troubles.push(.SaveOlder)
+        },
+        .Lost { why } => {
+            app.game.flow.why = why.clone()
+            app.game.flow.troubles.push(.SaveLost)
+        },
+    }
+    app.game.flow.saved = progress_from(found)
+    if !found.is_empty() && app.game.flow.saved is .None {
+        // Whole, but not a game of ours.
+        app.game.flow.why = "The save makes no sense to this version of the game, so the game starts over."
+        app.game.flow.troubles = [t for t in app.game.flow.troubles if t == .Choices]
+        app.game.flow.troubles.push(.SaveLost)
+    }
+    app.game.flow.open(fresh)
+    app.world.hold = true
+    app.game.flow.menu = screen_menu(app.game)
+    problem.trim()
+}
+
+/// Everything around the ticks, once per frame before App.step.
+priv fn flow_frame(mut app: vena.App<Vigil>, desk: Desk, input: vena.Input, now: u64) needs { std.sys.Fs, std.sys.Env, vena.Platform } {
+    if !app.game.flow.on { return }
+    let last = app.game.flow.last
+    let dt = if last == 0 || now < last { 0.0 } else { ((now-last).to_f64()*0.000000001).min(0.25).to_f32() }
+    app.game.flow.last = now
+    flow_step(mut app,desk,input,dt)
+}
+
+priv fn flow_step(mut app: vena.App<Vigil>, desk: Desk, input: vena.Input, dt: f32) needs { std.sys.Fs, std.sys.Env, vena.Platform } {
+    saves_serve(mut app.game,desk)
+    watch_saves(mut app,desk,input,dt)
+    let screen = app.game.settings.screen(input.aspect)
+    if input.device != .Keyboard || input.capture() is .Some(_) { app.game.flow.used = true }
+    app.game.flow.input.accumulate(input)
+
+    // What came about since the last frame.
+    if input.focused == app.game.flow.away { tell(mut app,desk,if input.focused { .Here } else { .Away },input) }
+    let pad = input.pad.connected
+    if pad != app.game.flow.pad {
+        app.game.flow.pad = pad
+        if pad { tell(mut app,desk,.PadFound,input) } else if input.device == .Gamepad { tell(mut app,desk,.PadLost,input) }
+    }
+    if app.game.flow.stage == .Playing { watch_play(mut app,desk,input,dt) }
+
+    app.game.flow.carry = (app.game.flow.carry+dt).min(0.1)
+    while app.game.flow.carry >= MENU_TICK {
+        app.game.flow.carry -= MENU_TICK
+        let keys = app.game.flow.input
+        app.game.flow.input.clear_edges()
+        // While the last save is on its way, there is nothing to choose.
+        if app.game.flow.leaving is .Some(_) { continue }
+        if app.game.flow.menu.open && !press(mut app,desk,keys,screen) { break }
+    }
+    if !app.game.flow.menu.open { app.game.flow.input.clear_edges() }
+    if app.game.flow.stage == .Travelling && app.game.flow.page == .None { go_on(mut app,desk,input,dt) }
+    if app.game.flow.stage == .Credits {
+        roll_credits(mut app.game.flow,input,screen,dt)
+        // The last line has gone by.
+        if app.game.flow.roll > app.game.flow.length { tell(mut app,desk,.Home,input) }
+    }
+
+    let f = app.game.flow.stage
+    let playing = f == .Playing
+    if f != .Travelling { app.game.flow.veil = (app.game.flow.veil-dt/OPEN).max(0.0) }
+    if playing {
+        app.game.flow.card = (app.game.flow.card-dt).max(0.0)
+        app.game.flow.glide = (app.game.flow.glide-dt/GLIDE).max(0.0)
+        app.game.flow.seconds += dt.to_f64()
+    }
+    let loud: f32 = if f == .Paused { 0.0 } else if f == .Travelling { 1.0-app.game.flow.veil } else { 1.0 }
+    app.game.flow.sound += (loud-app.game.flow.sound).clamp(-5.0*dt,3.0*dt)
+    app.world.hold = !playing
+    if !playing { app.world.capture_pointer = false }
+}
+
+/// A failed save shows at once, and an asked one ends the game when it is written.
+priv fn watch_saves(mut app: vena.App<Vigil>, desk: Desk, input: vena.Input, dt: f32) needs { std.sys.Fs, std.sys.Env, vena.Platform } {
+    let problem = saves_problem(app.game)
+    if problem != app.game.flow.told {
+        app.game.flow.notice = if problem.is_empty() { 0.0 } else { NOTICE }
+        app.game.flow.told = problem.clone()
+        if app.game.flow.menu.open && app.game.flow.page == .None { app.game.flow.menu.body = screen_menu(app.game).body.clone() }
+    }
+    if app.game.flow.stage == .Playing { app.game.flow.notice = (app.game.flow.notice-dt).max(0.0) }
+    let .Some(time) = app.game.flow.leaving else { return }
+    let busy = saves_busy(app.game)
+    app.game.flow.leaving = .Some(time+dt)
+    if busy && time < PATIENT_DISK { return }
+    app.game.flow.leaving = .None
+    if !busy && problem.is_empty() { app.world.exit_requested = true; return }
+    app.game.flow.why = if problem.is_empty() { "The disk does not answer, so the game is not saved yet." } else { problem }
+    tell(mut app,desk,.Unsaved,input)
+}
+
+/// What the game itself brings about, and the keys that leave it.
+priv fn watch_play(mut app: vena.App<Vigil>, desk: Desk, input: vena.Input, dt: f32) needs { std.sys.Fs, std.sys.Env, vena.Platform } {
+    let g: view Vigil = app.game
+    let lanterns = g.now.reached.len()
+    if lanterns > g.flow.reached { store(mut app) }
+    app.game.flow.reached = lanterns
+    if app.game.now.phase == .Won && app.game.now.since+dt > AFTERGLOW {
+        let f: view Flow = app.game.flow
+        let more = f.here+1 < f.chapters.len()
+        tell(mut app,desk,if more { .Onward } else { .Ended },input)
+        return
+    }
+    // R would throw the run away in a blink, so it asks here first.
+    let again = app.game.actions.pressed(input,"restart")
+    if again || app.game.actions.pressed(input,"controls") || app.game.actions.pressed(input,"back") {
+        app.game.flow.chosen = if again { "back" } else { "" }
+        tell(mut app,desk,.Pause,input)
+    }
+}
+
+/// One tick of the open menu. False when it led somewhere else.
+priv fn press(mut app: vena.App<Vigil>, desk: Desk, keys: vena.Input, screen: vena.Screen) -> bool needs { std.sys.Fs, std.sys.Env, vena.Platform } {
+    let event = app.game.flow.menu.tick(keys,mut app.game.actions,app.world.hud,screen)
+    match event {
+        .None => return true,
+        .Changed(id) => { let _ = app.game.settings.take(app.game.flow.menu,id); return true },
+        .Reset => {
+            app.game.actions = default_actions()
+            app.game.settings = vena.Settings {}
+            app.game.flow.menu.rows = choices_rows(app.game.settings)
+            return true
+        },
+        .Closed => tell(mut app,desk,.Close,keys),
+        .Chosen(id) => {
+            app.game.flow.chosen = id.clone()
+            if said_of(id) is .Some(said) { tell(mut app,desk,said,keys) }
+        },
+    }
+    false
+}
+
+/// Say it to the stages, do what follows, and open the screen that belongs to where that led.
+priv fn tell(mut app: vena.App<Vigil>, desk: Desk, said: Said, input: vena.Input) needs { std.sys.Fs, std.sys.Env, vena.Platform } {
+    let (stage,page) = (app.game.flow.stage,app.game.flow.page)
+    let next: Option<Said> = .None
+    match app.game.flow.hear(said) {
+        .None => {},
+        .Quit => app.world.exit_requested = true,
+        .Travel => next = set_out(mut app),
+        .Return => {
+            app.game.resume(mut app.world)
+            app.game.look.subtitles.clear()
+            app.game.look.wake = 1.0
+            app.game.look.mine = 1.0
+            app.game.look.hurt = 0.0
+            app.world.cut()
+        },
+        .KeepChoices => keep_choices(mut app,desk,page == .Reading),
+        .Mark => store(mut app),
+        .Finish => {
+            app.game.flow.roll = 0.0
+            app.game.flow.length = std.f32.INFINITY
+            app.game.flow.saved = .None
+            app.game.flow.marked = false
+            saves_clear(mut app.game)
+        },
+        .Leave => if app.game.flow.marked { leave(mut app); app.game.flow.leaving = .Some(0.0) } else { app.world.exit_requested = true },
+    }
+    if next is .Some(more) { tell(mut app,desk,more,input); return }
+    let f: view Flow = app.game.flow
+    // Back in the title, or on the next page of it, the keys start over.
+    if f.stage != stage || f.page != page || !f.menu.open || said is .Close | .Retry {
+        app.game.flow.menu = screen_menu(app.game)
+        app.game.flow.input.clear_edges()
+    } else if f.stage == .Paused && f.page == .None { app.game.flow.menu.body = pause_body(app.game.flow) }
+}
+
+/// Decide where to, and start reading it. Says what came of it if that is known at once.
+priv fn set_out(mut app: vena.App<Vigil>) -> Option<Said> needs { std.sys.Fs, std.sys.Env, vena.Platform } {
+    let f: view Flow = app.game.flow
+    let goal = match f.trip {
+        .New | .Home => 0u64,
+        .Onward => f.here+1,
+        .Continue => {
+            let id = if f.saved is .Some(p) { p.chapter.clone() } else { "" }
+            let .Some(i) = chapter_index(f,id) else { return .Some(.Stuck) }
+            i
+        },
+    }
+    app.game.flow.goal = goal
+    app.game.flow.card = 0.0
+    if goal != app.game.flow.here {
+        let file = app.game.flow.chapters[goal].file.clone()
+        begin_load(mut app.game,chapter_path(file))
+        return .None
+    }
+    if app.game.flow.trip != .New || app.game.flow.veil > 0.0 { return .None }
+    // The Warden already stands there. Nothing goes dark.
+    land(mut app)
+    app.game.flow.glide = 1.0
+    .Some(.Arrived)
+}
+
+priv fn chapter_path(file: str) -> str needs { std.sys.Fs, std.sys.Env, vena.Platform } {
+    if std.sys.Fs.exists(file) ?? false { return file.clone() }
+    vena.level_path(file,name: "vigil",source: LEVELS) catch { vena.EngineError { .. } => file.clone() }
+}
+
+/// Dark first, then the other level, then the game in it.
+priv fn go_on(mut app: vena.App<Vigil>, desk: Desk, input: vena.Input, dt: f32) needs { std.sys.Fs, std.sys.Env, vena.Platform } {
+    let dark = app.game.flow.veil >= 1.0
+    app.game.flow.veil = (app.game.flow.veil+dt/CLOSE).min(1.0)
+    app.game.flow.going.time += dt
+    if !dark { return }
+    if loading(app.game) is .Some(share) {
+        if share < 1.0 { return }
+        let path = app.game.flow.going.path.clone()
+        let arrived = (try finish_load(mut app.world,mut app.game)) is .Ok(_)
+        if !arrived {
+            // The player's copy of a level can be damaged while the one in the package is fine.
+            let spare = vena.asset_path("assets/levels/vigil/${app.game.flow.chapters[app.game.flow.goal].file}")
+            if spare != path && (std.sys.Fs.exists(spare) ?? false) {
+                begin_load(mut app.game,spare)
+                arrived = (try finish_load(mut app.world,mut app.game)) is .Ok(_)
+            }
+        }
+        if !arrived { tell(mut app,desk,.Stuck,input); return }
+        app.game.flow.here = app.game.flow.goal
+    }
+    land(mut app)
+    tell(mut app,desk,.Arrived,input)
+}
+
+/// Put the player where the trip leads, in the level that is open now.
+priv fn land(mut app: vena.App<Vigil>) {
+    let old = if app.game.flow.saved is .Some(p) { p.clone() } else { Progress {} }
+    match app.game.flow.trip {
+        .Continue => {
+            let _ = restore_progress(mut app.world,mut app.game,old)
+            app.game.flow.seconds = old.seconds
+            app.game.flow.defeats = old.defeats
+            app.game.flow.marked = true
+        },
+        .Onward => {
+            app.game.flow.defeats += app.game.defeats
+            begin(mut app.world,mut app.game)
+        },
+        .New | .Home => {
+            begin(mut app.world,mut app.game)
+            app.game.flow.seconds = 0.0
+            app.game.flow.defeats = 0
+            app.game.flow.marked = false
+        },
+    }
+    app.game.flow.reached = app.game.now.reached.len()
+    app.game.look.subtitles.clear()
+    app.game.look.wake = 0.0
+    app.game.look.mine = 1.0
+    app.game.flow.card = if app.game.flow.trip == .Home { 0.0 } else { CARD }
+    if app.game.flow.veil > 0.0 { app.world.cut() }
+}
+
+/// Save the place that the player would resume from.
+priv fn store(mut app: vena.App<Vigil>) {
+    let p = progress_of(app.game)
+    let f: view Flow = app.game.flow
+    p.chapter = f.chapters[f.here].id.clone()
+    app.game.flow.saved = .Some(move p)
+    app.game.flow.marked = true
+    leave(mut app)
+}
+
+/// Save the last place again, with the time that has passed since.
+priv fn leave(mut app: vena.App<Vigil>) {
+    if !app.game.flow.marked { return }
+    let .Some(p) = app.game.flow.saved.clone() else { return }
+    p.seconds = app.game.flow.seconds
+    p.defeats = app.game.flow.defeats+app.game.defeats
+    saves_put(mut app.game,p,whereabouts(app.game.flow,p))
+    app.game.flow.saved = .Some(move p)
+}
+
+/// A first page that was only closed is written too, so it comes once.
+priv fn keep_choices(mut app: vena.App<Vigil>, desk: Desk, always: bool) needs { std.sys.Fs } {
+    if desk.settings.is_empty() || !(always || app.game.flow.menu.changed) { return }
+    save_choices(app.game.actions,app.game.settings,desk.controls,desk.settings) catch { vena.EngineError { .. } => return }
+    app.game.flow.menu.changed = false
+}
+
+/// A player who has pressed nothing yet has the controller in hand if there is one.
+priv fn hands(f: Flow, input: vena.Input) -> vena.InputDevice { if f.gone { .Keyboard } else if f.on && !f.used && input.pad.connected { .Gamepad } else { input.device } }
+
+/// The screens of every stage but Playing. True if they take the whole picture.
+priv fn draw_flow(mut w: vena.World, mut g: Vigil, frame: vena.Frame, screen: vena.Screen, device: vena.InputDevice) -> bool {
+    if !g.flow.on { return false }
+    title_camera(mut w,g,frame.time.elapsed,frame.input.aspect)
+    let canvas = screen.width()
+    match g.flow.stage {
+        .Playing => return false,
+        .Title => {
+            title_shade(mut w.hud,canvas,1.0)
+            if g.flow.page != .None { w.hud.rect(0.0,0.0,canvas,w.hud.height,color: vena.splat(0.0),opacity: 0.4) }
+            draw_travel(mut w.hud,g,screen)
+        },
+        .Paused => {
+            w.effects.pace = 0.0
+            w.hud.rect(0.0,0.0,canvas,w.hud.height,color: vena.splat(0.0),opacity: 0.45)
+        },
+        .Travelling => draw_travel(mut w.hud,g,screen),
+        .Credits => g.flow.length = draw_credits(mut w.hud,screen,g.flow.roll)+w.hud.height*CREDITS_TOP,
+    }
+    g.flow.menu.draw(mut w.hud,g.actions,screen,device)
+    true
+}

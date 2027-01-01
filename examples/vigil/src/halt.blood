@@ -1,0 +1,41 @@
+namespace vigil
+
+/// A window for when the first level or a model cannot be read, so that the game
+/// says so and offers a way on instead of closing.
+pub struct Halt { menu: vena.Menu, actions: vena.Actions = vena.Actions.new(), again: bool = false }
+
+priv fn halt_menu() -> vena.Menu {
+    let m = way_menu("Vigil can't start","A file of the game is missing or damaged. Installing Vigil again brings it back. Your saved game is safe.",
+        [row("retry","Try again"),row("quit","Quit")])
+    m.closes = false
+    m.show()
+    m
+}
+
+priv fn halt_tick(mut w: vena.World, mut h: Halt, frame: vena.Frame) {
+    if h.menu.tick(frame.input,mut h.actions,w.hud,vena.Screen { aspect: frame.input.aspect }) is .Chosen(id) {
+        h.again = id == "retry"
+        w.exit_requested = true
+    }
+}
+
+priv fn halt_draw(mut w: vena.World, mut h: Halt, frame: vena.Frame) {
+    let screen = vena.Screen { aspect: frame.input.aspect }
+    screen.begin(mut w.hud)
+    w.hud.rect(0.0,0.0,screen.width(),w.hud.height,color: vena.srgb(0x0a0a0a))
+    h.menu.draw(mut w.hud,h.actions,screen,frame.input.device)
+}
+
+priv fn halt_app() -> vena.App<Halt> {
+    let app = vena.App.new(Halt { menu: halt_menu() })
+    app.add_system(.FixedUpdate,halt_tick)
+    app.add_system(.PostUpdate,halt_draw)
+    app
+}
+
+/// True if the player wants to try again.
+priv fn ask_again(cfg: Options) -> bool needs { vena.Platform } fails { vena.EngineError } {
+    let app = halt_app()
+    vena.run(mut app,title: "Vigil",width: cfg.width,height: cfg.height,frame_limit: cfg.frames,show_stats: false,debug_keys: false,exit_on_escape: false)?
+    app.game.again
+}

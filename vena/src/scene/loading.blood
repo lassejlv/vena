@@ -1,0 +1,455 @@
+namespace vena
+
+// A level that loads beside the game. The world only holds the order and, once
+// it is ready, the whole level. Whoever drives the world does the work between
+// frames: run_game on worker threads, everything else with poll_load.
+//
+// Every load takes the same three steps. Only the middle one needs the world.
+//   read_level_step   worker   the level file, checked by the engine
+//   the game's rules  main     a function pointer cannot move to another thread
+//   build_level_step  worker   its files, images, meshes and tangents
+
+/// Which part of a load is which step. Images take longest, then the way to the GPU.
+priv const READ_PART: f32 = 0.1
+priv const BUILD_PART: f32 = 0.6
+
+priv const LOAD_DROPPED: str = "This load was dropped"
+
+/// Counters that the threads of one load add to and the host reads. Every load
+/// starts them again, and names itself first.
+priv struct LoadGauge {
+    /// The order that the host still wants.
+    wanted: std.sync.Atomic<u64>,
+    /// The order that the counters are about.
+    ticket: std.sync.Atomic<u64>,
+    read: std.sync.Atomic<u64>,
+    read_size: std.sync.Atomic<u64>,
+    work: std.sync.Atomic<u64>,
+    work_size: std.sync.Atomic<u64>,
+}
+
+priv fn new_gauge() -> LoadGauge {
+    LoadGauge {
+        wanted:std.sync.Atomic.new(0),ticket:std.sync.Atomic.new(0),read:std.sync.Atomic.new(0),
+        read_size:std.sync.Atomic.new(0),work:std.sync.Atomic.new(0),work_size:std.sync.Atomic.new(0),
+    }
+}
+
+/// Stop early when nobody waits for this load any more.
+priv fn gauge_check(g: LoadGauge) fails { EngineError } {
+    if g.wanted.load(.Relaxed) != g.ticket.load(.Relaxed) { fail EngineError {message:LOAD_DROPPED} }
+}
+
+priv fn gauge_start(g: LoadGauge, ticket: u64) {
+    // Nobody reads the counters until they see the new ticket.
+    g.ticket.store(0,.SeqCst)
+    g.read.store(0,.SeqCst)
+    g.read_size.store(0,.SeqCst)
+    g.work.store(0,.SeqCst)
+    g.work_size.store(0,.SeqCst)
+    g.ticket.store(ticket,.SeqCst)
+}
+
+priv fn load_share(done: u64, size: u64) -> f32 { if size == 0 { 0.0 } else { (done.to_f64()/size.to_f64()).min(1.0).to_f32() } }
+
+/// How far reading and decoding have come, from 0 to BUILD_PART.
+priv fn gauge_part(g: LoadGauge, ticket: u64) -> f32 {
+    if g.ticket.load(.SeqCst) != ticket { return 0.0 }
+    READ_PART*load_share(g.read.load(.Relaxed),g.read_size.load(.Relaxed))
+        +(BUILD_PART-READ_PART)*load_share(g.work.load(.Relaxed),g.work_size.load(.Relaxed))
+}
+
+@derive(Copy, Eq)
+priv enum LoadKind {
+    /// begin_load. Waits for finish_load.
+    Open,
+    /// The level key. Opens by itself.
+    Switch,
+    /// A file changed, or the reload key. Keeps what did not change.
+    Refresh,
+}
+@derive(Copy, Eq)
+priv enum LoadStep { Asked, Working, Ready }
+
+priv struct LoadOrder {
+    kind: LoadKind,
+    path: str,
+    /// Refresh: drop unsaved edits.
+    discard: bool = false,
+    /// What to show when it is done.
+    note: str = "",
+}
+
+/// A replay opens its levels on the ticks that the recording did.
+@derive(Copy, Eq)
+priv enum LoadGate { Free, Shut, Due }
+
+priv struct SceneLoad {
+    /// Each order, and each change of mind, gets a new one. Late answers to an old one are ignored.
+    ticket: u64 = 0,
+    order: Option<LoadOrder> = .None,
+    step: LoadStep = .Asked,
+    level: Option<ReadyLevel> = .None,
+    /// Only ever grows during a load.
+    part: f32 = 0.0,
+    /// Bytes of the level that are on the GPU, and all of them.
+    sent: u64 = 0,
+    size: u64 = 0,
+    /// Times the host came by since a renderer last drew this world. Without a
+    /// renderer a level is ready as soon as it is built.
+    undrawn: u64 = std.u64.MAX,
+    /// See finish_load.
+    waiting: bool = false,
+    gate: LoadGate = .Free,
+    /// finish_load opened a level in this tick, and its content.
+    swapped: bool = false,
+    hash: str = "",
+    refusals: u64 = 0,
+    /// Set by a host with a worker, which then also frees old levels.
+    beside: bool = false,
+    retired: Vec<SceneBank> = [],
+    watching: bool = false,
+}
+
+/// What the running level passes on to a load.
+priv struct LoadOutline { doc: Scene, dependencies: Vec<Dependency> }
+
+priv struct ReadOrder {
+    ticket: u64,
+    kind: LoadKind,
+    path: str,
+    /// Unsaved edits, which win over the file.
+    keep: Option<Scene>,
+    mark: Option<FileMark>,
+    running: Option<LoadOutline>,
+    watched: Vec<Watched>,
+}
+
+/// A level file that was read and holds together by itself.
+priv struct LevelPage {
+    doc: Scene,
+    names: SceneNames,
+    mark: Option<FileMark>,
+    conflict: bool,
+    watched: Vec<Watched>,
+}
+
+priv struct BuildOrder {
+    ticket: u64,
+    path: str,
+    page: LevelPage,
+    bodies: Vec<Option<Body>>,
+    running: Option<LoadOutline>,
+    /// The bank that a level with the same assets goes on using.
+    generation: u64,
+}
+
+/// Everything that can fail has happened.
+priv struct ReadyLevel {
+    next: StagedScene,
+    mark: Option<FileMark>,
+    conflict: bool,
+    watched: Vec<Watched>,
+    generation: u64,
+    hash: str,
+}
+
+/// The same for the same content, however the file is laid out.
+priv fn scene_hash(doc: Scene) -> str fails { EngineError } { std.text.fmt_hex_u64(std.hash.xxh64(doc.encode()?,0),16) }
+
+priv fn read_level_step(r: ReadOrder) -> LevelPage needs { std.sys.Fs } fails { EngineError } {
+    if r.keep is .Some(mine) {
+        return LevelPage {doc:mine.clone(),names:index_scene(mine)?,mark:r.mark,conflict:read_mark(r.path) != r.mark,watched:load_watch(r,mine)}
+    }
+    let (doc,mark) = read_level(r.path)?
+    let names = index_scene(doc)?
+    let watched = load_watch(r,doc)
+    // Note the contents that were read. An edit that lands in between then looks
+    // different on the next poll.
+    for w in mut watched { if w.path == r.path { w.mark = .Some(mark) } }
+    LevelPage {doc:move doc,names:move names,mark:.Some(mark),conflict:false,watched:move watched}
+}
+
+// Watch what this version needs before looking for it. A missing file can then
+// appear later and finish the load.
+priv fn load_watch(r: ReadOrder, doc: Scene) -> Vec<Watched> needs { std.sys.Fs } {
+    let files = SceneFiles {watched:r.watched.clone()}
+    let running: Option<view Scene> = if r.kind == .Refresh && r.running is .Some(m) { .Some(m.doc) } else { .None }
+    watch_files(mut files,scene_files(r.path,doc,running))
+    files.watched
+}
+
+/// `decode` turns packed images into decoded ones, on this thread or on several.
+priv fn build_level_step(move order: BuildOrder, gauge: LoadGauge, decode: (move Vec<PackedImage>) -> Vec<DecodedImage> from {})
+    -> ReadyLevel needs { std.sys.Fs } fails { EngineError } {
+    let BuildOrder {path,page,bodies,running,generation,..} = move order
+    let LevelPage {doc,names,mark,conflict,watched} = move page
+    let size: u64 = 0
+    for w in watched { if w.path != path { size += w.stamp.size } }
+    gauge.read_size.store(size,.Relaxed)
+    let sources = read_sources(doc,level_folder(path),gauge)?
+    // A shared file is counted once above and read once, but not every byte has to match.
+    gauge.read.store(std.num.max(size,1),.Relaxed)
+    gauge.read_size.store(std.num.max(size,1),.Relaxed)
+    let reuse = running is .Some(m) && same_catalog(m.doc,doc) && same_content(m.dependencies,sources.dependencies)
+    let published: Option<Published> = .None
+    if !reuse {
+        let images = packed_images(doc,mut sources)
+        let work: u64 = 1
+        for p in images { work += p.pixels }
+        for i in 0..sources.dependencies.len() { if sources.dependencies[i].file.ends_with(".glb") { work += model_work(sources.content[i]) } }
+        gauge.work_size.store(work,.Relaxed)
+        let ready: Map<str,DecodedImage> = Map.new()
+        for d in move decode(move images) {
+            let key = d.key.clone()
+            ready.insert(move key,move d)
+        }
+        gauge_check(gauge)?
+        published = .Some(prepare_bank(doc,names,sources,mut ready,gauge)?)
+    }
+    gauge.work_size.store(1,.Relaxed)
+    gauge.work.store(1,.Relaxed)
+    let hash = scene_hash(doc)?
+    let SourceSet {dependencies,..} = move sources
+    ReadyLevel {
+        next:StagedScene {doc:move doc,names:move names,bodies:move bodies,dependencies:move dependencies,published:move published},
+        mark,conflict,watched:move watched,generation,hash:move hash,
+    }
+}
+
+priv fn decode_here(move images: Vec<PackedImage>, gauge: LoadGauge) -> Vec<DecodedImage> {
+    let out: Vec<DecodedImage> = []
+    for p in move images {
+        if (try gauge_check(gauge)) is .Err(_) { break }
+        let pixels = p.pixels
+        out.push(decode_packed(move p))
+        let _ = gauge.work.fetch_add(pixels,.Relaxed)
+    }
+    out
+}
+
+// The steps, seen from the world.
+
+priv fn load_outline(w: World) -> Option<LoadOutline> {
+    let .Some(m) = w.scene.mounted else { return .None }
+    .Some(LoadOutline {doc:m.doc.clone(),dependencies:m.dependencies.clone()})
+}
+
+priv fn load_ask(mut w: World, kind: LoadKind, path: str, note: str, discard: bool = false) {
+    drop_load(mut w)
+    w.scene.load.order = .Some(LoadOrder {kind,path:path.clone(),note:note.clone(),discard})
+}
+
+/// Start the same order again, because the level it was compared with has changed.
+priv fn load_again(mut w: World) {
+    let .Some(order) = std.mem.replace(mut w.scene.load.order,.None) else { return }
+    let waiting = w.scene.load.waiting
+    drop_load(mut w)
+    w.scene.load.waiting = waiting
+    w.scene.load.order = .Some(move order)
+}
+
+/// Forget the order and whatever came of it. The running level is not touched.
+priv fn drop_load(mut w: World) {
+    // The change that asked for this has been noted as seen. Ask again later.
+    if w.scene.load.order is .Some(o) && o.kind == .Refresh { w.scene.files.pending = true }
+    w.scene.load.order = .None
+    w.scene.load.step = .Asked
+    if std.mem.replace(mut w.scene.load.level,.None) is .Some(level) {
+        let ReadyLevel {next,..} = move level
+        if move next.published is .Some(p) { retire_bank(mut w,move p.bank) }
+    }
+    w.scene.load.ticket = std.sync.next_unique_id()
+    w.scene.load.part = 0.0
+    w.scene.load.sent = 0
+    w.scene.load.size = 0
+    w.scene.load.waiting = false
+}
+
+/// Large levels take a while to free, so a worker does it if there is one.
+priv fn retire_bank(mut w: World, move bank: SceneBank) { if w.scene.load.beside { w.scene.load.retired.push(move bank) } }
+
+priv fn load_kind(w: World) -> Option<LoadKind> { if w.scene.load.order is .Some(o) { .Some(o.kind) } else { .None } }
+
+/// Hand out the first step. None when there is nothing to start.
+priv fn load_start(mut w: World) -> Option<ReadOrder> {
+    if w.scene.load.step != .Asked || w.scene.load.order is .None { return .None }
+    w.scene.load.step = .Working
+    let running = load_outline(w)
+    let keep: Option<Scene> = .None
+    let .Some(order) = w.scene.load.order else { return .None }
+    let refresh = order.kind == .Refresh
+    if refresh && w.scene.files.dirty && !order.discard && w.scene.mounted is .Some(m) { keep = .Some(m.doc.clone()) }
+    .Some(ReadOrder {
+        ticket:w.scene.load.ticket,kind:order.kind,path:order.path.clone(),keep:move keep,mark:w.scene.files.mark,
+        running:move running,watched:if refresh { w.scene.files.watched.clone() } else { [] },
+    })
+}
+
+/// Between the steps: the game's own check, and what the next step needs.
+priv fn load_judge(mut w: World, ticket: u64, move page: LevelPage, rules: fn(Scene) -> Option<EngineError>) -> Option<BuildOrder> {
+    let .Some(order) = w.scene.load.order else { return .None }
+    if ticket != w.scene.load.ticket { return .None }
+    let path = order.path.clone()
+    if order.kind == .Refresh {
+        w.scene.files.conflict = page.conflict
+        w.scene.files.watched = page.watched.clone()
+        w.scene.files.epoch = std.sync.next_unique_id()
+    }
+    let bodies = scene_rules(page.doc,rules) catch {
+        EngineError {message} => {
+            load_refuse(mut w,ticket,message)
+            return .None
+        },
+    }
+    .Some(BuildOrder {ticket,path:move path,page:move page,bodies:move bodies,running:load_outline(w),generation:w.assets.bank.generation})
+}
+
+priv fn load_deliver(mut w: World, ticket: u64, move level: ReadyLevel) {
+    if ticket != w.scene.load.ticket || w.scene.load.order is .None {
+        let ReadyLevel {next,..} = move level
+        if move next.published is .Some(p) { retire_bank(mut w,move p.bank) }
+        return
+    }
+    w.scene.load.step = .Ready
+    w.scene.load.part = w.scene.load.part.max(BUILD_PART)
+    // The renderer counts the exact size when it first sees the level.
+    w.scene.load.size = if level.next.published is .Some(_) { std.u64.MAX } else { 0 }
+    w.scene.load.sent = 0
+    w.scene.load.level = .Some(move level)
+}
+
+priv fn load_refuse(mut w: World, ticket: u64, message: str) {
+    if ticket != w.scene.load.ticket { return }
+    if load_kind(w) == .Some(.Open) { w.scene.load.refusals += 1 }
+    // A change that was refused counts as seen until the next one.
+    let pending = w.scene.files.pending
+    drop_load(mut w)
+    w.scene.files.pending = pending
+    report_refusal(mut w,message)
+}
+
+/// True when the whole level is here, and on the GPU if something draws it.
+priv fn load_ready(w: World) -> bool {
+    w.scene.load.level is .Some(_) && (w.scene.load.undrawn > 1 || w.scene.load.sent >= w.scene.load.size)
+}
+
+/// Swap. True unless the order had to start again.
+priv fn load_land(mut w: World) -> bool {
+    let .Some(found) = w.scene.load.level else { return false }
+    // It counts on assets that are gone.
+    if found.next.published is .None && found.generation != w.assets.bank.generation {
+        load_again(mut w)
+        return false
+    }
+    let .Some(order) = std.mem.replace(mut w.scene.load.order,.None) else { return false }
+    let .Some(level) = std.mem.replace(mut w.scene.load.level,.None) else { return false }
+    let ReadyLevel {next,mark,conflict,watched,hash,..} = move level
+    w.scene.load.hash = move hash
+    if order.kind == .Refresh {
+        let keep = w.scene.files.dirty && !order.discard
+        let same = next.published is .None && w.scene.mounted is .Some(running) && running.doc == next.doc
+        if !same { commit_scene(mut w,move next,.Reload) }
+        if keep {
+            w.scene.files.problem = ""
+            w.scene.files.conflict = conflict
+        } else { settle_files(mut w.scene.files,mark) }
+    } else {
+        commit_scene(mut w,move next,.Replace)
+        follow_files(mut w.scene.files,order.path,move watched,mark)
+    }
+    drop_load(mut w)
+    true
+}
+
+/// The world now runs this file.
+priv fn follow_files(mut files: SceneFiles, path: str, move watched: Vec<Watched>, mark: Option<FileMark>) {
+    files.path = path.clone()
+    files.watched = move watched
+    files.epoch = std.sync.next_unique_id()
+    files.pending = false
+    settle_files(mut files,mark)
+}
+
+/// Start loading a level beside the game. The running level plays on until
+/// finish_load. Another call replaces a load that is under way, unless it names
+/// the same file. A system can call this, because the work happens between frames:
+/// on worker threads under run_game, and in one go under run_live and poll_load.
+///
+/// Two levels are in memory until the swap. If the new one is refused, loading
+/// returns None, scene_problem says why and the running level stays.
+pub fn World.begin_load(mut w: World, path: str) {
+    let file = forward_slashes(path)
+    if w.scene.load.order is .Some(o) && o.kind == .Open && o.path == file { return }
+    load_ask(mut w,.Open,file,"")
+}
+
+/// How much of the load is done, from 0 to 1, or None without one. It counts
+/// bytes read, pixels decoded and bytes on the GPU, never goes back and reaches 1
+/// when finish_load can swap. It depends on the machine, so show it but don't let
+/// the simulation decide anything by it.
+pub fn World.loading(w: World) -> Option<f32> {
+    if load_kind(w) != .Some(.Open) { return .None }
+    if load_ready(w) { return .Some(1.0) }
+    .Some(w.scene.load.part.min(0.999))
+}
+
+/// The level that finish_load is about to open, once it is ready. A game that builds
+/// meshes of its own from a level can do that here, a few in each frame, and keep
+/// them out of the frame that swaps.
+pub fn World.coming_scene(w: World) -> Option<view Scene> {
+    if load_kind(w) != .Some(.Open) { return .None }
+    let .Some(level) = w.scene.load.level else { return .None }
+    .Some(level.next.doc)
+}
+
+/// Open the level that begin_load asked for, if it is ready. True when it did.
+/// Every object of the old level is gone then and its assets are released. What
+/// the game spawned itself stays as it is, with everything that hangs on it.
+///
+/// Call it from a fixed system on the tick where the swap should happen. A
+/// recording notes that tick, and its replay swaps on the same one.
+///
+/// With `wait`, the tick does not depend on how fast the machine is. The first
+/// call returns false, App.step runs no tick until the level is ready while frames
+/// and Update go on, and the call on the very next tick swaps.
+pub fn World.finish_load(mut w: World, wait: bool = false) -> bool {
+    if load_kind(w) != .Some(.Open) { return false }
+    if wait && !w.scene.load.waiting {
+        w.scene.load.waiting = true
+        return false
+    }
+    if w.scene.load.gate == .Shut || !load_ready(w) || !load_land(mut w) { return false }
+    w.scene.load.swapped = true
+    true
+}
+
+/// Give up a load that begin_load started. The running level is not touched.
+pub fn World.cancel_load(mut w: World) { if load_kind(w) == .Some(.Open) { drop_load(mut w) } }
+
+/// True while finish_load(true) holds the simulation.
+priv fn load_holds(w: World) -> bool { w.scene.load.waiting && !load_ready(w) }
+
+/// Do the work of begin_load here and now. Call it between frames in a host of
+/// your own, such as a headless test. run_live and run_game do it for you.
+/// Without a renderer, finish_load then succeeds at once.
+pub fn World.poll_load(mut w: World, rules: fn(Scene) -> Option<EngineError>) needs { std.sys.Fs } {
+    load_look(mut w)
+    let .Some(ask) = load_start(mut w) else { return }
+    let ticket = ask.ticket
+    let gauge = new_gauge()
+    try {
+        let page = read_level_step(ask)?
+        let .Some(order) = load_judge(mut w,ticket,move page,rules) else { return }
+        let level = build_level_step(move order,gauge) { move images => decode_here(move images,gauge) }?
+        load_deliver(mut w,ticket,move level)
+    } catch { EngineError {message} => load_refuse(mut w,ticket,message) }
+}
+
+/// The host came by. Count what the renderer has sent since the last time.
+priv fn load_look(mut w: World) {
+    if w.scene.load.undrawn < 1000 { w.scene.load.undrawn += 1 }
+    if w.scene.load.level is .None || w.scene.load.size == std.u64.MAX { return }
+    let part = BUILD_PART+(1.0-BUILD_PART)*load_share(w.scene.load.sent,w.scene.load.size)
+    w.scene.load.part = w.scene.load.part.max(part)
+}

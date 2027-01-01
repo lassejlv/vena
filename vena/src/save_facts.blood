@@ -1,0 +1,63 @@
+namespace vena
+
+@derive(std.Json, Eq)
+priv struct Fact { key: str, value: f64 }
+
+/// Small things that outlive one run, such as a best time or that the game was
+/// finished. They have a file of their own beside the slots, with the same
+/// safety, and starting over does not touch them.
+@derive(std.Json, Eq)
+pub struct Facts { priv rows: Vec<Fact> = [] }
+
+priv const FACTS_VERSION: u64 = 1
+
+pub fn Facts.get(f: Facts, key: str) -> Option<f64> {
+    for row in f.rows { if row.key == key { return .Some(row.value) } }
+    .None
+}
+
+/// A number that is not finite is ignored.
+pub fn Facts.set(mut f: Facts, key: str, value: f64) {
+    if !value.is_finite() { return }
+    for row in mut f.rows { if row.key == key { row.value = value; return } }
+    f.rows.push(Fact { key: key.clone(), value })
+}
+
+pub fn Facts.add(mut f: Facts, key: str, by: f64) { f.set(key,(f.get(key) ?? 0.0)+by) }
+
+/// Keeps the smaller of the old and the new, such as a best time. True when it is a new best.
+pub fn Facts.keep_lowest(mut f: Facts, key: str, value: f64) -> bool {
+    if !value.is_finite() || (f.get(key) is .Some(old) && old <= value) { return false }
+    f.set(key,value)
+    true
+}
+
+pub fn Facts.keep_highest(mut f: Facts, key: str, value: f64) -> bool {
+    if !value.is_finite() || (f.get(key) is .Some(old) && old >= value) { return false }
+    f.set(key,value)
+    true
+}
+
+/// Something that happened, such as "finished".
+pub fn Facts.mark(mut f: Facts, key: str) { f.set(key,1.0) }
+pub fn Facts.has(f: Facts, key: str) -> bool { f.get(key) is .Some(value) && value != 0.0 }
+
+priv fn facts_slot(folder: str) -> SaveSlot { SaveSlot { folder: folder.clone(), stem: "facts" } }
+
+/// The facts in a game's save folder, and a sentence for the player when some
+/// may be missing. Nothing there yet gives no facts and no sentence.
+pub fn Facts.load(folder: str) -> (Facts, str) needs { std.sys.Fs } {
+    let (body, why) = match facts_slot(folder).read(FACTS_VERSION,{ _version, _body => .None }) {
+        .Empty => return (Facts {},""),
+        .Loaded(body) => (body,""),
+        .Recovered { body, why } => (body,why),
+        .Lost { why } => return (Facts {},why),
+    }
+    let facts = std.json.decode<Facts>(body) catch { std.json.Bad {..} => return (Facts {},"The records could not be read, so they start over.") }
+    (facts,why)
+}
+
+pub fn Facts.save(f: Facts, folder: str) needs { std.sys.Fs } fails { EngineError } { facts_slot(folder).write(FACTS_VERSION,std.json.encode(f))? }
+
+/// Saves the facts beside the running game.
+pub fn SaveDesk.put_facts(mut d: SaveDesk, folder: str, f: Facts) { d.put(facts_slot(folder),FACTS_VERSION,std.json.encode(f)) }

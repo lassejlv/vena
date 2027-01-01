@@ -22,6 +22,100 @@ pub fn cycle_levels<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option
     samples
 }
 
+/// One level change as the player meets it, without the waits for the GPU.
+pub struct LoadSample {
+    /// What each frame cost the main thread, in milliseconds, from the one that asks
+    /// for the level to ten frames after the swap.
+    frames: Vec<f64> = [],
+    /// How much of that the driver took to accept the frame. Software Vulkan can hold
+    /// it up until the frame is drawn when textures are released. Metal counts none.
+    driver: Vec<f64> = [],
+    /// Bytes of meshes and textures that each of these frames sent to the GPU.
+    sent: Vec<u64> = [],
+    /// The frame that swapped the levels.
+    swap: u64 = 0,
+    gpu: GpuUsage = GpuUsage { buffers: 0, textures: 0 },
+    entities: u64 = 0,
+    memory: Option<u64> = .None,
+}
+
+/// The longest frame without the driver, in milliseconds.
+pub fn LoadSample.longest(s: LoadSample) -> f64 {
+    let most: f64 = 0.0
+    for i in 0..s.frames.len() { most = most.max(s.frames[i]-s.driver[i]) }
+    most
+}
+pub fn LoadSample.most_sent(s: LoadSample) -> u64 {
+    let most: u64 = 0
+    for bytes in s.sent { most = std.num.max(most,bytes) }
+    most
+}
+
+/// Open each level in turn through one renderer, the way run_game does, and time
+/// every frame on the way. Without `beside`, load_scene does it in one frame.
+pub fn time_loads<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<EngineError>, paths: [str], loads: u64, beside: bool = true, cfg: Benchmark = Benchmark {})
+    -> Vec<LoadSample> needs { Platform, std.sys.Fs, std.sys.Threads } fails { EngineError } {
+    if paths.is_empty() || loads == 0 { fail EngineError {message:"Choose at least one level and one load"} }
+    let stage = open_stage(cfg.width,cfg.height,cfg.graphics,false)?
+    defer close_stage(mut stage)
+    let desk = open_desk(decode_helpers())
+    defer close_desk(move desk)
+    let samples: Vec<LoadSample> = []
+    app.start()
+    for _i in 0..cfg.warmup { let _ = time_frame(mut app,mut stage,rules,desk,"",false,beside)? }
+    for i in 0..loads {
+        let path = paths[i%paths.len()].clone()
+        let sample = LoadSample {}
+        let after: u64 = 0
+        while after < 11 {
+            let revision = app.world.scene_revision()
+            let (ms,driver,sent) = time_frame(mut app,mut stage,rules,desk,path,sample.frames.is_empty(),beside)?
+            if app.world.scene_revision() != revision { sample.swap = sample.frames.len() }
+            if app.world.loading() is .None { after += 1 }
+            sample.frames.push(ms)
+            sample.driver.push(driver)
+            sample.sent.push(sent)
+        }
+        if app.world.scene_path() != forward_slashes(path) { fail EngineError {message:app.world.scene_problem()} }
+        stage_finish(mut stage)?
+        sample.gpu = stage_usage(stage)
+        sample.entities = app.world.len()
+        sample.memory = std.perf.rss_bytes()
+        samples.push(move sample)
+    }
+    leave_desk(mut app.world)
+    samples
+}
+
+priv fn time_frame<G: std.Storable>(mut app: App<G>, mut stage: ReviewStage, rules: fn(Scene) -> Option<EngineError>, desk: LoadDesk, path: str, ask: bool, beside: bool)
+    -> (f64,f64,u64) needs { Platform, std.sys.Fs } fails { EngineError } {
+    stage_room(mut stage,true)?
+    let start = std.perf.now_ns()
+    let input = Input {aspect:stage.width.to_f32()/stage.height.to_f32()}
+    if ask { if beside { app.world.begin_load(path) } else { app.world.load_scene(path,rules)? } }
+    level_frame(mut app.world,rules,desk,input,false,start)
+    let _ = app.world.finish_load()
+    app.step(1.0/60.0,input)
+    if std.os.target() is .MacOs {
+        stage_draw(mut stage,mut app.world)?
+        return ((std.perf.now_ns()-start).to_f64()/1000000.0,0.0,stage.metal[0].renderer.sent)
+    }
+    let (device,dst) = (stage.vk[0].device,stage.vk[0].dst)
+    let cmd = vk_need(Platform.begin_gpu(device),"Begin frame")?
+    vk_frame(mut stage.vk[0].renderer,mut app.world,mut stage.plan,cmd,dst,stage.width.to_u32(),stage.height.to_u32()) catch {
+        e => {
+            let _ = Platform.cancel(cmd)
+            fail e
+        },
+    }
+    let recorded = std.perf.now_ns()
+    if !Platform.submit(cmd) { fail sdl_failure("Submit frame") }
+    let end = std.perf.now_ns()
+    ((end-start).to_f64()/1000000.0,(end-recorded).to_f64()/1000000.0,stage.vk[0].renderer.sent)
+}
+
+priv fn stage_usage(s: ReviewStage) -> GpuUsage { if std.os.target() is .MacOs { renderer_usage(s.metal[0].renderer) } else { renderer_usage(s.vk[0].renderer) } }
+
 /// Render frames through one renderer, waiting for each, without a window. The
 /// hook runs before each frame, and again with the usage once it is drawn.
 priv fn offscreen<G: std.Storable>(mut app: App<G>, frames: u64, cfg: Benchmark,
@@ -36,6 +130,9 @@ priv fn renderer_usage(r: Renderer) -> GpuUsage {
     for s in [r.instances,r.palette,r.lamps,r.cells,r.cell_rows,r.hud,r.earlier] { used.buffers += gfx_stream_count(s) }
     for id in r.color_maps { if id != 0 { used.textures += 1 } }
     for id in r.data_maps { if id != 0 { used.textures += 1 } }
+    for m in r.incoming.meshes { for id in [m.vertices,m.indices,m.weights,m.tangents] { if id != 0 { used.buffers += 1 } } }
+    for id in r.incoming.color_maps { if id != 0 { used.textures += 1 } }
+    for id in r.incoming.data_maps { if id != 0 { used.textures += 1 } }
     let extra = effect_usage(r.effects)
     used.buffers += extra.buffers
     used.textures += extra.textures

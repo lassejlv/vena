@@ -20,6 +20,8 @@ Package {
             "SDL_GetGlobalMouseState", "SDL_SetWindowRelativeMouseMode", "SDL_WarpMouseInWindow",
             // Names of the hardware and driver for the review tools
             "NSProcessInfo", "SDL_GetGPUDeviceProperties", "SDL_GetStringProperty", "operatingSystemVersionString", "processInfo",
+            // Levels beside the game: how many threads may decode
+            "SDL_GetNumLogicalCPUCores", "activeProcessorCount",
             // Quit from the Dock
             "NSAppleEventManager", "setEventHandler:andSelector:forEventClass:andEventID:", "sharedAppleEventManager",
             // Sound: the Mac's output and streamed files

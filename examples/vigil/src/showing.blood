@@ -1,0 +1,46 @@
+namespace vigil
+
+/// Put one screen up as a player would see it, for pictures and for looking at a
+/// change. The names are in SCREENS.
+priv const SCREENS: [str; 20] = ["title","continue","first","settings","replace","paused","controller","marked","card","travel","loading",
+    "credits","notices","save-lost","save-older","choices","no-level","not-saved","play","halt"]
+
+priv fn show_screen(mut app: vena.App<Vigil>, name: str) fails { vena.EngineError } {
+    let some = Progress { chapter: "ruin", checkpoint: "checkpoint-1", lit: ["checkpoint-1"], seconds: 754.0 }
+    app.game.flow = Flow { on: true, used: true, chapters: chapters(), stage: .Title }
+    match name {
+        "title" => {},
+        "continue" => app.game.flow.saved = .Some(move some),
+        "first" => app.game.flow.page = .Reading,
+        "settings" => app.game.flow.page = .Settings,
+        "replace" => { app.game.flow.saved = .Some(move some); app.game.flow.page = .Replace },
+        "play" => app.game.flow.stage = .Playing,
+        "paused" => app.game.flow.stage = .Paused,
+        "marked" => { app.game.flow.stage = .Paused; app.game.flow.marked = true; app.game.flow.saved = .Some(move some) },
+        "controller" => { app.game.flow.stage = .Paused; app.game.flow.marked = true; app.game.flow.saved = .Some(move some); app.game.flow.gone = true },
+        "card" => { app.game.flow.stage = .Playing; app.game.flow.card = 3.0 },
+        "travel" | "loading" => {
+            app.game.flow.stage = .Travelling
+            app.game.flow.trip = .Continue
+            app.game.flow.veil = 1.0
+            if name == "loading" { app.game.flow.going = Going { path: "-", time: 2.0, seems: 3.5 } }
+        },
+        "credits" => app.game.flow.stage = .Credits,
+        "notices" => { app.game.flow.stage = .Credits; app.game.flow.roll = 900.0 },
+        "save-lost" => app.game.flow.troubles = [.SaveLost],
+        "save-older" => { app.game.flow.saved = .Some(move some); app.game.flow.troubles = [.SaveOlder] },
+        "choices" => app.game.flow.troubles = [.Choices],
+        "no-level" => { app.game.flow.stage = .Travelling; app.game.flow.trip = .Continue; app.game.flow.veil = 1.0; app.game.flow.troubles = [.NoLevel] },
+        "not-saved" => { app.game.flow.stage = .Paused; app.game.flow.marked = true; app.game.flow.saved = .Some(move some); app.game.flow.troubles = [.NotSaved] },
+        _ => fail vena.EngineError { message: "No screen $name. Choose ${std.text.join([s.clone() for s in SCREENS],", ")}" },
+    }
+    app.game.flow.why = match name {
+        "save-lost" => "The save is damaged and there is no earlier one, so the file was kept and the game starts over.",
+        "save-older" => "The last save was damaged, so the game continues from an earlier one.",
+        "not-saved" => "The disk is full, so the game could not be saved and the save before it was kept.",
+        _ => "",
+    }
+    if !app.game.flow.troubles.is_empty() { app.game.flow.page = .Trouble }
+    app.world.hold = app.game.flow.stage != .Playing
+    app.game.flow.menu = screen_menu(app.game)
+}

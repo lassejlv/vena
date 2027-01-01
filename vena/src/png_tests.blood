@@ -15,3 +15,36 @@ test "all PNG row predictors reconstruct exactly" {
     unfilter(mut rows,3,1,5)?
     assert rows == [0,3,7, 1,5,9, 2,7,11, 3,9,19, 4,11,22]
 }
+
+// The filters as the specification words them, one byte at a time.
+priv fn plain_predict(filter: u8, a: i32, b: i32, c: i32) -> i32 {
+    if filter == 1 { return a }
+    if filter == 2 { return b }
+    if filter == 3 { return (a+b)/2 }
+    if filter == 0 { return 0 }
+    let p = a+b-c
+    let (pa,pb,pc) = ((p-a).abs(),(p-b).abs(),(p-c).abs())
+    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+}
+
+test "every predictor agrees with the specification on noise, for one to four channels" {
+    let random = std.tape.fresh(7)
+    for bpp in 1u64..=4 {
+        let pitch = 1+bpp*9
+        let height: u64 = 24
+        let packed = Vec.zeroed_u8(pitch*height)
+        for i in 0..packed.len() { packed[i] = if i%pitch == 0 { random.pick(5).to_u8() } else { random.pick(256).to_u8() } }
+        let want = packed.clone()
+        for y in 0..height {
+            for x in 1..pitch {
+                let at = y*pitch+x
+                let a: i32 = if x > bpp { want[at-bpp].to_i32() } else { 0 }
+                let b: i32 = if y > 0 { want[at-pitch].to_i32() } else { 0 }
+                let c: i32 = if x > bpp && y > 0 { want[at-pitch-bpp].to_i32() } else { 0 }
+                want[at] = ((want[at].to_i32()+plain_predict(packed[y*pitch],a,b,c)) & 255).to_u8()
+            }
+        }
+        unfilter(mut packed,pitch,bpp,height)?
+        assert packed == want
+    }
+}

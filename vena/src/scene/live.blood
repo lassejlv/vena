@@ -23,6 +23,7 @@ priv struct SceneState {
     screen: SceneScreen = SceneScreen {},
     /// The level's own, see look.blood.
     areas: Vec<Area> = [],
+    load: SceneLoad = SceneLoad {},
 }
 
 /// Everything that can fail has already happened. Committing one cannot fail.
@@ -44,13 +45,18 @@ priv enum CommitMode { Reload, Restore, Replace }
 // Game rules run on a parsed level before any of its files are opened.
 priv fn check_scene(doc: Scene, rules: fn(Scene) -> Option<EngineError>) -> (SceneNames,Vec<Option<Body>>) fails { EngineError } {
     let names = index_scene(doc)?
+    let bodies = scene_rules(doc,rules)?
+    (move names,move bodies)
+}
+
+priv fn scene_rules(doc: Scene, rules: fn(Scene) -> Option<EngineError>) -> Vec<Option<Body>> fails { EngineError } {
     let verdict = rules(doc)
     if verdict is .Some(problem) { fail EngineError {message:problem.message.clone()} }
     let bodies: Vec<Option<Body>> = Vec.with_capacity(doc.objects.len())
     for o in doc.objects {
         if o.body is .Some(b) { bodies.push(.Some(scene_body(o.id,b)?)) } else { bodies.push(.None) }
     }
-    (move names,move bodies)
+    bodies
 }
 
 priv fn travel_pose(o: SceneObject, clock: f64) -> Transform {
@@ -215,7 +221,7 @@ priv fn commit_scene(mut w: World, move next: StagedScene, mode: CommitMode) {
     let swapped = published is .Some(_)
     if move published is .Some(assets) {
         let Published {bank,models} = move assets
-        w.assets.bank = move bank
+        retire_bank(mut w,std.mem.replace(mut w.assets.bank,move bank))
         mount.prefabs = move models
     } else { mount.prefabs = std.mem.replace(mut old.prefabs,SceneModels {}) }
 
@@ -357,6 +363,7 @@ pub fn World.edit_scene(mut w: World, rules: fn(Scene) -> Option<EngineError>, e
     }
     commit_scene(mut w,move next,.Reload)
     w.scene.files.dirty = true
+    if load_kind(w) == .Some(.Refresh) { load_again(mut w) }
 }
 
 /// Put every object back to its authored state without reading the file.
@@ -370,12 +377,13 @@ pub fn World.restore_scene(mut w: World) fails { EngineError } {
 /// Remove the level's entities and release its meshes and textures. Entities
 /// the game spawned itself, and permanent assets, are left alone.
 pub fn World.close_scene(mut w: World) {
+    if load_kind(w) != .Some(.Open) { drop_load(mut w) }
     let .Some(m) = std.mem.replace(mut w.scene.mounted,.None) else { return }
     for i in 0..m.roots.len() {
         if m.models[i] is .Some(model) { detach_model(model,mut w) }
         let _ = w.despawn(m.roots[i])
     }
-    w.assets.bank = SceneBank {}
+    retire_bank(mut w,std.mem.replace(mut w.assets.bank,SceneBank {}))
     w.scene.areas.clear()
     w.scene.travelers.clear()
     w.scene.clock = 0.0
