@@ -45,7 +45,7 @@ build_target() {
     fi
 }
 
-for platform in windows linux; do
+for platform in ${VENA_PLATFORMS:-windows linux}; do
     build_target lab.main Lab "$platform"
     build_target relay.main Relay "$platform"
     build_target trail.main Trail "$platform"
