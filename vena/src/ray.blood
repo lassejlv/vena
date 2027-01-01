@@ -44,6 +44,7 @@ pub struct Query {
     half: Vec3 = Vec3 {},
 }
 
+@inline(always)
 priv fn body_geometry(body: Body, t: Transform) -> Geometry {
     Geometry { center: body.center(t), rotation: t.rotation.unit(), half: body.half, shape: body.shape }
 }
