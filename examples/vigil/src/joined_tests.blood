@@ -1,0 +1,86 @@
+namespace vigil
+
+// The chapters, loading and saving together.
+
+/// In the Ruin after the fire, in front of the open wall.
+priv fn on_the_way_out() -> vena.App<Vigil> needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let app = simulation("$LEVELS/$LEVEL",false,CREW)?
+    start_at(mut app,skip_to("ruin",""))
+    alone(mut app)
+    stand(mut app,v(3.5,0.0,-24.9),0.0)
+    app.game.now.phase = .Won
+    app
+}
+
+/// Play by a few keys until the count runs out, with the files read between frames.
+priv fn play_keys(mut app: vena.App<Vigil>, frames: u64) needs { std.sys.Fs } {
+    let input = vena.Input.new()
+    for i in 0..frames {
+        app.world.poll_load(vigil_rules)
+        input.set(.W,i%400 < 360)
+        input.set(.Space,i%90 < 20)
+        input.set(.MouseLeft,i%70 < 3)
+        input.dx = (i%11).to_f32()*0.4-2.0
+        app.step(TICK,input)
+        input.clear_edges()
+    }
+}
+
+test "a recording goes on through the next level, and everybody in it is who they were" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let first = on_the_way_out()?
+        let bodies: Vec<vena.Entity> = [first.game.now.player.body,first.game.first]
+        for (body,_) in first.game.crew { bodies.push(body) }
+        let bones = first.game.warden.nodes.clone()
+        first.record()?
+        play_keys(mut first,900)
+        let run = vena.Replay.decode(first.stop_recording()?.encode())?
+        assert here(first) == "cistern" && first.game.bound.is_empty() && !first.game.asked && first.game.now.ticks > 400
+        // The same player with the same bones, all three guards on their feet, and the Keeper waits below.
+        assert first.game.now.player.body == bodies[0] && first.game.warden.nodes == bones
+        assert first.game.now.others.len() == 2
+        for e in bodies { assert first.world.alive(e) && first.world.transforms.get(e) is .Some(t) && t.translation.y > -10.0 }
+        for e in movers(first.world,first.game) { assert first.world.alive(e) }
+        assert first.game.titan is .Some(b) && first.world.alive(b.entity)
+        for frames in [[1.0f64/30.0,1.0/30.0],[1.0/60.0,1.0/60.0],[1.0/144.0,1.0/144.0],[0.041,0.0071]] {
+            let again = on_the_way_out()?
+            again.replay_levels(run,vigil_rules,frames)?
+            assert here(again) == "cistern" && state_of(again) == state_of(first)
+        }
+        // Without files it says so and does not wait forever.
+        let bare = on_the_way_out()?
+        assert (try bare.replay(run,[TICK])) is .Err(e) && e.message.contains("replay_levels")
+    }
+}
+
+priv fn caught() -> vena.App<Vigil> needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let app = open()?
+    let (player,guard) = (app.game.now.player.body,app.game.now.guard.body)
+    put_at(mut app,player,v(0.0,0.0,12.0),0.0)
+    put_at(mut app,guard,v(0.0,0.0,9.5),std.f32.PI)
+    app.game.now.foe.alert = 1.0
+    app
+}
+
+test "a recorded defeat ends the same at any frame rate" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let first = caught()?
+        first.record()?
+        let input = vena.Input.new()
+        let after: u64 = 0
+        for i in 0..3000 {
+            input.set(.MouseLeft,i%40 < 3)
+            first.step(TICK,input)
+            input.clear_edges()
+            if first.game.defeats > 0 { after += 1 }
+            if after > 120 { break }
+        }
+        assert first.game.defeats == 1 && after > 120
+        let run = first.stop_recording()?
+        for frames in [[1.0f64/30.0],[1.0/60.0],[1.0/144.0]] {
+            let again = caught()?
+            again.replay(run,frames)?
+            assert again.game.defeats == 1 && state_of(again) == state_of(first)
+        }
+    }
+}

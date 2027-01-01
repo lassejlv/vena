@@ -10,6 +10,17 @@ priv fn chapters() -> Vec<Chapter> {
 
 priv fn chapter_index(f: Flow, id: str) -> Option<u64> { f.chapters.find_index { c => c.id == id } }
 
+/// A level on its way.
+pub struct Going {
+    /// The file that was asked for, until it is open or refused.
+    path: str = "",
+    /// Seconds since it was asked for, how long it should seem to take, which only
+    /// --slow sets, and how much of it is there.
+    time: f32 = 0.0,
+    seems: f32 = 0.0,
+    share: f32 = 0.0,
+}
+
 /// Seconds that the name of a chapter stays, and seconds of darkness before and after.
 priv const CARD: f32 = 5.0
 priv const CLOSE: f32 = 0.35
@@ -41,10 +52,8 @@ priv fn draw_travel(mut hud: vena.Hud, g: Vigil, screen: vena.Screen) {
         }
     }
     if !coming || f.veil < 1.0 || f.going.time < PATIENCE { return }
-    if loading(g) is .Some(share) {
-        let wide = safe.z.min(260.0)
-        let x = (canvas-wide)*0.5
-        hud.rect(x,y+small,wide,4.0,color: vena.splat(1.0),opacity: 0.28,radius: 2.0)
-        hud.rect(x,y+small,wide*share.clamp(0.0,1.0),4.0,color: vena.splat(1.0),opacity: 0.94,radius: 2.0)
-    }
+    let wide = safe.z.min(260.0)
+    let x = (canvas-wide)*0.5
+    hud.rect(x,y+small,wide,4.0,color: vena.splat(1.0),opacity: 0.28,radius: 2.0)
+    hud.rect(x,y+small,wide*f.going.share.clamp(0.0,1.0),4.0,color: vena.splat(1.0),opacity: 0.94,radius: 2.0)
 }

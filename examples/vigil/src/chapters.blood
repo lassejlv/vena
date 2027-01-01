@@ -19,6 +19,12 @@ pub struct Progress {
     defeats: u64 = 0,
 }
 
+/// The text of a save, if it is one of ours.
+priv fn progress_from(body: str) -> Option<Progress> {
+    let p = std.json.decode<Progress>(body) catch { std.json.Bad { .. } => return .None }
+    if p.chapter.is_empty() { .None } else { .Some(p) }
+}
+
 pub struct ChapterFile { name: str, level: str, file: str,
     /// What the way there says.
     title: str, line: str }
@@ -40,14 +46,19 @@ pub fn after(level: str) -> str {
     if i+1 < CHAPTERS.len() { CHAPTERS[i+1].name.clone() } else { "" }
 }
 
-/// Open the level that the game waits for. Call it between two steps. The game
-/// stands still from the moment it asks until the new level is there, and then
-/// settles in by itself. This is the one place that loading beside the game replaces.
-/// The folder is where the three files lie.
-priv fn cross(mut w: vena.World, g: Vigil, folder: str) -> bool needs { std.sys.Fs } fails { vena.EngineError } {
-    let .Some(i) = chapter_named(g.bound) else { return false }
-    w.load_scene(std.path.join(folder,CHAPTERS[i].file),vigil_rules)?
-    true
+/// Open the level that the game waits for, without the screens around it, which do
+/// this in the dark themselves. No tick runs until it is ready, so a recording swaps
+/// on the same tick on every machine. follow_level then starts the chapter.
+priv fn cross(mut w: vena.World, mut g: Vigil) {
+    if g.bound.is_empty() || g.flow.on { return }
+    let .Some(i) = chapter_named(g.bound) else { w.exit_requested = true; return }
+    if !g.asked {
+        w.begin_load(std.path.join(g.folder,CHAPTERS[i].file))
+        g.asked = true
+    }
+    if w.finish_load(true) { g.asked = false }
+    // Refused. scene_problem says why, and the old level is still there.
+    else if w.loading() is .None { w.exit_requested = true }
 }
 
 /// What a player has with them who starts in the middle of the game. For tests and for looking at one part.
@@ -261,6 +272,13 @@ priv fn door_goal(g: Vigil, i: u64) -> bool {
     let d: view Door = g.course.doors[i]
     if d.seal { return !g.now.lit.contains(d.gate.id) }
     if d.fires { return !(g.course.bowls.any({ b => b.door == d.gate.id && !g.now.lit.contains(b.id) })) }
+    g.now.phase == .Won
+}
+
+/// What kept the player from the next chapter is done.
+priv fn way_out(g: Vigil) -> bool {
+    if g.course.exit is .None { return false }
+    for i in 0..g.course.doors.len() { if g.course.doors[i].fires && door_goal(g,i) { return true } }
     g.now.phase == .Won
 }
 

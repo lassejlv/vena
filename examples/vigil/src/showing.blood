@@ -23,7 +23,7 @@ priv fn show_screen(mut app: vena.App<Vigil>, name: str) fails { vena.EngineErro
             app.game.flow.stage = .Travelling
             app.game.flow.trip = .Continue
             app.game.flow.veil = 1.0
-            if name == "loading" { app.game.flow.going = Going { path: "-", time: 2.0, seems: 3.5 } }
+            if name == "loading" { app.game.flow.going = Going { time: 2.0, share: 0.57 } }
         },
         "credits" => app.game.flow.stage = .Credits,
         "notices" => { app.game.flow.stage = .Credits; app.game.flow.roll = 900.0 },

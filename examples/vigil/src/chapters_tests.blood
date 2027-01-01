@@ -19,11 +19,13 @@ test "the autopilot plays the whole game, and takes along what it found" {
             start_at(mut app,Progress {})
             let seen: Vec<str> = []
             let most: u64 = 0
+            let place = "ruin"
             for _i in 0..60000 {
+                app.world.poll_load(vigil_rules)
                 app.step(1.0/rate)
+                if here(app) != place { place = here(app); seen.push(place.clone()) }
                 if app.game.now.show is .Some(s) && !seen.contains("${s.scene}") { seen.push("${s.scene}") }
                 most = std.num.max(most,app.game.now.others.len())
-                if cross(mut app.world,app.game,LEVELS)? { seen.push(app.game.bound.clone()) }
                 if app.game.ended { break }
             }
             let g: view Vigil = app.game
@@ -83,20 +85,20 @@ priv fn run_again(name: str, digest: u64, marks: [str]) -> () needs { std.sys.Fs
     let run = vena.Replay.load("examples/vigil/assets/replays/$name.replay")?
     let first = open_chapter(name)?
     first.watch(watch_chapter)
-    first.replay(run,[TICK])?
+    first.replay_levels(run,vigil_rules,[TICK])?
     for mark in marks { assert first.trace.reached_at(mark) is .Some(_) }
     assert first.trace.digest() == digest
     for frames in [[1.0f64/30.0,1.0/30.0],[1.0/144.0,1.0/144.0],[0.041,0.0071]] {
         let app = open_chapter(name)?
         app.watch(watch_chapter)
-        app.replay(run,frames)?
+        app.replay_levels(run,vigil_rules,frames)?
         assert first.trace.difference(app.trace) == .None && state_of(app) == state_of(first)
     }
     let .Some(i) = chapter_named(name) else { assert false; return }
     let full = game("$LEVELS/${CHAPTERS[i].file}",false)?
     start_at(mut full,skip_to(name,""))
     full.watch(watch_chapter)
-    full.replay(run,[1.0/144.0])?
+    full.replay_levels(run,vigil_rules,[1.0/144.0])?
     assert first.trace.difference(full.trace) == .None
 }
 

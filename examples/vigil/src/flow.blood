@@ -83,15 +83,17 @@ pub struct Flow {
     here: u64 = 0,
     goal: u64 = 0,
     going: Going = Going {},
+    /// The next chapter has been asked for while this one still plays.
+    ahead: bool = false,
     /// This run has something in the file.
     marked: bool = false,
-    saves: Saves = Saves {},
     /// What the trouble pages say, in the words of whoever had the trouble.
     why: str = "",
     /// Seconds since the player asked to leave. It ends once the save is written.
     leaving: Option<f32> = .None,
     /// Seconds left to say that a save failed.
     notice: f32 = 0.0,
+    /// Why the newest save is not on the disk, or empty. What the screens show.
     told: str = "",
     reached: u64 = 0,
     /// Seconds and defeats of this game, over all its chapters and days.

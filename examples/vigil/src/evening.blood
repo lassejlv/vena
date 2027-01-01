@@ -1,9 +1,22 @@
 namespace vigil
 
 /// The player's own files. An empty path is never read or written.
-pub struct Desk { controls: str = "", settings: str = "", progress: str = "" }
+pub struct Desk { controls: str = "", settings: str = "",
+    /// The folder of the saved game, as vena.save_folder names it.
+    saves: str = "" }
 
-priv fn desk_in(folder: str) -> Desk { Desk { controls: "$folder/controls.txt", settings: "$folder/settings.txt", progress: "$folder/progress.txt" } }
+priv fn desk_in(folder: str) -> Desk { Desk { controls: "$folder/controls.txt", settings: "$folder/settings.txt", saves: "$folder/saves" } }
+
+/// Raise this when Progress changes, and teach older_save the way up.
+priv const SAVE_VERSION: u64 = 1
+priv fn older_save(_version: u64, _body: str) -> Option<str> { .None }
+
+/// None without a folder: then nothing is saved.
+priv fn slot_in(folder: str) -> Option<vena.SaveSlot> { .Some(vena.SaveSlot.at(folder,"one") catch { vena.EngineError { .. } => return .None }) }
+
+priv fn saves_read(desk: Desk) -> vena.SaveResult needs { std.sys.Fs } {
+    if slot_in(desk.saves) is .Some(slot) { slot.read(SAVE_VERSION,older_save) } else { .Empty }
+}
 
 /// Seconds that the last fire burns before the game goes on.
 priv const AFTERGLOW: f32 = 6.0
@@ -46,6 +59,7 @@ priv fn open_flow(mut app: vena.App<Vigil>, desk: Desk, more: [str] = []) -> str
         app.game.flow.troubles = [t for t in app.game.flow.troubles if t == .Choices]
         app.game.flow.troubles.push(.SaveLost)
     }
+    app.world.saves.folder = desk.saves.clone()
     app.game.flow.open(fresh)
     app.world.hold = true
     app.game.flow.menu = screen_menu(app.game)
@@ -62,7 +76,6 @@ priv fn flow_frame(mut app: vena.App<Vigil>, desk: Desk, input: vena.Input, now:
 }
 
 priv fn flow_step(mut app: vena.App<Vigil>, desk: Desk, input: vena.Input, dt: f32) needs { std.sys.Fs, std.sys.Env, vena.Platform } {
-    saves_serve(mut app.game,desk)
     watch_saves(mut app,desk,input,dt)
     let screen = app.game.settings.screen(input.aspect)
     if input.device != .Keyboard || input.capture() is .Some(_) { app.game.flow.used = true }
@@ -110,7 +123,7 @@ priv fn flow_step(mut app: vena.App<Vigil>, desk: Desk, input: vena.Input, dt: f
 
 /// A failed save shows at once, and an asked one ends the game when it is written.
 priv fn watch_saves(mut app: vena.App<Vigil>, desk: Desk, input: vena.Input, dt: f32) needs { std.sys.Fs, std.sys.Env, vena.Platform } {
-    let problem = saves_problem(app.game)
+    let problem = app.world.saves.problem.clone()
     if problem != app.game.flow.told {
         app.game.flow.notice = if problem.is_empty() { 0.0 } else { NOTICE }
         app.game.flow.told = problem.clone()
@@ -118,7 +131,7 @@ priv fn watch_saves(mut app: vena.App<Vigil>, desk: Desk, input: vena.Input, dt:
     }
     if app.game.flow.stage == .Playing { app.game.flow.notice = (app.game.flow.notice-dt).max(0.0) }
     let .Some(time) = app.game.flow.leaving else { return }
-    let busy = saves_busy(app.game)
+    let busy = app.world.saves.busy()
     app.game.flow.leaving = .Some(time+dt)
     if busy && time < PATIENT_DISK { return }
     app.game.flow.leaving = .None
@@ -129,9 +142,15 @@ priv fn watch_saves(mut app: vena.App<Vigil>, desk: Desk, input: vena.Input, dt:
 
 /// What the game itself brings about, and the keys that leave it.
 priv fn watch_play(mut app: vena.App<Vigil>, desk: Desk, input: vena.Input, dt: f32) needs { std.sys.Fs, std.sys.Env, vena.Platform } {
-    let g: view Vigil = app.game
-    let lanterns = g.keeps
-    if lanterns != g.flow.reached { store(mut app) }
+    // The way on is open, so the next chapter can come while the player walks.
+    let next = app.game.flow.here+1
+    if way_out(app.game) && !app.game.flow.ahead && next < app.game.flow.chapters.len() {
+        let file = app.game.flow.chapters[next].file.clone()
+        app.world.begin_load(chapter_path(file))
+        app.game.flow.ahead = true
+    }
+    let lanterns = app.game.keeps
+    if lanterns != app.game.flow.reached { store(mut app) }
     app.game.flow.reached = lanterns
     if chapter_over(app.game,dt) {
         if app.game.carried is .None { app.game.carried = .Some(Progress { checkpoint: "", lit: [], health: 1.0,..app.game.progress() }) }
@@ -195,7 +214,7 @@ priv fn tell(mut app: vena.App<Vigil>, desk: Desk, said: Said, input: vena.Input
             app.game.flow.length = std.f32.INFINITY
             app.game.flow.saved = .None
             app.game.flow.marked = false
-            saves_clear(mut app.game)
+            if slot_in(app.world.saves.folder) is .Some(slot) { app.world.saves.clear(slot) }
         },
         .Leave => if app.game.flow.marked { leave(mut app); app.game.flow.leaving = .Some(0.0) } else { app.world.exit_requested = true },
     }
@@ -224,9 +243,11 @@ priv fn set_out(mut app: vena.App<Vigil>) -> Option<Said> needs { std.sys.Fs, st
     app.game.flow.card = 0.0
     if goal != app.game.flow.here {
         let file = app.game.flow.chapters[goal].file.clone()
-        begin_load(mut app.game,chapter_path(file))
+        ask_level(mut app,chapter_path(file))
         return .None
     }
+    // One that was asked for ahead is not needed after all.
+    app.world.cancel_load()
     if app.game.flow.trip != .New || app.game.flow.veil > 0.0 { return .None }
     // The Warden already stands there. Nothing goes dark.
     land(mut app)
@@ -235,30 +256,41 @@ priv fn set_out(mut app: vena.App<Vigil>) -> Option<Said> needs { std.sys.Fs, st
     .Some(.Arrived)
 }
 
+/// The time starts over, and a level that is on its way already keeps going.
+priv fn ask_level(mut app: vena.App<Vigil>, path: str) {
+    app.world.begin_load(path)
+    app.game.flow.going = Going { path: path.clone(), seems: app.game.flow.going.seems }
+}
+
 priv fn chapter_path(file: str) -> str needs { std.sys.Fs, std.sys.Env, vena.Platform } {
     if std.sys.Fs.exists(file) ?? false { return file.clone() }
     vena.level_path(file,name: "vigil",source: LEVELS) catch { vena.EngineError { .. } => file.clone() }
 }
 
-/// Dark first, then the other level, then the game in it.
+/// Dark first, then the other level, then the game in it. Without a path there is
+/// no other level. With one and nothing loading, it was refused.
 priv fn go_on(mut app: vena.App<Vigil>, desk: Desk, input: vena.Input, dt: f32) needs { std.sys.Fs, std.sys.Env, vena.Platform } {
     let dark = app.game.flow.veil >= 1.0
     app.game.flow.veil = (app.game.flow.veil+dt/CLOSE).min(1.0)
     app.game.flow.going.time += dt
     if !dark { return }
-    if loading(app.game) is .Some(share) {
-        if share < 1.0 { return }
-        let path = app.game.flow.going.path.clone()
-        let arrived = (try finish_load(mut app.world,mut app.game)) is .Ok(_)
-        if !arrived {
+    let path = app.game.flow.going.path.clone()
+    if !path.is_empty() {
+        let go = app.game.flow.going.clone()
+        if app.world.loading() is .Some(part) {
+            let share = if go.seems > 0.0 { part.min(go.time/go.seems) } else { part }
+            app.game.flow.going.share = share
+            if share < 1.0 || !app.world.finish_load() { return }
+        } else {
             // The player's copy of a level can be damaged while the one in the package is fine.
             let spare = vena.asset_path("assets/levels/vigil/${app.game.flow.chapters[app.game.flow.goal].file}")
-            if spare != path && (std.sys.Fs.exists(spare) ?? false) {
-                begin_load(mut app.game,spare)
-                arrived = (try finish_load(mut app.world,mut app.game)) is .Ok(_)
-            }
+            if spare != path && (std.sys.Fs.exists(spare) ?? false) { ask_level(mut app,spare); return }
+            app.game.flow.going.path = ""
+            tell(mut app,desk,.Stuck,input)
+            return
         }
-        if !arrived { tell(mut app,desk,.Stuck,input); return }
+        app.game.flow.going.path = ""
+        follow_level(mut app.world,mut app.game)
         app.game.flow.here = app.game.flow.goal
     }
     land(mut app)
@@ -283,6 +315,7 @@ priv fn land(mut app: vena.App<Vigil>) {
         },
     }
     begin_chapter(mut app.world,mut app.game)
+    app.game.flow.ahead = false
     // The game counts them from here on, those before this chapter too.
     app.game.flow.defeats = 0
     app.game.flow.reached = app.game.keeps
@@ -309,7 +342,7 @@ priv fn leave(mut app: vena.App<Vigil>) {
     let .Some(p) = app.game.flow.saved.clone() else { return }
     p.seconds = app.game.flow.seconds
     p.defeats = app.game.flow.defeats+app.game.defeats
-    saves_put(mut app.game,p,whereabouts(app.game.flow,p))
+    if slot_in(app.world.saves.folder) is .Some(slot) { app.world.saves.put(slot,SAVE_VERSION,std.json.encode(p),whereabouts(app.game.flow,p)) }
     app.game.flow.saved = .Some(move p)
 }
 

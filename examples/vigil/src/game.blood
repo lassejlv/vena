@@ -52,6 +52,9 @@ pub struct Vigil {
     /// The chapter that should open now, and what the player brings into it.
     bound: str = "",
     carried: Option<Progress> = .None,
+    /// Where the level files lie, for going on without the screens, and that the next one is on its way.
+    folder: str = "",
+    asked: bool = false,
     /// How this chapter began, for starting it over.
     entry: Option<Progress> = .None,
 }
@@ -202,8 +205,7 @@ priv fn screens(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     else if g.actions.pressed(keys,"controls") { open_choices(mut g) }
     else if g.actions.pressed(frame.input,"back") { w.exit_requested = true }
     w.physics.paused = g.menu.open
-    // Whoever runs the game opens the next level between two steps, see cross.
-    if !g.bound.is_empty() && !g.flow.on { w.exit_requested = true }
+    cross(mut w,mut g)
     g.pointer = !g.menu.open && (g.now.phase == .Playing || (g.now.phase == .Won && g.course.exit is .Some(_)))
     w.capture_pointer = g.pointer
 }
@@ -794,7 +796,7 @@ priv fn simulation(level: str, demo: bool = false, crew: u64 = 0) -> vena.App<Vi
         let apart = vena.Combat.new()
         titan = .Some(load_keeper(mut w,mut apart,new_keeper([],1),NOWHERE)?)
     }
-    let g = Vigil { titan: move titan, crew: move more, first: guard, warden: move warden, sentry: move sentry, course: move course, mesh: move mesh, now: move now, demo, revision: w.scene_revision() }
+    let g = Vigil { folder: std.path.parent(std.text.replace(level,"\\","/")) catch { std.NotFound {} => "." }, titan: move titan, crew: move more, first: guard, warden: move warden, sentry: move sentry, course: move course, mesh: move mesh, now: move now, demo, revision: w.scene_revision() }
     begin(mut w,mut g)
     let app = vena.App.new(move g)
     app.world = move w

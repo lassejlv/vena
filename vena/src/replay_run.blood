@@ -170,6 +170,8 @@ pub fn App.replay<G: std.Storable>(mut a: App<G>, replay: Replay, frames: [f64])
     a.play(replay.clone())?
     let i: u64 = 0
     while a.playing() {
+        // Nobody reads files here, so the level would never come.
+        if load_holds(a.world) { fail EngineError {message:"replay: this game waits for a level. Play it with replay_levels"} }
         a.step(frames[i%frames.len()])
         i += 1
     }

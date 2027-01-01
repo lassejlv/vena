@@ -28,7 +28,7 @@ priv fn title_menu(f: Flow) -> vena.Menu {
         rows = [row("continue","Continue"),rows[0].clone(),rows[1].clone(),rows[2].clone()]
         body = whereabouts(f,p)
     }
-    if !f.saves.problem.is_empty() { body = f.saves.problem.clone() }
+    if !f.told.is_empty() { body = f.told.clone() }
     let m = way_menu("Vigil",body,move rows)
     m.place = .Left
     m.width = 420.0

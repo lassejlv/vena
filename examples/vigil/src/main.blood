@@ -90,7 +90,7 @@ priv fn record_demo(mut app: vena.App<Vigil>, path: str) needs { std.sys.Fs } fa
 }
 
 /// The game as a player starts it: with a title, a pause and a saved game.
-priv fn play_evening(cfg: Options) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { vena.EngineError } {
+priv fn play_evening(cfg: Options) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Threads } fails { vena.EngineError } {
     // The autopilot never touches a player's files. Give it a folder of its own to see it save.
     let desk = if !cfg.files.is_empty() { desk_in(cfg.files) } else if cfg.pilot { Desk {} }
         else if vena.player_path("settings.txt","vigil") is .Some(path) { desk_in(std.path.parent(path) catch { std.NotFound {} => "." }) } else { Desk {} }
@@ -106,11 +106,11 @@ priv fn play_evening(cfg: Options) -> str needs { vena.Platform, std.sys.Fs, std
         app.game.flow.going.seems = cfg.slow
         app.game.demo = cfg.pilot
         // A player has no level to edit, and F or Tab should do nothing.
-        vena.run_between(mut app,vigil_rules,title: "Vigil",width: cfg.width,height: cfg.height,frame_limit: cfg.frames,
+        vena.run_game(mut app,vigil_rules,title: "Vigil",width: cfg.width,height: cfg.height,frame_limit: cfg.frames,
             show_stats: false,debug_keys: false,level_keys: false,exit_on_escape: false) { a, input => flow_frame(mut a,desk,input,std.perf.now_ns()) }?
         // Lanterns are written as they are lit, so closing the window loses nothing more.
         if app.game.flow.stage is .Playing | .Paused { leave(mut app) }
-        saves_serve(mut app.game,desk)
+        if !desk.saves.is_empty() { app.world.saves.settle() }
         keep_choices(mut app,desk,false)
         return "Vigil / ${app.game.flow.stage} / ${summary(app.game)}"
     }
@@ -130,7 +130,7 @@ priv fn save_picture(mut w: vena.World, cfg: Options) needs { vena.Platform, std
     std.sys.Fs.write_atomic(cfg.output,png)?
 }
 
-priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { vena.EngineError, std.sys.IoError } {
+priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Threads } fails { vena.EngineError, std.sys.IoError } {
     let own_args = [arg.clone() for arg in args]
     let film = vena.review_options(mut own_args)?
     let cfg = parse(own_args)?
@@ -149,7 +149,6 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env, 
     let path = if cfg.level.is_empty() { vena.level_path(CHAPTERS[chapter].file,name: "vigil",source: LEVELS)? } else { cfg.level.clone() }
     // A packaged game copies its levels to the player's folder, each when it is asked for.
     if cfg.level.is_empty() { for c in CHAPTERS { let _ = vena.level_path(c.file,name: "vigil",source: LEVELS)? } }
-    let folder = std.path.parent(path) catch { std.NotFound {} => "." }
     if cfg.demo && !cfg.record.is_empty() {
         let app = simulation(path)?
         if !cfg.chapter.is_empty() { start_at(mut app,skip_to(cfg.chapter,cfg.at)) }
@@ -169,8 +168,8 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env, 
     if film is .Some(r) { return vena.review(mut app,r) { g => [vena.ReviewSubject { name: "player", body: g.now.player.body },vena.ReviewSubject { name: "guard", body: g.now.guard.body }] }? }
     app.step(0.0,input)
     for _i in 0..(cfg.time*60.0).to_u64() {
+        app.world.poll_load(vigil_rules)
         app.step(1.0/60.0,input)
-        let _ = cross(mut app.world,app.game,folder)?
     }
     if !cfg.output.is_empty() {
         if !cfg.screen.is_empty() {
@@ -183,21 +182,16 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env, 
         return "Vigil / ${summary(app.game)} / ${cfg.output}"
     }
     // The game handles Escape itself, except in a replay, where it hears only the recording.
-    let result = try vena.run_live(mut app,vigil_rules,title: "Vigil",width: cfg.width,height: cfg.height,frame_limit: cfg.frames,
-        show_stats: false,exit_on_escape: !cfg.replay.is_empty())
-    // Started in the middle, without the screens around the game, each chapter gets its window anew.
-    while result is .Ok(_) && cross(mut app.world,app.game,folder)? {
-        app.world.exit_requested = false
-        result = try vena.run_live(mut app,vigil_rules,title: "Vigil",width: cfg.width,height: cfg.height,frame_limit: cfg.frames,
-            show_stats: false,exit_on_escape: !cfg.replay.is_empty())
-    }
+    let result = try vena.run_game(mut app,vigil_rules,title: "Vigil",width: cfg.width,height: cfg.height,frame_limit: cfg.frames,
+        show_stats: false,exit_on_escape: !cfg.replay.is_empty()) { _a, _input => () }
+    if !app.game.bound.is_empty() && !app.world.scene_problem().is_empty() { problem = app.world.scene_problem() }
     if app.game.menu.changed && !bindings.is_empty() { save_choices(app.game.actions,app.game.settings,bindings,settings)? }
     if !cfg.record.is_empty() { app.stop_recording()?.save(cfg.record)? }
     result?
-    "Vigil / ${summary(app.game)}${if problem.is_empty() { "" } else { "\nUsed the defaults where a file could not be read.\n$problem" }}"
+    "Vigil / ${summary(app.game)}${if problem.is_empty() { "" } else { "\nA file could not be read.\n$problem" }}"
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Threads } {
     let args = std.os.args()
     if args.contains("--help") {
         std.sys.Stdio.eprintln("Vigil | WASD runs, Shift walks quietly, Space jumps, the mouse or the arrow keys look.\nLeft click swings. Hold right click to aim, then left click casts. E uses a lever or the brazier.\nOn a controller the sticks run and look, RT attacks, LT aims, A jumps, X uses, LB walks.\nEsc or Menu pauses, and R asks whether to go back to the last lantern. --level FILE --demo --record FILE and --replay FILE start without the title.\n--chapter ruin|cistern|crown starts there without it, --at CHECKPOINT at one of its lanterns. --story plays the scenes in a demo as well.\nThere Esc quits, C opens the settings, R starts again and H shows the level keys.\n--mute --snapshot FILE --time SECONDS --frames N --width W --height H\n--demo --record FILE saves the autopilot's run without a window.\n--pilot leaves the playing to the autopilot and the screens to you. --files FOLDER keeps settings and the saved game there. --then FILE adds a level after the last one. --slow SECONDS makes loading seem long. --screen NAME --text PERCENT with --snapshot pictures one screen.")
