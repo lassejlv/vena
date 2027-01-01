@@ -37,3 +37,8 @@ test "player folders follow each system's convention" {
     }
     provide { std.sys.Env.Empty } { assert player_folder(.Linux) is .None && player_path("controls.txt","orbit") is .None }
 }
+
+test "a level's maps and models are looked for beside it, behind any slash the system knows" {
+    assert level_folder("levels/yard.level.json") == "levels" && level_folder("yard.level.json") == ""
+    if std.os.target() is .Windows { assert level_folder("C:\\levels\\yard.level.json") == "C:\\levels" }
+}
