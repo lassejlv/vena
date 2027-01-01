@@ -37,6 +37,7 @@ pub struct App<G> {
     priv tick: u64 = 0,
     priv frame: u64 = 0,
     priv pending: Input = Input {},
+    priv held: bool = false,
     priv tape: ReplayTape = ReplayTape {},
     priv observer: Option<fn(World, G, mut RunTrace) -> ()> = .None,
     /// What the observer set with watch has reported so far.
@@ -82,8 +83,14 @@ pub fn App.step<G: std.Storable>(mut a: App<G>, delta: f64, input: Input = Input
     assert a.fixed_dt >= 0.000001 && a.fixed_dt.is_finite() && a.max_steps > 0
     let dt = if delta.is_finite() { delta.clamp(0.0, 0.25) } else { 0.0 }
     a.clock += dt
-    a.carry += dt
-    a.pending.accumulate(input)
+    if !a.world.hold {
+        a.carry += dt
+        let live = input
+        // The press that ended the hold was for a screen and not for the game.
+        if a.held { live.clear_edges() }
+        a.pending.accumulate(live)
+    }
+    a.held = a.world.hold
     replay_tape_begin_frame(mut a.tape)
     let steps: u64 = 0
     let held = false
