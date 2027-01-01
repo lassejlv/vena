@@ -48,7 +48,8 @@ priv fn draw_inspect(mut w: World, aspect: f32) {
     if !w.inspect.shown || !w.spans.on() { return }
     let own = w.span("inspector")
     defer own.end()
-    let before = w.hud.notices.len()
+    // The engine's messages stay on top.
+    let messages = std.mem.replace(mut w.hud.notices,[])
     let wide = w.hud.height*aspect
     let now = std.perf.now_ns()
     if w.inspect.text_for != .Some(w.inspect.pane) || now-w.inspect.text_at > PANE_TEXT_NS {
@@ -69,14 +70,15 @@ priv fn draw_inspect(mut w: World, aspect: f32) {
     if w.inspect.pane == .Object { pane_outline(mut w,aspect) }
     for op in w.inspect.text { w.hud.notices.push(op.clone()) }
     if w.inspect.pane == .Frames { pane_graph(mut w.hud.notices,w.inspect,wide) }
-    w.inspect.share = (w.hud.notices.len()-before).to_f64()/std.num.max(w.hud.notices.len()+w.hud.ops.len(),1).to_f64()
+    w.inspect.share = w.hud.notices.len().to_f64()/std.num.max(w.hud.notices.len()+messages.len()+w.hud.ops.len(),1).to_f64()
+    for m in move messages { w.hud.notices.push(move m) }
 }
 
 priv fn pane_head(w: World, mut ops: Vec<HudOp>, wide: f32, width: f32) {
     let (x,y) = (PANE_EDGE,PANE_EDGE)
     let word = match w.inspect.pane { .Frames => "Frames", .Object => "Object", .Assets => "Assets" }
     pane_title(mut ops,x+16.0,y+26.0,word)
-    pane_note(mut ops,x+width-16.0,y+26.0,"[ ] changes the view",.Right)
+    pane_note(mut ops,x+width-16.0,y+26.0,if w.inspect.tape.on { "Recording ${w.inspect.tape.frames.len()} frames" } else { "[ ] changes the view" },.Right)
 }
 
 priv fn pane_bottom(wide: f32) -> PaneBox { PaneBox { x: PANE_EDGE, y: 488.0, width: wide-2.0*PANE_EDGE, height: 208.0 } }
@@ -149,6 +151,13 @@ priv fn pane_short(name: str) -> str {
 
 priv fn megabytes(n: u64) -> str { "${std.text.fmt_f64_fixed(n.to_f64()/1048576.0,1)}M" }
 
+/// How much of the waiting was over at a moment.
+priv fn waited(waits: [SpanEvent], at: u64) -> u64 {
+    let sum: u64 = 0
+    for e in waits { if e.end <= at { sum += e.end-e.start } }
+    sum
+}
+
 /// The slowest frame as a timeline: what ran inside what, on the thread of the game.
 priv fn pane_held(w: World, b: PaneBox, mut ops: Vec<HudOp>) {
     let h: view HeldFrame = w.inspect.held
@@ -159,22 +168,24 @@ priv fn pane_held(w: World, b: PaneBox, mut ops: Vec<HudOp>) {
     let order = [e for e in h.events if e.thread == 0 && e.start >= h.start]
     order.sort_by { x, y => x.start.cmp(y.start).then(y.end.cmp(x.end)) }
     let open: Vec<u64> = []
-    let scale = b.width/h.whole.to_f32()
+    // Waiting is left out, so the work fills the width.
+    let waits = [e for e in order if inspect_waits(w.inspect.names[e.name.to_u64()])]
+    let scale = b.width/std.num.max(h.work,1).to_f32()
     for e in order {
         while !open.is_empty() && open[open.len()-1] <= e.start { open.truncate(open.len()-1) }
         let depth = open.len()
         open.push(e.end)
-        if depth > 5 { continue }
-        let x = b.x+(e.start-h.start).to_f32()*scale
-        let width = (e.end-e.start).to_f32()*scale
+        let name = w.inspect.names[e.name.to_u64()].clone()
+        if depth > 5 || inspect_waits(name) { continue }
+        let from = e.start-h.start-waited(waits,e.start)
+        let x = b.x+from.to_f32()*scale
+        let width = ((e.end-h.start-waited(waits,e.end)-from).to_f32()*scale).min(b.x+b.width-x)
         if width < 0.6 { continue }
         let y = b.y+38.0+depth.to_f32()*23.0
-        let name = w.inspect.names[e.name.to_u64()].clone()
-        let waits = inspect_waits(name)
-        let color = if waits { splat(0.25) } else { pane_color(inspect_group(name)) }
+        let color = pane_color(inspect_group(name))
         ops.push(.Rect { rect: v4(x,y,(width-1.0).max(0.6),21.0), fill: Fill { color, opacity: if depth%2 == 0 { 0.95 } else { 0.72 }, radius: 2.0 } })
         let short = pane_short(name)
-        if width > short.len().to_f32()*7.2+8.0 { pane_text(mut ops,x+5.0,y+15.0,short,Label { size: 12.0, color: if waits { splat(1.0) } else { srgb(0x161616) } }) }
+        if width > short.len().to_f32()*7.2+8.0 { pane_text(mut ops,x+5.0,y+15.0,short,Label { size: 12.0, color: srgb(0x161616) }) }
     }
     let sums: Vec<SpanSum> = []
     sum_spans(h.events,mut sums)

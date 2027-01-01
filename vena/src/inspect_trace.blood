@@ -219,12 +219,12 @@ pub struct TraceDiff {
     doubts: Vec<str> = [],
 }
 
-/// A change counts when it is at least a tenth and a fiftieth of a millisecond,
+/// A change counts when it is at least 15 percent and a twentieth of a millisecond,
 /// and when the quick, the usual and the slow frames all moved. Otherwise one busy
 /// moment of the machine would name a system that did nothing wrong. Hitches count
 /// by themselves: the slowest twentieth of frames half as long again, and by 0.5 ms.
 priv fn cost_grew(a: CostShape, b: CostShape) -> bool {
-    let steady = b.mean-a.mean >= 0.02 && b.mean >= a.mean*1.1 && b.p25 >= a.p25*1.05 && b.p50 >= a.p50*1.1 && b.p75 >= a.p75*1.1 && b.p75 > 0.0
+    let steady = b.mean-a.mean >= 0.05 && b.mean >= a.mean*1.15 && b.p25 >= a.p25*1.075 && b.p50 >= a.p50*1.15 && b.p75 >= a.p75*1.15 && b.p75 > 0.0
     let hitches = b.p95-a.p95 >= 0.5 && b.p95 >= a.p95*1.5
     steady || hitches
 }

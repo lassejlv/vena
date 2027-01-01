@@ -1,4 +1,94 @@
-# Reproducing the measurements
+# Performance
+
+## Look inside a running game
+
+Press **backquote** (the key left of 1) in any Vena window with `debug_keys` on. Nothing is measured until you do.
+
+| Key | Does |
+|---|---|
+| backquote | Show or hide the inspector |
+| `[` `]` | Change between frames, object and assets |
+| backslash | Start or stop recording a trace, one minute at most |
+| backspace | Forget the slowest frame and the counters |
+
+**Frames** shows the last 300 frames as bars, in the colors of their parts, with lines at 16.7 and 33.3 ms. Time spent waiting for the GPU or the screen is gray. Beside them is the slowest frame since the last reset, as a timeline of what ran inside what, without the waiting. On the right are the systems that cost most, and on the left the counters of the open level. The last line on the left is what the inspector itself costs.
+
+**Object** lets go of the pointer. Click something to see its place in the level file, its components, body, meshes, materials, textures and the clips it plays. The game does not see the click.
+
+**Assets** shows what the level and its prefabs need, the largest files and who needs them, and what is loaded although nothing in the world shows it. Memory on the GPU is worked out from sizes and formats, so a driver may use more.
+
+The inspector only reads. [Vigil's recorded run](../examples/vigil/src/inspect_tests.blood) ends the same in every bone and every tick with all of it switched on.
+
+## Spans
+
+A span is a named piece of work. The engine has them in every stage, and a game adds its own:
+
+```blood
+fn think(mut w: vena.World, mut g: Game, frame: vena.Frame) {
+    let span = w.span("game.think")
+    defer span.end()
+}
+app.add_system(.FixedUpdate,think,"think")   // the same name, without writing the span
+```
+
+- A dot puts a name inside a group. Keep names the same from frame to frame. The first 127 get a row of their own, the rest count as "other".
+- On another thread, copy `w.spans` into the task and call `vena.span_begin(spans,"decode")`. Each thread has its own track.
+- A failure that skips `end` loses that one span and harms no other.
+- Off, a span costs about 1.4 ns. On, about 110 ns.
+- Every name shows its **own** time, without the spans inside it. "between spans" is what no span covers.
+
+A game with its own loop calls `World.inspect_frame` once per frame. `World.inspect_levels`, `inspect_systems`, `inspect_entity` and `inspect_assets` return what the view shows, as data.
+
+## Traces
+
+```sh
+./build/vigil --demo --review examples/vigil/review/ruin.path --review-trace before.json
+./build/vena-inspect rank before.json
+./build/vena-inspect compare before.json after.json
+```
+
+The first command plays the game along a [camera path](#review-frames) and records every span. `lab --bench 1000 --trace FILE` does it for physics alone. In a window, backslash writes `vena-trace-1.json` to the folder the game was started in. Open the files in `chrome://tracing` or [ui.perfetto.dev](https://ui.perfetto.dev).
+
+`compare` names what got slower and ends with status 1 if something did:
+
+```text
+work                       1.133 to 1.192 ms a frame (+5%), p95 1.580 to 1.736, 0.0 to 0.0 calls
+SLOWER  physics.solve              0.453 to 0.558 ms a frame (+23%), p95 0.849 to 1.039, 1.0 to 1.0 calls
+```
+
+That is the lab with 13 rounds in the contact solver instead of 10.
+
+- **A performance regression needs both traces**, recorded one after the other on the same machine with nothing else running.
+- A system counts as slower when its mean grows by 15 percent and by 0.05 ms, and its quick, usual and slow frames all grew. It also counts when its slowest twentieth grew by half and by 0.5 ms.
+- Two traces of the same build differed by up to 23 percent in small systems on a shared cloud machine. Repeat a close result.
+- After adding or renaming spans, record both traces again. Otherwise the time only seems to move.
+- It warns when the level, GPU, size or number of frames differ, and when nearly everything is slower, which points to the machine.
+- Spans add their own cost, so compare a trace with a trace and take absolute times from `--review-timing`.
+- SDL 3.4 has no GPU timestamps. Render passes show what the processor needs to record them, not what the GPU needs to draw them.
+
+## What costs most today
+
+Own time of the processor in ms per frame at 60 fps, in the recorded runs at high quality and 640 x 360. One cloud machine with 4 cores of an AMD EPYC, llvmpipe, and no GPU. Only the order and the shares carry over to other machines.
+
+| | Vigil | Relay | Trail |
+|---|---:|---:|---:|
+| Work, mean / p95 | 3.44 / 5.85 | 0.92 / 1.13 | 0.66 / 0.78 |
+| Shape sweeps and rays | **0.86** | 0 | **0.15** |
+| Recording shadow passes | **0.66** | 0.04 | 0.06 |
+| Taking a command buffer from SDL | 0.53 | 0.07 | 0.10 |
+| Visibility and draw lists | 0.35 | 0.27 | 0.08 |
+| Recording the scene pass | 0.26 | 0.04 | 0.04 |
+| Movement and depth pass | 0.18 | 0 | 0 |
+| Placing the hierarchy (`propagate`) | 0.05 | **0.33** | 0.04 |
+| The physics step itself | 0.10 | 0.05 | 0.04 |
+
+With 1,000 falling spheres a physics tick takes 1.06 ms: the contact solver 42 percent, gathering bodies 15, contacts 13, moving 11, finding pairs 10.
+
+- **A sweep looks at every body.** In Vigil one costs 25 µs with 190 bodies, in Trail 8 µs with 67, and Vigil makes 30 in a frame. The camera that frames both fighters makes 11 of them and the other game rules 10.
+- **Every object is a draw of its own in each shadow map.** Vigil records 547 a frame, and 1,121 at most.
+- Vigil allocates 151 times a frame. 61 come from `NavMesh.track`, which builds its list again although no gate moved, and 47 from the text of the interface.
+
+## Reproducing the measurements
 
 Build with the pinned Blood toolchain in release mode. The scripts use optimization level 3. Run GPU commands from a login session with access to the Mac's Metal device. CPU tests and the wave CPU benchmark do not need a display.
 

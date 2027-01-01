@@ -59,6 +59,8 @@ priv fn accelerate(mut p: Physics, dt: f32) {
 }
 
 priv fn drift(mut p: Physics, dt: f32) {
+    let span = span_begin(p.spans,"physics.move")
+    defer span.end()
     for i in 0..p.states.len() {
         p.states[i].root = i
         p.states[i].shift = Vec3 {}

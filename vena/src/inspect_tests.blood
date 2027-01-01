@@ -277,3 +277,8 @@ test "a run of the engine becomes a trace with its stages in it" {
     for name in ["physics.pairs","physics.contacts","physics.solve","step","effects"] { assert c.costs.any({ x => x.name == name && x.frames.len() == 25 && x.calls == 25 }) }
     app.world.stop_inspecting()
 }
+
+test "the timeline of the slowest frame leaves the waiting out" {
+    let waits = [SpanEvent { name: 1, thread: 0, start: 100, end: 400 },SpanEvent { name: 1, thread: 0, start: 600, end: 650 }]
+    assert waited(waits,50) == 0 && waited(waits,400) == 300 && waited(waits,700) == 350
+}

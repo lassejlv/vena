@@ -278,11 +278,13 @@ priv fn metal_run<G: std.Storable>(mut app: App<G>, options: Window, between: (m
         let frame_pool = pool()
         defer Platform.drain(frame_pool)
         desktop.pointer.asked = wants_pointer(app)
+        let polling = app.world.span("window.events")
         if !poll_window(mut desktop, mut input, mut ports, options) {
             sync_audio(mut mixer,app.world.audio,false)?
             last = std.perf.now_ns()
             continue
         }
+        polling.end()
         let given = inspect_host(mut app.world,input,options.debug_keys,plan.stats)
         let wait = app.world.span("wait")
         let .Some(drawable) = Platform.drawable(desktop.layer_id) else { continue }
@@ -291,7 +293,9 @@ priv fn metal_run<G: std.Storable>(mut app: App<G>, options: Window, between: (m
         let now = std.perf.now_ns()
         let delta = (now - last).to_f64() * 0.000000001
         last = now
+        let level = app.world.span("level files")
         between(mut app, given)
+        level.end()
         app.step(delta, given)
         input.clear_edges()
         let mixing = app.world.span("sound")

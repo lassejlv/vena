@@ -153,6 +153,8 @@ priv fn notify_collision(mut p: Physics, c: Contact, phase: CollisionPhase) {
 
 // Report each pair once, including sensors that were crossed during a CCD slice.
 priv fn finish_contacts(mut p: Physics) {
+    let span = span_begin(p.spans,"physics.events")
+    defer span.end()
     p.contacts.sort_unstable_by { a,b => pair_key(a.a,a.b).cmp(pair_key(b.a,b.b)) }
     let n: u64 = 0
     for i in 0..p.contacts.len() {
