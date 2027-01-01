@@ -114,7 +114,14 @@ priv fn limb_foot_grade(normal: Vec3, along: Vec3) -> f32 { -normal.dot(along)/n
 /// Bodies around a character. A handful of rays per foot look only at these.
 priv fn limb_foot_near(w: World, center: Vec3, radius: f32, query: Query, mut near: Vec<Entity>) {
     near.clear()
-    for i in 0..w.physics.bodies.len() {
+    // A bounding sphere reaches no farther than the corners of the bounds.
+    let found = near_bodies(w) { box =>
+        let gap = box.lo.sub(center).max(center.sub(box.hi)).max(Vec3 {})
+        let far = radius+0.5001*box.hi.sub(box.lo).length()+0.001
+        gap.dot(gap) <= far*far
+    }
+    for n in 0..found_len(found) {
+        let i = found_row(found,n)
         if !eligible(w,i,query) { continue }
         let entity = w.physics.bodies.owners[i]
         let .Some(row) = w.transforms.row(entity) else { continue }
