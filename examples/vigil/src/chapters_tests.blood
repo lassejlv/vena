@@ -537,7 +537,6 @@ test "the player and the Keeper stay in the picture, also in the gateways" {
             if !(w.visible(app.game.warden.root) && shows(w,a.add(v(0.0,0.6,0.0)),k,0.3)) { mine += 1 }
             if !(shows(w,k.add(v(0.0,1.15,0.0)),a,0.2) || shows(w,k.add(v(0.0,0.5,0.0)),a,0.2)) { his += 1 }
         }
-        std.sys.Fs.write_atomic("/tmp/view.log","$fight $mine $his")?
         assert app.game.now.phase == .Won && fight > 600 && mine*50 <= fight && his*25 <= fight
     }
 }

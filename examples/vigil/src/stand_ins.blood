@@ -38,7 +38,7 @@ priv fn saves_serve(mut g: Vigil, desk: Desk) needs { std.sys.Fs } {
     if desk.progress.is_empty() { return }
     g.flow.saves.problem = ""
     try {
-        std.sys.Fs.make_dir_all(std.path.parent(desk.progress) catch { std.NotFound {} => "." })?
+        std.sys.Fs.make_dir_all(std.path.parent(std.text.replace(desk.progress,"\\","/")) catch { std.NotFound {} => "." })?
         if body.is_empty() {
             for name in [".before",""] { if std.sys.Fs.exists("${desk.progress}$name")? { std.sys.Fs.remove("${desk.progress}$name")? } }
             return
