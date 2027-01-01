@@ -12,7 +12,7 @@ priv fn gather(mut p: Physics, poses: Components<Transform>, dt: f32) {
     let span = span_begin(p.spans,"physics.gather")
     defer span.end()
     let n = p.bodies.len()
-    for i in p.live { if i < p.states.len() { p.states[i].live = false } }
+    p.round += 1
     p.live.clear()
     p.live.reserve(n)
     let known = p.gathered && index_holds(p,poses)
@@ -25,8 +25,13 @@ priv fn gather(mut p: Physics, poses: Components<Transform>, dt: f32) {
         for i in 0..n { gather_body(mut p,poses,i,dt) }
         return
     }
-    for k in 0..p.index.trees[0].leaves.len() {
-        if p.bodies.row(p.index.trees[0].leaves[k].entity) is .Some(i) { gather_body(mut p,poses,i,dt) }
+    if 4*p.index.trees[0].leaves.len() > n {
+        // In the order of their rows, which is faster for many.
+        for i in 0..n { if p.bodies.values[i].motion != .Static { gather_body(mut p,poses,i,dt) } }
+    } else {
+        for k in 0..p.index.trees[0].leaves.len() {
+            if p.bodies.row(p.index.trees[0].leaves[k].entity) is .Some(i) { gather_body(mut p,poses,i,dt) }
+        }
     }
     for k in 0..p.index.wide.len() { if p.bodies.row(p.index.wide[k]) is .Some(i) { gather_body(mut p,poses,i,dt) } }
     for k in 0..p.bodies.changed.len() { if slot_row(p.bodies,p.bodies.changed[k].to_u64()) is .Some(i) { gather_body(mut p,poses,i,dt) } }
@@ -34,7 +39,7 @@ priv fn gather(mut p: Physics, poses: Components<Transform>, dt: f32) {
 }
 
 priv fn gather_body(mut p: Physics, poses: Components<Transform>, i: u64, dt: f32) {
-    if p.states[i].live { return }
+    if p.states[i].round == p.round { return }
     p.live.push(i)
     let entity = p.bodies.owners[i]
     let index = p.bodies.values[i]
@@ -64,7 +69,7 @@ priv fn gather_body(mut p: Physics, poses: Components<Transform>, i: u64, dt: f3
     let inv = inverse_mass_tensor(p,entity,index,q)
     p.states[i] = Rigid {
         entity, row, geo, linear: v, angular: omega, im: mass_weight(index), diagonal,
-        inv, awake, dynamic, active, root: i, live: true, leaf: mover_leaf(p,entity) ?? NO_LEAF,
+        inv, awake, dynamic, active, root: i, round: p.round, leaf: mover_leaf(p,entity) ?? NO_LEAF,
     }
 }
 
@@ -189,7 +194,7 @@ priv fn broad_phase(mut p: Physics, horizon: f32) {
         nearby(p,mut found,1) { box => overlaps_box(room,box) }
         for k in 0..found_len(found) {
             let j = found_row(found,k)
-            if p.states[j].live || !p.states[j].active { continue }
+            if p.states[j].round == p.round || !p.states[j].active { continue }
             if overlaps_box(a.bounds,expand_bounds(geometry_bounds(p.states[j].geo),p.margin)) { add_pair(mut p,a.index,j,horizon) }
         }
     }

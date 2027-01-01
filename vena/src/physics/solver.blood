@@ -13,8 +13,8 @@ priv struct Rigid {
     shift: Vec3 = Vec3 {}, turn: Vec3 = Vec3 {},
     awake: bool = false, dynamic: bool = false, active: bool = false,
     root: u64 = 0, quiet: bool = true,
-    /// On the list of this step.
-    live: bool = false,
+    /// The last step that had it on its list.
+    round: u64 = 0,
     /// Where the index keeps it, if it can move.
     leaf: u64 = NO_LEAF,
 }

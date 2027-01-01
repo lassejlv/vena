@@ -83,7 +83,7 @@ pub struct Physics {
     priv index: BodyIndex = BodyIndex {},
     /// Rows of the bodies that the last step looked at, and whether the other
     /// states are those of the bodies in their rows.
-    priv live: Vec<u64> = [], priv gathered: bool = false, priv stood: Vec<Entity> = [],
+    priv live: Vec<u64> = [], priv gathered: bool = false, priv round: u64 = 0, priv stood: Vec<Entity> = [],
     priv states: Vec<Rigid>, priv intervals: Vec<Interval>, priv pairs: Vec<Candidate>,
     priv previous: Vec<Contact>, priv rows: Vec<Constraint>, priv history: Vec<Constraint>,
     priv trace: Trace = Trace {},
