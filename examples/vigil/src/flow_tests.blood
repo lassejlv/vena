@@ -114,7 +114,7 @@ test "no other place can be reached, and every screen has a way on" {
         let app = game("$LEVELS/$LEVEL",false)?
         for (stage,page) in PLACES {
             app.game.flow = flow_at(stage,page)
-            let menu = screen_menu(app.game,false)
+            let menu = screen_menu(app.game)
             assert menu.open == !(stage is .Playing | .Travelling && page == .None)
             for r in menu.rows {
                 if !(r.kind is .Action) { continue }

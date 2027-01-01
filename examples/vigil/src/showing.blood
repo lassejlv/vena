@@ -16,8 +16,8 @@ priv fn show_screen(mut app: vena.App<Vigil>, name: str) fails { vena.EngineErro
         "replace" => { app.game.flow.saved = .Some(move some); app.game.flow.page = .Replace },
         "play" => app.game.flow.stage = .Playing,
         "paused" => app.game.flow.stage = .Paused,
-        "marked" => { app.game.flow.stage = .Paused; app.game.flow.marked = true },
-        "controller" => { app.game.flow.stage = .Paused; app.game.flow.marked = true; app.game.flow.gone = true },
+        "marked" => { app.game.flow.stage = .Paused; app.game.flow.marked = true; app.game.flow.saved = .Some(move some) },
+        "controller" => { app.game.flow.stage = .Paused; app.game.flow.marked = true; app.game.flow.saved = .Some(move some); app.game.flow.gone = true },
         "card" => { app.game.flow.stage = .Playing; app.game.flow.card = 3.0 },
         "travel" | "loading" => {
             app.game.flow.stage = .Travelling
@@ -31,10 +31,16 @@ priv fn show_screen(mut app: vena.App<Vigil>, name: str) fails { vena.EngineErro
         "save-older" => { app.game.flow.saved = .Some(move some); app.game.flow.troubles = [.SaveOlder] },
         "choices" => app.game.flow.troubles = [.Choices],
         "no-level" => { app.game.flow.stage = .Travelling; app.game.flow.trip = .Continue; app.game.flow.veil = 1.0; app.game.flow.troubles = [.NoLevel] },
-        "not-saved" => { app.game.flow.stage = .Paused; app.game.flow.marked = true; app.game.flow.troubles = [.NotSaved] },
+        "not-saved" => { app.game.flow.stage = .Paused; app.game.flow.marked = true; app.game.flow.saved = .Some(move some); app.game.flow.troubles = [.NotSaved] },
         _ => fail vena.EngineError { message: "No screen $name. Choose ${std.text.join([s.clone() for s in SCREENS],", ")}" },
+    }
+    app.game.flow.why = match name {
+        "save-lost" => "The save is damaged and there is no earlier one, so the file was kept and the game starts over.",
+        "save-older" => "The last save was damaged, so the game continues from an earlier one.",
+        "not-saved" => "The disk is full, so the game could not be saved and the save before it was kept.",
+        _ => "",
     }
     if !app.game.flow.troubles.is_empty() { app.game.flow.page = .Trouble }
     app.world.hold = app.game.flow.stage != .Playing
-    app.game.flow.menu = screen_menu(app.game,false)
+    app.game.flow.menu = screen_menu(app.game)
 }

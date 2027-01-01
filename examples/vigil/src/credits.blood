@@ -48,6 +48,8 @@ priv const ROLL: f32 = 46.0
 /// The way out at the lower left, and how far the widest line reaches from the middle.
 priv const CORNER: f32 = 340.0
 priv const REACH: f32 = 340.0
+/// Where the roll starts, as a share of the height.
+priv const CREDITS_TOP: f32 = 0.3
 
 priv fn credits_menu() -> vena.Menu {
     let m = way_menu("","",[row("home","Back to the title")])
@@ -69,8 +71,8 @@ priv fn draw_credits(mut hud: vena.Hud, screen: vena.Screen, roll: f32) -> f32 {
     // In a narrow window the lines end above the way out, and otherwise beside it.
     let beside = canvas*0.5-screen.size(REACH) > safe.x+screen.size(CORNER)
     let (top,bottom) = (safe.y,safe.y+safe.w-(if beside { 0.0 } else { screen.size(130.0) }))
-    // The name is there at once, in the middle of the picture.
-    let y = hud.height*0.42-roll
+    // The name is there at once.
+    let y = hud.height*CREDITS_TOP-roll
     let from = y
     for (kind,text) in CREDITS {
         let (base,above) = print_size(kind)

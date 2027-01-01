@@ -42,40 +42,65 @@ priv fn restore_progress(mut w: vena.World, mut g: Vigil, p: Progress) -> bool {
     true
 }
 
-// From Save: SaveSlot.write and SaveSlot.read.
+/// The text of a save. It is the game's own, so this stays.
+priv fn progress_from(body: str) -> Option<Progress> {
+    let p = std.json.decode<Progress>(body) catch { std.json.Bad { .. } => return .None }
+    if p.chapter.is_empty() { .None } else { .Some(p) }
+}
 
-pub enum Kept { Empty, Loaded(Progress), Recovered { progress: Progress, why: str }, Lost { why: str } }
+// From Save: World.saves, SaveSlot.read and run_saving. The names, the results and
+// the sentences are theirs, and the file is not. The real calls stand beside each.
 
 priv const SAVE_HEADER: str = "vigil 1\n"
 
-/// A game without a chapter has been finished, so there is nothing to continue.
-priv fn write_progress(path: str, p: Progress) needs { std.sys.Fs } fails { vena.EngineError } {
+/// vena.SaveDesk. Something handed over is written between two frames.
+pub struct Saves { waiting: Option<str> = .None, problem: str = "" }
+
+/// vena.SaveResult.
+@derive(Eq, Show)
+pub enum SaveFound { Empty, Loaded(str), Recovered { body: str, why: str }, Lost { why: str } }
+
+/// w.saves.put(slot,1,std.json.encode(p),note)
+priv fn saves_put(mut g: Vigil, p: Progress, _note: str) { g.flow.saves.waiting = .Some(std.json.encode(p)) }
+
+/// w.saves.clear(slot)
+priv fn saves_clear(mut g: Vigil) { g.flow.saves.waiting = .Some("") }
+
+/// w.saves.busy() and w.saves.problem
+priv fn saves_busy(g: Vigil) -> bool { g.flow.saves.waiting is .Some(_) }
+priv fn saves_problem(g: Vigil) -> str { g.flow.saves.problem.clone() }
+
+/// Nothing calls this any more once the game runs in run_saving. After the window
+/// has closed it is w.saves.settle().
+priv fn saves_serve(mut g: Vigil, desk: Desk) needs { std.sys.Fs } {
+    let .Some(body) = std.mem.replace(mut g.flow.saves.waiting,.None) else { return }
+    if desk.progress.is_empty() { return }
+    g.flow.saves.problem = ""
     try {
-        std.sys.Fs.make_dir_all(std.path.parent(path) catch { std.NotFound {} => "." })?
-        // The last good one stays beside it.
-        if read_file(path) is .Ok(_) { std.sys.Fs.write_atomic("$path.before",std.sys.Fs.read(path)?)? }
-        std.sys.Fs.write_atomic(path,"$SAVE_HEADER${std.json.encode(p)}")?
-    } catch { std.sys.IoError { kind, .. } => fail vena.EngineError { message: "Cannot save to $path: $kind" } }
+        std.sys.Fs.make_dir_all(std.path.parent(desk.progress) catch { std.NotFound {} => "." })?
+        if body.is_empty() {
+            for name in [".before",""] { if std.sys.Fs.exists("${desk.progress}$name")? { std.sys.Fs.remove("${desk.progress}$name")? } }
+            return
+        }
+        if read_body(desk.progress) is .Some(_) { std.sys.Fs.write_atomic("${desk.progress}.before",std.sys.Fs.read(desk.progress)?)? }
+        std.sys.Fs.write_atomic(desk.progress,"$SAVE_HEADER$body")?
+    } catch { std.sys.IoError { .. } => g.flow.saves.problem = "The disk reported an error, so the game could not be saved and the save before it was kept." }
 }
 
-priv fn read_file(path: str) -> Result<Progress,str> needs { std.sys.Fs } {
-    let text = std.sys.Fs.read_text(path) catch {
-        std.sys.IoError { kind, .. } => return .Err("$kind"),
-        std.Malformed { .. } => return .Err("not text"),
-    }
-    if !text.starts_with(SAVE_HEADER) { return .Err("not a saved game") }
-    let p = std.json.decode<Progress>(text[SAVE_HEADER.len()..]) catch { std.json.Bad { .. } => return .Err("cut short or changed") }
-    .Ok(p)
+priv fn read_body(path: str) -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
+    if !text.starts_with(SAVE_HEADER) { return .None }
+    let body = text[SAVE_HEADER.len()..].clone()
+    if progress_from(body) is .Some(_) { .Some(body) } else { .None }
 }
 
-priv fn read_progress(path: str) -> Kept needs { std.sys.Fs } {
-    let before = "$path.before"
-    if path.is_empty() || !((std.sys.Fs.exists(path) ?? true) || (std.sys.Fs.exists(before) ?? false)) { return .Empty }
-    let found = read_file(path)
-    if found is .Ok(p) { return if p.chapter.is_empty() { .Empty } else { .Loaded(p.clone()) } }
-    let why = if found is .Err(e) { e.clone() } else { "" }
-    if read_file(before) is .Ok(p) && !p.chapter.is_empty() { return .Recovered { progress: p.clone(), why } }
-    .Lost { why }
+/// slot.read(1,migrate)
+priv fn saves_read(desk: Desk) -> SaveFound needs { std.sys.Fs } {
+    let before = "${desk.progress}.before"
+    if desk.progress.is_empty() || !((std.sys.Fs.exists(desk.progress) ?? true) || (std.sys.Fs.exists(before) ?? false)) { return .Empty }
+    if read_body(desk.progress) is .Some(body) { return .Loaded(body.clone()) }
+    if read_body(before) is .Some(body) { return .Recovered { body: body.clone(), why: "The last save was damaged, so the game continues from an earlier one." } }
+    .Lost { why: "The save is damaged and there is no earlier one, so the file was kept and the game starts over." }
 }
 
 // From Loading: World.begin_load, World.loading and World.finish_load.

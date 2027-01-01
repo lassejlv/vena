@@ -55,7 +55,7 @@ pub enum Deed {
     Mark,
     /// There is nothing left to continue.
     Finish,
-    /// Write where the player is, then quit. Says Unsaved if that fails.
+    /// Write where the player is, then quit. Unsaved follows if that fails.
     Leave,
     Quit,
 }
@@ -85,8 +85,14 @@ pub struct Flow {
     going: Going = Going {},
     /// This run has something in the file.
     marked: bool = false,
-    /// The last write failed.
-    unsaved: bool = false,
+    saves: Saves = Saves {},
+    /// What the trouble pages say, in the words of whoever had the trouble.
+    why: str = "",
+    /// Seconds since the player asked to leave. It ends once the save is written.
+    leaving: Option<f32> = .None,
+    /// Seconds left to say that a save failed.
+    notice: f32 = 0.0,
+    told: str = "",
     reached: u64 = 0,
     /// Seconds and defeats of this game, over all its chapters and days.
     seconds: f64 = 0.0,

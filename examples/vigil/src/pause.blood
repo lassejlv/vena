@@ -1,28 +1,33 @@
 namespace vigil
 
-priv fn pause_body(f: Flow, pad: bool) -> str {
-    if f.gone { return if pad { "The controller is back." } else { "The controller is gone. Connect it again, or go on with the keyboard and mouse." } }
-    if f.unsaved { return "Vigil could not save the last lantern. Save and quit tries again." }
+priv fn pause_body(f: Flow) -> str {
+    if f.leaving is .Some(_) { return "Saving." }
+    if f.gone { return "The controller is gone. Connect it again, or go on with the keyboard and mouse." }
+    if !f.saves.problem.is_empty() { return f.saves.problem.clone() }
+    if f.marked && !lit_one(f) { return "Your place is kept at the start of this chapter." }
     if f.marked { "Your place is kept at the last lantern you lit." } else { "Nothing is kept yet. Your place is kept at each lantern you light." }
 }
 
-priv fn pause_menu(f: Flow, pad: bool) -> vena.Menu {
-    way_menu("Paused",pause_body(f,pad),[
+/// The place that is kept is a lantern, and not the start of a chapter.
+priv fn lit_one(f: Flow) -> bool { f.saved is .Some(p) && !p.checkpoint.is_empty() }
+
+priv fn pause_menu(f: Flow) -> vena.Menu {
+    way_menu("Paused",pause_body(f),[
         row("resume","Resume"),row("settings","Settings"),
-        row("back",if f.marked { "Back to last checkpoint" } else { "Back to the start" }),
+        row("back",if f.marked && lit_one(f) { "Back to last checkpoint" } else { "Back to the start" }),
         row("leave",if f.marked { "Save and quit" } else { "Quit" }),
     ])
 }
 
 /// What went wrong in a sentence, what it means for the player, and the ways on.
-priv fn trouble_menu(t: Trouble, trip: Trip) -> vena.Menu {
+priv fn trouble_menu(t: Trouble, trip: Trip, why: str) -> vena.Menu {
     match t {
-        .SaveLost => way_menu("Your saved game can't be read","The file is damaged, and so is its copy. You can start a new game.",[row("close","Go on")]),
-        .SaveOlder => way_menu("Your last save was damaged","Vigil found an older one. You may have to light a lantern again.",[row("close","Go on")]),
+        .SaveLost => way_menu("Your saved game can't be read",why,[row("close","Go on")]),
+        .SaveOlder => way_menu("Your last save can't be read",why,[row("close","Go on")]),
         .Choices => way_menu("Your settings can't be read","Vigil uses its own for now. Your file stays as it is until you change something.",[row("close","Go on")]),
         .NoLevel => way_menu(if trip == .New { "The game can't start" } else { "The next place won't open" },
             "A file of the game is missing or damaged. Installing Vigil again brings it back. Your place is kept.",[row("retry","Try again"),row("home","Back to the title")]),
-        .NotSaved => way_menu("Vigil couldn't save","The disk may be full, or Vigil may not write to it. If you quit now, you go on from the save before.",
+        .NotSaved => way_menu("Vigil couldn't save",why,
             [row("retry","Try again"),row("close","Back to the game"),row("quit","Quit without saving",true)]),
     }
 }
@@ -34,16 +39,16 @@ priv fn settings_menu(s: vena.Settings) -> vena.Menu {
 }
 
 /// The menu of the page that is open. Travelling and playing have none.
-priv fn screen_menu(g: Vigil, pad: bool) -> vena.Menu {
+priv fn screen_menu(g: Vigil) -> vena.Menu {
     let f: view Flow = g.flow
     let m = match f.page {
         .Reading => reading_menu(g.settings),
         .Settings => settings_menu(g.settings),
         .Replace => replace_menu(f),
-        .Trouble => trouble_menu(if f.troubles.is_empty() { .NoLevel } else { f.troubles[0] },f.trip),
+        .Trouble => trouble_menu(if f.troubles.is_empty() { .NoLevel } else { f.troubles[0] },f.trip,f.why),
         .None => match f.stage {
             .Title => title_menu(f),
-            .Paused => pause_menu(f,pad),
+            .Paused => pause_menu(f),
             .Credits => credits_menu(),
             .Playing | .Travelling => return no_menu(),
         },

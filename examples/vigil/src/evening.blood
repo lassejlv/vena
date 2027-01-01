@@ -3,16 +3,21 @@ namespace vigil
 /// The player's own files. An empty path is never read or written.
 pub struct Desk { controls: str = "", settings: str = "", progress: str = "" }
 
+priv fn desk_in(folder: str) -> Desk { Desk { controls: "$folder/controls.txt", settings: "$folder/settings.txt", progress: "$folder/progress.txt" } }
+
 /// Seconds that the last fire burns before the game goes on.
 priv const AFTERGLOW: f32 = 6.0
 priv const MENU_TICK: f32 = 1.0/60.0
+/// Seconds that a failed save is on the screen, and that leaving waits for the disk.
+priv const NOTICE: f32 = 8.0
+priv const PATIENT_DISK: f32 = 10.0
 
 /// Read the player's files, and open the title.
 priv fn open_flow(mut app: vena.App<Vigil>, desk: Desk, more: [str] = []) -> str needs { std.sys.Fs } {
     let problem = ""
     app.game.flow.chapters = chapters()
     for path in more {
-        let name = path.clone()
+        let name = std.text.replace(std.path.file_name(path) catch { std.NotFound {} => path.clone() },".level.json","")
         app.game.flow.chapters.push(Chapter { id: path.clone(), file: path.clone(), name, line: "" })
     }
     let fresh = !desk.settings.is_empty() && !(std.sys.Fs.exists(desk.settings) ?? true)
@@ -20,22 +25,30 @@ priv fn open_flow(mut app: vena.App<Vigil>, desk: Desk, more: [str] = []) -> str
         problem = message.clone()
         app.game.flow.troubles.push(.Choices)
     } }
-    match read_progress(desk.progress) {
+    let found = ""
+    match saves_read(desk) {
         .Empty => {},
-        .Loaded(p) => app.game.flow.saved = .Some(p.clone()),
-        .Recovered { progress, why } => {
-            app.game.flow.saved = .Some(progress.clone())
+        .Loaded(body) => found = body.clone(),
+        .Recovered { body, why } => {
+            found = body.clone()
+            app.game.flow.why = why.clone()
             app.game.flow.troubles.push(.SaveOlder)
-            problem.push("\n${desk.progress}: $why")
         },
         .Lost { why } => {
+            app.game.flow.why = why.clone()
             app.game.flow.troubles.push(.SaveLost)
-            problem.push("\n${desk.progress}: $why")
         },
+    }
+    app.game.flow.saved = progress_from(found)
+    if !found.is_empty() && app.game.flow.saved is .None {
+        // Whole, but not a game of ours.
+        app.game.flow.why = "The save makes no sense to this version of the game, so the game starts over."
+        app.game.flow.troubles = [t for t in app.game.flow.troubles if t == .Choices]
+        app.game.flow.troubles.push(.SaveLost)
     }
     app.game.flow.open(fresh)
     app.world.hold = true
-    app.game.flow.menu = screen_menu(app.game,false)
+    app.game.flow.menu = screen_menu(app.game)
     problem.trim()
 }
 
@@ -49,6 +62,8 @@ priv fn flow_frame(mut app: vena.App<Vigil>, desk: Desk, input: vena.Input, now:
 }
 
 priv fn flow_step(mut app: vena.App<Vigil>, desk: Desk, input: vena.Input, dt: f32) needs { std.sys.Fs, std.sys.Env, vena.Platform } {
+    saves_serve(mut app.game,desk)
+    watch_saves(mut app,desk,input,dt)
     let screen = app.game.settings.screen(input.aspect)
     if input.device != .Keyboard || input.capture() is .Some(_) { app.game.flow.used = true }
     app.game.flow.input.accumulate(input)
@@ -67,6 +82,8 @@ priv fn flow_step(mut app: vena.App<Vigil>, desk: Desk, input: vena.Input, dt: f
         app.game.flow.carry -= MENU_TICK
         let keys = app.game.flow.input
         app.game.flow.input.clear_edges()
+        // While the last save is on its way, there is nothing to choose.
+        if app.game.flow.leaving is .Some(_) { continue }
         if app.game.flow.menu.open && !press(mut app,desk,keys,screen) { break }
     }
     if !app.game.flow.menu.open { app.game.flow.input.clear_edges() }
@@ -91,11 +108,30 @@ priv fn flow_step(mut app: vena.App<Vigil>, desk: Desk, input: vena.Input, dt: f
     if !playing { app.world.capture_pointer = false }
 }
 
+/// A failed save shows at once, and an asked one ends the game when it is written.
+priv fn watch_saves(mut app: vena.App<Vigil>, desk: Desk, input: vena.Input, dt: f32) needs { std.sys.Fs, std.sys.Env, vena.Platform } {
+    let problem = saves_problem(app.game)
+    if problem != app.game.flow.told {
+        app.game.flow.notice = if problem.is_empty() { 0.0 } else { NOTICE }
+        app.game.flow.told = problem.clone()
+        if app.game.flow.menu.open && app.game.flow.page == .None { app.game.flow.menu.body = screen_menu(app.game).body.clone() }
+    }
+    if app.game.flow.stage == .Playing { app.game.flow.notice = (app.game.flow.notice-dt).max(0.0) }
+    let .Some(time) = app.game.flow.leaving else { return }
+    let busy = saves_busy(app.game)
+    app.game.flow.leaving = .Some(time+dt)
+    if busy && time < PATIENT_DISK { return }
+    app.game.flow.leaving = .None
+    if !busy && problem.is_empty() { app.world.exit_requested = true; return }
+    app.game.flow.why = if problem.is_empty() { "The disk does not answer, so the game is not saved yet." } else { problem }
+    tell(mut app,desk,.Unsaved,input)
+}
+
 /// What the game itself brings about, and the keys that leave it.
 priv fn watch_play(mut app: vena.App<Vigil>, desk: Desk, input: vena.Input, dt: f32) needs { std.sys.Fs, std.sys.Env, vena.Platform } {
     let g: view Vigil = app.game
     let lanterns = g.now.reached.len()
-    if lanterns > g.flow.reached && !store(mut app,desk) { app.game.look.subtitles.hear("Vigil could not save",.None,5.0) }
+    if lanterns > g.flow.reached { store(mut app) }
     app.game.flow.reached = lanterns
     if app.game.now.phase == .Won && app.game.now.since+dt > AFTERGLOW {
         let f: view Flow = app.game.flow
@@ -149,23 +185,23 @@ priv fn tell(mut app: vena.App<Vigil>, desk: Desk, said: Said, input: vena.Input
             app.world.cut()
         },
         .KeepChoices => keep_choices(mut app,desk,page == .Reading),
-        .Mark => { let _ = store(mut app,desk) },
+        .Mark => store(mut app),
         .Finish => {
             app.game.flow.roll = 0.0
             app.game.flow.length = std.f32.INFINITY
             app.game.flow.saved = .None
             app.game.flow.marked = false
-            app.game.flow.unsaved = !put_down(desk,Progress {})
+            saves_clear(mut app.game)
         },
-        .Leave => if leave(mut app,desk) { app.world.exit_requested = true } else { next = .Some(.Unsaved) },
+        .Leave => if app.game.flow.marked { leave(mut app); app.game.flow.leaving = .Some(0.0) } else { app.world.exit_requested = true },
     }
     if next is .Some(more) { tell(mut app,desk,more,input); return }
     let f: view Flow = app.game.flow
     // Back in the title, or on the next page of it, the keys start over.
     if f.stage != stage || f.page != page || !f.menu.open || said is .Close | .Retry {
-        app.game.flow.menu = screen_menu(app.game,input.pad.connected)
+        app.game.flow.menu = screen_menu(app.game)
         app.game.flow.input.clear_edges()
-    } else if f.stage == .Paused && f.page == .None { app.game.flow.menu.body = pause_body(app.game.flow,input.pad.connected) }
+    } else if f.stage == .Paused && f.page == .None { app.game.flow.menu.body = pause_body(app.game.flow) }
 }
 
 /// Decide where to, and start reading it. Says what came of it if that is known at once.
@@ -246,7 +282,6 @@ priv fn land(mut app: vena.App<Vigil>) {
         },
     }
     app.game.flow.reached = app.game.now.reached.len()
-    app.game.flow.unsaved = false
     app.game.look.subtitles.clear()
     app.game.look.wake = 0.0
     app.game.look.mine = 1.0
@@ -254,33 +289,24 @@ priv fn land(mut app: vena.App<Vigil>) {
     if app.game.flow.veil > 0.0 { app.world.cut() }
 }
 
-/// Write the place that the player would resume from. True if it is in the file.
-priv fn store(mut app: vena.App<Vigil>, desk: Desk) -> bool needs { std.sys.Fs } {
+/// Save the place that the player would resume from.
+priv fn store(mut app: vena.App<Vigil>) {
     let p = progress_of(app.game)
     let f: view Flow = app.game.flow
     p.chapter = f.chapters[f.here].id.clone()
-    p.seconds = f.seconds
-    p.defeats = f.defeats+app.game.defeats
-    let done = put_down(desk,p)
     app.game.flow.saved = .Some(move p)
     app.game.flow.marked = true
-    app.game.flow.unsaved = !done
-    done
+    leave(mut app)
 }
 
-priv fn put_down(desk: Desk, p: Progress) -> bool needs { std.sys.Fs } {
-    desk.progress.is_empty() || (try write_progress(desk.progress,p)) is .Ok(_)
-}
-
-/// The same place as the last lantern, with the time that has passed since.
-priv fn leave(mut app: vena.App<Vigil>, desk: Desk) -> bool needs { std.sys.Fs } {
-    if !app.game.flow.marked { return true }
-    let .Some(p) = app.game.flow.saved.clone() else { return true }
+/// Save the last place again, with the time that has passed since.
+priv fn leave(mut app: vena.App<Vigil>) {
+    if !app.game.flow.marked { return }
+    let .Some(p) = app.game.flow.saved.clone() else { return }
     p.seconds = app.game.flow.seconds
     p.defeats = app.game.flow.defeats+app.game.defeats
-    let done = put_down(desk,p)
-    app.game.flow.unsaved = !done
-    done
+    saves_put(mut app.game,p,whereabouts(app.game.flow,p))
+    app.game.flow.saved = .Some(move p)
 }
 
 /// A first page that was only closed is written too, so it comes once.
@@ -291,7 +317,7 @@ priv fn keep_choices(mut app: vena.App<Vigil>, desk: Desk, always: bool) needs {
 }
 
 /// A player who has pressed nothing yet has the controller in hand if there is one.
-priv fn hands(f: Flow, input: vena.Input) -> vena.InputDevice { if f.on && !f.used && input.pad.connected { .Gamepad } else { input.device } }
+priv fn hands(f: Flow, input: vena.Input) -> vena.InputDevice { if f.gone { .Keyboard } else if f.on && !f.used && input.pad.connected { .Gamepad } else { input.device } }
 
 /// The screens of every stage but Playing. True if they take the whole picture.
 priv fn draw_flow(mut w: vena.World, mut g: Vigil, frame: vena.Frame, screen: vena.Screen, device: vena.InputDevice) -> bool {
@@ -310,7 +336,7 @@ priv fn draw_flow(mut w: vena.World, mut g: Vigil, frame: vena.Frame, screen: ve
             w.hud.rect(0.0,0.0,canvas,w.hud.height,color: vena.splat(0.0),opacity: 0.45)
         },
         .Travelling => draw_travel(mut w.hud,g,screen),
-        .Credits => g.flow.length = draw_credits(mut w.hud,screen,g.flow.roll)+w.hud.height*0.42,
+        .Credits => g.flow.length = draw_credits(mut w.hud,screen,g.flow.roll)+w.hud.height*CREDITS_TOP,
     }
     g.flow.menu.draw(mut w.hud,g.actions,screen,device)
     true

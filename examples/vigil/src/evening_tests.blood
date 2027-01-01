@@ -2,13 +2,13 @@ namespace vigil
 
 priv struct Evening { app: vena.App<Vigil>, desk: Desk, input: vena.Input = vena.Input.new() }
 
-priv fn evening(desk: Desk) -> Evening needs { std.sys.Fs, std.sys.Env, vena.Platform } fails { vena.EngineError } {
+priv fn evening(desk: Desk) -> Evening needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
     let app = game("$LEVELS/$LEVEL",false)?
     let _ = open_flow(mut app,desk)
     Evening { app: move app, desk: desk.clone() }
 }
 
-priv fn desk_in(folder: str) -> Desk { Desk { controls: "$folder/controls.txt", settings: "$folder/settings.txt", progress: "$folder/progress.txt" } }
+priv fn kept(desk: Desk) -> Progress needs { std.sys.Fs } { if saves_read(desk) is .Loaded(body) { progress_from(body) ?? Progress {} } else { Progress {} } }
 
 /// What the window does in one frame.
 priv fn frame(mut e: Evening, dt: f64 = TICK) needs { std.sys.Fs, std.sys.Env, vena.Platform } {
@@ -166,7 +166,8 @@ test "a player comes back to the last lantern, and a damaged save still leads so
             let c = e.app.game.course.checkpoints[k].clone()
             put_at(mut e.app,e.app.game.now.player.body,c.at.sub(v(0.0,c.half.y,0.0)),0.0)
             frames(mut e,10)
-            assert read_progress(desk.progress) is .Loaded(p) && p.checkpoint == id && p.chapter == "ruin" && p.lit.len() == k+1
+            let p = kept(desk)
+            assert p.checkpoint == id && p.chapter == "ruin" && p.lit.len() == k+1
         }
         hit(mut e,.Key(.Escape))
         choose(mut e,.Keys,"leave")
@@ -188,7 +189,7 @@ test "a player comes back to the last lantern, and a damaged save still leads so
         choose(mut other,.Keys,"new")
         choose(mut other,.Keys,"replace")
         frames(mut other,30)
-        assert at(other,.Playing) && read_progress(desk.progress) is .Loaded(p) && p.checkpoint == "checkpoint-2"
+        assert at(other,.Playing) && kept(desk).checkpoint == "checkpoint-2"
 
         // Cut short in the middle: the copy from before counts.
         std.sys.Fs.write_atomic(desk.progress,"vigil 1\n{\"chapter\":\"ru")?
@@ -210,7 +211,7 @@ test "a player comes back to the last lantern, and a damaged save still leads so
         // A file that nobody changed stays as it was.
         assert std.sys.Fs.read_text(desk.settings)? == "loud please"
         // A checkpoint that the level no longer has starts the chapter.
-        write_progress(desk.progress,Progress { chapter: "ruin", checkpoint: "gone", lit: ["gone"] })?
+        std.sys.Fs.write_atomic(desk.progress,"$SAVE_HEADER${std.json.encode(Progress { chapter: "ruin", checkpoint: "gone", lit: ["gone"] })}")?
         let odd = evening(desk)?
         hit(mut odd,.Key(.Return))
         choose(mut odd,.Keys,"continue")
@@ -230,11 +231,12 @@ test "a save that cannot be written says so and leaves three ways on" {
         let c = e.app.game.course.checkpoints[0].clone()
         put_at(mut e.app,e.app.game.now.player.body,c.at.sub(v(0.0,c.half.y,0.0)),0.0)
         frames(mut e,10)
-        assert at(e,.Playing) && e.app.game.flow.unsaved && e.app.game.look.subtitles.sounds().contains("Vigil could not save")
+        let problem = e.app.game.flow.saves.problem.clone()
+        assert at(e,.Playing) && problem.contains("could not be saved") && e.app.game.flow.notice > 0.0
         hit(mut e,.Key(.Escape))
-        assert e.app.game.flow.menu.body.contains("could not save")
+        assert e.app.game.flow.menu.body == problem
         choose(mut e,.Keys,"leave")
-        assert at(e,.Paused,.Trouble) && !e.app.world.exit_requested
+        assert at(e,.Paused,.Trouble) && !e.app.world.exit_requested && e.app.game.flow.menu.body == problem
         choose(mut e,.Keys,"retry")
         assert at(e,.Paused,.Trouble) && !e.app.world.exit_requested
         choose(mut e,.Keys,"close")
@@ -243,7 +245,7 @@ test "a save that cannot be written says so and leaves three ways on" {
         // Somebody made room.
         std.sys.Fs.remove(dir.join("Vena")?)?
         choose(mut e,.Keys,"retry")
-        assert e.app.world.exit_requested && read_progress(e.desk.progress) is .Loaded(_)
+        assert e.app.world.exit_requested && kept(e.desk).chapter == "ruin"
     }
 }
 
@@ -283,7 +285,7 @@ test "the next chapter comes out of the dark with the player in it, and a missin
         assert at(e,.Paused) && e.app.game.flow.here == 1 && e.app.game.now.player.body == body && e.app.game.now.phase == .Playing
         e.input.focused = true
         choose(mut e,.Keys,"resume")
-        assert at(e,.Playing) && read_progress(e.desk.progress) is .Loaded(p) && p.chapter == "second" && p.checkpoint.is_empty()
+        assert at(e,.Playing) && kept(e.desk).chapter == "second" && kept(e.desk).checkpoint.is_empty()
         // The next start goes there from the title, and the title is still the first hall.
         let next = evening(e.desk)?
         next.app.game.flow.chapters = e.app.game.flow.chapters.clone()
@@ -293,7 +295,7 @@ test "the next chapter comes out of the dark with the player in it, and a missin
         // From the last one the credits run, and after them there is nothing to continue.
         next.app.game.now.phase = .Won
         frames(mut next,370)
-        assert at(next,.Credits) && read_progress(e.desk.progress) is .Empty
+        assert at(next,.Credits) && saves_read(e.desk) is .Empty
         next.input.set(.Down,true)
         frames(mut next,60*12)
         next.input.set(.Down,false)
@@ -367,4 +369,41 @@ test "a window without a game still says what is wrong and lets the player choos
         quit.step(TICK,input)
     }
     assert quit.world.exit_requested && !quit.game.again
+}
+
+test "the first run teaches every control by its use, on the device in hand" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        for device in [vena.InputDevice.Keyboard,.Gamepad] {
+            let app = game("$LEVELS/$LEVEL",true)?
+            let said: Vec<str> = []
+            while app.game.now.phase != .Won && app.game.now.ticks < 6000 {
+                app.step(TICK)
+                let (key,text) = advice(app.world,app.game,device)
+                let line = "$key: $text"
+                if !key.is_empty() && !said.contains(line) { said.push(line) }
+            }
+            let look = labels(app.game.actions,device).look
+            for (k,text) in [("","Look around"),("use","Light the lamp"),("jump","Jump"),("use","Pull the lever"),
+                ("aim","Hold to aim"),("attack","Cast"),("attack","Swing"),("use","Light the fire")] {
+                let key = if k.is_empty() { look.clone() } else { app.game.actions.label(k,device) }
+                assert said.contains("$key: $text")
+            }
+            assert said[0] == "$look: Look around"
+            // The autopilot runs before anybody has to tell it, and keeps out of sight.
+            let still = game("$LEVELS/$LEVEL",false)?
+            hold(mut still,[],2)
+            still.game.now.looked = 1.0
+            assert advice(still.world,still.game,device) == (still.game.actions.label("move",device),"Run")
+            // Behind a guard that has not noticed anything.
+            let (player,guard) = (still.game.now.player.body,still.game.now.guard.body)
+            still.game.now.raised = .Some(0)
+            still.game.now.foe.posts = [v(6.0,HIP,5.0)]
+            put_at(mut still,guard,v(6.0,0.0,5.0),0.0)
+            put_at(mut still,player,v(6.0,0.0,16.0),0.0)
+            hold(mut still,[.W],12)
+            assert still.game.now.foe.state == .Patrol && advice(still.world,still.game,device) == (still.game.actions.label("walk",device),"Hold to walk quietly")
+            hold(mut still,[.W,.Shift],20)
+            assert advice(still.world,still.game,device).1 != "Hold to walk quietly"
+        }
+    }
 }
