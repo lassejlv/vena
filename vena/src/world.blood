@@ -90,7 +90,6 @@ pub struct World {
     priv skins: Components<BoundSkin>,
     priv parents: Components<Entity>,
     priv globals: Vec<Mat4>,
-    priv resolved: Vec<bool>,
     priv hidden: Components<bool>,
     /// Draw moving bodies between their last two ticks. Off by default.
     blend_motion: bool = false,
@@ -100,7 +99,8 @@ pub struct World {
     priv anims: Vec<AnimRig>,
     priv blend: f32 = 1.0,
     priv hidden_tree: Vec<bool>,
-    priv path: Vec<u64>,
+    /// What World.propagate remembers, see hierarchy.blood.
+    priv tree: Hierarchy = Hierarchy {},
     exit_requested: bool = false,
     /// Hide the pointer and hold it while the window has focus. Movement keeps
     /// arriving as input.dx and dy, and input.x and y stay where they were.
@@ -133,7 +133,7 @@ pub struct World {
 pub fn World.new() -> World {
     World {
         entities: Entities.new(), transforms: Components.new(), renderables: Components.new(),
-        skins: Components.new(), lights: Components.new(), earlier: Components.new(), bones: Components.new(), anims: [], parents: Components.new(), globals: [], resolved: [], hidden: Components.new(), hidden_tree: [], path: [],
+        skins: Components.new(), lights: Components.new(), earlier: Components.new(), bones: Components.new(), anims: [], parents: Components.new(), globals: [], hidden: Components.new(), hidden_tree: [],
         commands: Commands.new(), audio: Audio.new(), hud: Hud.new(), physics: Physics.new(), assets: Assets.new(),
 
     }
@@ -226,76 +226,6 @@ pub fn World.keep_poses(mut w: World) {
     }
     for i in 0..w.bones.len() {
         if w.transforms.get(w.bones.owners[i]) is .Some(t) { w.bones.values[i] = t }
-    }
-}
-
-/// Resolve even reverse-ordered chains without recursion. Each local transform
-/// is converted once and each edge is followed at most once per pass.
-pub fn World.propagate(mut w: World) {
-    let span = w.span("propagate")
-    defer span.end()
-    let n = w.transforms.len()
-    w.globals.clear()
-    w.globals.reserve(n)
-    for t in w.transforms.values { w.globals.push(t.matrix()) }
-    if w.blend_motion && w.blend < 1.0 {
-        for i in 0..w.earlier.len() {
-            let e = w.earlier.owners[i]
-            if !w.physics.bodies.contains(e) { continue }
-            let .Some(row) = w.transforms.row(e) else { continue }
-            let a = w.earlier.values[i]
-            let b = w.transforms.values[row]
-            // A jump this long is a respawn, not motion.
-            if b.translation.sub(a.translation).length() > 2.0 { continue }
-            w.globals[row] = Transform {
-                translation: a.translation.lerp(b.translation,w.blend),
-                rotation: a.rotation.slerp(b.rotation,w.blend),scale: b.scale,
-            }.matrix()
-        }
-        for i in 0..w.bones.len() {
-            let .Some(row) = w.transforms.row(w.bones.owners[i]) else { continue }
-            w.globals[row] = anim_mix(w.bones.values[i],w.transforms.values[row],w.blend).matrix()
-        }
-    }
-    w.hidden_tree.clear()
-    if w.hidden.len() != 0 {
-        w.hidden_tree.reserve(n)
-        for e in w.transforms.owners { w.hidden_tree.push(w.hidden.contains(e)) }
-    }
-    if w.parents.len() == 0 { return }
-    w.resolved.clear()
-    w.resolved.reserve(n)
-    for _i in 0..n { w.resolved.push(false) }
-    for i in 0..n {
-        if w.resolved[i] { continue }
-        w.path.clear()
-        let j = i
-        while !w.resolved[j] {
-            let .Some(p) = w.parents.get(w.transforms.owners[j]) else {
-                w.resolved[j] = true
-                break
-            }
-            let .Some(parent_row) = w.transforms.row(p) else {
-                w.resolved[j] = true
-                break
-            }
-            w.path.push(j)
-            j = parent_row
-        }
-        let global = w.globals[j]
-        let hidden = !w.hidden_tree.is_empty() && w.hidden_tree[j]
-        let k = w.path.len()
-        while k > 0 {
-            k -= 1
-            let row = w.path[k]
-            global = global.mul(w.globals[row])
-            w.globals[row] = global
-            if !w.hidden_tree.is_empty() {
-                hidden = hidden || w.hidden_tree[row]
-                w.hidden_tree[row] = hidden
-            }
-            w.resolved[row] = true
-        }
     }
 }
 
