@@ -13,15 +13,17 @@ Check 'Tests'
 blood build review.main --release --opt 3 -o build\vena-review.exe
 Check 'Building the review tool'
 
+# The same as in scripts/review.sh.
+$env:GALLIVM_PERF = 'no_brilinear,no_rho_approx,no_quad_lod,no_aos_sampling'
 New-Item -ItemType Directory -Force build\review | Out-Null
 $games = 'build\windows-x64'
 & "$games\Lab.exe" --demo --time 2.15 --snapshot build/review/impact.png
 Check 'Lab'
 foreach ($path in @(
-        @('Vena', 'assets/review/beacon'),
-        @('Relay', 'examples/relay/review/solar-pass', '--demo'),
-        @('Trail', 'examples/trail/review/quarry', '--demo'),
-        @('Vigil', 'examples/vigil/review/ruin', '--demo'))) {
+        @('Vena', 'assets/review/beacon', @()),
+        @('Relay', 'examples/relay/review/solar-pass', @('--demo')),
+        @('Trail', 'examples/trail/review/quarry', @('--demo')),
+        @('Vigil', 'examples/vigil/review/ruin', @('--demo')))) {
     $game, $at, $options = $path
     & "$games\$game.exe" @options --review "$at.path" --review-out "build/review/$game" --review-quality high | Out-Null
     Check $game
