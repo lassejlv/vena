@@ -6,17 +6,17 @@ This is a proposed sequence. Each phase ends with something playable and a test 
 
 ## What works today
 
-Vena is an early, code-first engine. The Blood workspace includes a reusable library, a generated game template, an interactive physics lab, a model viewer, Relay, a hover racer with a complete win and loss loop, Trail, a third-person traversal course, and Vigil, a dark undercroft that leads up to a fight with one guard.
+Vena is an early, code-first engine. The Blood workspace includes a reusable library, a generated game template, an interactive physics lab, a model viewer, Relay, a hover racer with a complete win and loss loop, Trail, a third-person traversal course, and Vigil, a short game with a title, three chapters, a last encounter and an ending.
 
 | Area | Working baseline | Current constraint |
 |---|---|---|
 | Runtime | Generational entities, dense component stores, typed game resources, plugins, queued changes and fixed ticks | Systems execute serially. Custom stores need explicit cleanup |
 | Physics | Rigid bodies, mesh and compound colliders, multi-point contacts, joints, motors, sensors, sleeping, sweeps, contact traces and a walking character | Finite iteration budgets. Queries test every body in turn. Walkers do not push crates or each other |
-| Characters | Blended clips with layers, root motion, markers and bone sockets, foot placement and aiming, melee and bolts, sight and hearing, and navigation around gates that move | One worked-out opponent. Cloth is baked into the clips. No jumps or drops in navigation |
-| Graphics | Metal on macOS, SDL3 GPU with Vulkan on Windows and Linux, from one set of passes and shaders. Material maps, many lamps, shadow cascades and lamp shadows, reflections, an adapting eye, smoothing over frames, particles, trails, marks and three quality settings | Nothing since Phase 3 has run on a Mac. One camera and one sun, no spotlights, no traced reflections |
+| Characters | Blended clips with layers, root motion, markers and bone sockets, foot placement and aiming, melee and bolts, sight and hearing, and navigation around gates that move | Two worked-out opponents. Cloth is baked into the clips. No jumps or drops in navigation |
+| Graphics | Metal on macOS, SDL3 GPU with Vulkan on Windows and Linux, from one set of passes and shaders. Material maps, many lamps, shadow cascades and lamp shadows, reflections, an adapting eye, smoothing over frames, particles, trails, marks and three quality settings | Checked on a hosted Mac with a virtual GPU, not on one that someone owns since Phase 3. One camera and one sun, no spotlights, no traced reflections |
 | Sound and text | One mixer in Blood on every system, with places, walls, buses, ducking, priorities and streaming. Open fonts at any size, with right-to-left scripts | No reverb. No Chinese, Japanese, Korean, Thai or Indic scripts |
-| Content | Level files with live reload and saving, binary glTF meshes, skeletons, textures, animation clips and a Blender source asset | Levels load on the main thread. The loader implements a glTF subset |
-| Player experience | Keyboard, mouse and controllers through rebindable actions, a follow camera, mouse capture, input replays, a menu with settings, subtitles and sound captions, a playable race, a traversal course and a fight with checkpoints | No physical controller tested. No rumble or save system |
+| Content | Level files with live reload and saving, binary glTF meshes, skeletons, textures, animation clips and a Blender source asset | The loader implements a glTF subset. Meshes that a game makes itself are never released |
+| Player experience | Keyboard, mouse and controllers through rebindable actions, a follow camera, mouse capture, input replays, a menu with settings, subtitles and sound captions, saves that survive a crash and a damaged file, a playable race, a traversal course and a whole short game | No physical controller tested. No rumble. Nobody new has played the game yet |
 | Distribution | Native desktop executables, offline tests and a local game generator | Signed public releases, installer upgrades and physical device coverage are future work |
 
 ## Start here — A level that survives an edit
@@ -94,11 +94,13 @@ Games on macOS can already [bring their own renderer](docs/rendering.md#bring-yo
 
 **Outcome** — A short original game with an introduction, a goal, a changing challenge, a final encounter and a satisfying ending. This is the first integrated test of the preceding systems.
 
-- [ ] Build a title screen, pause menu, settings, checkpoints, persistent progress, failure recovery and end credits. Add an atomic save format with migration and backup recovery.
-- [ ] Add a second level, asynchronous loading and a transition that preserves the player and inventory. Keep loading work off the frame-critical path.
-- [ ] Run external playtests. Track first-session completion, missed cues, difficulty spikes and time to retry. Fix recurring confusion before adding more content.
+- [x] Build a title screen, pause menu, settings, checkpoints, persistent progress, failure recovery and end credits. Add an atomic save format with migration and backup recovery.
+- [x] Add a second level, asynchronous loading and a transition that preserves the player and inventory. Keep loading work off the frame-critical path.
+- [ ] Run external playtests. Track first-session completion, missed cues, difficulty spikes and time to retry. Fix recurring confusion before adding more content. The [kit](docs/playtest.md) is ready, the players are not.
 
 **Exit test** — A new player can start, understand the controls, finish, quit and resume without a developer present. Interrupted saves and corrupt asset references recover gracefully. An automated replay covers both success and failure.
+
+**Status** — Vigil is built from the title to the credits, and everything but the first sentence of the test passes on software Vulkan. That one needs new players.
 
 ### 6 · Build the tools and performance budget around real bottlenecks
 

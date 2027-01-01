@@ -1,0 +1,19 @@
+vena-path 1
+# The Crown: the Keeper on its watch, its ring over the floor, its dark, and the
+# great fire. Take the times from a run again after a change to the fight.
+#   vigil --demo --chapter crown --review examples/vigil/review/crown.path --review-out build/frames
+size 480 270
+hud on
+tolerance mean=0.03 patch=0.12
+key 5.85 eye=1.24,3.78,8.85 target=1.24,3.50,7.90 fov=0.98
+key 6 eye=1.24,3.78,8.85 target=1.24,3.50,7.90 fov=0.98
+key 32.85 eye=4.74,4.52,11.83 target=3.93,4.19,11.34 fov=0.98
+key 33 eye=4.74,4.52,11.83 target=3.93,4.19,11.34 fov=0.98
+key 48.85 eye=1.67,4.75,8.12 target=2.51,4.24,7.93 fov=0.98
+key 49 eye=1.67,4.75,8.12 target=2.51,4.24,7.93 fov=0.98
+key 83.85 eye=3.29,4.21,5.19 target=2.57,3.94,4.56 fov=0.98
+key 84 eye=3.29,4.21,5.19 target=2.57,3.94,4.56 fov=0.98
+frame 6 watch
+frame 33 ring
+frame 49 dark
+frame 84 great-fire

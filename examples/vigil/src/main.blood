@@ -165,6 +165,10 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env, 
     load_choices(mut app.game.actions,mut app.game.settings,bindings,settings) catch { vena.EngineError { message } => problem = message.clone() }
     if !cfg.record.is_empty() { app.record()? }
     if !cfg.replay.is_empty() { app.play(vena.Replay.load(cfg.replay)?)? }
+    if film is .Some(_) && !cfg.screen.is_empty() {
+        app.game.settings.text = cfg.text
+        show_screen(mut app,cfg.screen)?
+    }
     if film is .Some(r) { return vena.review(mut app,r) { g => [vena.ReviewSubject { name: "player", body: g.now.player.body },vena.ReviewSubject { name: "guard", body: g.now.guard.body }] }? }
     app.step(0.0,input)
     for _i in 0..(cfg.time*60.0).to_u64() {

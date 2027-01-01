@@ -1,0 +1,7 @@
+vena-path 1
+# The title over the first hall.
+#   vigil --screen title --review examples/vigil/review/title.path --review-out build/frames
+size 640 360
+hud on
+tolerance mean=0.03 patch=0.12
+frame 0.5 title
