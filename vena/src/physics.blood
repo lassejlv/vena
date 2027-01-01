@@ -80,6 +80,10 @@ pub struct Physics {
     priv surfaces: Components<SurfaceTree>, priv patches: Vec<Patch>,
     priv near: Vec<Near>, priv near_head: Vec<u64>, priv near_ready: bool = false,
     priv targets: Components<Transform>,
+    priv index: BodyIndex = BodyIndex {},
+    /// Rows of the bodies that the last step looked at, and whether the other
+    /// states are those of the bodies in their rows.
+    priv live: Vec<u64> = [], priv gathered: bool = false, priv stood: Vec<Entity> = [],
     priv states: Vec<Rigid>, priv intervals: Vec<Interval>, priv pairs: Vec<Candidate>,
     priv previous: Vec<Contact>, priv rows: Vec<Constraint>, priv history: Vec<Constraint>,
     priv trace: Trace = Trace {},
@@ -87,10 +91,12 @@ pub struct Physics {
 }
 
 pub fn Physics.new() -> Physics {
-    Physics {
+    let p = Physics {
         compounds:Components.new(), surfaces:Components.new(), patches:[], near:[], near_head:[], bodies: Components.new(), targets: Components.new(), contacts: [], events: [],
         joints: [], joint_rows: [], joint_history: [], intervals: [], states: [], pairs: [], previous: [], rows: [], history: [],
     }
+    p.bodies.watch_all = true
+    p
 }
 
 pub fn World.add_body(mut w: World, entity: Entity, body: Body = Body {}) -> bool {
@@ -108,6 +114,7 @@ pub fn World.add_body(mut w: World, entity: Entity, body: Body = Body {}) -> boo
 /// not limits. These buffers also grow automatically when demand changes.
 pub fn Physics.reserve(mut p: Physics, bodies: u64, pairs: u64, points: u64) {
     p.states.reserve(bodies)
+    p.live.reserve(bodies)
     p.intervals.reserve(bodies)
     p.pairs.reserve(pairs)
     p.contacts.reserve(pairs)
@@ -197,7 +204,11 @@ pub fn Physics.step(mut p: Physics, mut poses: Components<Transform>, dt: f32) {
     let span = span_begin(p.spans,"physics")
     defer span.end()
     p.events.clear()
-    if p.paused || !dt.is_finite() || dt <= 0.0 { return }
+    if p.paused || !dt.is_finite() || dt <= 0.0 {
+        if !p.bodies.changed.is_empty() || !poses.changed.is_empty() { p.gathered = false }
+        index_follow(mut p,mut poses)
+        return
+    }
     p.stats = PhysicsStats {}
     std.mem.swap(mut p.contacts,mut p.previous)
     p.contacts.clear()
@@ -226,6 +237,7 @@ pub fn Physics.step(mut p: Physics, mut poses: Components<Transform>, dt: f32) {
         }
     }
     finish_tick(mut p,mut poses,dt)
+    index_follow(mut p,mut poses)
     finish_contacts(mut p)
     if p.trace.on { record_tick(mut p,dt) }
 }

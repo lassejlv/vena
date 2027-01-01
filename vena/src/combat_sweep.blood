@@ -155,7 +155,9 @@ priv fn combat_wall(c: Combat, w: World, from: Vec3, to: Vec3, radius: f32, mask
     let start = geometry_bounds(g)
     let volume = expand_bounds(unite_bounds(start,Aabb { lo: start.lo.add(path),hi: start.hi.add(path) }),0.00001)
     let nearest: Option<Hit> = .None
-    for i in 0..w.physics.bodies.len() {
+    let found = near_bodies(w) { box => overlaps_box(volume,box) }
+    for n in 0..found_len(found) {
+        let i = found_row(found,n)
         if !eligible(w,i,Query { mask }) { continue }
         let entity = w.physics.bodies.owners[i]
         if c.fighters.contains(entity) { continue }

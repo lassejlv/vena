@@ -272,6 +272,7 @@ pub fn World.move_character(mut w: World, entity: Entity, delta: Vec3, cfg: Char
     result.translation = g.center.sub(from)
     let start = w.transforms.values[row].translation
     w.transforms.values[row].translation = start.add(result.translation)
+    note_slot(mut w.transforms,entity.index())
     result
 }
 
@@ -306,6 +307,7 @@ priv fn shift_character(mut w: World, entity: Entity, motion: Vec3, carrier: Opt
     }
     w.physics.bodies.values[i].active = true
     w.transforms.values[row].translation = w.transforms.values[row].translation.add(moved)
+    note_slot(mut w.transforms,entity.index())
     moved
 }
 
@@ -328,7 +330,9 @@ priv fn eject_character(mut w: World, entity: Entity, skin: f32) -> (Vec3,Squeez
         let push = Vec3 {}
         // Once the core is reached, the shortest way out may be the far side.
         let core = 0.9*(walk_round(g) ?? g.half.x.min(g.half.y).min(g.half.z))
-        for i in 0..w.physics.bodies.len() {
+        let found = near_bodies(w) { box => overlaps_box(bounds,box) }
+        for n in 0..found_len(found) {
+            let i = found_row(found,n)
             if !eligible(w,i,query) || w.physics.bodies.values[i].motion == .Dynamic { continue }
             let other = w.physics.bodies.owners[i]
             if w.physics.surfaces.contains(other) { continue }

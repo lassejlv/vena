@@ -130,7 +130,12 @@ pub fn World.cast(w: World, ray: Ray, query: Query = Query {}) -> Option<Hit> {
     }
     let nearest: Option<Hit> = .None
     let limit = query.distance
-    for i in 0..w.physics.bodies.len() {
+    let inv = v3(1.0/d.x,1.0/d.y,1.0/d.z)
+    let far = ray.origin.abs()
+    let blind = !(far.x.max(far.y).max(far.z) < 1.0e6 && far.dot(far) < 1.0e13 && d.dot(d) < 2.0)
+    let found = near_bodies(w) { box => blind || ray_meets(ray.origin,d,inv,limit,box) }
+    for n in 0..found_len(found) {
+        let i = found_row(found,n)
         if !eligible(w,i,query) { continue }
         let entity = w.physics.bodies.owners[i]
         let .Some(t) = w.transforms.get(entity) else { continue }
@@ -157,7 +162,9 @@ priv fn sweep_world(w: World, g: Geometry, dir: Vec3, length: f32, query: Query,
     let start = geometry_bounds(g)
     let v = dir.mul(limit)
     let volume = expand_bounds(unite_bounds(start,Aabb { lo:start.lo.add(v),hi:start.hi.add(v) }),0.00001)
-    for i in 0..w.physics.bodies.len() {
+    let found = near_bodies(w) { box => overlaps_box(volume,box) }
+    for n in 0..found_len(found) {
+        let i = found_row(found,n)
         if !eligible(w,i,query) { continue }
         let entity = w.physics.bodies.owners[i]
         let .Some(t) = w.transforms.get(entity) else { continue }
@@ -190,7 +197,12 @@ pub fn World.overlaps(w: World, body: Body, pose: Transform, mut results: Vec<En
     defer span.end()
     results.clear()
     let g = body_geometry(body,pose)
-    for i in 0..w.physics.bodies.len() {
+    let bounds = geometry_bounds(g)
+    let volume = expand_bounds(bounds,0.01+0.00001*bounds.lo.abs().max(bounds.hi.abs()).length())
+    let blind = !measurable(bounds) || !valid_shape(g.shape,g.half)
+    let found = near_bodies(w) { box => blind || overlaps_box(volume,box) }
+    for n in 0..found_len(found) {
+        let i = found_row(found,n)
         if !eligible(w,i,query) { continue }
         let e = w.physics.bodies.owners[i]
         let .Some(t) = w.transforms.get(e) else { continue }

@@ -1,0 +1,73 @@
+namespace lab
+
+/// A level of crates, posts and balls on a floor of tiles, as dense at any size,
+/// with sixteen bodies that move and one that walks.
+priv fn query_level(count: u64) -> (vena.World,Vec<vena.Entity>,f32) {
+    let w = vena.World.new()
+    let side = (count.to_f32()/2.0).sqrt().ceil().to_u64()
+    for i in 0..count {
+        let spot = i/2
+        let p = v((spot%side).to_f32()*3.0,0.0,(spot/side).to_f32()*3.0)
+        if i%2 == 0 {
+            let e = w.spawn(vena.Transform { translation:p.add(v(0.0,-0.5,0.0)) })
+            assert w.add_body(e,half:v(1.5,0.5,1.5))
+            continue
+        }
+        let turn = vena.Quat.y_rotation(i.to_f32())
+        let e = w.spawn(vena.Transform { translation:p.add(v(0.4*std.f32.sin(i.to_f32()),0.7,0.5)),rotation:turn })
+        if i%6 == 1 { assert w.add_body(e,shape:.Capsule { radius:0.25,half_length:0.9 }) }
+        else if i%6 == 3 { assert w.add_body(e,shape:.Sphere(0.7)) }
+        else { assert w.add_body(e,half:v(0.5,0.7,0.3)) }
+    }
+    let width = side.to_f32()*3.0
+    let movers: Vec<vena.Entity> = []
+    for i in 0..16 {
+        let e = w.spawn(vena.Transform { translation:v(width*0.5+(i%4).to_f32()*1.1,1.2,width*0.5+(i/4).to_f32()*1.1) })
+        assert w.add_body(e,shape:.Capsule { radius:0.3,half_length:0.5 },motion:.Kinematic)
+        movers.push(e)
+    }
+    (move w,move movers,width)
+}
+
+priv fn query_line(name: str, mut ns: Vec<u64>) -> str {
+    ns.sort_by { a,b => a.cmp(b) }
+    "$name p50 ${std.text.fmt_f64_fixed(ns[ns.len()/2].to_f64()*0.001,2)} p95 ${std.text.fmt_f64_fixed(ns[ns.len()*95/100].to_f64()*0.001,2)} us"
+}
+
+priv fn query_benchmark(count: u64) -> str {
+    let (w,movers,width) = query_level(count)
+    let first = std.perf.now_ns()
+    w.physics.step(mut w.transforms,1.0/60.0)
+    first = std.perf.now_ns()-first
+    let names = ["ray 10 m","ray 200 m","sweep 5 m","overlap","walk a step","step of physics"]
+    let times: Vec<Vec<u64>> = [[] for _n in names]
+    let found: Vec<vena.Entity> = []
+    let hits: u64 = 0
+    for tick in 0..240 {
+        for k in 0..movers.len() {
+            let a = tick.to_f32()*0.37+k.to_f32()
+            let way = v(std.f32.cos(a),-0.05,std.f32.sin(a))
+            let at = (w.transforms.get(movers[k]) ?? vena.Transform {}).translation.add(v(0.0,0.5,0.0))
+            let far = v(width*(0.5+0.4*std.f32.sin(a*3.1)),1.1,width*(0.5+0.4*std.f32.cos(a*1.7)))
+            let t0 = std.perf.now_ns()
+            if w.cast(vena.Ray { origin:at,direction:way },distance:10.0,ignore:.Some(movers[k])) is .Some(_) { hits += 1 }
+            let t1 = std.perf.now_ns()
+            if w.cast(vena.Ray { origin:far.add(v(0.0,2.0,0.0)),direction:v(way.x,-0.01,way.z) },distance:200.0) is .Some(_) { hits += 1 }
+            let t2 = std.perf.now_ns()
+            if w.sweep(vena.Body { shape:.Sphere(0.2) },vena.Transform { translation:at },way.mul(5.0),ignore:.Some(movers[k])) is .Some(_) { hits += 1 }
+            let t3 = std.perf.now_ns()
+            w.overlaps(vena.Body { shape:.Sphere(0.5) },vena.Transform { translation:far },mut found)
+            hits += found.len()
+            let t4 = std.perf.now_ns()
+            let _ = w.move_character(movers[k],v(way.x*0.05,-0.05,way.z*0.05))
+            let t5 = std.perf.now_ns()
+            for (i,n) in [(0u64,t1-t0),(1,t2-t1),(2,t3-t2),(3,t4-t3),(4,t5-t4)] { times[i].push(n) }
+        }
+        let t = std.perf.now_ns()
+        w.physics.step(mut w.transforms,1.0/60.0)
+        times[5].push(std.perf.now_ns()-t)
+    }
+    let text = "Vena queries | $count fixed bodies, 16 moving, $hits hits, first step ${std.text.fmt_f64_fixed(first.to_f64()*0.000001,2)} ms"
+    for i in 0..names.len() { text.push("\n  ${query_line(names[i],mut times[i])}") }
+    text
+}

@@ -291,6 +291,7 @@ pub fn Animator.tick(mut a: Animator, mut w: World, targets: [Entity], dt: f32) 
         let .Some(row) = w.transforms.row(targets[i]) else { continue }
         if w.blend_motion && !w.bones.contains(targets[i]) { put(mut w.bones,targets[i],w.transforms.values[row]) }
         w.transforms.values[row] = pose[i]
+        note_slot(mut w.transforms,targets[i].index())
     }
     if w.inspect.picked is .Some(_) { inspect_note_clips(mut w,a.set.index,a.layers,targets) }
     out
