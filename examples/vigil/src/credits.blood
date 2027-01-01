@@ -5,11 +5,12 @@ priv enum Print { Name, Heading, Line, Small }
 
 /// What runs after the ending. The second half is what the licences of the parts
 /// in this program ask for. The full texts are in files beside the game.
-priv const CREDITS: [(Print,str); 35] = [
+priv const CREDITS: [(Print,str); 36] = [
     (.Name,"Vigil"),
     (.Line,"A game by Lasse Vestergaard"),
     (.Heading,"Made in the open"),
-    (.Line,"The ruin, the Warden and the guard"),
+    (.Line,"The Ruin, the Cistern and the Crown"),
+    (.Line,"The Warden, the guards and the Keeper"),
     (.Line,"Every sound, and the voice"),
     (.Line,"The engine, Vena"),
     (.Small,"All of it was made here. Nothing was bought or borrowed."),
@@ -37,7 +38,7 @@ priv const CREDITS: [(Print,str); 35] = [
     (.Small,"https://scripts.sil.org/OFL"),
     (.Heading,"The full licences"),
     (.Small,"BLOOD-LICENSE.txt, BLOOD-THIRD-PARTY-NOTICES.md, UNICODE-LICENSE.txt"),
-    (.Small,"and FONT-LICENSES.md are in the folder of the game."),
+    (.Small,"FONT-LICENSES.md and SDL-LICENSE.txt are in the folder of the game."),
     (.Heading,"And you"),
     (.Line,"Thank you for keeping the watch."),
     (.Small,""),

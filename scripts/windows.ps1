@@ -29,7 +29,7 @@ try {
     Copy-Item -LiteralPath "$sdl\SDL3.dll" -Destination $out
     Copy-Item -LiteralPath "$sdk\LICENSE.txt" -Destination "$out\SDL-LICENSE.txt"
     if (!$Game) {
-        Copy-Item 'assets\beacon.glb','assets\warden.glb','assets\sentry.glb' "$out\assets"
+        Copy-Item 'assets\beacon.glb','assets\warden.glb','assets\sentry.glb','assets\keeper.glb' "$out\assets"
         foreach ($source in 'examples\relay\assets','examples\trail\assets','examples\vigil\assets','games\starter\assets') {
             Copy-Item "$source\*" "$out\assets" -Recurse -Force
         }

@@ -206,7 +206,8 @@ priv fn screens(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     else if g.actions.pressed(frame.input,"back") { w.exit_requested = true }
     w.physics.paused = g.menu.open
     cross(mut w,mut g)
-    g.pointer = !g.menu.open && (g.now.phase == .Playing || (g.now.phase == .Won && g.course.exit is .Some(_)))
+    // The last scene needs no pointer either.
+    g.pointer = !g.menu.open && !g.ended && (g.now.phase == .Playing || (g.now.phase == .Won && (g.story || g.course.exit is .Some(_))))
     w.capture_pointer = g.pointer
 }
 

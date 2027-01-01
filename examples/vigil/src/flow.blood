@@ -96,6 +96,8 @@ pub struct Flow {
     /// Why the newest save is not on the disk, or empty. What the screens show.
     told: str = "",
     reached: u64 = 0,
+    /// What a playtest wants to know. See notes.blood.
+    notes: Notes = Notes {},
     /// Seconds and defeats of this game, over all its chapters and days.
     seconds: f64 = 0.0,
     defeats: u64 = 0,
@@ -114,6 +116,8 @@ pub struct Flow {
     carry: f32 = 0.0,
     last: u64 = 0,
     pad: bool = false,
+    /// Seconds since the mouse last moved.
+    idle: f32 = 0.0,
     /// The player has pressed something.
     used: bool = false,
 }

@@ -290,6 +290,9 @@ priv fn pads_focus(mut p: PadPorts, mut input: Input, focused: bool) {
 priv struct PointerHold {
     asked: bool = false,
     held: bool = false,
+    /// The game wants it out of sight, and the host has done so.
+    unseen: bool = false,
+    hidden: bool = false,
     focused: bool = false,
     returning: bool = false,
     /// When focus last changed.
@@ -319,5 +322,14 @@ priv fn pointer_update(mut p: PointerHold, buttons: bool, now: u64) -> bool {
     let hold = p.asked && p.focused && !p.returning
     let changed = hold != p.held
     p.held = hold
+    changed
+}
+
+/// Returns true when the host has to hide the pointer or show it again. Without
+/// focus it belongs to the desktop.
+priv fn pointer_rests(mut p: PointerHold) -> bool {
+    let hide = p.unseen && p.focused
+    let changed = hide != p.hidden
+    p.hidden = hide
     changed
 }

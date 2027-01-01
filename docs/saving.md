@@ -97,7 +97,7 @@ if facts.keep_lowest("best_time",seconds) { .. }   // true for a new best
 w.saves.put_facts(folder,facts)
 ```
 
-Load them before the game starts and give replays `Facts {}`, so a recording never depends on earlier runs.
+Load them before the game starts and give replays `vena.Facts.new()`, so a recording never depends on earlier runs.
 
 ## Files
 

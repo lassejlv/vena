@@ -49,7 +49,9 @@ The times for a new player are what the sections are built for. Nobody new has p
 
 `Progress` is everything that gets saved: the chapter, its last lantern, what the player carries, what burns or stands open, health, time and defeats. `Vigil.kept` holds the one of the last lantern and `Vigil.keeps` counts them. `start_at` starts from one. Every lantern heals, so health is always full there.
 
-At the way out the picture goes black, `Vigil.bound` names the next chapter and the game stands still. The screens around the game see that in `chapter_over`, load the next level in the dark and call `land`, which starts the chapter with what the player carried. Without those screens, in a demo or with `--chapter`, `cross` loads the level between two steps. After the last scene `Vigil.ended` is set, and the credits run.
+At the way out the picture goes black, `Vigil.bound` names the next chapter and the game stands still. The screens around the game have asked for the next level by then, in `watch_play`, as soon as the way out is open. They see the end in `chapter_over`, swap the levels in the dark and call `land`, which starts the chapter with what the player carried. Without those screens, in a demo or with `--chapter`, `cross` asks for the level and no tick runs until it is there. The player, the guards and the Keeper are spawned once and stay through every swap.
+
+Saves are written at every lantern and at the start of a chapter, by `World.saves` beside the game. They are in the `saves` folder next to the settings, and `SAVE_VERSION` goes up when `Progress` changes. After the last scene `Vigil.ended` is set, and the credits run.
 
 R asks whether to go back to the last lantern. In a demo or with `--chapter` it starts the chapter over as it was entered.
 
@@ -65,6 +67,14 @@ Nothing says so, and nothing is counted on screen.
 ### Scenes
 
 `staging.blood` has them: where the camera stands, for how long, and the few lines. They run in fixed ticks in the level itself. Jump, use or attack ends them. Nobody hunts while one plays. Recordings and tests play without them, `--story` turns them on for the autopilot.
+
+### The camera in small rooms
+
+With room behind the player, `frame_both` in `look.blood` stands the camera back and a little aside, and goes up in a fight. Where a wall leaves no room, that used to end in a look straight down. `nook.blood` then looks for a better place: aside, turned toward the two, with a wider view, and no steeper than 37 degrees unless a corner leaves nothing else. The simulation does not know about it, so recordings stay as they are.
+
+### What the game writes down for a playtest
+
+`notes.blood` keeps how long each stretch between two lanterns took, how often the player fell there, and how long it took to move again after a fall. It goes into `facts.save` beside the saved game, stays on the player's machine and is only numbers. `docs/playtest.md` has the rest.
 
 ### Recordings
 

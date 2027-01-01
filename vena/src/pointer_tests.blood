@@ -69,3 +69,18 @@ test "a playback never takes the viewer's pointer" {
     again.stop_playing()?
     assert wants_pointer(again)
 }
+
+test "a pointer that rests is out of sight until the game or another window wants it" {
+    let p = PointerHold {unseen:true}
+    assert !pointer_rests(mut p) && !p.hidden
+    pointer_focus(mut p,true,0)
+    assert pointer_rests(mut p) && p.hidden && !pointer_rests(mut p)
+    // It is not held, so it still points and clicks.
+    assert !pointer_update(mut p,false,0) && pointer_moves(p,0) && pointer_clicks(p)
+    pointer_focus(mut p,false,MS)
+    assert pointer_rests(mut p) && !p.hidden
+    pointer_focus(mut p,true,2*MS)
+    assert pointer_rests(mut p) && p.hidden
+    p.unseen = false
+    assert pointer_rests(mut p) && !p.hidden
+}
