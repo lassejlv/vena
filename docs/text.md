@@ -49,6 +49,6 @@ Shaping a line takes roughly 10 to 20 microseconds. `text` keeps the lines it ha
 
 `text_face.blood` reads the font, `text_order.blood` finds the directions, `text_shape.blood` turns characters into glyphs, and `text_outline.blood` fills their outlines. `text_cache.blood` keeps the drawn glyphs in one gray texture that both backends upload. It starts at 1024 pixels square. When it is full it starts over with what the frame needs, and only a frame that needs more makes it larger, up to 4096. Beyond that, letters lose detail instead of disappearing. A letter above 320 pixels is stretched from that size.
 
-Metal blends HUD edges in linear light and Vulkan in sRGB. `hud.frag` bends the coverage of letters on Metal so that they look equally heavy. Rectangles that are partly see-through still differ a little between the two.
+Metal and Vulkan both blend the HUD in sRGB, as design tools do, so letters and see-through panels look the same on every system. `make review` compares them on light, gray and dark ground.
 
 To change a font, a weight or the characters, edit `scripts/fonts.py` and run `uv run scripts/fonts.py`. It downloads pinned versions of the originals and writes `text_fonts.blood`. Glyph numbers in `text_tests.blood` then have to be taken from HarfBuzz again.
