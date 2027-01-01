@@ -84,7 +84,7 @@ priv fn load_free_look(path: str) -> bool needs { std.sys.Fs } {
 
 priv fn save_bindings(actions: vena.Actions, path: str, free_look: bool = true) needs { std.sys.Fs } fails { vena.EngineError } {
     try {
-        let folder = std.path.parent(path) catch { std.NotFound {} => "." }
+        let folder = std.path.parent_in(std.path.host_flavor(),path) catch { std.NotFound {} => "." }
         std.sys.Fs.make_dir_all(folder)?
         std.sys.Fs.write_atomic(path,"${actions.save()}${if free_look { "" } else { "$DRAG_LINE\n" }}")?
     } catch { std.sys.IoError { kind, .. } => fail vena.EngineError { message: "Cannot save the controls to $path: $kind" } }

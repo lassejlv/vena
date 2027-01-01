@@ -538,7 +538,7 @@ test "choices survive a restart, and a file with a mistake changes nothing" {
 
 /// The level names its maps, so a copy of it needs them beside it.
 priv fn copy_maps(level: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let folder = std.path.join(std.path.parent(level) catch { std.NotFound {} => "." },"textures")
+    let folder = std.path.join(std.path.parent_in(std.path.host_flavor(),level) catch { std.NotFound {} => "." },"textures")
     std.sys.Fs.make_dir_all(folder)?
     for entry in std.sys.Fs.list("$LEVELS/textures")? {
         std.sys.Fs.write_atomic(std.path.join(folder,entry.name),std.sys.Fs.read("$LEVELS/textures/${entry.name}")?)?
