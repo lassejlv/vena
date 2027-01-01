@@ -46,11 +46,10 @@ priv fn mac_check_typing() -> str needs { Platform } fails { EngineError } {
     let input = Input {}
     let ports = PadPorts {}
     let typing = HostText {}
-    for _i in 0..20 {
-        let _ = poll_window(mut d,mut input,mut ports,mut typing,options)
-        if Platform.next(d.app,std.u64.MAX,Platform.after(Platform.date_class(),0.02),d.mode,true) is .Some(event) { Platform.send(d.app,event) }
-    }
+    mac_turns(mut d,mut input,mut ports,mut typing,options)
     mac_typing(mut d,mut typing,true)
+    // The system gets the view ready between two frames, long before anybody has pressed a key.
+    mac_turns(mut d,mut input,mut ports,mut typing,options)
     input.release_all()
     input.clear_edges()
     // æ, ø, å and an accent before its letter, by their places on a US and on a Danish keyboard.
@@ -79,6 +78,13 @@ priv fn mac_check_typing() -> str needs { Platform } fails { EngineError } {
     if input.just_pressed(.S) { fail EngineError {message:"A game that did not ask got a key pressed with Command"} }
     check_clipboard()?
     "The keys wrote $found, and the clipboard keeps æ, ø and å."
+}
+
+priv fn mac_turns(mut d: Desktop, mut input: Input, mut ports: PadPorts, mut typing: HostText, options: Window) needs { Platform } {
+    for _i in 0..20 {
+        let _ = poll_window(mut d,mut input,mut ports,mut typing,options)
+        if Platform.next(d.app,std.u64.MAX,Platform.after(Platform.date_class(),0.02),d.mode,true) is .Some(event) { Platform.send(d.app,event) }
+    }
 }
 
 priv fn mac_press(mut d: Desktop, mut input: Input, mut typing: HostText, code: u16, flags: u64, options: Window) needs { Platform } {
