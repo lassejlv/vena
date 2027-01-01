@@ -72,15 +72,17 @@ Own time of the processor in ms per frame at 60 fps, in the recorded runs at hig
 
 | | Vigil | Relay | Trail |
 |---|---:|---:|---:|
-| Work, mean / p95 | 0.57 / 0.87 | 0.17 / 0.20 | 0.14 / 0.19 |
-| Shape sweeps and rays | **0.15** | 0 | **0.03** |
-| Visibility and draw lists | 0.10 | **0.10** | 0.02 |
-| Recording the scene pass | 0.07 | 0.00 | 0.00 |
+| Work, mean / p95 | 0.34 / 0.57 | 0.15 / 0.17 | 0.06 / 0.08 |
+| Visibility and draw lists | **0.09** | **0.10** | **0.02** |
+| Recording the scene pass | **0.07** | 0.00 | 0.00 |
+| Particles, trails and marks | 0.03 | 0 | 0 |
 | Recording shadow passes | 0.01 | 0.00 | 0.01 |
-| The depth that soft particles read | 0.01 | 0 | 0 |
-| Placing the hierarchy (`propagate`) | 0.01 | 0.02 | 0.00 |
+| Shape sweeps and rays | 0.01 | 0 | 0.00 |
+| Placing the hierarchy (`propagate`) | 0.01 | 0.03 | 0.00 |
 
-With 1,000 falling spheres most of a physics tick is the contact solver, then gathering bodies, contacts, moving and finding pairs.
+Bodies that do not move lie in an index, so a query costs the same in a large level. At 10 meters a ray takes about 2 µs among 300 bodies and among 30,000, and a physics step with 16 moving bodies takes 5 to 7 µs. `lab --queries N` measures both. Opening a level builds the index once: 2 ms for 3,000 bodies, 24 ms for 30,000. With 1,000 falling spheres, where everything moves and nobody asks, a tick takes 0.50 ms and the index is about a tenth of it.
+
+Small functions in hot loops need `@inline(always)`. Blood calls them otherwise, and that alone was half of Vigil's frame.
 
 ## What the renderer does not do again
 
