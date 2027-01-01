@@ -169,7 +169,7 @@ priv fn keeper_hear(mut b: KeeperBody, n: vena.Noise) { b.noises.push(n) }
 /// A gate rests on its shoulders and may not come down further. Ask with where the gate would be next.
 priv fn keeper_holds_up(b: KeeperBody, w: vena.World, g: KeeperGate) -> bool {
     let away = middle(w,b.entity).sub(g.at)
-    away.x.abs() < g.half.x+KEEPER_RADIUS && away.z.abs() < g.half.z+KEEPER_RADIUS+0.25 && gate_edge(g) < KEEPER_HEAD+0.05
+    away.x.abs() < g.half.x && away.z.abs() < g.half.z+KEEPER_RADIUS+0.1 && gate_edge(g) < KEEPER_HEAD+0.05
 }
 
 /// Look, listen and decide, and start what was decided.
@@ -296,9 +296,14 @@ priv fn keeper_follow(mut b: KeeperBody, mut w: vena.World, mesh: vena.NavMesh, 
     let at = middle(w,me)
     let heading = vena.Vec3 {}
     if b.intent.go is .Some(goal) {
-        b.way.go(goal)
-        heading = b.way.steer(mesh,at,[],dt)
-        if b.way.state is .NoWay | .OffMesh { heading = flat(goal.sub(at)).unit() }
+        // Along the floor, whatever height a noise came from.
+        let feet = v(at.x,at.y-KEEPER_HIP,at.z)
+        let wide = b.way.settings.radius
+        let place = v(goal.x,feet.y,goal.z)
+        b.way.go(mesh.nearest(place,wide) ?? place)
+        heading = b.way.steer(mesh,feet,[],dt)
+        // A gate came down beside it: first away from that.
+        if b.way.state == .OffMesh && mesh.nearest(feet,wide) is .Some(free) { heading = flat(free.sub(feet)).unit() }
     } else { b.way.halt() }
     let yaw = vena.Quat.y_rotation(b.mind.yaw)
     let _ = w.transforms.edit(me) { t => t.rotation = yaw }

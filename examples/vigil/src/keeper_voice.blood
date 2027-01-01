@@ -16,11 +16,11 @@ priv const KEEPER_LINES: [KeeperLine; 20] = [
 
 priv fn keeper_words(line: KeeperLine) -> str {
     match line {
-        // Each says what helps against it.
+        // Each begins with what helps against it, because the blow does not wait for the rest.
         .Toll => "Stand back. I swing wide.",
         .Snuff => "Aside! The bell comes down.",
-        .Ring => "The floor will ring. Jump.",
-        .Gale => "All their breath at once. Find a stone!",
+        .Ring => "Jump! The floor will ring.",
+        .Gale => "Find a stone! All their breath at once.",
         .Rise => "Another one who is cold.",
         .Stuck => "The stone holds my bell.",
         .Spent => "Empty. I am empty.",
@@ -85,7 +85,7 @@ priv struct KeeperThroat {
     /// The notes of the bell, how long they ring in seconds and how loud.
     bell: [f32; 3], ring: f32, hum: f32,
 }
-priv const KEEPER_THROAT: KeeperThroat = KeeperThroat { under: 0.6667,second: 0.75,late: 0.055,shake: 0.022,tremor: 5.3,bell: [294.0,702.0,1108.0],ring: 0.55,hum: 0.10 }
+priv const KEEPER_THROAT: KeeperThroat = KeeperThroat { under: 0.6667,second: 0.75,late: 0.055,shake: 0.022,tremor: 5.3,bell: [294.0,702.0,1108.0],ring: 0.55,hum: 0.012 }
 
 // Every vowel is another one than it was, so the line keeps its rhythm and loses its words.
 priv fn keeper_mouth(letter: u8) -> vena.Vec3 {
@@ -187,9 +187,11 @@ priv fn keeper_say_out(line: KeeperLine) -> Vec<f32> {
             let f = [shape[i].x,shape[i].y,shape[i].z]
             for n in 0..3 { mouth_now[n] = resonance(f[n],widths[n]) }
         }
+        // The lips let out more of the higher sounds than the throat makes.
+        let lips = source[i]-(if i > 0 { 0.8*source[i-1] } else { 0.0 })
         let sum: f32 = 0.0
         for n in 0..3 {
-            let y = source[i]*0.06+mouth_now[n].0*a[n]+mouth_now[n].1*b[n]
+            let y = lips*0.06+mouth_now[n].0*a[n]+mouth_now[n].1*b[n]
             b[n] = a[n]
             a[n] = y
             sum += gains[n]*y

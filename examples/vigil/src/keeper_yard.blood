@@ -313,7 +313,10 @@ priv fn KeeperYard.sneak(mut y: KeeperYard, w: vena.World, at: vena.Vec3, him: v
     let wish = HeroWish { quiet: true }
     let way = flat(him.sub(at))
     let gap = way.length()
-    if y.keeper.mind.state == .Change { wish.way = y.head_for(at,YARD_LEVER); return wish }
+    if y.keeper.mind.state == .Change || (y.keeper.mind.why == .Showing && gap > 3.4) {
+        wish.way = y.head_for(at,YARD_LEVER)
+        return wish
+    }
     if gap < 3.4 && y.keeper.mind.state is .Stalk | .Listen {
         // A back that is close is worth a try. Anything else is worth a wide berth.
         if keeper_forward(y.keeper.mind).dot(way.unit()) > 0.5 && y.keeper.mind.state == .Listen {
@@ -381,8 +384,7 @@ priv fn yard_before(mut w: vena.World, mut y: KeeperYard) {
         }
     }
     for k in 0..2 {
-        let goal: f32 = if k == y.raised { 1.0 } else { 0.0 }
-        let next = if y.up[k] < goal { (y.up[k]+KEEPER_DT/y.tuning.lift).min(1.0) } else { (y.up[k]-KEEPER_DT/y.tuning.fall).max(0.0) }
+        let next = if k == y.raised { (y.up[k]+KEEPER_DT/y.tuning.lift).min(1.0) } else { (y.up[k]-KEEPER_DT/y.tuning.fall).max(0.0) }
         if next < y.up[k] && keeper_holds_up(y.keeper,w,KeeperGate { up: next, ..gates[k] }) { continue }
         let him = at.sub(y.gate_at[k])
         if next < y.up[k] && him.x.abs() < 1.8 && him.z.abs() < 0.6 && next*3.28 < 1.9 { continue }
@@ -419,9 +421,10 @@ priv fn yard_after(mut w: vena.World, mut y: KeeperYard) {
                 y.act = .Down
                 y.acting.start("defeat")
             },
-            .Stopped { at, entity, .. } => if entity is .Some(e) && e != hero && e != y.keeper.entity {
+            .Stopped { at, normal, entity, .. } => if entity is .Some(e) && e != hero && e != y.keeper.entity {
                 let reach = y.tuning.impact
-                keeper_hear(mut y.keeper,vena.Noise { at, reach })
+                // In front of the stone, so that it knows which side of a wall to go to.
+                keeper_hear(mut y.keeper,vena.Noise { at: at.add(normal.mul(0.6)), reach })
                 // The ember lights what it meets.
                 if y.lamp_bodies.find_index({ x => x == e }) is .Some(n) && !y.lamps[n].lit {
                     y.lamps[n].lit = true
@@ -510,13 +513,14 @@ pub fn keeper_trials(seeds: u64, only: str = "") -> Vec<str> needs { std.sys.Fs,
         let (won,lost,ticks): (u64,u64,Vec<u64>) = (0,0,[])
         let all = KeeperTally {}
         let furthest = [0u64,0,0]
+        let open = ""
         for seed in 0..seeds {
             let w = vena.World.new()
             let y = keeper_yard(mut w,seed,play,stage)?
             y.delay = delay
             y.sloppy = sloppy
             bout_fight(mut y,mut w)
-            if keeper_beaten(y.keeper.mind) { won += 1 } else if y.act == .Down { lost += 1 }
+            if keeper_beaten(y.keeper.mind) { won += 1 } else if y.act == .Down { lost += 1 } else { open.push(" $seed") }
             furthest[stage_index(y.keeper.mind.stage)] += 1
             ticks.push(y.ticks)
             all.hits += y.tally.hits
@@ -531,7 +535,7 @@ pub fn keeper_trials(seeds: u64, only: str = "") -> Vec<str> needs { std.sys.Fs,
         let n = seeds.to_f64()
         let middle_ = ticks[ticks.len()/2].to_f64()/60.0
         let (short,long) = (ticks[0].to_f64()/60.0,ticks[ticks.len()-1].to_f64()/60.0)
-        rows.push("$name | won $won lost $lost of $seeds | ${std.text.fmt_f64_fixed(short,0)} ${std.text.fmt_f64_fixed(middle_,0)} ${std.text.fmt_f64_fixed(long,0)} s | ended in ${furthest[0]}/${furthest[1]}/${furthest[2]} | hits ${std.text.fmt_f64_fixed(all.hits.to_f64()/n,1)} taken ${std.text.fmt_f64_fixed(all.hurts.to_f64()/n,1)} by ${yard_four(all.by)} of ${yard_four(all.told)} | pins ${all.pins} broken ${all.broken} lit ${all.lit} | stages ${std.text.fmt_f64_fixed(all.spent[0].to_f64()/n/60.0,0)} ${std.text.fmt_f64_fixed(all.spent[1].to_f64()/n/60.0,0)} ${std.text.fmt_f64_fixed(all.spent[2].to_f64()/n/60.0,0)} s")
+        rows.push("$name | won $won lost $lost of $seeds${if open.is_empty() { "" } else { ", open$open" }} | ${std.text.fmt_f64_fixed(short,0)} ${std.text.fmt_f64_fixed(middle_,0)} ${std.text.fmt_f64_fixed(long,0)} s | ended in ${furthest[0]}/${furthest[1]}/${furthest[2]} | hits ${std.text.fmt_f64_fixed(all.hits.to_f64()/n,1)} taken ${std.text.fmt_f64_fixed(all.hurts.to_f64()/n,1)} by ${yard_four(all.by)} of ${yard_four(all.told)} | pins ${all.pins} broken ${all.broken} lit ${all.lit} | stages ${std.text.fmt_f64_fixed(all.spent[0].to_f64()/n/60.0,0)} ${std.text.fmt_f64_fixed(all.spent[1].to_f64()/n/60.0,0)} ${std.text.fmt_f64_fixed(all.spent[2].to_f64()/n/60.0,0)} s")
     }
     rows
 }

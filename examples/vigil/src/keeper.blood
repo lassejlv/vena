@@ -105,6 +105,8 @@ pub struct KeeperView {
     glanced: Option<vena.Vec3> = .None,
     /// Its own blow met the player in this tick.
     landed: bool = false,
+    /// Something solid stands between it and the noise it is after.
+    barred: bool = false,
     /// It stands under a raised gate, and a gate has come down on it.
     under: bool = false,
     caught: bool = false,
@@ -197,7 +199,8 @@ priv const TOLD_DOWN: u64 = 2
 priv const TOLD_TWICE: u64 = 3
 // Closer than this to a place, it strikes there.
 priv const KEEPER_REACH: f32 = 2.7
-priv const KEEPER_STUCK: f32 = 1.2
+// This long without getting anywhere counts as stuck. A gate takes 1.8 seconds to open.
+priv const KEEPER_STUCK: f32 = 2.4
 
 /// The same seed makes the same choices. A later stage is for a checkpoint or a test.
 priv fn new_keeper(posts: [vena.Vec3], seed: u64, yaw: f32 = 0.0, stage: KeeperStage = .Watch, settings: KeeperSettings = KeeperSettings {}) -> Keeper {
@@ -286,6 +289,11 @@ priv fn keeper_look(k: Keeper, w: vena.World, me: vena.Entity, target: Option<ve
             loudest = loud
             v.noise = .Some(n.at)
         }
+    }
+    if k.sure {
+        let from = v.at.sub(vena.v3(0.0,0.35,0.0))
+        let way = vena.v3(k.place.x,from.y,k.place.z).sub(from)
+        v.barred = way.length() > 0.7 && w.cast(vena.Ray { origin: from,direction: way },distance: way.length()-0.6,mask: GROUND_LAYER | GATE_LAYER) is .Some(_)
     }
     v
 }
@@ -489,7 +497,7 @@ priv fn keeper_hunt(mut k: Keeper, mut i: KeeperIntent, v: KeeperView, dt: f32) 
     }
     if k.sure {
         let way = foe_flat(k.place.sub(v.at))
-        if way.length() < KEEPER_REACH || k.idle > KEEPER_STUCK {
+        if (way.length() < KEEPER_REACH && !v.barred) || k.idle > KEEPER_STUCK {
             keeper_turn(mut k,k.place,s.turn,dt)
             if k.rest > 0.0 || (way.length() > 0.3 && foe_wrap(foe_yaw(way)-k.yaw).abs() > 0.12) { return }
             k.sure = false
@@ -659,13 +667,15 @@ priv fn on_changed(mut k: Keeper, mut i: KeeperIntent) {
         keeper_raise(mut k,mut i,.Gale,.Showing)
         return
     }
-    // Somewhere a stone cracks by itself, and it goes there and strikes.
-    let most: f32 = 2.0
+    // Somewhere away from the player a stone cracks by itself, and it goes there and
+    // strikes. Most of the time that is on the other side of a gate.
+    let most = -std.f32.INFINITY
     let known = k.memory.at ?? k.was
     for p in k.posts {
-        let d = foe_flat(p.sub(k.was)).length().min(8.0).min(foe_flat(p.sub(known)).length())
-        if d <= most { continue }
-        most = d
+        let far = foe_flat(p.sub(k.was)).length()
+        let score = foe_flat(p.sub(known)).length().min(9.0)-0.3*far
+        if far < 3.0 || score <= most { continue }
+        most = score
         i.cracks = .Some(p)
         k.place = p
         k.sure = true
