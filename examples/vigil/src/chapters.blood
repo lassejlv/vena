@@ -376,6 +376,8 @@ priv fn chapter_advice(w: vena.World, g: Vigil, key: Labels) -> Option<(str,str)
             }
         }
     }
+    // Somebody with a maul in front of them has no time to read.
+    if g.now.guard.up() && g.now.foe.state is .Chase | .Windup | .Strike | .Recover | .Stagger { return .Some(("","")) }
     let at = middle(w,g.now.player.body)
     for h in g.course.hints {
         let d = at.sub(h.at).abs()
@@ -383,7 +385,7 @@ priv fn chapter_advice(w: vena.World, g: Vigil, key: Labels) -> Option<(str,str)
         let topic = if h.id.starts_with("hint-walk") { "hint-walk" } else { h.id.clone() }
         match topic {
             "hint-dark" => return .Some(("","Flames give you away. The dark hides you")),
-            "hint-walk" => return .Some((key.walk.clone(),"Walk without a sound")),
+            "hint-walk" => if g.now.crept < 1.5 { return .Some((key.walk.clone(),"Walk without a sound")) },
             "hint-stones" => if !g.now.drained { return .Some((key.jump.clone(),"Jump from stone to stone")) },
             "hint-water" => if g.now.drained { return .Some(("","Water carries every step")) },
             "hint-door" => if g.now.items.contains("ember") { return .Some(("","Two dead fires keep this door")) },

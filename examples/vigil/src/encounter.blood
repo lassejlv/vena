@@ -107,6 +107,8 @@ pub struct Encounter {
     parting: f32 = 0.0,
     /// How much darker it is than the level says, 0 to 1. The last encounter moves it.
     gloom: f32 = 0.0,
+    /// Seconds that the player has walked without a sound. The HUD teaches it.
+    crept: f32 = 0.0,
     seconds: f64 = 0.0,
 }
 

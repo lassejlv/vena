@@ -248,6 +248,7 @@ priv fn decide(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
 priv fn listen_for(w: vena.World, mut g: Vigil) {
     let me = g.now.player.body
     if !g.now.player.walker.grounded || g.now.sunk > 0.0 { return }
+    if g.now.player.speed() > 0.5 && g.now.player.speed() < RUNS { g.now.crept += 0.0166667 }
     let at = middle(w,me)
     let (_,splash) = footing(g,at)
     let reach = if splash > 0.0 { splash } else if g.now.player.speed() > RUNS { g.tuning.steps } else { 0.0 }
@@ -378,7 +379,12 @@ priv fn play(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
         if g.ended {
             g.carried = .Some(Progress {})
             g.bound = CHAPTERS[0].name.clone()
-        } else { begin_chapter(mut w,mut g) }
+        } else {
+            // Nobody needs the scene twice.
+            begin_chapter(mut w,mut g)
+            g.now.show = .None
+            g.remember(w)
+        }
         return
     }
     let dt = frame.time.delta

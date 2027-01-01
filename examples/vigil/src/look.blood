@@ -429,6 +429,8 @@ priv fn feel(mut w: vena.World, mut g: Vigil, _frame: vena.Frame) {
                 burst(mut w,.Wet,14,me,v(0.0,2.4,0.0),1.8,0.05,0.6)
             },
             .Dried => {
+                // Nothing that a scene said runs on after it.
+                g.look.subtitles.hush()
                 w.cut()
                 g.look.wake = 1.0
             },

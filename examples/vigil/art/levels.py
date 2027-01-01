@@ -125,9 +125,9 @@ class Level:
             self.ball(f"{id}-cap-{i + 1}", (x + dx, y + tall, z + dz), r, "glow", (1, 0.5, 1))
         self.add(f"{id}-light", (x, y + 0.45, z), role="light-glow")
 
-    def column(self, id, x, z, low, high, radius=0.5):
+    def column(self, id, x, z, low, high, radius=0.5, foot=0.72):
         self.drum(id, (x, (low + high) / 2, z), radius, round(high - low, 4), "stone", 0.04, True)
-        self.box(f"{id}-foot", (x - 0.72, x + 0.72), (low, low + 0.45), (z - 0.72, z + 0.72), "stone", 0.06)
+        self.box(f"{id}-foot", (x - foot, x + foot), (low, low + 0.45), (z - foot, z + foot), "stone", 0.06)
         self.add(f"{id}-head", (x, high - 0.2, z), mesh=self.boxmesh((1.35, 0.4, 1.35), 0.08), material="stone")
 
     def lever(self, at, target, yaw=0.0):
@@ -272,7 +272,7 @@ def cistern(materials):
     for s, x in (("west", -4), ("east", 4)):
         for i in range(4):
             l.box(f"beam-{s}-{i + 1}", (x - 0.45, x + 0.45), (6.2, 6.8), (-45 + 11.5 * i, -45 + 11.5 * (i + 1)), bevel=0.03, body={"layer": 2})
-        l.column(f"pillar-{s}-0", x, -2, 3, 6.2, 0.45)
+        l.column(f"pillar-{s}-0", x, -3.5, 3, 6.2, 0.42, 0.52)
         for i in range(6):
             l.column(f"pillar-{s}-{i + 1}", x, -8 - 6 * i, low, 6.2)
 
