@@ -101,7 +101,7 @@ Your place is kept at every lantern, so you can quit and continue later.
 | Pause, settings, controls, save and quit | Escape | Menu |
 | Back to the last lantern | R, which asks first | View |
 
-The guards stop hits from the front while they hunt. Wait for the blow and strike after it. When one says "Get back!", step back. When it says "Step aside!", step aside. In the Cistern it is better not to be seen at all. The game can be finished with the sound off.
+The guards stop hits from the front while they hunt. Wait for the blow and strike after it. When one says "Get back!", step back. When it says "Step aside!", step aside. In the Cistern it is better not to be seen at all. Everything that is said, and every sound that matters, is also on the screen.
 
 Want to see how somebody new gets on? There is a [playtest kit](docs/playtest.md). How the game is built is in its [plan](examples/vigil/PLAN.md). To edit a level while you play, start with `-- --level FILE`.
 

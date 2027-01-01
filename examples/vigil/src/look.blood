@@ -8,6 +8,8 @@ priv fn flat(a: vena.Vec3) -> vena.Vec3 { v(a.x,0.0,a.z) }
 priv struct Look {
     on: Option<Scenery> = .None,
     revision: u64 = 0,
+    /// The meshes of the level that is on its way are made.
+    laid: bool = false,
     /// Counts the marks, so that no two are turned alike.
     seed: u64 = 1,
     ticks: u64 = 0,
@@ -519,6 +521,7 @@ priv fn show(mut w: vena.World, e: vena.Entity, at: vena.Vec3, scale: vena.Vec3)
 
 priv fn dress(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     let .Some(s) = std.mem.replace(mut g.look.on,.None) else { return }
+    g.look.laid = prepare_land(mut w,mut s.shop)
     if g.look.revision != g.revision {
         g.look.revision = g.revision
         w.audio.listener = listener(w,g)

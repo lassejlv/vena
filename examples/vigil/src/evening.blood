@@ -296,7 +296,8 @@ priv fn go_on(mut app: vena.App<Vigil>, desk: Desk, input: vena.Input, dt: f32) 
         if app.world.loading() is .Some(part) {
             let share = if go.seems > 0.0 { part.min(go.time/go.seems) } else { part }
             app.game.flow.going.share = share
-            if share < 1.0 || !app.world.finish_load() { return }
+            // Its stones are laid before it opens, or the first picture would wait for them.
+            if share < 1.0 || app.game.look.on is .Some(_) && !(app.game.look.laid && app.world.coming_scene() is .Some(_)) || !app.world.finish_load() { return }
         } else {
             // The player's copy of a level can be damaged while the one in the package is fine.
             let spare = vena.asset_path("assets/levels/vigil/${app.game.flow.chapters[app.game.flow.goal].file}")
