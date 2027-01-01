@@ -1,0 +1,270 @@
+namespace vena
+
+// What Vigil saves, and how it turns it into text. The engine never looks inside.
+@derive(std.Json, Eq)
+priv struct Progress { chapter: str, checkpoint: str, items: Vec<str> = [], lit: Vec<str> = [], health: f32 = 100.0, seconds: f64 = 0.0, defeats: u64 = 0 }
+
+priv const HOME: str = "/home/ada/.local/share/Vena/vigil/saves"
+
+priv fn progress(at: u64) -> Progress {
+    Progress { chapter: "cistern", checkpoint: "checkpoint-$at", items: ["ember"], lit: ["brazier","well"], health: 62.5, seconds: 431.25+at.to_f64(), defeats: 3 }
+}
+priv fn text_of(at: u64) -> str { std.json.encode(progress(at)) }
+priv fn same(_version: u64, _body: str) -> Option<str> { .None }
+/// Version 1 had no list of fires, version 2 called defeats deaths.
+priv fn newer_progress(version: u64, body: str) -> Option<str> {
+    match version {
+        1 => .Some(std.text.replace(body,"\"deaths\"","\"lit\":[],\"deaths\"")),
+        2 => .Some(std.text.replace(body,"\"deaths\"","\"defeats\"")),
+        _ => .None,
+    }
+}
+priv const OLD: str = "{\"chapter\":\"ruin\",\"checkpoint\":\"court\",\"items\":[],\"health\":80,\"seconds\":95.5,\"deaths\":2}"
+
+priv fn slot_one() -> SaveSlot fails { EngineError } { SaveSlot.at(HOME,"one")? }
+priv fn put_file(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_atomic(path,bytes)? }
+priv fn file(path: str) -> Vec<u8> needs { std.sys.Fs } { std.sys.Fs.read(path) ?? [] }
+
+test "progress comes back exactly, and the slot list reads only headers" {
+    provide { std.sys.MemFs } {
+        let s = slot_one()?
+        assert s.read(1,same) == .Empty && s.info() is .None && saved_slots(HOME).is_empty()
+        s.write(1,text_of(1),"Cistern, 7 minutes")?
+        s.write(1,text_of(2),"Cistern, 8 \"minutes\"\nand a bit")?
+        assert s.read(1,same) is .Loaded(body) && std.json.decode<Progress>(body)? == progress(2)
+        SaveSlot.at(HOME,"two")?.write(4,"")?
+        assert SaveSlot.at(HOME,"two")?.read(4,same) == .Loaded("")
+        let list = saved_slots(HOME)
+        assert list.len() == 2 && list[0].name == "one" && list[0].saves == 2 && list[0].note == "Cistern, 8 \"minutes\"\nand a bit"
+        assert list[1].name == "two" && list[1].version == 4 && !list[1].damaged
+        s.clear()?
+        assert s.read(1,same) == .Empty && saved_slots(HOME).len() == 1
+    }
+}
+
+test "slot names that could clash or leave the folder are refused" {
+    for name in ["","One","../one","a/b","a.b","a b","\u{e9}","123456789012345678901234567890123"] { assert (try SaveSlot.at(HOME,name)) is .Err(_) }
+    assert (try SaveSlot.at("","one")) is .Err(_) && (try SaveSlot.at(HOME,"con")) is .Ok(_)
+}
+
+test "a save cut off or damaged at any byte gives the one before it, and the bad file is kept" {
+    provide { std.sys.MemFs } {
+        let s = slot_one()?
+        s.write(1,text_of(1))?
+        s.write(1,text_of(2))?
+        let whole = file(save_path(s))
+        let back = file(save_path(s,".backup"))
+        let bad: Vec<Vec<u8>> = [whole.slice(0,n) for n in 0..whole.len()]
+        for i in 0..whole.len() {
+            let hit = whole.clone()
+            hit[i] = hit[i]^(1u8 << (i%8).to_u8())
+            bad.push(hit)
+        }
+        let longer = whole.clone()
+        longer.push(0)
+        bad.push(longer)
+        for bytes in bad {
+            std.sys.Fs.remove_tree(HOME)?
+            std.sys.Fs.make_dir_all(HOME)?
+            put_file(save_path(s),bytes)?
+            put_file(save_path(s,".backup"),back)?
+            assert s.read(1,same) is .Recovered { body, why } && body == text_of(1) && why == "The last save was damaged, so the game continues from an earlier one."
+            assert file(save_path(s,".aside-1")) == bytes
+            // Told once.
+            assert s.read(1,same) == .Loaded(text_of(1))
+            s.write(1,text_of(3))?
+            assert s.read(1,same) == .Loaded(text_of(3)) && file(save_path(s,".aside-1")) == bytes
+        }
+    }
+}
+
+test "with nothing good left the player is told once and every bad file is kept" {
+    provide { std.sys.MemFs } {
+        let s = slot_one()?
+        std.sys.Fs.make_dir_all(HOME)?
+        put_file(save_path(s),"half a sa")?
+        put_file(save_path(s,".backup"),"")?
+        assert s.info() is .Some(info) && info.damaged
+        assert s.read(1,same) is .Lost { why } && why.ends_with("the file was kept and the game starts over.")
+        assert file(save_path(s,".aside-1")) == std.bytes.of_str("half a sa") && std.sys.Fs.exists(save_path(s,".aside-2"))?
+        assert s.read(1,same) == .Empty
+        // A missing newest file is no reason to start over either.
+        s.write(1,text_of(1))?
+        s.write(1,text_of(2))?
+        std.sys.Fs.remove(save_path(s))?
+        assert s.info() is .Some(info) && info.saves == 1
+        assert s.read(1,same) is .Recovered { body, .. } && body == text_of(1)
+    }
+}
+
+test "a save from a newer version stays where it is until this one saves, and then it is kept" {
+    provide { std.sys.MemFs } {
+        let s = slot_one()?
+        s.write(3,text_of(1))?
+        let newer = file(save_path(s))
+        assert s.read(2,same) is .Lost { why } && why.contains("newer version") && file(save_path(s)) == newer
+        s.write(2,text_of(2))?
+        assert s.read(2,same) == .Loaded(text_of(2)) && file(save_path(s,".aside-1")) == newer
+        // The same for a file whose format this engine does not know yet.
+        let line = "{}"
+        let later = "vena-save 2 ${save_crc(2,line)}\n$line\nbody"
+        put_file(save_path(s),later)?
+        assert s.read(2,same) is .Lost { why } && why.contains("newer version") && s.info() is .Some(info) && !info.damaged
+        s.write(2,text_of(3))?
+        assert file(save_path(s,".aside-2")) == std.bytes.of_str(later)
+    }
+}
+
+test "an old save moves up one version at a time and the original outlives it" {
+    provide { std.sys.MemFs } {
+        let s = slot_one()?
+        s.write(1,OLD)?
+        let original = file(save_path(s))
+        assert s.read(3,newer_progress) is .Loaded(body)
+            && std.json.decode<Progress>(body)? == Progress { chapter: "ruin", checkpoint: "court", health: 80.0, seconds: 95.5, defeats: 2 }
+        assert file(save_path(s)) == original
+        for at in 1..4 { s.write(3,text_of(at))? }
+        assert s.read(3,newer_progress) == .Loaded(text_of(3)) && file(save_path(s,".v1")) == original
+        // Going back to the old game finds its own last save again.
+        assert s.read(1,same) is .Recovered { body, .. } && body == OLD
+        // No way up: the file is kept, and the player hears why.
+        let t = SaveSlot.at(HOME,"two")?
+        t.write(0,"ancient")?
+        assert t.read(3,newer_progress) is .Lost { why } && why.contains("older version") && t.read(0,same) == .Loaded("ancient")
+    }
+}
+
+priv const DAMAGED: str = "vena-save 1 0000"
+
+/// 0 writes over two good saves, 1 writes the first save of all, 2 moves an old
+/// save up, 3 finds a damaged save, reads and then writes.
+priv layer SaveCuts(kind: u64): std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } {
+        let s = SaveSlot { folder: HOME, stem: "slot-one" }
+        try {
+            if kind == 2 { s.write(1,OLD)? }
+            else if kind != 1 { s.write(3,text_of(1))?; s.write(3,text_of(2))? }
+        } catch { EngineError {..} => fail std.sys.IoError { kind: .Invalid, path: "setup" } }
+        if kind == 3 { std.sys.Fs.write_durable(save_path(s),DAMAGED,.Stable)? }
+    }
+    fn run() fails { std.sys.IoError } {
+        let s = SaveSlot { folder: HOME, stem: "slot-one" }
+        if kind == 3 { let _ = s.read(3,newer_progress) }
+        s.write(3,text_of(3)) catch { EngineError { message } => fail std.sys.IoError { kind: .Invalid, path: message } }
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        let s = SaveSlot { folder: HOME, stem: "slot-one" }
+        let kept = kind != 3 || (std.sys.Fs.list(HOME)?.any { e => file(std.path.join(HOME,e.name)) == std.bytes.of_str(DAMAGED) })
+        let got = s.read(3,newer_progress)
+        let good = match kind {
+            0 => got == .Loaded(text_of(2)) || got == .Loaded(text_of(3)),
+            1 => got == .Empty || got == .Loaded(text_of(3)),
+            2 => got == .Loaded(text_of(3)) || (got is .Loaded(body) && body.contains("court")),
+            _ => got == .Loaded(text_of(3)) || got == .Loaded(text_of(1)) || (got is .Recovered { body, .. } && body == text_of(1)),
+        }
+        // The next start can save again, whatever was left behind.
+        s.write(3,text_of(4)) catch { EngineError {..} => return false }
+        kept && good && s.read(3,newer_progress) == .Loaded(text_of(4))
+    }
+}
+
+test "a power cut before or after every step of a write leaves a good save" {
+    for kind in 0u64..4 {
+        provide { std.sim.SimDisk, std.sys.SimFs, SaveCuts(kind) } {
+            let sweep = std.sim.sim_fs_cut_sweep()?
+            assert sweep.passed() && sweep.edges() >= 4
+        }
+    }
+}
+
+test "a save that was reported as stored survives a power cut right after" {
+    for seed in 0u64..32 {
+        provide { std.sim.SimDisk, std.sys.SimFs } {
+            let s = slot_one()?
+            for at in 1..4 { s.write(1,text_of(at))? }
+            std.sim.Disk.crash(seed)
+            assert s.read(1,same) == .Loaded(text_of(3))
+        }
+    }
+}
+
+test "a full or failing disk says so and keeps the save" {
+    for at in 0u64..12 {
+        provide { std.sim.SimDisk, std.sys.SimFs } {
+            let s = slot_one()?
+            s.write(1,text_of(1))?
+            s.write(1,text_of(2))?
+            std.sim.Disk.faults(if at == 0 { std.sim.SimFsFaults { eio_at: 0, space: 500 } } else { std.sim.SimFsFaults { eio_at: at, space: 0 } })
+            let wrote = try s.write(1,text_of(3))
+            if at == 0 { assert wrote is .Err(e) && e.message == "The disk is full, so the game could not be saved and the save before it was kept." }
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+            // An error after the new file took its place leaves the new save, never a torn one.
+            let got = s.read(1,same)
+            assert got == .Loaded(text_of(3)) || (wrote is .Err(_) && got == .Loaded(text_of(2)))
+            s.write(1,text_of(4))?
+            assert s.read(1,same) == .Loaded(text_of(4))
+        }
+    }
+}
+
+priv layer NoEntry: std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } { fail std.sys.IoError { kind: .Denied, path: path.clone() } }
+    fn open_mode_os(_path: std.path.OsPath, _how: std.sys.OpenHow, _mode: u32) -> std.os.Fd fails { std.sys.IoError } { fail std.sys.IoError { kind: .Denied, path: "" } }
+    ..
+}
+
+test "no permission is told in words and changes nothing" {
+    provide { std.sys.MemFs } {
+        let s = slot_one()?
+        s.write(1,text_of(1))?
+        provide { NoEntry } {
+            assert (try s.write(1,text_of(2))) is .Err(e) && e.message == "The game is not allowed to write in its save folder, so the game could not be saved and the save before it was kept."
+            assert s.read(1,same) == .Lost { why: "The game is not allowed to open its save, so it cannot be continued." }
+        }
+        assert s.read(1,same) == .Loaded(text_of(1))
+    }
+}
+
+test "a folder that is gone is made again, and a file in its place is explained" {
+    provide { std.sys.MemFs } {
+        let s = slot_one()?
+        s.write(1,text_of(1))?
+        std.sys.Fs.remove_tree("/home/ada/.local")?
+        assert s.read(1,same) == .Empty
+        s.write(1,text_of(2))?
+        assert s.read(1,same) == .Loaded(text_of(2))
+        std.sys.Fs.remove_tree(HOME)?
+        put_file(HOME,"not a folder")?
+        assert (try s.write(1,text_of(3))) is .Err(e) && e.message.starts_with("The save folder is missing") && s.read(1,same) == .Empty
+    }
+}
+
+test "on this computer's own disk: a lock, leftovers and a second game" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("vena-save-")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let folder = t.join("Ada's \u{e9}/saves")?
+        let s = SaveSlot.at(folder,"one")?
+        for at in 1..4 { s.write(2,text_of(at))? }
+        assert s.read(2,same) == .Loaded(text_of(3)) && s.info() is .Some(info) && info.saves == 3 && info.modified.ns > 0
+        put_file(std.path.join(folder,".slot-one.save.blood-tmp-77-0"),"half")?
+        let other = save_lock(folder)?
+        assert (try s.write(2,text_of(4))) is .Err(e) && e.message == SAVE_BUSY && s.read(2,same) == .Loaded(text_of(3))
+        save_unlock(move other)
+        s.write(2,text_of(4))?
+        let names = [e.name.clone() for e in std.sys.Fs.list(folder)?]
+        assert names == [".saves.lock","slot-one.backup.save","slot-one.save"]
+    }
+}
+
+test "saves go where each system keeps a player's data" {
+    let vars = std.sys.EnvMap.from([("HOME","/home/ada"),("LOCALAPPDATA","C:\\Users\\ada\\AppData\\Local")])?
+    provide { std.sys.Env.Fixed(move vars) } {
+        let want = match std.os.target() {
+            .MacOs => "/home/ada/Library/Application Support/Vena/vigil/saves",
+            .Windows => "C:/Users/ada/AppData/Local/Vena/vigil/saves",
+            .Linux | .Wasm => "/home/ada/.local/share/Vena/vigil/saves",
+        }
+        assert save_folder("vigil") == .Some(want)
+    }
+}

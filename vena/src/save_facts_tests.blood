@@ -1,0 +1,24 @@
+namespace vena
+
+test "facts outlive a run, keep the best and survive damage" {
+    provide { std.sys.MemFs } {
+        let shelf = "/data/Vena/vigil/saves"
+        let (f,why) = Facts.load(shelf)
+        assert why.is_empty() && !f.has("finished") && f.get("best") is .None
+        f.mark("finished")
+        assert f.keep_lowest("best",910.5) && !f.keep_lowest("best",1200.0) && f.keep_lowest("best",871.25)
+        assert f.keep_highest("streak",3.0) && !f.keep_highest("streak",2.0) && !f.keep_highest("streak",std.f64.NAN)
+        f.add("runs",1.0)
+        f.save(shelf)?
+        f.add("runs",1.0)
+        let d = SaveDesk {}
+        d.put_facts(shelf,f)
+        d.settle()
+        let (again,quiet) = Facts.load(shelf)
+        assert again == f && quiet.is_empty() && again.get("best") == .Some(871.25) && again.get("runs") == .Some(2.0)
+        assert saved_slots(shelf).is_empty()
+        std.sys.Fs.write_atomic(std.path.join(shelf,"facts.save"),"oops")?
+        let (older,told) = Facts.load(shelf)
+        assert older.get("runs") == .Some(1.0) && older.has("finished") && told.contains("damaged")
+    }
+}
