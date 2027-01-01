@@ -171,7 +171,7 @@ priv fn ui_keys(mut ui: EditUi, mut t: EditTyping, input: Input, again: bool) {
     let shift = input.down(.Shift)
     let (from,to) = (std.num.min(t.caret,t.mark),std.num.max(t.caret,t.mark))
     // Control and Alt together are AltGr, which writes letters on many keyboards.
-    if input.down(ui.command) && !input.down(.Alt) {
+    if ui_with(input,ui.command) && !input.down(.Alt) {
         if input.just_pressed(.A) {
             t.mark = 0
             t.caret = t.text.len()
@@ -421,6 +421,9 @@ priv fn ui_popup(mut ui: EditUi, mut hud: Hud) {
     pop.options.truncate(own)
     ui.popup = .Some(move pop)
 }
+
+/// Whether a key that changes others was down, also when a slow frame saw it go down and up.
+priv fn ui_with(input: Input, key: Key) -> bool { input.down(key) || input.just_released(key) }
 
 /// The name of the key that shortcuts are pressed with.
 priv fn ui_command(ui: EditUi) -> str { if ui.command == .Command { "Cmd" } else { "Ctrl" } }

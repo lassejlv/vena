@@ -597,7 +597,12 @@ test "objects go to the clipboard and into another level" {
         // Beside the old ones, in the same places, as one step.
         assert b.ed.session.doc.objects.len() == start.objects.len()*2 && b.ed.session.view.picked.len() == start.objects.len()
         assert b.object("a-2").position == b.object("a").position && b.ed.session.doc.meshes == start.meshes
-        b.key(.Z,[.Control])
+        // All of it within one slow frame.
+        b.input.set(.Control,true)
+        b.input.set(.Z,true)
+        b.input.set(.Z,false)
+        b.input.set(.Control,false)
+        b.turn(2)
         assert b.ed.session.doc == start
         // Cut leaves the level, and another level gets what the objects need.
         b.ed.session.view.picked = ["a"]

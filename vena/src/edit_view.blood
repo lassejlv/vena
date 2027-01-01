@@ -291,7 +291,7 @@ priv fn edit_light(mut w: World, even: bool) {
 priv fn edit_shortcuts(mut ed: Editor, flying: bool) {
     let i = ed.ui.input
     if ed.ui.typing is .Some(_) || ed.ui.popup is .Some(_) || flying || ed.pull is .Some(_) { return }
-    let (shift,control) = (i.down(.Shift),i.down(ed.ui.command))
+    let (shift,control) = (ui_with(i,.Shift),ui_with(i,ed.ui.command))
     let act = if control {
         if i.just_pressed(.Z) { if shift { "redo" } else { "undo" } }
         else if i.just_pressed(.Y) { "redo" } else if i.just_pressed(.S) { "save" }
