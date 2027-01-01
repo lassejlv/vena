@@ -1,0 +1,715 @@
+namespace vigil
+
+// The Keeper's mind: the last encounter, in three stages. It took the fires in so
+// that the wind could not have them, and it gives them back when it loses. One
+// decision for each fixed tick, like the guard's in foe.blood. It knows nothing of
+// the world but what is in KeeperView, and a copy of it is a checkpoint.
+
+/// Watch: it sees. Dark: its cage is shut and it hunts by ear. Blaze: everything at once.
+@derive(Copy, Eq, Show)
+pub enum KeeperStage { Watch, Dark, Blaze }
+
+@derive(Copy, Eq, Show)
+pub enum KeeperState { Wait, Rise, Stalk, Listen, Tell, Strike, Open, Stagger, Pinned, Change, Kneel, Given }
+
+/// Toll is wide and flat: step back. Snuff comes straight down: step aside. Ring runs
+/// out over the floor: jump, or break it with a bolt. Gale fills the place: get behind stone.
+@derive(Copy, Eq, Show)
+pub enum KeeperMove { Toll, Snuff, Ring, Gale }
+
+/// What made it do what it is doing. For debugging and tuning.
+@derive(Copy, Eq, Show)
+pub enum KeeperWhy {
+    Waiting, Woke, Saw, Lost, Close, Far, Cadence, Heard, Felt, Silence, Rounds, Lamp, Breath, Showing, Swung, Missed, Landed, WasHit, FromBehind,
+    Broken, Gate, StageOver, Beaten, Gone,
+}
+
+/// Times are fixed ticks.
+@derive(Copy)
+pub struct KeeperAttack {
+    /// Distance to the target, center to center, at which it may start.
+    near: f32,
+    far: f32,
+    /// The whole warning. It stands still for all of it.
+    tell: u64,
+    /// The last part of the warning, in which it no longer turns.
+    lock: u64,
+    strike: u64,
+    /// How long it stands open after a blow that met nobody, and after one that did.
+    opening: u64,
+    short: u64 = 20,
+}
+
+pub struct KeeperSettings {
+    /// Health of each stage. What a hit does beyond the end of a stage is lost.
+    health: [f32; 3] = [120.0,96.0,120.0],
+    sight: vena.Sight = vena.Sight { range: 40.0,angle: 3.1 },
+    hearing: vena.Hearing = vena.Hearing {},
+    /// Height of the eyes above the center of the body.
+    eye: f32 = 0.95,
+    /// Metres per second in each stage.
+    pace: [f32; 3] = [2.3,1.8,2.9],
+    /// It ducks under a raised gate and takes its time. This much of its pace is left.
+    duck: f32 = 0.5,
+    /// Radians per second, and the same during a warning.
+    turn: f32 = 4.0,
+    aim_turn: f32 = 1.9,
+    /// Seconds between attacks in each stage.
+    rest_min: [f32; 3] = [0.7,0.5,0.5],
+    rest_max: [f32; 3] = [1.3,0.9,1.0],
+    toll: KeeperAttack = KeeperAttack { near: 0.0,far: 2.9,tell: 60,lock: 14,strike: 12,opening: 66 },
+    snuff: KeeperAttack = KeeperAttack { near: 1.5,far: 3.1,tell: 60,lock: 15,strike: 7,opening: 96 },
+    ring: KeeperAttack = KeeperAttack { near: 4.4,far: 40.0,tell: 78,lock: 78,strike: 5,opening: 42 },
+    gale: KeeperAttack = KeeperAttack { near: 0.0,far: 40.0,tell: 174,lock: 174,strike: 54,opening: 150 },
+    /// Seconds at a distance until it rings, and attacks in a row without a ring.
+    patience: f32 = 1.1,
+    cadence: u64 = 3,
+    /// Seconds from one gale to the next.
+    breath_min: f32 = 15.0,
+    breath_max: f32 = 20.0,
+    /// In the dark: seconds of silence until it walks on, and until it rings to hear better.
+    still: f32 = 3.0,
+    silence: f32 = 9.0,
+    /// Someone this close is felt, however quiet.
+    touch: f32 = 1.1,
+    /// Hits that it takes in one opening before it pulls itself together.
+    bears: u64 = 2,
+    stagger: u64 = 26,
+    /// How long a gate holds it, and how many hits that is good for. Once in each stage.
+    pinned: u64 = 230,
+    pinned_bears: u64 = 4,
+    /// A burning lamp this close takes the dark off it. Only in the last stage.
+    light: f32 = 6.5,
+    rise: u64 = 156,
+    change: u64 = 156,
+    /// How long it takes to kneel.
+    kneel: u64 = 168,
+}
+
+@derive(Copy)
+pub struct KeeperHurt { from: vena.Vec3, damage: f32, bolt: bool = false }
+
+/// A lamp of the arena in this tick. Only the player can light one.
+@derive(Copy, Show)
+pub struct KeeperLamp { at: vena.Vec3, lit: bool }
+
+/// What it knows in one tick. keeper_look fills in the senses, the rest comes from the game.
+pub struct KeeperView {
+    at: vena.Vec3,
+    target: Option<vena.Vec3> = .None,
+    /// Where the loudest noise came from, and somebody close enough to touch.
+    noise: Option<vena.Vec3> = .None,
+    felt: Option<vena.Vec3> = .None,
+    /// A hit that got through, and where one came from that did not.
+    hurt: Option<KeeperHurt> = .None,
+    glanced: Option<vena.Vec3> = .None,
+    /// Its own blow met the player in this tick.
+    landed: bool = false,
+    /// It stands under a raised gate, and a gate has come down on it.
+    under: bool = false,
+    caught: bool = false,
+    lamps: Vec<KeeperLamp> = [],
+    /// The player has fallen.
+    down: bool = false,
+}
+
+/// What it wants for one tick.
+pub struct KeeperIntent {
+    go: Option<vena.Vec3> = .None,
+    speed: f32 = 0.0,
+    yaw: f32 = 0.0,
+    /// Set through the whole warning. Show it.
+    tell: Option<KeeperMove> = .None,
+    /// Start this attack. Set for one tick, the first of the warning.
+    swing: Option<KeeperMove> = .None,
+    /// The blow falls. Set for one tick.
+    falls: Option<KeeperMove> = .None,
+    /// This attack does no harm. The first of its kind, to be seen.
+    shows: bool = false,
+    /// Put this lamp out.
+    snuffs: Option<u64> = .None,
+    /// A gale begins, and every lamp goes out.
+    gusts: bool = false,
+    /// A stone cracks here by itself, for the player to see what it does about a noise.
+    cracks: Option<vena.Vec3> = .None,
+    /// A stage is over and some of the fire goes back to the player.
+    gives: bool = false,
+    says: Option<KeeperLine> = .None,
+    /// How far the cage stands open, and how dark it wants the place, 0 to 1.
+    cage: f32 = 0.0,
+    dark: f32 = 0.0,
+}
+
+pub struct Keeper {
+    settings: KeeperSettings = KeeperSettings {},
+    /// Places to walk between when it hears nothing.
+    posts: Vec<vena.Vec3> = [],
+    stage: KeeperStage = .Watch,
+    state: KeeperState = .Wait,
+    why: KeeperWhy = .Waiting,
+    /// Left of this stage.
+    health: f32 = 0.0,
+    time: f32 = 0.0,
+    age: u64 = 0,
+    tick: u64 = 0,
+    yaw: f32 = 0.0,
+    memory: vena.Memory = vena.Memory {},
+    /// The attack that is running, or the last one.
+    plan: KeeperMove = .Toll,
+    /// In the last stage, with no lamp burning near it, nothing harms it.
+    shrouded: bool = false,
+    priv seed: u64 = 1,
+    priv shows: bool = false,
+    priv seen: [bool; 4] = [false,false,false,false],
+    /// Blows since the last ring, and how often the same one came in a row.
+    priv blows: u64 = 0,
+    priv same: u64 = 0,
+    priv rest: f32 = 0.0,
+    /// Seconds out of reach, until the next gale, and without a sound.
+    priv away: f32 = 0.0,
+    priv breath: f32 = 0.0,
+    priv quiet: f32 = 0.0,
+    /// Hits taken in this opening.
+    priv taken: u64 = 0,
+    priv landed: bool = false,
+    priv pinned: bool = false,
+    /// Where it strikes in the dark, and whether it has such a place.
+    priv place: vena.Vec3 = vena.Vec3 {},
+    priv sure: bool = false,
+    priv post: u64 = 0,
+    /// A lamp it means to put out, and its blows at the player since one was lit.
+    priv lamp: Option<u64> = .None,
+    priv borne: u64 = 0,
+    priv told: [bool; 4] = [false,false,false,false],
+    priv dark: f32 = 0.0,
+    priv cage: f32 = 0.4,
+    // Where it was, how it moved last, and how long it has been getting nowhere.
+    priv was: vena.Vec3 = vena.Vec3 {},
+    priv motion: vena.Vec3 = vena.Vec3 {},
+    priv mark: vena.Vec3 = vena.Vec3 {},
+    priv idle: f32 = 0.0,
+}
+
+// Things it says once in a fight.
+priv const TOLD_DOOR: u64 = 0
+priv const TOLD_NIGHT: u64 = 1
+priv const TOLD_DOWN: u64 = 2
+priv const TOLD_TWICE: u64 = 3
+// Closer than this to a place, it strikes there.
+priv const KEEPER_REACH: f32 = 2.7
+priv const KEEPER_STUCK: f32 = 1.2
+
+/// The same seed makes the same choices. A later stage is for a checkpoint or a test.
+priv fn new_keeper(posts: [vena.Vec3], seed: u64, yaw: f32 = 0.0, stage: KeeperStage = .Watch, settings: KeeperSettings = KeeperSettings {}) -> Keeper {
+    let mixed = std.u64.wrapping_mul(std.u64.wrapping_add(seed,1),0x9E3779B97F4A7C15)
+    let k = Keeper { settings: settings.clone(),posts: posts.to_vec(),yaw,stage,seed: if mixed == 0 { 1 } else { mixed ^ (mixed >> 29) } }
+    k.health = k.settings.health[stage_index(stage)]
+    if stage != .Watch {
+        k.seen[move_index(.Ring)] = true
+        keeper_enter(mut k,.Change,.StageOver)
+    }
+    k
+}
+
+priv fn stage_index(s: KeeperStage) -> u64 { match s { .Watch => 0, .Dark => 1, .Blaze => 2 } }
+priv fn move_index(m: KeeperMove) -> u64 { match m { .Toll => 0, .Snuff => 1, .Ring => 2, .Gale => 3 } }
+
+priv fn keeper_random(mut k: Keeper) -> f32 {
+    let x = k.seed
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    k.seed = x
+    (x >> 40).to_f32()/16777216.0
+}
+
+priv fn keeper_forward(k: Keeper) -> vena.Vec3 { vena.Quat.y_rotation(k.yaw).rotate(vena.v3(0.0,0.0,-1.0)) }
+
+priv fn keeper_attack(k: Keeper, m: KeeperMove) -> KeeperAttack {
+    match m { .Toll => k.settings.toll, .Snuff => k.settings.snuff, .Ring => k.settings.ring, .Gale => k.settings.gale }
+}
+
+/// Health from 0 to 1 over all three stages, for one line on the HUD.
+priv fn keeper_share(k: Keeper) -> f32 {
+    let (left,all): (f32,f32) = (k.health,0.0)
+    for i in 0..3 {
+        all += k.settings.health[i]
+        if i > stage_index(k.stage) { left += k.settings.health[i] }
+    }
+    left/all
+}
+
+/// It is over: it kneels and holds the fire out.
+priv fn keeper_beaten(k: Keeper) -> bool { k.state is .Kneel | .Given }
+/// It has knelt, and the fire can be taken.
+priv fn keeper_offers(k: Keeper) -> bool { k.state == .Kneel && k.age >= k.settings.kneel }
+
+/// The player takes the fire from its hands. True when that worked.
+priv fn keeper_take(mut k: Keeper) -> bool {
+    if !keeper_offers(k) { return false }
+    keeper_enter(mut k,.Given,.Gone)
+    true
+}
+
+/// True when a hit from there should glance off. Use it with Combat.protect in every tick.
+priv fn keeper_blocks(k: Keeper, from: vena.Vec3) -> bool {
+    // In the dark the shutters close its front and its sides, and nothing covers its back.
+    let shut = k.stage == .Dark && foe_flat(from.sub(k.was)).unit().dot(keeper_forward(k)) > -0.15
+    match k.state {
+        .Wait | .Rise | .Change | .Kneel | .Given => true,
+        .Pinned => k.shrouded,
+        // Once hit from behind it turns at once, and there is no second time.
+        .Stagger | .Tell | .Strike if k.why == .FromBehind => true,
+        .Open | .Stagger => shut || k.shrouded,
+        // Its cage stands wide open while it raises the bell for a ring.
+        .Tell if k.stage != .Dark => k.plan != .Ring || k.age < 24 || k.shrouded,
+        .Stalk | .Listen | .Tell | .Strike => k.stage != .Dark || shut,
+    }
+}
+
+/// What it sees, hears and feels from where it stands. Pass no target while the player is down.
+priv fn keeper_look(k: Keeper, w: vena.World, me: vena.Entity, target: Option<vena.Entity>, noises: [vena.Noise]) -> KeeperView {
+    let .Some(pose) = w.transforms.get(me) else { return KeeperView { at: k.was } }
+    let v = KeeperView { at: pose.translation }
+    let eye = v.at.add(vena.v3(0.0,k.settings.eye,0.0))
+    if target is .Some(e) && w.transforms.get(e) is .Some(t) {
+        let sight = vena.Sight { ignore: .Some(me),..k.settings.sight }
+        if k.stage != .Dark && w.sees(eye,keeper_forward(k),e,sight) { v.target = .Some(t.translation) }
+        if foe_flat(t.translation.sub(v.at)).length() < k.settings.touch { v.felt = .Some(t.translation) }
+    }
+    let hearing = vena.Hearing { ignore: .Some(me),..k.settings.hearing }
+    let loudest: f32 = 0.0
+    for n in noises {
+        if n.source == .Some(me) { continue }
+        let loud = w.hears(eye,n,hearing)
+        if loud > loudest {
+            loudest = loud
+            v.noise = .Some(n.at)
+        }
+    }
+    v
+}
+
+priv fn keeper_enter(mut k: Keeper, state: KeeperState, why: KeeperWhy) {
+    k.state = state
+    k.why = why
+    k.time = 0.0
+    k.age = 0
+    k.idle = 0.0
+}
+priv fn keeper_turn(mut k: Keeper, place: vena.Vec3, rate: f32, dt: f32) {
+    let way = foe_flat(place.sub(k.was))
+    if way.length() > 0.05 { k.yaw = foe_wrap(k.yaw+foe_wrap(foe_yaw(way)-k.yaw).clamp(-rate*dt,rate*dt)) }
+}
+
+/// Face the way the feet are going. Around a corner that is not the goal.
+priv fn keeper_turn_ahead(mut k: Keeper, place: vena.Vec3, dt: f32) {
+    let ahead = if k.motion.length() > 0.5*dt { k.was.add(k.motion.mul(100.0)) } else { place }
+    keeper_turn(mut k,ahead,k.settings.turn,dt)
+}
+
+/// Raise the bell. Everything that is said and shown before a blow starts here.
+priv fn keeper_raise(mut k: Keeper, mut i: KeeperIntent, m: KeeperMove, why: KeeperWhy) {
+    keeper_enter(mut k,.Tell,why)
+    k.same = if m == k.plan { k.same+1 } else { 1 }
+    k.plan = m
+    k.landed = false
+    k.blows = if m == .Ring { 0 } else { k.blows+1 }
+    // The first ring and the first gale are only there to be seen.
+    k.shows = m is .Ring | .Gale && !k.seen[move_index(m)]
+    i.go = .None
+    i.tell = .Some(m)
+    i.swing = .Some(m)
+    i.shows = k.shows
+    i.says = .Some(match m { .Toll => .Toll, .Snuff => .Snuff, .Ring => .Ring, .Gale => .Gale })
+}
+
+/// Back on its feet, with a moment before the next blow.
+priv fn keeper_regroup(mut k: Keeper, why: KeeperWhy) {
+    let s = stage_index(k.stage)
+    let (low,high) = (k.settings.rest_min[s],k.settings.rest_max[s])
+    keeper_enter(mut k,if k.stage == .Dark { .Listen } else { .Stalk },why)
+    k.rest = low+(high-low)*keeper_random(mut k)
+    k.away = 0.0
+    k.quiet = 0.0
+    k.sure = false
+}
+
+priv fn keeper_hurt(mut k: Keeper, mut i: KeeperIntent, h: KeeperHurt) {
+    k.health = (k.health-h.damage).max(0.0)
+    k.memory.hint(h.from)
+    k.taken += 1
+    if k.health <= 0.0 {
+        if k.stage == .Blaze {
+            keeper_enter(mut k,.Kneel,.Beaten)
+            i.says = .Some(.Beaten)
+            return
+        }
+        k.stage = if k.stage == .Watch { .Dark } else { .Blaze }
+        k.health = k.settings.health[stage_index(k.stage)]
+        k.pinned = false
+        k.lamp = .None
+        k.taken = 0
+        keeper_enter(mut k,.Change,.StageOver)
+        i.gives = true
+        i.says = .Some(if k.stage == .Dark { .Dark } else { .Blaze })
+        return
+    }
+    if k.state is .Pinned | .Open | .Stagger {
+        if k.state != .Stagger && k.taken >= (if k.state == .Pinned { k.settings.pinned_bears } else { k.settings.bears }) { keeper_enter(mut k,.Stagger,.WasHit) }
+        return
+    }
+    if k.stage == .Dark {
+        k.place = h.from
+        i.says = .Some(.Behind)
+        keeper_enter(mut k,.Stagger,.FromBehind)
+    } else {
+        i.says = .Some(.Broken)
+        keeper_enter(mut k,.Open,.Broken)
+    }
+}
+
+priv fn keeper_open_ticks(k: Keeper) -> u64 {
+    let a = keeper_attack(k,k.plan)
+    // After a ring that a bolt broke off there is time to run in.
+    if k.why == .Broken { a.opening+54 } else if k.landed { a.short } else { a.opening }
+}
+
+/// The player is in view, or was a moment ago.
+priv fn keeper_fight(mut k: Keeper, mut i: KeeperIntent, v: KeeperView, dt: f32) {
+    let s: KeeperSettings = k.settings.clone()
+    let target = k.memory.guess(0.3) ?? k.was
+    let way = foe_flat(target.sub(v.at))
+    let gap = way.length()
+    let pace = s.pace[stage_index(k.stage)]
+    k.away = if gap > s.ring.near { k.away+dt } else { 0.0 }
+    k.why = if k.memory.seen { .Saw } else { .Lost }
+
+    // A burning lamp draws it, once it has struck at the player in that light.
+    if k.stage == .Blaze {
+        if k.lamp is .Some(n) && (n >= v.lamps.len() || !v.lamps[n].lit) { k.lamp = .None }
+        if k.lamp is .None && k.borne >= 2 { k.lamp = keeper_lit(v) }
+        if !(v.lamps.any { l => l.lit }) { k.borne = 0 }
+        if k.lamp is .Some(n) {
+            k.why = .Lamp
+            let lamp = v.lamps[n].at
+            let reach = foe_flat(lamp.sub(v.at))
+            keeper_turn(mut k,lamp,s.turn,dt)
+            if reach.length() > KEEPER_REACH && k.idle < KEEPER_STUCK {
+                i.go = .Some(lamp)
+                i.speed = pace
+            } else if k.rest <= 0.0 && foe_wrap(foe_yaw(reach)-k.yaw).abs() < 0.1 {
+                k.place = lamp
+                k.borne = 0
+                keeper_raise(mut k,mut i,.Snuff,.Lamp)
+                i.says = .Some(.Lamp)
+            }
+            return
+        }
+    }
+    if !k.memory.seen {
+        // Around the wall, and on to the next place when nobody is there.
+        keeper_turn_ahead(mut k,target,dt)
+        if k.memory.at is .None || k.memory.age > 6.0 { keeper_rounds(mut k,mut i,v,pace) }
+        else if gap > 0.8 {
+            i.go = .Some(target)
+            i.speed = pace
+        } else { k.memory.age = 10.0 }
+        return
+    }
+    keeper_turn(mut k,target,s.turn,dt)
+    if k.rest <= 0.0 && foe_wrap(foe_yaw(way)-k.yaw).abs() < 0.25 {
+        if k.stage == .Blaze && k.breath <= 0.0 {
+            k.breath = s.breath_min+(s.breath_max-s.breath_min)*keeper_random(mut k)
+            keeper_raise(mut k,mut i,.Gale,.Breath)
+            return
+        }
+        if k.away > s.patience {
+            keeper_raise(mut k,mut i,.Ring,.Far)
+            return
+        }
+        if k.blows >= s.cadence && gap > 2.0 {
+            keeper_raise(mut k,mut i,.Ring,.Cadence)
+            return
+        }
+        if gap <= s.snuff.far {
+            let m: KeeperMove = if gap < s.snuff.near { .Toll } else if gap > s.toll.far { .Snuff } else if keeper_random(mut k) < 0.5 { .Toll } else { .Snuff }
+            // Never three alike, where there is a choice.
+            if k.same >= 2 && m == k.plan && gap >= s.snuff.near && gap <= s.toll.far { m = if m == .Toll { .Snuff } else { .Toll } }
+            keeper_raise(mut k,mut i,m,.Close)
+            if v.lamps.any({ l => l.lit }) { k.borne += 1 }
+            return
+        }
+    }
+    if gap > 2.5 {
+        i.go = .Some(target)
+        i.speed = pace
+    }
+}
+
+/// The burning lamp closest to it.
+priv fn keeper_lit(v: KeeperView) -> Option<u64> {
+    let best: Option<u64> = .None
+    let least = std.f32.INFINITY
+    for n in 0..v.lamps.len() {
+        let d = foe_flat(v.lamps[n].at.sub(v.at)).length()
+        if v.lamps[n].lit && d < least {
+            least = d
+            best = .Some(n)
+        }
+    }
+    best
+}
+
+priv fn keeper_rounds(mut k: Keeper, mut i: KeeperIntent, v: KeeperView, pace: f32) {
+    if k.posts.is_empty() { return }
+    let post = k.posts[k.post%k.posts.len()]
+    if foe_flat(post.sub(v.at)).length() < 0.8 || k.idle > KEEPER_STUCK {
+        k.post = (k.post+1+(keeper_random(mut k)*2.0).to_u64())%k.posts.len()
+        k.idle = 0.0
+        return
+    }
+    i.go = .Some(post)
+    i.speed = pace
+}
+
+/// Its cage is shut. It goes where the last noise was and strikes there.
+priv fn keeper_hunt(mut k: Keeper, mut i: KeeperIntent, v: KeeperView, dt: f32) {
+    let s: KeeperSettings = k.settings.clone()
+    let pace = s.pace[1]
+    k.quiet += dt
+    let clue = if v.felt is .Some(_) { v.felt } else { v.noise }
+    if clue is .Some(p) {
+        k.place = p
+        k.sure = true
+        k.quiet = 0.0
+        let why: KeeperWhy = if v.felt is .Some(_) { .Felt } else { .Heard }
+        if k.state == .Listen { keeper_enter(mut k,.Stalk,why) }
+        k.why = why
+    }
+    if k.sure {
+        let way = foe_flat(k.place.sub(v.at))
+        if way.length() < KEEPER_REACH || k.idle > KEEPER_STUCK {
+            keeper_turn(mut k,k.place,s.turn,dt)
+            if k.rest > 0.0 || (way.length() > 0.3 && foe_wrap(foe_yaw(way)-k.yaw).abs() > 0.12) { return }
+            k.sure = false
+            let why = k.why
+            keeper_raise(mut k,mut i,if way.length() < s.snuff.near { .Toll } else { .Snuff },why)
+            return
+        }
+        keeper_turn_ahead(mut k,k.place,dt)
+        i.go = .Some(k.place)
+        i.speed = pace
+        return
+    }
+    // It does not stay under a gate.
+    if v.caught { k.quiet = k.quiet.max(s.still+0.01) }
+    if k.quiet > s.silence && k.rest <= 0.0 {
+        keeper_raise(mut k,mut i,.Ring,.Silence)
+        return
+    }
+    if k.quiet > s.still {
+        if k.state == .Listen {
+            keeper_enter(mut k,.Stalk,.Rounds)
+            k.post = (keeper_random(mut k)*k.posts.len().to_f32()).to_u64()
+        }
+        keeper_rounds(mut k,mut i,v,pace*0.8)
+        if i.go is .Some(post) { keeper_turn_ahead(mut k,post,dt) }
+        return
+    }
+    if k.state != .Listen { keeper_enter(mut k,.Listen,.Silence) }
+    // It turns its ear from side to side.
+    k.yaw = foe_wrap(k.yaw+0.5*dt*std.f32.sin(k.time*1.6))
+}
+
+/// Take in one fixed tick and decide. Nothing else changes it but keeper_take.
+priv fn keeper_decide(mut k: Keeper, v: KeeperView, dt: f32) -> KeeperIntent {
+    let s: KeeperSettings = k.settings.clone()
+    let i = KeeperIntent {}
+    k.motion = if k.tick == 0 { vena.Vec3 {} } else { foe_flat(v.at.sub(k.was)) }
+    k.was = v.at
+    k.tick += 1
+    k.time += dt
+    k.age += 1
+    k.rest = (k.rest-dt).max(0.0)
+    k.breath = (k.breath-dt).max(0.0)
+    if foe_flat(v.at.sub(k.mark)).length() > 0.2 {
+        k.mark = v.at
+        k.idle = 0.0
+    } else if k.state == .Stalk { k.idle += dt }
+    k.memory.tick(v.target,dt)
+    if v.noise is .Some(n) { k.memory.hint(n) }
+    k.shrouded = k.stage == .Blaze && !v.lamps.is_empty() && !(v.lamps.any { l => l.lit && foe_flat(l.at.sub(v.at)).length() < s.light })
+
+    if v.down && !k.told[TOLD_DOWN] && !keeper_beaten(k) {
+        k.told[TOLD_DOWN] = true
+        i.says = .Some(.Over)
+        keeper_enter(mut k,.Listen,.Gone)
+    }
+    if v.hurt is .Some(h) && !(k.state is .Kneel | .Given | .Change) { keeper_hurt(mut k,mut i,h) }
+    else if v.glanced is .Some(from) { keeper_glanced(mut k,mut i,from) }
+    if v.caught && k.state is .Stalk | .Listen | .Tell | .Strike | .Open | .Stagger {
+        if !k.pinned {
+            k.pinned = true
+            k.taken = 0
+            keeper_enter(mut k,.Pinned,.Gate)
+            i.says = .Some(.Pinned)
+        } else if !k.told[TOLD_TWICE] && k.state != .Stagger {
+            k.told[TOLD_TWICE] = true
+            i.says = .Some(.Twice)
+        }
+    }
+
+    match k.state {
+        .Wait => {
+            let near = v.target is .Some(t) && foe_flat(t.sub(v.at)).length() < 12.0
+            if near || v.noise is .Some(_) {
+                keeper_enter(mut k,.Rise,.Woke)
+                i.says = .Some(.Rise)
+            }
+        },
+        .Rise => {
+            keeper_turn(mut k,k.memory.at ?? v.at,1.6,dt)
+            // The first thing it does is ring, and the first ring only shows itself.
+            if k.age >= s.rise { keeper_raise(mut k,mut i,.Ring,.Showing) }
+        },
+        .Stalk | .Listen => if !v.down { if k.stage == .Dark { keeper_hunt(mut k,mut i,v,dt) } else { keeper_fight(mut k,mut i,v,dt) } },
+        .Tell => on_tell(mut k,mut i,v,dt),
+        .Strike => if k.age >= keeper_attack(k,k.plan).strike {
+            k.taken = 0
+            let why: KeeperWhy = if k.why == .Lamp { .Lamp } else if k.landed { .Landed } else { .Missed }
+            keeper_enter(mut k,.Open,why)
+            if k.plan == .Gale { i.says = .Some(.Spent) } else if k.plan == .Snuff && !k.landed { i.says = .Some(.Stuck) }
+        },
+        .Open => if k.age >= keeper_open_ticks(k) {
+            // The bell lifts off the lamp, and it is out. A hit before that saves it.
+            if k.why == .Lamp && k.taken == 0 { i.snuffs = k.lamp }
+            k.lamp = .None
+            keeper_regroup(mut k,if k.stage == .Dark { .Silence } else { .Saw })
+        },
+        .Stagger => {
+            if k.why == .FromBehind { keeper_turn(mut k,k.place,6.0,dt) }
+            if k.age >= s.stagger {
+                k.lamp = .None
+                if k.why == .FromBehind { keeper_raise(mut k,mut i,.Toll,.FromBehind) } else { keeper_regroup(mut k,.WasHit) }
+            }
+        },
+        .Pinned => if k.age >= s.pinned { keeper_regroup(mut k,.Gate) },
+        .Change => if k.age >= s.change { on_changed(mut k,mut i) },
+        .Kneel => if k.age == s.kneel { i.says = .Some(.Offer) },
+        .Given => if k.age == 1 { i.says = .Some(.Given) },
+    }
+    if v.landed { k.landed = true }
+
+    let (dark,cage) = keeper_mood(k)
+    k.dark += (dark-k.dark)*(1.0-std.f32.exp(-2.0*dt))
+    k.cage += (cage-k.cage)*(1.0-std.f32.exp(-7.0*dt))
+    i.dark = k.dark
+    i.cage = k.cage
+    if v.under { i.speed *= s.duck }
+    i.yaw = k.yaw
+    i
+}
+
+priv fn keeper_glanced(mut k: Keeper, mut i: KeeperIntent, from: vena.Vec3) {
+    // In the dark a blow on its front tells it where somebody is.
+    if k.stage == .Dark && !keeper_beaten(k) && k.state != .Change {
+        if k.state is .Stalk | .Listen {
+            k.place = from
+            k.sure = true
+            k.quiet = 0.0
+        }
+        if !k.told[TOLD_DOOR] {
+            k.told[TOLD_DOOR] = true
+            i.says = .Some(.Door)
+        }
+    }
+    if k.shrouded && k.state is .Open | .Stagger | .Pinned && !k.told[TOLD_NIGHT] {
+        k.told[TOLD_NIGHT] = true
+        i.says = .Some(.Night)
+    }
+}
+
+priv fn on_tell(mut k: Keeper, mut i: KeeperIntent, v: KeeperView, dt: f32) {
+    let a = keeper_attack(k,k.plan)
+    if k.age < a.tell {
+        i.tell = .Some(k.plan)
+        if k.age+a.lock >= a.tell || k.why == .Lamp { return }
+        if k.stage == .Dark {
+            // It follows with its ear: whoever runs now is still heard.
+            if v.noise is .Some(n) && foe_flat(n.sub(v.at)).length() < 4.5 { k.place = n }
+            keeper_turn(mut k,k.place,k.settings.aim_turn,dt)
+        } else { keeper_turn(mut k,k.memory.guess(0.2) ?? k.place,k.settings.aim_turn,dt) }
+        return
+    }
+    let why: KeeperWhy = if k.why is .Lamp | .FromBehind { k.why } else { .Swung }
+    keeper_enter(mut k,.Strike,why)
+    i.falls = .Some(k.plan)
+    i.shows = k.shows
+    k.seen[move_index(k.plan)] = true
+    i.gusts = k.plan == .Gale
+}
+
+/// A new stage begins with what is new in it, where it does no harm.
+priv fn on_changed(mut k: Keeper, mut i: KeeperIntent) {
+    keeper_regroup(mut k,.StageOver)
+    k.blows = 0
+    if k.stage == .Blaze {
+        k.breath = k.settings.breath_min
+        keeper_raise(mut k,mut i,.Gale,.Showing)
+        return
+    }
+    // Somewhere a stone cracks by itself, and it goes there and strikes.
+    let most: f32 = 2.0
+    let known = k.memory.at ?? k.was
+    for p in k.posts {
+        let d = foe_flat(p.sub(k.was)).length().min(8.0).min(foe_flat(p.sub(known)).length())
+        if d <= most { continue }
+        most = d
+        i.cracks = .Some(p)
+        k.place = p
+        k.sure = true
+    }
+    if k.sure { keeper_enter(mut k,.Stalk,.Showing) }
+}
+
+priv fn keeper_mood(k: Keeper) -> (f32,f32) {
+    let gale = k.state is .Tell | .Strike | .Open && k.plan == .Gale
+    let ring = k.state == .Tell && k.plan == .Ring && k.stage != .Dark
+    let wide = gale || ring || k.state is .Pinned | .Kneel
+    let open = k.state == .Open
+    let cage: f32 = if wide { 1.0 } else if k.state == .Given { 0.9 } else {
+        match k.stage { .Watch => if open { 0.8 } else { 0.4 }, .Dark => 0.0, .Blaze => if open { 0.95 } else { 0.7 } }
+    }
+    let dark: f32 = if keeper_beaten(k) { 0.55 } else { match k.stage { .Watch => 0.0, .Dark => 1.0, .Blaze => 0.45 } }
+    (dark,cage)
+}
+
+priv fn keeper_spot(v: Option<vena.Vec3>) -> str {
+    let .Some(p) = v else { return "-" }
+    "${std.text.fmt_f32_fixed(p.x,2)},${std.text.fmt_f32_fixed(p.y,2)},${std.text.fmt_f32_fixed(p.z,2)}"
+}
+priv fn keeper_move_name(m: Option<KeeperMove>) -> str {
+    match m { .None => "-", .Some(.Toll) => "toll", .Some(.Snuff) => "snuff", .Some(.Ring) => "ring", .Some(.Gale) => "gale" }
+}
+
+/// One line for one tick: stage, state, reason, what it knew and what it wants.
+priv fn keeper_line(k: Keeper, v: KeeperView, i: KeeperIntent) -> str {
+    let state = match k.state {
+        .Wait => "wait", .Rise => "rise", .Stalk => "stalk", .Listen => "listen", .Tell => "tell", .Strike => "strike", .Open => "open",
+        .Stagger => "stagger", .Pinned => "pinned", .Change => "change", .Kneel => "kneel", .Given => "given",
+    }
+    let why = match k.why {
+        .Waiting => "nobody is here", .Woke => "somebody came", .Saw => "sees the player", .Lost => "lost sight", .Close => "in reach", .Far => "out of reach for too long",
+        .Cadence => "time for a ring", .Heard => "heard something", .Felt => "felt somebody", .Silence => "silence", .Rounds => "walking on", .Lamp => "a lamp burns",
+        .Breath => "breath is back", .Showing => "showing what is new", .Swung => "committed", .Missed => "met nobody", .Landed => "met the player", .WasHit => "was hit",
+        .FromBehind => "was hit from behind", .Broken => "the ring was broken off", .Gate => "a gate holds it", .StageOver => "the stage is over", .Beaten => "beaten", .Gone => "nothing left to do",
+    }
+    let stage = match k.stage { .Watch => "watch", .Dark => "dark", .Blaze => "blaze" }
+    let lit: u64 = 0
+    for l in v.lamps { if l.lit { lit += 1 } }
+    let hurt = if v.hurt is .Some(h) { keeper_spot(.Some(h.from)) } else { "-" }
+    let marks = "${if k.shrouded { " shrouded" } else { "" }}${if v.landed { " landed" } else { "" }}${if v.caught { " caught" } else { "" }}"
+    let wants = "go ${keeper_spot(i.go)} at ${std.text.fmt_f32_fixed(i.speed,1)} tell ${keeper_move_name(i.tell)} swing ${keeper_move_name(i.swing)} falls ${keeper_move_name(i.falls)}${if i.shows { " for show" } else { "" }}"
+    "${k.tick} $stage $state ${k.age} ($why) | health ${std.text.fmt_f32_fixed(k.health,0)}$marks sees ${keeper_spot(v.target)} hears ${keeper_spot(v.noise)} hurt $hurt lamps $lit | at ${keeper_spot(.Some(v.at))} yaw ${std.text.fmt_f32_fixed(i.yaw,2)} | $wants"
+}

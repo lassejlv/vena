@@ -1,0 +1,293 @@
+namespace vigil
+
+/// Checks in every tick what a player relies on.
+priv struct KeeperReferee { was: KeeperState = .Wait, move_: Option<KeeperMove> = .None, warned: u64 = 0, yaws: Vec<f32> = [], blows: u64 = 0 }
+
+priv fn watch_keeper(mut r: KeeperReferee, k: Keeper, i: KeeperIntent) {
+    // An attack is ordered in the first tick of its warning, and says its line in that tick.
+    assert (i.swing is .Some(_)) == (k.state == .Tell && k.age == 0)
+    if i.swing is .Some(m) {
+        assert i.tell == .Some(m)
+        let .Some(line) = i.says else { assert false; return }
+        let own: KeeperLine = match m { .Toll => .Toll, .Snuff => .Snuff, .Ring => .Ring, .Gale => .Gale }
+        assert line == own || (m == .Snuff && line == .Lamp)
+        r.move_ = .Some(m)
+        r.warned = 0
+        r.yaws.clear()
+    }
+    if i.tell is .Some(_) {
+        assert i.tell == r.move_ && k.state == .Tell
+        r.warned += 1
+        r.yaws.push(i.yaw)
+    }
+    // It falls after the whole warning and never without one.
+    if i.falls is .Some(m) {
+        assert r.move_ == .Some(m) && r.warned == keeper_attack(k,m).tell && r.was == .Tell
+        // And where it pointed in the last part of it.
+        let from = r.yaws.len()-keeper_attack(k,m).lock
+        for n in from..r.yaws.len() { assert r.yaws[n] == r.yaws[from] }
+        r.blows += 1
+    }
+    if k.state is .Tell | .Strike | .Open | .Pinned | .Change | .Kneel { assert i.go == .None }
+    assert i.cage >= 0.0 && i.cage <= 1.0 && i.dark >= 0.0 && i.dark <= 1.0
+    r.was = k.state
+}
+
+/// Decide for a while with the player standing at one place.
+priv fn stand_by(mut k: Keeper, target: Option<vena.Vec3>, ticks: u64, mut r: KeeperReferee, lamps: [KeeperLamp] = []) -> str {
+    let text = ""
+    for _i in 0..ticks {
+        let i = keeper_decide(mut k,KeeperView { at: v(0.0,1.35,0.0), target, lamps: lamps.to_vec() },KEEPER_DT)
+        watch_keeper(mut r,k,i)
+        if i.swing is .Some(m) { text.push("${k.tick} $m ") }
+    }
+    text
+}
+
+/// One hit that gets through, and the tick it is felt in.
+priv fn strike_keeper(mut k: Keeper, damage: f32, from: vena.Vec3 = v(0.0,0.875,2.0)) -> KeeperIntent {
+    keeper_decide(mut k,KeeperView { at: v(0.0,1.35,0.0), hurt: .Some(KeeperHurt { from, damage }) },KEEPER_DT)
+}
+
+test "every blow has a whole warning, its own line and a fixed direction" {
+    for stage in [KeeperStage.Watch,.Blaze] {
+        for seed in 0..6 {
+            let k = new_keeper(KEEPER_POSTS,seed,0.0,stage)
+            let r = KeeperReferee {}
+            let text = ""
+            for far in [2.2f32,7.0,2.2,1.2] { text.push(stand_by(mut k,.Some(v(far*0.6,0.875,far*0.8)),2400,mut r)) }
+            assert r.blows > 20 && text.contains("Toll") && text.contains("Snuff") && text.contains("Ring")
+            assert text.contains("Gale") == (stage == .Blaze)
+        }
+    }
+}
+
+test "the first ring and the first gale do no harm" {
+    let k = new_keeper(KEEPER_POSTS,4)
+    let shown: Vec<bool> = []
+    for _i in 0..3000 {
+        let i = keeper_decide(mut k,KeeperView { at: v(0.0,1.35,0.0), target: .Some(v(0.0,0.875,7.0)) },KEEPER_DT)
+        if i.falls == .Some(.Ring) { shown.push(i.shows) }
+    }
+    assert shown.len() > 3 && shown[0] && !shown[1] && !shown[2]
+    let b = new_keeper(KEEPER_POSTS,4,0.0,.Blaze)
+    let gales: Vec<bool> = []
+    for _i in 0..4000 {
+        let i = keeper_decide(mut b,KeeperView { at: v(0.0,1.35,0.0), target: .Some(v(0.0,0.875,2.4)) },KEEPER_DT)
+        if i.falls == .Some(.Gale) { assert i.gusts; gales.push(i.shows) }
+    }
+    assert gales.len() > 2 && gales[0] && !gales[1]
+}
+
+test "a blow that met the player leaves no opening worth the name" {
+    for landed in [false,true] {
+        let k = new_keeper(KEEPER_POSTS,2)
+        k.state = .Stalk
+        let open: u64 = 0
+        for _i in 0..400 {
+            let strikes = k.state == .Strike
+            let _ = keeper_decide(mut k,KeeperView { at: v(0.0,1.35,0.0), target: .Some(v(0.0,0.875,1.2)), landed: landed && strikes },KEEPER_DT)
+            if k.state == .Open { open += 1 } else if open > 0 { break }
+        }
+        assert if landed { open <= 21 } else { open >= 60 }
+    }
+}
+
+test "only what the player can see is open can be hurt" {
+    let front = v(0.0,0.875,2.0)
+    let back = v(0.0,0.875,-2.0)
+    let r = KeeperReferee {}
+    let k = new_keeper(KEEPER_POSTS,1,std.f32.PI)
+    // It faces +z here. In the first stage only an opening and the raised ring let a hit in.
+    k.state = .Stalk
+    assert keeper_blocks(k,front) && keeper_blocks(k,back)
+    k.state = .Open
+    assert !keeper_blocks(k,front) && !keeper_blocks(k,back)
+    k.state = .Tell
+    k.plan = .Ring
+    k.age = 50
+    assert !keeper_blocks(k,front)
+    k.plan = .Toll
+    assert keeper_blocks(k,front)
+    // In the dark the front is always shut and the back never, until it has been hit there.
+    k.stage = .Dark
+    for state in [KeeperState.Stalk,.Listen,.Tell,.Open] {
+        k.state = state
+        assert keeper_blocks(k,front) && !keeper_blocks(k,back)
+    }
+    k.state = .Pinned
+    assert !keeper_blocks(k,front)
+    k.state = .Listen
+    let _ = strike_keeper(mut k,24.0,back)
+    assert k.state == .Stagger && k.why == .FromBehind && keeper_blocks(k,back)
+    let _ = stand_by(mut k,.None,40,mut r)
+    assert k.state == .Tell && k.plan == .Toll && keeper_blocks(k,back)
+    // In the last stage it takes a light.
+    for lit in [false,true] {
+        let b = new_keeper(KEEPER_POSTS,1,std.f32.PI,.Blaze)
+        b.state = .Open
+        let _ = keeper_decide(mut b,KeeperView { at: v(0.0,1.35,0.0), lamps: [KeeperLamp { at: v(5.0,3.3,0.0), lit },KeeperLamp { at: v(-9.0,3.3,0.0), lit: true }] },KEEPER_DT)
+        assert b.shrouded != lit && keeper_blocks(b,front) != lit
+    }
+}
+
+test "three stages, and what goes beyond one is lost" {
+    let k = new_keeper(KEEPER_POSTS,9)
+    assert keeper_share(k) == 1.0
+    k.state = .Open
+    let i = strike_keeper(mut k,5000.0)
+    assert k.stage == .Dark && k.state == .Change && k.health == k.settings.health[1] && i.gives && i.says == .Some(.Dark)
+    // Nothing harms it while it changes.
+    let _ = strike_keeper(mut k,5000.0)
+    assert k.stage == .Dark && k.health == k.settings.health[1] && keeper_blocks(k,v(0.0,0.0,-3.0))
+    k.state = .Open
+    assert strike_keeper(mut k,5000.0).says == .Some(.Blaze) && k.stage == .Blaze
+    k.state = .Open
+    assert strike_keeper(mut k,119.0).says == .None && k.health == 1.0 && !keeper_beaten(k)
+    k.state = .Open
+    assert strike_keeper(mut k,24.0).says == .Some(.Beaten) && keeper_beaten(k) && !keeper_offers(k) && keeper_share(k) == 0.0
+    // It kneels, offers the fire, and that is the end of it.
+    assert !keeper_take(mut k)
+    let offered = false
+    for _n in 0..400 {
+        let i = keeper_decide(mut k,KeeperView { at: v(0.0,1.35,0.0), target: .Some(v(0.0,0.875,2.0)), noise: .Some(v(0.0,0.0,2.0)) },KEEPER_DT)
+        assert i.swing == .None && i.go == .None
+        if i.says == .Some(.Offer) { offered = true }
+    }
+    assert offered && keeper_offers(k) && keeper_take(mut k) && !keeper_take(mut k) && k.state == .Given
+    assert keeper_decide(mut k,KeeperView { at: v(0.0,1.35,0.0) },KEEPER_DT).says == .Some(.Given)
+}
+
+test "in the dark it goes by its ear alone" {
+    let k = new_keeper(KEEPER_POSTS,5,0.0,.Dark)
+    k.state = .Listen
+    // Somebody in plain view means nothing.
+    for _i in 0..120 {
+        let i = keeper_decide(mut k,KeeperView { at: v(0.0,1.35,0.0) },KEEPER_DT)
+        assert i.go == .None && i.tell == .None
+    }
+    let place = v(1.0,0.0,6.0)
+    let i = keeper_decide(mut k,KeeperView { at: v(0.0,1.35,0.0), noise: .Some(place) },KEEPER_DT)
+    assert i.go == .Some(place) && k.why == .Heard
+    // Close by, it strikes at the place and not at the player.
+    let at = v(0.5,1.35,4.0)
+    let swung = false
+    for _n in 0..200 {
+        let i = keeper_decide(mut k,KeeperView { at },KEEPER_DT)
+        if i.swing == .Some(.Snuff) { swung = true }
+        if i.falls == .Some(.Snuff) { assert flat(place.sub(at)).unit().dot(keeper_forward(k)) > 0.98; break }
+    }
+    assert swung
+}
+
+test "it puts out a lamp, and a hit in time saves the lamp" {
+    for hit in [false,true] {
+        let k = new_keeper(KEEPER_POSTS,3,std.f32.PI,.Blaze)
+        k.state = .Stalk
+        k.breath = 100.0
+        let out = false
+        let lamps = [KeeperLamp { at: v(0.0,3.3,2.5), lit: true }]
+        for _i in 0..2400 {
+            let view = KeeperView { at: v(0.0,1.35,0.0), target: .Some(v(0.3,0.875,1.4)), lamps: lamps.to_vec() }
+            if hit && k.state == .Open && k.why == .Lamp && k.age == 30 { view.hurt = .Some(KeeperHurt { from: v(0.3,0.875,1.4), damage: 1.0 }) }
+            if keeper_decide(mut k,view,KEEPER_DT).snuffs == .Some(0) { out = true; break }
+        }
+        assert out != hit
+    }
+}
+
+test "a gate holds it once in a stage" {
+    let k = new_keeper(KEEPER_POSTS,3,0.0,.Dark)
+    k.state = .Stalk
+    let i = keeper_decide(mut k,KeeperView { at: v(0.0,1.35,0.0), caught: true },KEEPER_DT)
+    assert k.state == .Pinned && i.says == .Some(.Pinned) && k.intent_cage_opens()
+    for _n in 0..240 { let _ = keeper_decide(mut k,KeeperView { at: v(0.0,1.35,0.0), caught: true },KEEPER_DT) }
+    assert k.state != .Pinned
+    for _n in 0..60 { let _ = keeper_decide(mut k,KeeperView { at: v(0.0,1.35,0.0), caught: true },KEEPER_DT) }
+    assert k.state != .Pinned
+}
+priv fn Keeper.intent_cage_opens(k: Keeper) -> bool { keeper_mood(k).1 == 1.0 }
+
+test "it lets go of a player who has fallen" {
+    let k = new_keeper(KEEPER_POSTS,3)
+    k.state = .Stalk
+    let i = keeper_decide(mut k,KeeperView { at: v(0.0,1.35,0.0), down: true },KEEPER_DT)
+    assert i.says == .Some(.Over)
+    for _n in 0..900 {
+        let i = keeper_decide(mut k,KeeperView { at: v(0.0,1.35,0.0), down: true },KEEPER_DT)
+        assert i.swing == .None && i.go == .None && i.says == .None
+    }
+}
+
+test "the same seed makes the same choices and another seed others" {
+    let lines: Vec<str> = []
+    for seed in [1u64,1,2] {
+        let k = new_keeper(KEEPER_POSTS,seed)
+        let r = KeeperReferee {}
+        lines.push(stand_by(mut k,.Some(v(0.0,0.875,2.4)),3000,mut r))
+    }
+    assert !lines[0].is_empty() && lines[0] == lines[1] && lines[0] != lines[2]
+}
+
+test "the Keeper's lines are all different, and a warning is always heard" {
+    let said: Vec<str> = []
+    for line in KEEPER_LINES {
+        let text = keeper_words(line)
+        assert !text.is_empty() && !said.contains(text)
+        said.push(text)
+    }
+    for line in [Line.Who,.Halt,.Back,.Aside,.Iron,.Heavy,.Found,.Lost,.Round,.Quiet,.Fallen,.Over] { assert !said.contains(words(line)) }
+    let w = vena.World.new()
+    let t = new_keeper_tongue(mut w)
+    for before in KEEPER_LINES {
+        if before is .Over | .Beaten | .Offer | .Given { continue }
+        for warning in [KeeperLine.Toll,.Snuff,.Ring,.Gale,.Lamp] {
+            t.left = 0.0
+            t.rank = 0
+            for n in 0..t.rests.len() { t.rests[n] = 0.0 }
+            assert keeper_say(mut t,mut w,before,vena.Vec3 {}) is .Some(_)
+            keeper_tongue_tick(mut t,0.3)
+            assert keeper_say(mut t,mut w,warning,vena.Vec3 {}) is .Some(_)
+        }
+    }
+}
+
+test "the Keeper's voice is clean, and its warnings are over before the blow" {
+    let k = new_keeper([],1)
+    for line in KEEPER_LINES {
+        let samples = keeper_say_out(line)
+        let (peak,sum): (f32,f32) = (0.0,0.0)
+        for x in samples { assert x.is_finite(); peak = peak.max(x.abs()); sum += x }
+        assert peak > 0.5 && peak <= 0.95 && (sum/samples.len().to_f32()).abs() < 0.02 && samples[samples.len()-1].abs() < 0.01
+        assert samples.len().to_f32()/PITCHED < 6.0
+    }
+    assert k.settings.toll.tell >= 60 && k.settings.snuff.tell >= 60
+}
+
+test "the Keeper's model has the shared bones and clips, and stands on the ground" {
+    provide { std.sys.Host, vena.Platform } {
+        let w = vena.World.new()
+        let model = vena.load_glb(mut w.assets,"assets/keeper.glb")?
+        let names = ["idle","walk","run","stop","jump","fall","land","swing","aim","cast","interact","hurt","defeat","toll","ring","gale","listen","pinned","change","give"]
+        assert model.clips.len() == names.len() && model.skin_count() == 1
+        for n in 0..names.len() { assert model.clips[n].name == names[n] }
+        for (child,parent) in [("spine","hips"),("chest","spine"),("neck","chest"),("head","neck"),("upper_leg.L","hips"),("lower_leg.L","upper_leg.L"),("foot.L","lower_leg.L"),("toe.L","foot.L"),("upper_leg.R","hips"),("lower_leg.R","upper_leg.R"),("foot.R","lower_leg.R"),
+            ("lower_arm.L","upper_arm.L"),("hand.L","lower_arm.L"),("lower_arm.R","upper_arm.R"),("hand.R","lower_arm.R"),("weapon","hand.R"),("weapon_tip","weapon"),("shutter.L","chest"),("shutter.R","chest")] {
+            assert model.find(child) is .Some(c) && model.find(parent) is .Some(p) && model.node_parent(c) == .Some(p)
+        }
+        let _ = std.sys.Fs.read_regular_bounded("assets/keeper.glb",4000000)?
+        // Each attack's clip is as long as the attack.
+        let s = KeeperSettings {}
+        for (name,a) in [("toll",s.toll),("swing",s.snuff),("ring",s.ring),("gale",s.gale)] { assert (length_of(model,name)*60.0-(a.tell+a.strike+a.opening).to_f32()).abs() < 1.0 }
+        assert (length_of(model,"defeat")*60.0-s.kneel.to_f32()).abs() < 1.0 && (length_of(model,"change")*60.0-s.change.to_f32()).abs() < 1.0
+        let it = model.spawn(mut w)
+        for name in ["idle","toll","swing","ring","gale"] {
+            for c in model.clips { if c.name == name { c.apply(mut w,it.nodes,0.0,false) } }
+            w.propagate()
+            let head = (w.global(bone(model,it,"head")) ?? vena.Mat4 {}).w.xyz()
+            let (foot,toe) = ((w.global(bone(model,it,"foot.L")) ?? vena.Mat4 {}).w.xyz(),(w.global(bone(model,it,"toe.L")) ?? vena.Mat4 {}).w.xyz())
+            // Far above the guard, on the floor, and facing -z.
+            assert head.y > 2.0 && head.y < 2.5 && foot.y > 0.08 && foot.y < 0.16 && toe.z < foot.z-0.1
+        }
+    }
+}

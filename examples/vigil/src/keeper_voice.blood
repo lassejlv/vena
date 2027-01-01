@@ -1,0 +1,263 @@
+namespace vigil
+
+// What the Keeper says, and its voice. All that shapes the sound is in KEEPER_THROAT
+// and keeper_speech. The guard's voice is in voice.blood and shares nothing with it.
+
+/// The first four are warnings, one for each attack.
+@derive(Copy, Eq, Show)
+pub enum KeeperLine {
+    Toll, Snuff, Ring, Gale,
+    Rise, Stuck, Spent, Broken, Dark, Door, Behind, Pinned, Twice, Blaze, Night, Lamp, Over, Beaten, Offer, Given,
+}
+
+priv const KEEPER_LINES: [KeeperLine; 20] = [
+    .Toll, .Snuff, .Ring, .Gale, .Rise, .Stuck, .Spent, .Broken, .Dark, .Door, .Behind, .Pinned, .Twice, .Blaze, .Night, .Lamp, .Over, .Beaten, .Offer, .Given,
+]
+
+priv fn keeper_words(line: KeeperLine) -> str {
+    match line {
+        // Each says what helps against it.
+        .Toll => "Stand back. I swing wide.",
+        .Snuff => "Aside! The bell comes down.",
+        .Ring => "The floor will ring. Jump.",
+        .Gale => "All their breath at once. Find a stone!",
+        .Rise => "Another one who is cold.",
+        .Stuck => "The stone holds my bell.",
+        .Spent => "Empty. I am empty.",
+        .Broken => "My fire!",
+        .Dark => "I shut the door. Now I only listen.",
+        .Door => "The door is shut in front.",
+        .Behind => "Who is behind me?",
+        .Pinned => "The gate! Who moved the gate?",
+        .Twice => "Not the gate again.",
+        .Blaze => "Open, then. Look at all of them.",
+        .Night => "You strike at the night. Bring light.",
+        .Lamp => "That one goes out too.",
+        .Over => "Sleep. I will keep yours as well.",
+        .Beaten => "Enough. I am tired of holding them.",
+        .Offer => "Take them. I only kept them from the wind.",
+        .Given => "Burn it high. I was cold too.",
+    }
+}
+
+/// How one line is said: pitch in hertz, where it ends compared with its start,
+/// seconds for a syllable, and how much of it is breath, 0 to 1.
+@derive(Copy)
+priv struct KeeperSpeech { pitch: f32, bend: f32, pace: f32, breath: f32,
+    /// A line with a higher rank cuts off one with a lower one.
+    rank: u64,
+    /// Seconds before the same line comes again.
+    rest: f32 }
+
+priv fn keeper_speech(line: KeeperLine) -> KeeperSpeech {
+    match line {
+        .Toll => KeeperSpeech { pitch: 196.0, bend: 0.74, pace: 0.155, breath: 0.35, rank: 6, rest: 0.0 },
+        .Snuff => KeeperSpeech { pitch: 233.0, bend: 0.62, pace: 0.150, breath: 0.30, rank: 6, rest: 0.0 },
+        .Ring => KeeperSpeech { pitch: 175.0, bend: 1.34, pace: 0.190, breath: 0.40, rank: 6, rest: 0.0 },
+        .Gale => KeeperSpeech { pitch: 165.0, bend: 1.60, pace: 0.235, breath: 0.60, rank: 7, rest: 0.0 },
+        .Rise => KeeperSpeech { pitch: 165.0, bend: 0.84, pace: 0.290, breath: 0.60, rank: 5, rest: 9.0 },
+        .Stuck => KeeperSpeech { pitch: 185.0, bend: 0.80, pace: 0.190, breath: 0.50, rank: 2, rest: 14.0 },
+        .Spent => KeeperSpeech { pitch: 156.0, bend: 0.70, pace: 0.270, breath: 0.85, rank: 3, rest: 10.0 },
+        .Broken => KeeperSpeech { pitch: 262.0, bend: 0.66, pace: 0.230, breath: 0.25, rank: 7, rest: 4.0 },
+        .Dark => KeeperSpeech { pitch: 156.0, bend: 0.79, pace: 0.240, breath: 0.75, rank: 8, rest: 9.0 },
+        .Door => KeeperSpeech { pitch: 175.0, bend: 0.89, pace: 0.200, breath: 0.55, rank: 4, rest: 20.0 },
+        .Behind => KeeperSpeech { pitch: 220.0, bend: 1.26, pace: 0.170, breath: 0.35, rank: 5, rest: 12.0 },
+        .Pinned => KeeperSpeech { pitch: 247.0, bend: 0.75, pace: 0.190, breath: 0.25, rank: 7, rest: 9.0 },
+        .Twice => KeeperSpeech { pitch: 185.0, bend: 0.75, pace: 0.220, breath: 0.45, rank: 4, rest: 9.0 },
+        .Blaze => KeeperSpeech { pitch: 196.0, bend: 1.19, pace: 0.230, breath: 0.30, rank: 8, rest: 9.0 },
+        .Night => KeeperSpeech { pitch: 175.0, bend: 0.84, pace: 0.220, breath: 0.55, rank: 5, rest: 9.0 },
+        .Lamp => KeeperSpeech { pitch: 185.0, bend: 0.80, pace: 0.210, breath: 0.45, rank: 6, rest: 0.0 },
+        .Over => KeeperSpeech { pitch: 147.0, bend: 0.84, pace: 0.310, breath: 0.80, rank: 9, rest: 0.0 },
+        .Beaten => KeeperSpeech { pitch: 165.0, bend: 0.67, pace: 0.280, breath: 0.70, rank: 9, rest: 0.0 },
+        .Offer => KeeperSpeech { pitch: 156.0, bend: 0.94, pace: 0.260, breath: 0.70, rank: 10, rest: 0.0 },
+        .Given => KeeperSpeech { pitch: 175.0, bend: 1.12, pace: 0.290, breath: 0.75, rank: 11, rest: 0.0 },
+    }
+}
+
+/// An old, thin voice with a second one a fifth below it that comes late, and a
+/// bell that hums along with both.
+@derive(Copy)
+priv struct KeeperThroat {
+    /// The second voice: pitch and loudness compared with the first, and seconds late.
+    under: f32, second: f32, late: f32,
+    /// How much the pitch shakes, and how often in a second.
+    shake: f32, tremor: f32,
+    /// The notes of the bell, how long they ring in seconds and how loud.
+    bell: [f32; 3], ring: f32, hum: f32,
+}
+priv const KEEPER_THROAT: KeeperThroat = KeeperThroat { under: 0.6667,second: 0.75,late: 0.055,shake: 0.022,tremor: 5.3,bell: [294.0,702.0,1108.0],ring: 0.55,hum: 0.10 }
+
+// Every vowel is another one than it was, so the line keeps its rhythm and loses its words.
+priv fn keeper_mouth(letter: u8) -> vena.Vec3 {
+    match letter {
+        'a' => v(310.0,2050.0,2850.0), 'e' => v(390.0,760.0,2500.0), 'i' => v(640.0,1060.0,2560.0),
+        'o' => v(480.0,1780.0,2620.0), _ => v(330.0,1420.0,2450.0),
+    }
+}
+
+@derive(Copy)
+priv struct KeeperSyllable { mouth: vena.Vec3, hiss: f32, pause: f32, long: f32 }
+
+priv fn keeper_syllables(text: str) -> Vec<KeeperSyllable> {
+    let all: Vec<KeeperSyllable> = []
+    let bytes: [u8] = text
+    let (inside,hiss,pause): (bool,f32,f32) = (false,0.0,0.0)
+    for b in bytes {
+        let c = if b >= 'A' && b <= 'Z' { b+32 } else { b }
+        if c is 'a' | 'e' | 'i' | 'o' | 'u' | 'y' {
+            if !inside { all.push(KeeperSyllable { mouth: keeper_mouth(c),hiss,pause,long: 1.0 }) }
+            inside = true
+            hiss = 0.0
+            pause = 0.0
+            continue
+        }
+        inside = false
+        if c is 's' | 'h' | 'f' | 'c' | 'w' { hiss = 1.0 }
+        if c is 't' | 'k' | 'p' | 'g' | 'd' | 'b' {
+            pause += 0.025
+            hiss = hiss.max(0.45)
+        }
+        if c == ',' { pause += 0.16 }
+        if c is '.' | '!' | '?' {
+            pause += 0.26
+            if !all.is_empty() { let last = all.len()-1; all[last].long = 1.5 }
+        }
+    }
+    if !all.is_empty() { let last = all.len()-1; all[last].long = 1.9 }
+    all
+}
+
+/// One resonance: what it keeps of its last value and of the one before.
+priv fn resonance(hertz: f32, width: f32) -> (f32,f32) {
+    let r = std.f32.exp(-std.f32.PI*width/PITCHED)
+    (2.0*r*std.f32.cos(std.f32.TAU*hertz/PITCHED),-r*r)
+}
+
+priv fn keeper_say_out(line: KeeperLine) -> Vec<f32> {
+    let s = keeper_speech(line)
+    let throat: KeeperThroat = KEEPER_THROAT
+    let parts = keeper_syllables(keeper_words(line))
+    let total: f32 = 0.0
+    for p in parts { total += p.pause+s.pace*p.long }
+    // The source first: two voices and a breath, and where the mouth is meanwhile.
+    let source: Vec<f32> = []
+    let shape: Vec<vena.Vec3> = []
+    let state: u32 = 60731
+    let (phase,clock): (f32,f32) = (0.0,0.0)
+    let now = if parts.is_empty() { v(400.0,1400.0,2500.0) } else { parts[0].mouth }
+    for p in parts {
+        let (hush,voiced) = ((p.pause*PITCHED).to_u64(),(s.pace*p.long*PITCHED).to_u64())
+        for i in 0..(hush+voiced) {
+            clock += 1.0/PITCHED
+            if i%48 == 0 { now = now.lerp(p.mouth,0.055) }
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223)
+            let air = (state >> 8).to_f32()/8388608.0-1.0
+            let u = if i < hush { 0.0 } else { (i-hush).to_f32()/voiced.to_f32() }
+            let open = if i < hush { 0.0 } else { (u*7.0).min(1.0)*((1.0-u)*3.5).min(1.0) }
+            // It slides down through each syllable, and the line bends as a whole.
+            let pitch = s.pitch*std.f32.lerp(1.0,s.bend,clock/total)*(1.06-0.13*u)*(1.0+throat.shake*std.f32.sin(std.f32.TAU*throat.tremor*clock))
+            phase += pitch/PITCHED
+            // A soft pulse, with little edge to it.
+            let round = phase-std.f32.floor(phase)
+            let tone = std.f32.sin(std.f32.TAU*round)+0.55*std.f32.sin(2.0*std.f32.TAU*round)+0.3*std.f32.sin(3.0*std.f32.TAU*round)+0.18*std.f32.sin(5.0*std.f32.TAU*round)
+            let low = phase*throat.under
+            let fifth = low-std.f32.floor(low)
+            let second = std.f32.sin(std.f32.TAU*fifth)+0.6*std.f32.sin(2.0*std.f32.TAU*fifth)+0.35*std.f32.sin(4.0*std.f32.TAU*fifth)
+            let sound = open*((1.0-0.6*s.breath)*(tone+throat.second*second)*0.5+1.1*s.breath*air)
+            if u < 0.28 && i >= hush { sound += p.hiss*air*(u*20.0).min(1.0)*(1.0-u/0.28)*0.8 }
+            source.push(sound)
+            shape.push(now)
+        }
+    }
+    let tail = (1.3*throat.ring*PITCHED).to_u64()
+    for _i in 0..tail { source.push(0.0) }
+    // Then the mouth, heard twice, and the bell that answers.
+    let (a,b) = ([0.0f32,0.0,0.0],[0.0f32,0.0,0.0])
+    let (c,d) = ([0.0f32,0.0,0.0],[0.0f32,0.0,0.0])
+    let gains = [1.0f32,0.8,0.55]
+    let widths = [70.0f32,110.0,170.0]
+    let mouth_now = [(0.0f32,0.0f32),(0.0,0.0),(0.0,0.0)]
+    let bells = [(0.0f32,0.0f32),(0.0,0.0),(0.0,0.0)]
+    for n in 0..3 { bells[n] = resonance(throat.bell[n],2.2/(std.f32.PI*throat.ring)) }
+    let spoken: Vec<f32> = Vec.with_capacity(source.len())
+    let late = (throat.late*PITCHED).to_u64()
+    let out: Vec<f32> = Vec.with_capacity(source.len())
+    for i in 0..source.len() {
+        if i%48 == 0 && i < shape.len() {
+            let f = [shape[i].x,shape[i].y,shape[i].z]
+            for n in 0..3 { mouth_now[n] = resonance(f[n],widths[n]) }
+        }
+        let sum: f32 = 0.0
+        for n in 0..3 {
+            let y = source[i]*0.06+mouth_now[n].0*a[n]+mouth_now[n].1*b[n]
+            b[n] = a[n]
+            a[n] = y
+            sum += gains[n]*y
+        }
+        spoken.push(sum)
+        let heard = sum+(if i >= late { 0.45*spoken[i-late] } else { 0.0 })
+        for n in 0..3 {
+            let y = heard*0.02+bells[n].0*c[n]+bells[n].1*d[n]
+            d[n] = c[n]
+            c[n] = y
+            heard += throat.hum*y/(1.0+n.to_f32())
+        }
+        out.push(heard*(((source.len()-i).to_f32()/2400.0).min(1.0)))
+    }
+    let peak: f32 = 0.001
+    for x in out { peak = peak.max(x.abs()) }
+    for x in mut out { x = 0.9*std.f32.tanh(1.3*x/peak)/std.f32.tanh(1.3) }
+    out
+}
+
+/// The Keeper's lines, ready to play.
+pub struct KeeperTongue {
+    ids: Vec<vena.SoundId> = [],
+    seconds: Vec<f32> = [],
+    voice: Option<vena.Voice> = .None,
+    rank: u64 = 0,
+    /// Left of the line that is being said, and until each one may come again.
+    left: f32 = 0.0,
+    rests: Vec<f32> = [],
+}
+
+priv fn new_keeper_tongue(mut w: vena.World) -> KeeperTongue {
+    let t = KeeperTongue {}
+    for line in KEEPER_LINES {
+        let samples = keeper_say_out(line)
+        t.seconds.push(samples.len().to_f32()/PITCHED)
+        t.rests.push(0.0)
+        t.ids.push(w.audio.add(vena.wav(samples,24000)))
+    }
+    t
+}
+
+priv fn keeper_tongue_tick(mut t: KeeperTongue, dt: f32) {
+    t.left = (t.left-dt).max(0.0)
+    if t.left == 0.0 { t.rank = 0 }
+    for r in mut t.rests { r = (r-dt).max(0.0) }
+}
+
+/// Say a line, unless something more important is being said or it was just said.
+/// A warning is never held back by anything but the end. Returns how long it takes.
+priv fn keeper_say(mut t: KeeperTongue, mut w: vena.World, line: KeeperLine, at: vena.Vec3) -> Option<f32> {
+    let .Some(i) = KEEPER_LINES.find_index({ x => x == line }) else { return .None }
+    let s = keeper_speech(line)
+    let warns = line is .Toll | .Snuff | .Ring | .Gale | .Lamp
+    if (t.rests[i] > 0.0 && !warns) || (t.left > 0.0 && t.rank >= s.rank && !(warns && t.rank < 9)) { return .None }
+    if t.voice is .Some(voice) { w.audio.stop(voice) }
+    let p = spoken(w,at)
+    t.voice = .Some(w.audio.play(t.ids[i],p))
+    t.rank = s.rank
+    t.left = (0.5+keeper_words(line).len().to_f32()/17.0).max(1.2).max(t.seconds[i])+0.15
+    t.rests[i] = t.seconds[i]+s.rest
+    .Some(t.seconds[i])
+}
+
+/// The voice stays with whoever speaks.
+pub fn KeeperTongue.stay(t: KeeperTongue, mut w: vena.World, at: vena.Vec3) {
+    if t.left > 0.0 && t.voice is .Some(voice) {
+        let p = spoken(w,at)
+        w.audio.adjust(voice,p)
+    }
+}

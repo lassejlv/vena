@@ -1,0 +1,127 @@
+namespace vigil
+
+// Pictures of the fight in the plain yard, from behind the player.
+
+/// A moment to take a picture of.
+@derive(Copy, Eq)
+priv enum KeeperScene { Tell(KeeperMove), Fall(KeeperMove), Hunt, Pinned, Shrouded, Offer }
+
+priv struct KeeperShot { name: str, seed: u64, stage: KeeperStage, play: KeeperPlay, scene: KeeperScene,
+    /// Ticks into that moment, and how many such moments to let pass.
+    at: u64, skip: u64 = 0,
+    /// Begin with the Keeper on the player's side of the wall.
+    near: bool = false }
+
+priv fn keeper_shots() -> Vec<KeeperShot> {
+    [
+        KeeperShot { name: "1-toll-early", seed: 3, stage: .Watch, play: .Reader, scene: .Tell(.Toll), at: 26 },
+        KeeperShot { name: "1-toll-warning", seed: 3, stage: .Watch, play: .Still, scene: .Tell(.Toll), at: 50 },
+        KeeperShot { name: "2-snuff-early", seed: 3, stage: .Watch, play: .Still, scene: .Tell(.Snuff), at: 26 },
+        KeeperShot { name: "2-snuff-warning", seed: 3, stage: .Watch, play: .Still, scene: .Tell(.Snuff), at: 50 },
+        KeeperShot { name: "3-ring-warning", seed: 3, stage: .Watch, play: .Still, scene: .Tell(.Ring), at: 62 },
+        KeeperShot { name: "3-ring-runs", seed: 3, stage: .Watch, play: .Runner, scene: .Fall(.Ring), at: 34 },
+        KeeperShot { name: "4-gale-early", seed: 3, stage: .Blaze, play: .Still, scene: .Tell(.Gale), at: 60 },
+        KeeperShot { name: "4-gale-warning", seed: 3, stage: .Blaze, play: .Still, scene: .Tell(.Gale), at: 155 },
+        KeeperShot { name: "4-gale-blows", seed: 3, stage: .Blaze, play: .Still, scene: .Fall(.Gale), at: 26 },
+        KeeperShot { name: "5-dark-hunts", seed: 1, stage: .Dark, play: .Runner, scene: .Hunt, at: 20, near: true },
+        KeeperShot { name: "5-dark-snuff-warning", seed: 1, stage: .Dark, play: .Shooter, scene: .Tell(.Snuff), at: 50, near: true },
+        KeeperShot { name: "5-dark-toll-warning", seed: 1, stage: .Dark, play: .Masher, scene: .Tell(.Toll), at: 50, near: true },
+        KeeperShot { name: "5-dark-ring-warning", seed: 1, stage: .Dark, play: .Still, scene: .Tell(.Ring), at: 62, near: true },
+        KeeperShot { name: "6-gate-holds-it", seed: 1, stage: .Dark, play: .Reader, scene: .Pinned, at: 50 },
+        KeeperShot { name: "7-blaze-lamp-lit", seed: 2, stage: .Blaze, play: .Reader, scene: .Tell(.Snuff), at: 50, skip: 1 },
+        KeeperShot { name: "8-gives-the-fire", seed: 2, stage: .Blaze, play: .Reader, scene: .Offer, at: 230 },
+    ]
+}
+
+priv fn keeper_scene(y: KeeperYard, s: KeeperScene) -> Option<u64> {
+    let k: view Keeper = y.keeper.mind
+    match s {
+        .Tell(m) => if k.state == .Tell && k.plan == m { .Some(k.age) } else { .None },
+        .Fall(m) => if m == .Ring { if y.keeper.ring is .Some(r) && !r.shows { .Some((60.0*r.radius/y.keeper.blows.ring_speed).to_u64()) } else { .None } } else if k.state == .Strike && k.plan == m { .Some(k.age) } else { .None },
+        .Hunt => if k.state == .Stalk && k.stage == .Dark { .Some(k.age) } else { .None },
+        .Pinned => if k.state == .Pinned { .Some(k.age) } else { .None },
+        .Shrouded => if k.shrouded { .Some(k.age) } else { .None },
+        .Offer => if k.state == .Kneel { .Some(k.age) } else { .None },
+    }
+}
+
+/// Give the yard something to look at.
+priv fn furnish_yard(mut w: vena.World, y: KeeperYard) -> Vec<vena.MaterialId> {
+    let stone = paint(mut w,0x8b867a,0.9)
+    for (at,half) in yard_blocks() {
+        let mesh = w.assets.add_mesh(vena.cuboid(half.mul(2.0),0.03))
+        let _ = w.spawn_mesh(mesh,stone,vena.Transform { translation: at })
+    }
+    let wood = paint(mut w,0x5a4632,0.8)
+    let door = w.assets.add_mesh(vena.cuboid(YARD_GATE.mul(2.0),0.02))
+    for e in y.gates { let _ = w.set_parent(w.spawn_mesh(door,wood),e) }
+    let lamps: Vec<vena.MaterialId> = []
+    let ball = w.assets.add_mesh(vena.sphere(0.4,20,12))
+    let post = w.assets.add_mesh(vena.cylinder(0.12,2.9,16))
+    for l in y.lamps { let _ = w.spawn_mesh(post,stone,vena.Transform { translation: v(l.at.x,1.45,l.at.z) }) }
+    for e in y.lamp_bodies {
+        let lamp = paint(mut w,0x4a4038,0.6)
+        let _ = w.set_parent(w.spawn_mesh(ball,lamp),e)
+        lamps.push(lamp)
+    }
+    lamps
+}
+
+/// Draw every shot as a PNG file.
+pub fn keeper_film(folder: str, only: str = "", width: u64 = 1280, height: u64 = 720) -> Vec<str> needs { std.sys.Fs, vena.Platform } fails { vena.EngineError, std.sys.IoError } {
+    let out: Vec<str> = []
+    for shot in keeper_shots() {
+        if !shot.name.contains(only) { continue }
+        let w = vena.World.new()
+        let y = keeper_yard(mut w,shot.seed,shot.play,shot.stage,shot.near)?
+        let lamps = furnish_yard(mut w,y)
+        w.camera.near = 0.08
+        let bulbs: Vec<vena.Entity> = []
+        for l in y.lamps { bulbs.push(w.spawn_light(l.at.add(v(0.0,0.6,0.0)),vena.PointLight { light: vena.Vec3 {}, range: 0.0 })) }
+        let staff = w.spawn_light(v(0.0,-50.0,0.0),vena.PointLight { light: vena.srgb(0xffd9a0).mul(2.5), range: 7.0 })
+        let show = KeeperShow.new(mut w,y.keeper)
+        let subtitles = vena.Subtitles.new()
+        let follow = vena.Follow { yaw: 0.0, height: 1.15, distance: 4.7, fov: 0.98, pitch: 0.16, max_pitch: 1.0, mask: GROUND_LAYER | GATE_LAYER }
+        let (skip,was) = (shot.skip,false)
+        let found = false
+        while y.ticks < 14400 {
+            bout_step(mut y,mut w)
+            w.propagate()
+            show.feel(mut w,y.keeper,mut subtitles)
+            show.dress(mut w,y.keeper,KEEPER_DT)
+            w.effects.advance(0.0166667)
+            let (at,him) = (middle(w,y.hero),middle(w,y.keeper.entity))
+            // The player keeps it in view.
+            let gap = wrap(yaw_to(him.sub(at))-follow.yaw)
+            follow.yaw = wrap(follow.yaw+gap*(1.0-std.f32.exp(-6.0*KEEPER_DT)))
+            let hero = y.hero
+            follow.tick(w,hero,KEEPER_DT)
+            follow.update(mut w,hero,KEEPER_DT)
+            let aside = follow.heading(1.0,0.0).mul(0.95)
+            w.camera.eye = w.camera.eye.add(aside)
+            w.camera.target = w.camera.target.add(aside)
+            subtitles.tick(KEEPER_DT,w.camera)
+            let now = keeper_scene(y,shot.scene)
+            if now is .Some(age) { if skip == 0 && age >= shot.at && (shot.scene is .Hunt | .Pinned || yard_clear(w,w.camera.eye,keeper_cage_at(y.keeper,w),0.6)) { found = true; break } } else if was && skip > 0 { skip -= 1 }
+            was = now is .Some(_)
+        }
+        if !found { fail vena.EngineError { message: "Nothing to see for ${shot.name}" } }
+        let dark = y.keeper.intent.dark
+        w.sun = vena.Sun { direction: v(-0.55,0.42,0.45), light: v(3.6,2.7,1.9).mul(1.0-0.90*dark), shadow_distance: 50.0 }
+        w.environment = vena.Environment { horizon: vena.srgb(0xd8b99a).mul(1.0-0.84*dark), zenith: vena.srgb(0x5f7388).mul(1.0-0.84*dark), ground: vena.srgb(0x6a6250).mul(1.0-0.84*dark), ambient: 0.50*(1.0-0.55*dark), fog: 0.004 }
+        for n in 0..bulbs.len() { if y.lamps[n].lit {
+            relight(mut w,lamps[n],0xffb45e,5.0)
+            let _ = w.lights.edit(bulbs[n]) { l => l = vena.PointLight { light: vena.srgb(0xffa552).mul(26.0), range: 11.0 } }
+        } }
+        let tip = y.acting.tip(w)
+        let _ = w.transforms.edit(staff) { t => t.translation = tip }
+        let screen = vena.Settings {}.screen(width.to_f32()/height.to_f32())
+        screen.begin(mut w.hud)
+        let camera = w.camera
+        subtitles.draw(mut w.hud,screen,camera)
+        let png = vena.snapshot(mut w,width,height)?
+        std.sys.Fs.write_atomic("$folder/${shot.name}.png",png)?
+        out.push("${shot.name}: ${bout_line(y)}")
+    }
+    out
+}
