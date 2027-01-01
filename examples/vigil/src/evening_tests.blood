@@ -383,10 +383,9 @@ test "the first run teaches every control by its use, on the device in hand" {
                 if !key.is_empty() && !said.contains(line) { said.push(line) }
             }
             let look = labels(app.game.actions,device).look
-            for (k,text) in [("","Look around"),("use","Light the lamp"),("jump","Jump"),("use","Pull the lever"),
+            for (k,text) in [("use","Light the lamp"),("jump","Jump"),("use","Pull the lever"),
                 ("aim","Hold to aim"),("attack","Cast"),("attack","Swing"),("use","Light the fire")] {
-                let key = if k.is_empty() { look.clone() } else { app.game.actions.label(k,device) }
-                assert said.contains("$key: $text")
+                assert said.contains("${app.game.actions.label(k,device)}: $text")
             }
             assert said[0] == "$look: Look around"
             // The autopilot runs before anybody has to tell it, and keeps out of sight.
