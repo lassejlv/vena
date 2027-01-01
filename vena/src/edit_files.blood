@@ -58,7 +58,8 @@ priv fn edit_keep(mut ed: Editor, now: bool) needs { std.sys.Fs } {
     ed.kept_at = ed.ui.clock
     let text = ed.session.encode() catch { EngineError {..} => return }
     let whole = std.json.encode(EditRecovery {path:ed.path.clone(),level:text})
-    std.sys.Fs.make_dir_all(level_folder(ed.recovery)) catch { std.sys.IoError {..} => {} }
+    // Without the folder the write below fails, and says so.
+    let _ = try std.sys.Fs.make_dir_all(level_folder(ed.recovery))
     std.sys.Fs.write_atomic(ed.recovery,whole) catch {
         e => {
             edit_tell(mut ed,"Unsaved work cannot be kept: $e",true)
@@ -71,7 +72,7 @@ priv fn edit_keep(mut ed: Editor, now: bool) needs { std.sys.Fs } {
 /// Write the level to its file. Nothing is written over a change that the person has not seen.
 priv fn edit_save(mut ed: Editor, over: bool) needs { std.sys.Fs } {
     let there = std.sys.Fs.exists(ed.path) ?? false
-    let found = if there { edit_file_text(ed.path) catch { EngineError {..} => "" } } else { "" }
+    let found = if there { edit_file_text(ed.path) ?? "" } else { "" }
     if !over && found != ed.session.text {
         ed.question = .Changed {text:found}
         return

@@ -52,6 +52,8 @@ priv fn edit_ground_fill(mut hud: Hud, v: Vec4, width: f32, height: f32) {
     }
 }
 
+priv fn edit_add_spot() -> Vec4 { v4(EDIT_LEFT-68.0,EDIT_TOP+EDIT_ROW+EDIT_GAP,60.0,EDIT_ROW) }
+
 priv fn edit_left(mut ed: Editor, mut hud: Hud) {
     let name = std.path.file_name(ed.path) catch { std.NotFound {} => ed.path.clone() }
     let state = if ed.session.dirty() { "Not saved" } else { "Saved" }
@@ -64,7 +66,7 @@ priv fn edit_left(mut ed: Editor, mut hud: Hud) {
     let y = EDIT_TOP+EDIT_ROW+EDIT_GAP
     let add = EditRef {section:"ui",path:"add"}
     ui_field(mut ed.ui,mut hud,v4(8.0,y,EDIT_LEFT-16.0-64.0,EDIT_ROW),EditRef {section:"ui",path:"search"},ed.search,.Any,"Search")
-    let under = v4(EDIT_LEFT-68.0,y,60.0,EDIT_ROW)
+    let under = edit_add_spot()
     if ui_button(mut ed.ui,mut hud,under,"add",label:"Add",look:.Filled,tip:"Add something   A") { ed.ui.events.push(.Choose {at:add,under}) }
     y += EDIT_ROW+EDIT_GAP
     let foot = edit_left_foot(mut ed,mut hud)
@@ -104,7 +106,7 @@ priv fn edit_object_list(mut ed: Editor, mut hud: Hud, y: f32, foot: f32) {
     }
     edit_scroll(mut ed.list_top,ed.ui,v4(0.0,y,EDIT_LEFT,foot-y),count,most)
     if count == 0 {
-        ui_say(mut ed.ui,mut hud,v4(16.0,y,EDIT_LEFT-32.0,EDIT_ROW),if ed.search.is_empty() { "Nothing here yet. Add a box to begin" } else { "Nothing called that" },EditInk {opacity:EDIT_FAINT})
+        ui_say(mut ed.ui,mut hud,v4(16.0,y,EDIT_LEFT-32.0,EDIT_ROW),if ed.search.is_empty() { "Empty. Add a box to begin" } else { "Nothing called that" },EditInk {opacity:EDIT_FAINT})
         return
     }
     for k in 0..std.num.min(most,count-ed.list_top) {

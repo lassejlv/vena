@@ -135,7 +135,7 @@ priv fn edit_record(mut s: EditSession, label: str, move doc: Scene, move view: 
     let step = edit_step(label,s.doc,doc,s.view,view)
     s.steps.truncate(s.done)
     s.steps.push(move step)
-    if s.steps.len() > EDIT_STEPS { let _ = s.steps.remove(0) catch { _ => return } }
+    if s.steps.len() > EDIT_STEPS { let _ = s.steps.remove(0) catch { std.NotFound {} => return } }
     s.done = s.steps.len()
     if s.doc != doc { s.revision += 1 }
     s.doc = move doc
@@ -237,7 +237,7 @@ pub fn EditSession.redo(mut s: EditSession) -> Option<str> {
 pub fn EditSession.pick(mut s: EditSession, id: str, more: bool) {
     let at = s.view.picked.find_index { p => p == id }
     if !more { s.view.picked.clear() }
-    if at is .Some(i) && more { let _ = s.view.picked.remove(i) catch { _ => return } } else { s.view.picked.push(id.clone()) }
+    if at is .Some(i) && more { let _ = s.view.picked.remove(i) catch { std.NotFound {} => return } } else { s.view.picked.push(id.clone()) }
 }
 pub fn EditSession.leader(s: EditSession) -> Option<u64> {
     if s.view.picked.is_empty() { return .None }

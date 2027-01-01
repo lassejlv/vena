@@ -268,7 +268,7 @@ priv fn edit_floor(mut ed: Editor, mut w: World) {
             }
         }
         let mesh = w.assets.add_mesh(move m)
-        let ink = w.assets.add_material(Material {color:Vec3 {},emission:splat(0.5),roughness:1.0,double_sided:true,opacity:0.3,blend:.Alpha})
+        let ink = w.assets.add_material(Material {color:Vec3 {},emission:splat(0.45),roughness:1.0,double_sided:true,opacity:0.18,blend:.Alpha})
         let e = w.spawn_mesh(mesh,ink)
         let _ = w.renderables.edit(e) { r => r.casts_shadow = false }
         ed.floor = .Some(e)
@@ -300,17 +300,10 @@ priv fn edit_shortcuts(mut ed: Editor, flying: bool) {
         else if i.just_pressed(.Backspace) { "remove" } else if i.just_pressed(.Escape) { "none" } else { "" }
     if !act.is_empty() { ed.ui.events.push(.Do(act)) }
     if !control && i.just_pressed(.A) {
-        let under = if ui_spot(ed.ui,"add") is .Some(r) { r } else { v4(EDIT_LEFT,EDIT_TOP,10.0,10.0) }
-        ed.ui.events.push(.Choose {at:EditRef {section:"ui",path:"add"},under})
+        ed.ui.events.push(.Choose {at:EditRef {section:"ui",path:"add"},under:edit_add_spot()})
     }
     if !control && i.just_pressed(.Slash) { ui_type(mut ed.ui,EditRef {section:"ui",path:"search"},ed.search,.Any) }
 }
-/// Where something was drawn, by its name.
-priv fn ui_spot(ui: EditUi, name: str) -> Option<Vec4> {
-    for (n,r) in ui.spots { if n == name { return .Some(r) } }
-    .None
-}
-
 /// Arrow keys move what is picked by one step of the grid.
 priv fn edit_nudge(mut ed: Editor, mut w: World, flying: bool) needs { std.sys.Fs } {
     let i = ed.ui.input
@@ -335,7 +328,7 @@ priv fn edit_foot(mut ed: Editor, mut hud: Hud) {
     let hint = if ed.flying { "W A S D  fly     E Q  up and down     Shift  faster     Wheel  ${ui_number(edit_round(ed.camera.speed,10.0))} m/s" }
         else if ed.pull is .Some(_) { "Ctrl  without steps     Esc  put it back" }
         else if ed.ui.typing is .Some(_) { "Enter  done     Tab  next     Esc  leave it as it was" }
-        else if !ed.session.view.picked.is_empty() { "F  look at it     Ctrl D  copy     Backspace  remove     H  hide     L  lock     Arrows  move a step" }
+        else if ed.asset is .None && !ed.session.view.picked.is_empty() { "F  look at it     Ctrl D  copy     Backspace  remove     H  hide     L  lock     Arrows  move a step" }
         else { "Right button  look, and fly with W A S D     Click  pick     Drag  pick several     A  add     F  see it all" }
     let wide = ui_width(mut ed.ui,hud,hint,13.0)+28.0
     let x = v.x+12.0

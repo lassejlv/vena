@@ -13,6 +13,7 @@ pub struct EditKit<H> {
     escape: bool = true,
 }
 
+@derive(Copy)
 pub struct EditWindow { width: u64 = 1440, height: u64 = 900, quality: Quality = .High, frame_limit: u64 = 0 }
 
 /// What the window holds while it edits. A game that plays is kept beside it.

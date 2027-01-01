@@ -31,6 +31,12 @@ priv fn Bench.press(mut b: Bench) needs { std.sys.Fs } {
     b.input.set(.MouseLeft,false)
     b.turn(2)
 }
+/// Where something was drawn, by its name.
+priv fn ui_spot(ui: EditUi, name: str) -> Option<Vec4> {
+    for (n,r) in ui.spots { if n == name { return .Some(r) } }
+    .None
+}
+
 /// Click something by its name.
 priv fn Bench.click(mut b: Bench, name: str) -> bool needs { std.sys.Fs } {
     b.turn(1)
@@ -181,8 +187,7 @@ test "a level is built from nothing with the pointer and the keys, saved and ope
         assert b.fill("objects/box/id","floor") && b.fill("objects/floor/scale.x","8") && b.fill("objects/floor/scale.z","8")
         let floor = b.object("floor")
         assert floor.scale == .Some(v3(8.0,1.0,8.0))
-        // Typing a scale leaves the body alone. Fitting it takes two clicks.
-        assert b.click("part.del.body") && b.click("part.add.body")
+        // The collider goes along, whether the size is typed or pulled.
         assert b.object("floor").body is .Some(body) && body.half == v3(4.0,0.5,4.0)
         // A ball with a role, on top of what the middle of the view shows.
         b.key(.A)
@@ -320,6 +325,14 @@ test "fields refuse what the engine refuses, and nothing changes" {
             assert b.ed.note_bad && b.ed.note.contains(why)
             assert b.ed.session.encode()? == before && b.ed.session.done == 0
         }
+        // Tab goes on to the next field of the same object, also when it was its name that changed.
+        let _ = b.click("row/b")
+        let _ = b.click("objects/b/id")
+        for k in [Key.C,.Tab,.Seven,.Return] { b.key(k) }
+        assert b.object("c").position.x == 7.0
+        b.key(.Z,[.Control])
+        b.key(.Z,[.Control])
+        let _ = b.click("row/a")
         // A name that changes changes where it is used.
         let _ = edit_act(mut b.ed,mut b.w,"Aim",{ doc, _view => doc.objects[1].target = "a" })
         assert b.fill("objects/a/id","first")

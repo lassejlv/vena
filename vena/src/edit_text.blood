@@ -117,8 +117,8 @@ priv fn edit_merge(text: str, s: EditSpan, old: std.json.Value, new: std.json.Va
         if old.get_view(key) is .Some(before) && before == next { continue }
         let at = if last is .Some(k) { k+1 } else { 0 }
         let body = if key == "body" { compact_object(next,bodies,.Null) } else { next.encode() }
-        pieces.insert(at,EditPiece {lead:if at == 0 { "" } else { gap.clone() },name:"${std.json.encode(key)}: ",body}) catch { _ => continue }
-        have.insert(at,key.clone()) catch { _ => continue }
+        let _ = try pieces.insert(at,EditPiece {lead:if at == 0 { "" } else { gap.clone() },name:"${std.json.encode(key)}: ",body})
+        let _ = try have.insert(at,key.clone())
         last = .Some(at)
     }
     edit_join(pieces,"{","}",edit_end(text,s))

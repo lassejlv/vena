@@ -179,7 +179,9 @@ priv fn edit_duplicate(mut doc: Scene, ids: [str]) -> Vec<str> {
     for o in move copies { next.push(move o) }
     for i in at..doc.objects.len() { next.push(doc.objects[i].clone()) }
     doc.objects = move next
-    [names.lookup(id) ?? "" for id in ids if names.contains(id)]
+    let out: Vec<str> = []
+    for id in ids { if names.get_view(id) is .Some(copy) { out.push(copy.to_owned()) } }
+    out
 }
 
 /// Hang an object on another one, or on nothing, without moving it in the world.

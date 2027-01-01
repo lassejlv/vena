@@ -364,7 +364,7 @@ priv fn ui_popup(mut ui: EditUi, mut hud: Hud) {
         pop.options.push(EditOption {value:pop.query.clone(),label:"Use “${pop.query}”"})
         found.push(own)
     }
-    let width = pop.under.z.max(220.0)
+    let width = pop.under.z.max(264.0)
     let head = if searches { EDIT_ROW+4.0 } else { 0.0 }
     let most = std.num.min(found.len(),14)
     let tall = head+most.to_f32()*EDIT_ROW+8.0+(if found.is_empty() { EDIT_ROW } else { 0.0 })
@@ -375,6 +375,8 @@ priv fn ui_popup(mut ui: EditUi, mut hud: Hud) {
     if searches {
         let asks = if pop.free { "Type a new one, or to search" } else { "Type to search" }
         let r = v4(x+14.0,y+4.0,width-28.0,EDIT_ROW)
+        hud.rect(x+4.0,y+4.0,width-8.0,EDIT_ROW,color:splat(1.0),opacity:0.05,radius:8.0)
+        hud.rect(r.x+ui_width(mut ui,hud,pop.query,EDIT_TEXT).min(r.z)+(if pop.query.is_empty() { -4.0 } else { 1.0 }),y+12.0,1.5,EDIT_ROW-16.0,color:splat(1.0))
         ui_say(mut ui,mut hud,r,if pop.query.is_empty() { asks } else { pop.query },EditInk {opacity:if pop.query.is_empty() { EDIT_FAINT } else { EDIT_STRONG }})
     }
     let step = if input.just_pressed(.Down) { 1i64 } else if input.just_pressed(.Up) { -1 } else { 0 }
@@ -398,7 +400,8 @@ priv fn ui_popup(mut ui: EditUi, mut hud: Hud) {
         if over && (input.dx != 0.0 || input.dy != 0.0) { pop.row = pop.top+k }
         if pop.top+k == pop.row { hud.rect(r.x,r.y,r.z,r.w,color:splat(1.0),opacity:0.08,radius:8.0) }
         ui_say(mut ui,mut hud,v4(r.x+10.0,r.y,r.z-20.0,r.w),o.label,EditInk {opacity:EDIT_STRONG})
-        if !o.note.is_empty() { ui_say(mut ui,mut hud,v4(r.x+r.z*0.45,r.y,r.z*0.55-10.0,r.w),o.note,EditInk {opacity:EDIT_FAINT,align:.Right}) }
+        let wide = ui_width(mut ui,hud,o.label,EDIT_TEXT).min(r.z-20.0)
+        if !o.note.is_empty() { ui_say(mut ui,mut hud,v4(r.x+wide+22.0,r.y,(r.z-wide-32.0).max(0.0),r.w),o.note,EditInk {opacity:EDIT_FAINT,align:.Right}) }
         if over && ui.press && !fresh { chosen = .Some(i) }
     }
     if chosen is .Some(i) {

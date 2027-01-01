@@ -279,10 +279,10 @@ priv fn edit_with_value(s: EditSession, ids: [str], at: EditRef, text: str) -> (
     for id in ids { edit_write(mut doc,mut view,EditRef {section:at.section.clone(),id:id.clone(),path:at.path.clone()},text)? }
     (move doc,move view)
 }
-priv fn edit_with_object(s: EditSession, what: str) -> (Scene,EditView) fails { EngineError } {
+priv fn edit_with_object(s: EditSession, what: str) -> (Scene,EditView) {
     let doc = s.doc.clone()
     let view = s.view.clone()
-    view.picked = [edit_new_object(mut doc,what)?]
+    view.picked = [edit_new_object(mut doc,what)]
     (move doc,move view)
 }
 
@@ -333,6 +333,9 @@ priv fn edit_set(mut ed: Editor, mut w: World, at: EditRef, text: str, aspect: f
     let word = if now.path == "id" { "name" } else { std.text.replace(now.path,"."," ") }
     let next = try edit_with_value(ed.session,all,now,text)
     let ok = edit_adopt(mut ed,mut w,"Change the $word of ${if what.is_empty() { "the level" } else { what }}",move next)
+    if ok && at.path == "id" && ed.ui.typing is .Some(t) && t.at.section == at.section && t.at.id == at.id {
+        ed.ui.typing = .Some(EditTyping {at:EditRef {section:at.section.clone(),id:text.trim(),path:t.at.path.clone()},..t.clone()})
+    }
     if ok && at.path == "id" && ed.asset is .Some(a) && a.id == at.id { ed.asset = .Some(EditRef {section:at.section.clone(),id:text.trim(),path:""}) }
 }
 
@@ -347,8 +350,8 @@ priv fn edit_add(mut ed: Editor, mut w: World, what: str, aspect: f32) needs { s
         if !name.is_empty() { ed.asset = .Some(EditRef {section:if kind == "material" { "materials" } else if kind == "area" { "areas" } else { "meshes" },id:name,path:""}) }
         return
     }
-    let next = try edit_with_object(ed.session,what)
-    let done = edit_adopt(mut ed,mut w,"Add an object",move next)
+    let next = edit_with_object(ed.session,what)
+    let done = edit_adopt(mut ed,mut w,"Add an object",.Ok(move next))
     if !done { return }
     ed.asset = .None
     // Now that its size is known, stand it on what is there. This belongs to the same step.
@@ -378,7 +381,7 @@ priv fn edit_new_asset(mut doc: Scene, kind: str, at: Vec3) -> str {
     id
 }
 
-priv fn edit_new_object(mut doc: Scene, what: str) -> str fails { EngineError } {
+priv fn edit_new_object(mut doc: Scene, what: str) -> str {
     let taken = edit_ids(doc)
     let cut = std.text.find(what,"/") catch { std.NotFound {} => what.len() }
     let (kind,name) = (what[..cut].clone(),if cut < what.len() { what[cut+1..].clone() } else { "" })

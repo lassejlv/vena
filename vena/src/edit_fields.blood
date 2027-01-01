@@ -59,7 +59,7 @@ priv fn edit_read(doc: Scene, at: EditRef) -> str {
 priv fn edit_read_text(text: str, path: str) -> str {
     let .Some((from,to)) = edit_dig(text,path) else { return "" }
     let raw: view str = text[from..to]
-    if raw.starts_with("\"") { return std.json.decode<str>(raw) catch { std.json.Bad {..} => "" } }
+    if raw.starts_with("\"") { return std.json.decode<str>(raw) ?? "" }
     if raw.ends_with(".0") { raw[..raw.len()-2].clone() } else { raw.to_owned() }
 }
 priv fn edit_axis(path: str) -> u64 { if path.ends_with(".x") { 0 } else if path.ends_with(".y") { 1 } else { 2 } }
@@ -78,7 +78,10 @@ priv fn edit_literal(at: EditRef, text: str, now: str) -> str fails { EngineErro
     }
     if now == "true" || now == "false" { return if text == "true" { "true" } else { "false" } }
     if !now.is_empty() && !now.starts_with("\"") { return std.json.encode(edit_number(at,text)?) }
-    std.json.encode(text.trim())
+    // A color may be typed without its sign.
+    let word = text.trim()
+    if now.starts_with("\"#") && word.len() == 6 && !word.starts_with("#") { return std.json.encode("#$word") }
+    std.json.encode(word)
 }
 
 priv fn edit_set_text(at: EditRef, record: str, text: str) -> str fails { EngineError } {
@@ -144,6 +147,12 @@ priv fn edit_write_object(mut doc: Scene, i: u64, at: EditRef, text: str) fails 
     let next = edit_decoded<SceneObject>(at,edit_set_text(at,record,text)?)?
     let was = doc.objects[i].scale
     next.scale = if was is .None && next.pose().scale == splat(1.0) { .None } else { .Some(next.pose().scale) }
+    // A collider does not follow the scale by itself, here as little as on a handle.
+    let old = doc.objects[i].pose().scale
+    let grown = next.pose().scale
+    if at.path.starts_with("scale.") && old != grown && next.body is .Some(b) {
+        next.body = .Some(edit_body_scaled(b,v3(grown.x/old.x,grown.y/old.y,grown.z/old.z).abs()))
+    }
     // A mesh and a prefab exclude each other, and a mesh needs a material.
     if at.path == "mesh" {
         next.prefab = ""
