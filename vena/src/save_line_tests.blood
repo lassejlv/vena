@@ -1,0 +1,131 @@
+namespace vena
+
+priv const SHELF: str = "/data/Vena/vigil/saves"
+priv fn keep(_version: u64, _body: str) -> Option<str> { .None }
+
+priv shareable service FrameCount { fn add(frames: u64) ; fn seen() -> u64 }
+priv layer FrameCounter: FrameCount {
+    let count: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    fn add(frames: u64) { let _ = count.fetch_add(frames,.AcqRel) }
+    fn seen() -> u64 { count.load(.Acquire) }
+}
+priv const CLOSED: u64 = 1000000000
+
+/// A disk that does nothing until the game has run another sixty frames.
+priv layer SlowDisk: std.sys.Fs needs { std.sys.Fs, FrameCount } {
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        let until = FrameCount.seen()+60
+        while FrameCount.seen() < until && FrameCount.seen() < CLOSED {}
+        std.sys.Fs.rename_os(from,to)?
+    }
+    ..
+}
+
+priv struct Walk { steps: u64 = 0, saving: bool }
+priv fn walk(mut w: World, mut g: Walk, _f: Frame) {
+    g.steps += 1
+    if g.saving && g.steps%10 == 0 { w.saves.put(SaveSlot { folder: SHELF, stem: "slot-one" },1,"step ${g.steps}") }
+}
+priv fn walker(saving: bool) -> App<Walk> {
+    let app = App.new(Walk { saving })
+    app.add_system(.FixedUpdate,walk)
+    app
+}
+
+priv fn steps_without_saving(frames: u64) -> u64 {
+    let app = walker(false)
+    for _i in 0..frames { app.step(1.0/60.0) }
+    app.game.steps
+}
+
+/// A game that saves every ten ticks, and how many frames passed during a save.
+priv fn play_slowly(frames: u64) -> (App<Walk>, u64) needs { std.sys.Fs, std.tasks.Tasks, FrameCount } {
+    let app = walker(true)
+    let carried: u64 = 0
+    let jobs = save_jobs()
+    let news = save_news()
+    scope {
+        let writer = fork { save_writer(jobs,news,SHELF) }
+        for _i in 0..frames {
+            app.step(1.0/60.0)
+            if app.world.saves.busy() { carried += 1 }
+            save_serve(mut app.world.saves,jobs,news)
+            FrameCount.add(1)
+        }
+        // The window is closed, and the disk no longer waits for frames.
+        FrameCount.add(CLOSED)
+        std.sync.Channel.close(jobs)
+        writer.join_ok()
+    }
+    save_finish(mut app.world.saves,news)
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move news)
+    (app,carried)
+}
+
+test "the game keeps its pace while a slow disk works, and the newest save lands" {
+    provide { std.sys.MemFs, FrameCounter } {
+        provide { SlowDisk, std.tasks.PoolTasks } {
+            let (app,carried) = play_slowly(1200)
+            assert app.game.steps == steps_without_saving(1200) && carried > 600
+            assert !app.world.saves.busy() && app.world.saves.problem.is_empty() && app.world.saves.stored >= 2
+            assert SaveSlot.at(SHELF,"one")?.read(1,keep) == .Loaded("step ${app.game.steps-app.game.steps%10}")
+        }
+    }
+}
+
+test "a second copy of the game is told at once and never writes" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = SaveSlot.at(SHELF,"one")?
+        s.write(1,"first")?
+        let first = save_lock(SHELF)?
+        defer save_unlock(move first)
+        let app = walker(true)
+        let jobs = save_jobs()
+        let news = save_news()
+        scope {
+            let writer = fork { save_writer(jobs,news,SHELF) }
+            while app.world.saves.problem.is_empty() { save_serve(mut app.world.saves,jobs,news) }
+            for _i in 0..100 {
+                app.step(1.0/60.0)
+                save_serve(mut app.world.saves,jobs,news)
+            }
+            std.sync.Channel.close(jobs)
+            writer.join_ok()
+        }
+        save_finish(mut app.world.saves,news)
+        std.sync.Channel.release(move jobs)
+        std.sync.Channel.release(move news)
+        assert app.world.saves.problem == SAVE_BUSY && app.world.saves.stored == 0 && s.read(1,keep) == .Loaded("first")
+    }
+}
+
+test "without a host the desk settles on request, newest first wins, in order with a clear" {
+    provide { std.sys.MemFs } {
+        let s = SaveSlot.at(SHELF,"one")?
+        let t = SaveSlot.at(SHELF,"two")?
+        let d = SaveDesk {}
+        d.put(s,1,"a")
+        d.put(t,1,"b")
+        d.put(s,1,"c")
+        assert d.busy() && s.read(1,keep) == .Empty
+        d.settle()
+        assert !d.busy() && d.stored == 2 && s.read(1,keep) == .Loaded("c") && t.read(1,keep) == .Loaded("b")
+        d.put(t,1,"d")
+        d.clear(t)
+        d.settle()
+        assert t.read(1,keep) == .Empty && s.info() is .Some(info) && info.saves == 1
+        // A save that failed is tried again, and the trouble is over once it lands.
+        std.sys.Fs.remove_tree(SHELF)?
+        std.sys.Fs.write_atomic(SHELF,"in the way")?
+        d.put(s,1,"e")
+        d.settle()
+        assert d.problem.starts_with("The save folder is missing") && !d.busy()
+        // Another slot that lands does not hide it.
+        desk_hear(mut d,SaveNews { job: .Some(SaveJob { slot: t, body: .Some("f") }), problem: "" })
+        assert !d.problem.is_empty()
+        std.sys.Fs.remove(SHELF)?
+        d.settle()
+        assert d.problem.is_empty() && s.read(1,keep) == .Loaded("e")
+    }
+}

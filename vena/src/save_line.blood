@@ -1,0 +1,137 @@
+namespace vena
+
+priv struct SaveJob { slot: SaveSlot, version: u64 = 0, body: Option<str>, note: str = "" }
+/// Without a job, it is about saving as a whole.
+priv struct SaveNews { job: Option<SaveJob>, problem: str }
+
+/// Where a running game leaves its saves. Handing one over is only a copy in
+/// memory, so a system may do it in any tick. The host carries it to a thread
+/// of its own between two frames, and no frame waits for the disk.
+pub struct SaveDesk {
+    priv waiting: Vec<SaveJob> = [],
+    /// Saves that failed, tried again when the game ends.
+    priv failed: Vec<SaveJob> = [],
+    priv flying: bool = false,
+    /// One sentence for the player while the newest save of any slot could not be stored, else empty.
+    problem: str = "",
+    /// How many saves reached the disk since the game started.
+    stored: u64 = 0,
+}
+
+/// Saves `body` soon. Only the newest save of each slot waits, so a game may
+/// call this as often as it likes.
+pub fn SaveDesk.put(mut d: SaveDesk, slot: SaveSlot, version: u64, body: str, note: str = "") {
+    desk_queue(mut d,SaveJob { slot: slot.clone(), version, body: .Some(body.clone()), note: note.clone() })
+}
+
+/// Empties a slot, in order with the saves around it.
+pub fn SaveDesk.clear(mut d: SaveDesk, slot: SaveSlot) { desk_queue(mut d,SaveJob { slot: slot.clone(), body: .None }) }
+
+/// Something is still on its way to the disk.
+pub fn SaveDesk.busy(d: SaveDesk) -> bool { d.flying || !d.waiting.is_empty() }
+
+priv fn same_slot(a: SaveSlot, b: SaveSlot) -> bool { a.folder == b.folder && a.stem == b.stem }
+
+priv fn desk_queue(mut d: SaveDesk, move job: SaveJob) {
+    d.waiting = [w.clone() for w in d.waiting if !same_slot(w.slot,job.slot)]
+    d.failed = [w.clone() for w in d.failed if !same_slot(w.slot,job.slot)]
+    d.waiting.push(move job)
+}
+
+priv fn desk_hear(mut d: SaveDesk, news: SaveNews) {
+    if !news.problem.is_empty() || d.failed.is_empty() { d.problem = news.problem.clone() }
+    let .Some(job) = news.job else { return }
+    d.flying = false
+    if news.problem.is_empty() { d.stored += 1 }
+    else if !(d.waiting.any { w => same_slot(w.slot,job.slot) }) { d.failed.push(job.clone()) }
+}
+
+/// Writes everything that waits, here and now. For a game without a window,
+/// such as a test, and for a game that has its own loop and is about to end.
+pub fn SaveDesk.settle(mut d: SaveDesk) needs { std.sys.Fs } {
+    let jobs = d.failed.clone()
+    for job in d.waiting { jobs.push(job.clone()) }
+    d.failed = []
+    d.waiting = []
+    for job in jobs { desk_hear(mut d,SaveNews { job: .Some(job.clone()), problem: save_run(job,false) }) }
+}
+
+/// Does one job and says what went wrong, if anything.
+priv fn save_run(job: SaveJob, held: bool) -> str needs { std.sys.Fs } {
+    try {
+        match job.body {
+            .Some(body) => if held { save_ready(job.slot.folder)?; save_store(job.slot,job.version,body,job.note)? }
+                else { job.slot.write(job.version,body,job.note)? },
+            .None => if held { save_drop(job.slot)? } else { job.slot.clear()? },
+        }
+        ""
+    } catch { EngineError { message } => message.clone() }
+}
+
+priv fn save_hold(folder: str, mut problem: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs } {
+    try {
+        save_ready(folder)?
+        save_lock(folder)?
+    } catch {
+        EngineError { message } => {
+            problem = message.clone()
+            .None
+        },
+    }
+}
+
+priv fn save_jobs() -> std.sync.Channel<SaveJob> { std.sync.Channel.new(1) }
+priv fn save_news() -> std.sync.Channel<SaveNews> { std.sync.Channel.new(8) }
+
+/// The thread beside the game. It holds the folder's lock for as long as the
+/// game runs, so a second copy of the game is told that it cannot save.
+priv fn save_writer(jobs: std.sync.Channel<SaveJob>, news: std.sync.Channel<SaveNews>, folder: str) needs { std.sys.Fs } {
+    let busy = ""
+    let lock = save_hold(folder,mut busy)
+    defer save_unlock(move lock)
+    let refused = busy == SAVE_BUSY
+    if refused { let _ = news.send(SaveNews { job: .None, problem: busy.clone() }) }
+    while (try jobs.recv()) is .Ok(job) {
+        let problem = if refused { busy.clone() } else { save_run(job,lock is .Some(_) && job.slot.folder == folder) }
+        let _ = news.send(SaveNews { job: .Some(job), problem })
+    }
+}
+
+/// Between two frames: hear what the thread did and hand it the next job.
+priv fn save_serve(mut d: SaveDesk, jobs: std.sync.Channel<SaveJob>, news: std.sync.Channel<SaveNews>) {
+    while news.try_recv() is .Ok(heard) { desk_hear(mut d,heard) }
+    if d.flying || d.waiting.is_empty() { return }
+    let job = d.waiting.remove(0) catch { std.NotFound {} => return }
+    d.flying = jobs.try_send(job) is .Ok(_)
+}
+
+/// run_live for a game that saves. What the game puts in World.saves is written
+/// beside it, into slots of `folder`. When the window closes, what still waits
+/// is written before this returns. The game provides std.tasks.PoolTasks and has
+/// .Scheduler in its caps.
+pub fn run_saving<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<EngineError>, folder: str, options: Window)
+    needs { Platform, std.sys.Fs, std.tasks.Tasks } fails { EngineError } {
+    let keys = options.level_keys
+    let jobs = save_jobs()
+    let news = save_news()
+    let result: Result<(), EngineError> = .Ok(())
+    scope {
+        let writer = fork { save_writer(jobs,news,folder) }
+        result = try run_host(mut app,options) { a, input =>
+            scene_frame(mut a.world,rules,input,keys,std.perf.now_ns())
+            save_serve(mut a.world.saves,jobs,news)
+        }
+        std.sync.Channel.close(jobs)
+        writer.join_ok()
+    }
+    save_finish(mut app.world.saves,news)
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move news)
+    result?
+}
+
+/// Everything that is left, after the thread has ended.
+priv fn save_finish(mut d: SaveDesk, news: std.sync.Channel<SaveNews>) needs { std.sys.Fs } {
+    while news.try_recv() is .Ok(heard) { desk_hear(mut d,heard) }
+    if d.problem != SAVE_BUSY { d.settle() }
+}
