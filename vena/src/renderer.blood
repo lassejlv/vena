@@ -58,6 +58,8 @@ priv struct Renderer {
     identity: u64 = 0, generation: u64 = 0, base_meshes: u64 = 0, base_images: u64 = 0,
     meshes: Vec<MeshBuffers> = [],
     color_maps: Vec<u64> = [], data_maps: Vec<u64> = [],
+    // A level on its way in, see frame/level_uploads.blood, and the asset bytes of this frame.
+    incoming: Incoming = Incoming {}, sent: u64 = 0,
     // Written every frame.
     instances: Stream = Stream {}, palette: Stream = Stream {}, lamps: Stream = Stream {}, cells: Stream = Stream {}, cell_rows: Stream = Stream {}, hud: Stream = Stream {},
     quads: Vec<HudQuad> = [], glyphs: GlyphCache = new_glyphs(), atlas: u64 = 0,
@@ -141,6 +143,7 @@ priv fn supported_samples(g: Gfx, wanted: u64) -> u64 needs { Platform } {
 }
 
 priv fn stop_renderer(mut r: Renderer) needs { Platform } {
+    free_incoming(mut r)
     for m in r.meshes { free_mesh(r.gfx,m) }
     for id in r.color_maps { gfx_free_texture(r.gfx,id) }
     for id in r.data_maps { gfx_free_texture(r.gfx,id) }
@@ -173,6 +176,7 @@ priv fn draw_frame(mut r: Renderer, mut w: World, mut plan: RenderPlan, output: 
     w.fresh_view = false
     resize_images(mut r,width,height)?
     upload_assets(mut r,w.assets)?
+    send_level(mut r,mut w)
     ready_shadows(mut r,w.assets,plan)?
     ready_list(mut r,w.assets,plan.color,.Surface)?
     ready_motion(mut r,plan)?

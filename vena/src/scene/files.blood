@@ -28,6 +28,8 @@ priv struct SceneFiles {
     watched: Vec<Watched> = [],
     /// A change was read while another file was still being written.
     pending: bool = false,
+    /// Changes whenever something other than a poll replaces the list.
+    epoch: u64 = 0,
 }
 
 priv fn file_stamp(path: str) -> FileStamp needs { std.sys.Fs } {
@@ -69,7 +71,8 @@ priv fn scene_files(path: str, a: Scene, b: Option<view Scene>) -> Vec<str> {
 }
 
 priv fn add_assets(mut paths: Vec<str>, folder: str, doc: Scene) {
-    for m in doc.materials { if !m.texture.is_empty() { paths.push(std.path.join(folder,m.texture)) } }
+    for m in doc.materials { for (_field,path) in material_images(m) { if !path.is_empty() { paths.push(std.path.join(folder,path)) } } }
+    for a in doc.areas { if !a.panorama.is_empty() { paths.push(std.path.join(folder,a.panorama)) } }
     for p in doc.prefabs { paths.push(std.path.join(folder,p.path)) }
 }
 
@@ -110,10 +113,12 @@ priv fn prepare_scene(mut w: World, path: str, move doc: Scene, rules: fn(Scene)
         watch_files(mut w.scene.files,paths)
     }
     let (names,bodies) = check_scene(doc,rules)?
-    let sources = read_sources(doc,level_folder(path))?
+    let gauge = new_gauge()
+    let sources = read_sources(doc,level_folder(path),gauge)?
     let reuse = w.scene.mounted is .Some(m) && same_catalog(m.doc,doc) && same_content(m.dependencies,sources.dependencies)
     let published: Option<Published> = .None
-    if !reuse { published = .Some(prepare_bank(doc,names,sources)?) }
+    let none: Map<str,DecodedImage> = Map.new()
+    if !reuse { published = .Some(prepare_bank(doc,names,sources,mut none,gauge)?) }
     let SourceSet {dependencies,..} = move sources
     StagedScene {doc:move doc,names:move names,bodies:move bodies,dependencies:move dependencies,published:move published}
 }
@@ -137,11 +142,9 @@ pub fn World.load_scene(mut w: World, file: str, rules: fn(Scene) -> Option<Engi
         watch_files(mut watch,scene_files(path,doc,.None))
         watch.watched[0].mark = .Some(mark)
         let next = prepare_scene(mut w,path,move doc,rules,false)?
+        drop_load(mut w)
         commit_scene(mut w,move next,.Replace)
-        w.scene.files.path = path.clone()
-        w.scene.files.watched = move watch.watched
-        w.scene.files.pending = false
-        settle_files(mut w.scene.files,.Some(mark))
+        follow_files(mut w.scene.files,path,move watch.watched,.Some(mark))
     } catch {
         EngineError {message} => {
             report_refusal(mut w,message)
@@ -204,7 +207,7 @@ pub fn World.reload_scene(mut w: World, rules: fn(Scene) -> Option<EngineError>,
 /// frames, never from a system. True when the level changed. A bad edit is
 /// kept in scene_problem while the last good level plays on.
 pub fn World.poll_scene(mut w: World, rules: fn(Scene) -> Option<EngineError>) -> bool needs { std.sys.Fs } {
-    if w.scene.mounted is .None || !files_changed(mut w.scene.files) { return false }
+    if w.scene.mounted is .None || w.scene.load.order is .Some(_) || !files_changed(mut w.scene.files) { return false }
     let before = w.scene.serial
     let result = try try_refresh(mut w,rules,false)
     result is .Ok(_) && w.scene.serial != before
@@ -232,6 +235,8 @@ pub fn World.save_scene(mut w: World, overwrite: bool = false) needs { std.sys.F
             file.settle = SETTLE_POLLS
         }
     }
+    w.scene.files.epoch = std.sync.next_unique_id()
+    if load_kind(w) == .Some(.Refresh) { load_again(mut w) }
 }
 
 /// Levels the player can switch between. The open level need not be listed.

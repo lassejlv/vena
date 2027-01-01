@@ -93,8 +93,12 @@ pub fn App.step<G: std.Storable>(mut a: App<G>, delta: f64, input: Input = Input
     a.held = a.world.hold
     replay_tape_begin_frame(mut a.tape)
     let steps: u64 = 0
+    let held = false
     while a.carry >= a.fixed_dt && steps < a.max_steps {
         if replay_tape_holds(mut a.tape,a.tick,a.world.scene_revision()) { break }
+        // No tick runs while the simulation waits for a level, see finish_load.
+        held = replay_tape_load(mut a.tape,mut a.world,a.tick) || load_holds(a.world)
+        if held { break }
         a.carry -= a.fixed_dt
         a.fixed_clock += a.fixed_dt
         let tick = Frame {
@@ -110,12 +114,13 @@ pub fn App.step<G: std.Storable>(mut a: App<G>, delta: f64, input: Input = Input
             a.trace.tick = a.tick
             observe(a.world, a.game, mut a.trace)
         }
+        replay_tape_swap(mut a.tape,a.world,a.tick)
         a.tape.revision = a.world.scene_revision()
         a.pending.clear_edges()
         a.tick += 1
         steps += 1
     }
-    let holding = replay_tape_holds(mut a.tape,a.tick,a.world.scene_revision())
+    let holding = replay_tape_holds(mut a.tape,a.tick,a.world.scene_revision()) || held
     if holding { a.carry = 0.0 }
     if a.carry >= a.fixed_dt {
         let skipped = std.f64.floor(a.carry / a.fixed_dt)

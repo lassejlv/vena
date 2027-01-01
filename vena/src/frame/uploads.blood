@@ -13,34 +13,38 @@ priv fn free_mesh(g: Gfx, m: MeshBuffers) needs { Platform } {
     for id in [m.vertices,m.indices,m.weights,m.tangents] { gfx_free_buffer(g,id) }
 }
 
+/// Everything up to here belongs to the store itself, and the rest to the level.
+priv fn free_level(mut r: Renderer, meshes: u64, images: u64) needs { Platform } {
+    for i in meshes..r.meshes.len() { free_mesh(r.gfx,r.meshes[i]) }
+    for i in images..r.color_maps.len() {
+        gfx_free_texture(r.gfx,r.color_maps[i])
+        gfx_free_texture(r.gfx,r.data_maps[i])
+    }
+    r.meshes.truncate(meshes)
+    r.color_maps.truncate(images)
+    r.data_maps.truncate(images)
+}
+
 /// Release what belongs to a closed level or another asset store, and add what is new.
 priv fn upload_assets(mut r: Renderer, assets: Assets) needs { Platform } fails { EngineError } {
-    let replace_all = r.identity != assets.identity
-    let shifted = r.generation != 0 && (r.base_meshes != assets.meshes.len() || r.base_images != assets.textures.len())
-    if replace_all || shifted || r.generation != assets.bank.generation {
-        let keep_meshes = if replace_all { 0u64 } else { r.base_meshes }
-        let keep_images = if replace_all { 0u64 } else { r.base_images }
-        for i in keep_meshes..r.meshes.len() { free_mesh(r.gfx,r.meshes[i]) }
-        for i in keep_images..r.color_maps.len() {
-            gfx_free_texture(r.gfx,r.color_maps[i])
-            gfx_free_texture(r.gfx,r.data_maps[i])
-        }
-        r.meshes.truncate(keep_meshes)
-        r.color_maps.truncate(keep_images)
-        r.data_maps.truncate(keep_images)
+    r.sent = 0
+    if r.identity != assets.identity || r.base_meshes > assets.meshes.len() || r.base_images > assets.textures.len() {
+        free_level(mut r,0,0)
+        r.base_meshes = 0
+        r.base_images = 0
         r.identity = assets.identity
-        r.generation = assets.bank.generation
+        r.generation = 0
     }
-    r.base_meshes = assets.meshes.len()
-    r.base_images = assets.textures.len()
+    if r.generation != assets.bank.generation {
+        let (meshes,images) = (r.base_meshes,r.base_images)
+        free_level(mut r,meshes,images)
+        r.generation = assets.bank.generation
+        adopt_level(mut r,assets.bank)?
+    }
+    if r.base_meshes < assets.meshes.len() || r.base_images < assets.textures.len() { widen_base(mut r,assets)? }
     for i in r.meshes.len()..assets.mesh_count() {
-        let m: view Mesh = mesh_at(assets,i)
-        let vertices = gfx_mesh_buffer(r.gfx,m,.Vertices)?
-        errdefer gfx_free_buffer(r.gfx,vertices)
-        let indices = gfx_mesh_buffer(r.gfx,m,.Indices)?
-        errdefer gfx_free_buffer(r.gfx,indices)
-        let weights = gfx_mesh_buffer(r.gfx,m,.Weights)?
-        r.meshes.push(MeshBuffers {vertices,indices,weights,count:m.indices.len()})
+        let made = upload_mesh(mut r,mesh_at(assets,i))?
+        r.meshes.push(made)
     }
     while r.color_maps.len() < assets.texture_count() {
         r.color_maps.push(0)
@@ -50,19 +54,68 @@ priv fn upload_assets(mut r: Renderer, assets: Assets) needs { Platform } fails 
     for m in assets.bank.materials { upload_maps(mut r,assets,m)? }
 }
 
+priv fn upload_mesh(mut r: Renderer, m: Mesh) -> MeshBuffers needs { Platform } fails { EngineError } {
+    let vertices = gfx_mesh_buffer(r.gfx,m,.Vertices)?
+    errdefer gfx_free_buffer(r.gfx,vertices)
+    let indices = gfx_mesh_buffer(r.gfx,m,.Indices)?
+    errdefer gfx_free_buffer(r.gfx,indices)
+    let weights = gfx_mesh_buffer(r.gfx,m,.Weights)?
+    r.sent += m.vertices.len()*std.mem.size_of<Vertex>()+m.indices.len()*4+m.influences.len()*std.mem.size_of<Influence>()
+    MeshBuffers {vertices,indices,weights,count:m.indices.len()}
+}
+
+/// A game can add its own meshes while a level is open. They go in front of the
+/// level's, which stay on the GPU.
+priv fn widen_base(mut r: Renderer, assets: Assets) needs { Platform } fails { EngineError } {
+    let level: Vec<MeshBuffers> = [r.meshes[i] for i in r.base_meshes..r.meshes.len()]
+    r.meshes.truncate(r.base_meshes)
+    while r.base_meshes < assets.meshes.len() {
+        let made = upload_mesh(mut r,assets.meshes[r.base_meshes]) catch {
+            e => {
+                for m in level { free_mesh(r.gfx,m) }
+                // What is left no longer fits the level, so the next frame starts it again.
+                r.generation = std.u64.MAX
+                fail e
+            },
+        }
+        r.meshes.push(made)
+        r.base_meshes += 1
+    }
+    for m in level { r.meshes.push(m) }
+    let more = assets.textures.len()-r.base_images
+    if more == 0 { return }
+    r.color_maps = widen_list(r.color_maps,r.base_images,more)
+    r.data_maps = widen_list(r.data_maps,r.base_images,more)
+    r.base_images = assets.textures.len()
+}
+
+priv fn widen_list(list: [u64], at: u64, more: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(list.len()+more)
+    for i in 0..at { out.push(list[i]) }
+    for _i in 0..more { out.push(0) }
+    for i in at..list.len() { out.push(list[i]) }
+    out
+}
+
 /// How a material uses a texture decides its color space, not the texture. One
 /// that serves as both a color and data is uploaded twice.
 priv fn upload_maps(mut r: Renderer, assets: Assets, m: Material) needs { Platform } fails { EngineError } {
     for map in [m.texture,m.emission_texture] {
         if map is .Some(t) && assets.has_texture(t) {
             let slot = texture_slot(assets,t)
-            if r.color_maps[slot] == 0 { r.color_maps[slot] = upload_map(r,assets,slot,.Color)? }
+            if r.color_maps[slot] == 0 {
+                r.color_maps[slot] = upload_map(r,assets,slot,.Color)?
+                r.sent += texture_at(assets,slot).rgba.len()
+            }
         }
     }
     for map in [m.normal_texture,m.surface_texture] {
         if map is .Some(t) && assets.has_texture(t) {
             let slot = texture_slot(assets,t)
-            if r.data_maps[slot] == 0 { r.data_maps[slot] = upload_map(r,assets,slot,.Data)? }
+            if r.data_maps[slot] == 0 {
+                r.data_maps[slot] = upload_map(r,assets,slot,.Data)?
+                r.sent += texture_at(assets,slot).rgba.len()
+            }
         }
     }
 }
