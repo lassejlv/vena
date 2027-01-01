@@ -234,12 +234,19 @@ priv fn watch_beside(mut w: World, desk: LoadDesk) {
 /// file holds up a frame. The game needs the .Scheduler capability for it.
 pub fn run_game<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<EngineError>, options: Window)
     needs { Platform, std.sys.Fs, std.sys.Threads } fails { EngineError } {
-    let keys = options.level_keys
     let desk = open_desk(decode_helpers())
-    let result = try run_host(mut app,options) { a, input => level_frame(mut a.world,rules,desk,input,keys,std.perf.now_ns()) }
+    let result = try play_host(mut app,rules,desk,options)
     close_desk(move desk)
     leave_desk(mut app.world)
     result?
+}
+
+// Apart from what has to end after it, because Blood 0.0.26 otherwise reports a
+// false UseUninit when run_game is built.
+priv fn play_host<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<EngineError>, desk: LoadDesk, options: Window)
+    needs { Platform, std.sys.Fs } fails { EngineError } {
+    let keys = options.level_keys
+    run_host(mut app,options) { a, input => level_frame(mut a.world,rules,desk,input,keys,std.perf.now_ns()) }?
 }
 
 /// What was still under way is gone with the worker.
