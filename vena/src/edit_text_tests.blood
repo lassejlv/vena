@@ -54,7 +54,9 @@ test "records come and go without touching their neighbours" {
 
 test "the levels in this repository are saved unchanged, and one move changes one line" {
     provide { std.sys.SystemFs } {
-        for path in ["../examples/vigil/assets/levels/vigil/ruin.level.json","../games/starter/assets/levels/starter/yard.level.json"] {
+        for path in ["../examples/vigil/assets/levels/vigil/ruin.level.json","../games/starter/assets/levels/starter/yard.level.json",
+            "../examples/relay/assets/levels/relay/canyon-sprint.level.json",
+            "../examples/relay/assets/levels/relay/solar-pass.level.json","../examples/trail/assets/levels/trail/quarry.level.json"] {
             let file = if std.sys.Fs.exists(path)? { path.clone() } else { path[3..].clone() }
             let text = std.sys.Fs.read_text(file)?
             let was = Scene.decode(text)?

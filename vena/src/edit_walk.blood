@@ -35,7 +35,9 @@ pub fn edit_walk(path: str) -> App<EditWalk> needs { std.sys.Fs } fails { Engine
     let body = w.spawn_mesh(mesh,ink,Transform {translation:home})
     let _ = w.add_body(body,shape:.Capsule {radius:EDIT_WALK_RADIUS,half_length:EDIT_WALK_HALF},motion:.Kinematic)
     w.blend_motion = true
-    edit_light(mut w,false)
+    // The game's own lamps and sky are not here, so the level gets light enough to walk in.
+    edit_light(mut w,true)
+    w.scene.areas.clear()
     let app = App.new(EditWalk {body,home,follow:Follow {height:0.75,distance:4.0,yaw}})
     app.world = move w
     app.add_system(.FixedUpdate,edit_walk_step)
@@ -79,5 +81,5 @@ priv fn edit_walk_draw(mut w: World, mut g: EditWalk, frame: Frame) {
     let e = g.body
     g.follow.update(mut w,e,frame.time.delta,frame.time.alpha)
     w.hud.clear()
-    w.hud.text(w.hud.height*ui_aspect(frame.input.aspect)*0.5,30.0,"W A S D  walk     Space  jump     R  back to the start     Esc  editor",size:15.0,opacity:0.82,align:.Center)
+    w.hud.text(w.hud.height*ui_aspect(frame.input.aspect)*0.5,30.0,"W A S D  walk     Space  jump     R  back to the start",size:15.0,opacity:0.82,align:.Center)
 }

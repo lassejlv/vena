@@ -14,7 +14,7 @@ priv struct EditStage {
     boxes: Vec<Aabb> = [],
     /// Whether an object has anything to see. The others get a mark.
     shown: Vec<bool> = [],
-    /// Boxes of the meshes, by place in the store that the generation names.
+    /// Boxes of the meshes, by place among the assets that the generation names.
     priv meshes: Map<u64,(Vec3,Vec3)> = Map.new(),
     priv generation: u64 = 0,
     /// The rooms of the level, when the light is the editor's own.
@@ -59,8 +59,9 @@ priv fn stage_measure(mut st: EditStage, w: World, doc: Scene) {
         for e in parts {
             let .Some(r) = w.renderables.get(e) else { continue }
             if !w.assets.has_mesh(r.mesh) { continue }
-            let slot = mesh_slot(w.assets,r.mesh)
-            let (lo,hi) = st.meshes.lookup(slot) ?? edit_mesh_box(mesh_at(w.assets,slot))
+            // The place in the level's own assets. The place among all of them moves when the editor adds one.
+            let slot = r.mesh.index
+            let (lo,hi) = st.meshes.lookup(slot) ?? edit_mesh_box(w.assets.mesh(r.mesh))
             if !st.meshes.contains(slot) { st.meshes.insert(slot,(lo,hi)) }
             st.solids.push(EditSolid {row:i,entity:e,mesh:r.mesh,lo,hi})
             let .Some(at) = w.global(e) else { continue }

@@ -7,7 +7,6 @@ priv fn repo_file(path: str) -> str needs { std.sys.Fs } { if std.sys.Fs.exists(
 priv struct Bench { ed: Editor, w: World, input: Input }
 priv fn bench(path: str, recovery: str = "") -> Bench needs { std.sys.Fs } fails { EngineError } {
     let b = Bench {ed:Editor.open(path,recovery)?,w:World.new(),input:Input {aspect:1.6}}
-    b.w.hud.height = 900.0
     b.turn(1)
     b
 }
@@ -144,6 +143,12 @@ test "500 random edits of Vigil's ruin are undone to the exact file, and done ag
         let text = std.sys.Fs.read_text(path)?
         let b = bench(path)?
         let before = poses(b.w)
+        // What is picked and snapped to is the box that is drawn, also after the editor added things of its own.
+        b.ed.shown = 0
+        b.turn(1)
+        let row = b.ed.session.doc.find("column-1") ?? 0
+        assert b.ed.stage.boxes[row].hi.sub(b.ed.stage.boxes[row].lo).sub(v3(1.1,2.7,1.1)).length() < 0.02
+        let boxes = [(a.lo,a.hi) for a in b.ed.stage.boxes]
         let r = std.tape.fresh(20270101)
         let tries: u64 = 0
         while b.ed.session.done < 500 && tries < 3000 {
@@ -167,6 +172,7 @@ test "500 random edits of Vigil's ruin are undone to the exact file, and done ag
         while b.ed.session.undo() is .Some(_) { let _ = edit_show(mut b.ed,mut b.w,false) }
         assert b.ed.session.encode()? == text && !b.ed.session.dirty()
         assert poses(b.w) == before
+        assert [(a.lo,a.hi) for a in b.ed.stage.boxes] == boxes
 
         while b.ed.session.redo() is .Some(_) { let _ = edit_show(mut b.ed,mut b.w,false) }
         assert b.ed.session.doc == last && b.ed.session.encode()? == changed
@@ -452,6 +458,10 @@ test "work that was never saved comes back after a crash" {
     }
 }
 
+priv fn needs_goal(doc: Scene) -> Option<EngineError> {
+    if doc.objects.any({ o => o.role == "goal" }) { .None } else { .Some(EngineError {message:"goal · role: expected exactly one, found 0"}) }
+}
+
 test "play the level as it is now, and come back to the edit as it was" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
@@ -468,6 +478,12 @@ test "play the level as it is now, and come back to the edit as it was" {
         let games: Vec<App<EditWalk>> = []
         let kit: EditKit<EditWalk> = EditKit {place:.Some(edit_walk_from)}
         let input = Input {aspect:1.6}
+        // A game's own rules are shown while the level is built, and it does not play before they are met.
+        let strict = edit_desk(Editor.open(path,"")?,[EditRole {role:"goal",label:"Way out"}])
+        strict.game.editor.play = true
+        edit_between(mut strict,mut games,input,1.0/60.0,kit,needs_goal,{ p => try edit_walk(p) },{ _ed => () })
+        assert games.is_empty() && strict.game.editor.problem.contains("goal") && strict.game.editor.note_bad
+        assert edit_options(strict.game.editor,EditRef {section:"objects",id:"b",path:"role"}).any({ o => o.value == "goal" && o.label == "Way out" })
         edit_between(mut app,mut games,input,1.0/60.0,kit,any_scene,{ p => try edit_walk(p) },{ _ed => () })
         app.game.editor.session.pick("b",false)
         let _ = edit_set(mut app.game.editor,mut app.world,EditRef {section:"objects",id:"b",path:"position.x"},"5",1.6)

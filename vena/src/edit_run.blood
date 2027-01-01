@@ -23,6 +23,7 @@ priv struct EditDesk {
     rest: World,
     /// What a game and the line over it drew last, and whether this is its first frame.
     drawn: u64 = 0,
+    escape: bool = true,
     first: bool = false,
     last: u64 = 0,
 }
@@ -43,7 +44,7 @@ priv fn edit_step_game<H: std.Storable>(mut w: World, mut desk: EditDesk, mut ga
     desk.drawn = game.world.hud.ops.len()
     let middle = game.world.hud.height*ui_aspect(input.aspect)*0.5
     game.world.hud.rect(middle-112.0,game.world.hud.height-34.0,224.0,26.0,color:srgb(EDIT_GROUND),opacity:0.6,radius:9.0)
-    game.world.hud.text(middle,game.world.hud.height-16.0,"Ctrl P  back to the editor",size:13.0,opacity:0.82,align:.Center)
+    game.world.hud.text(middle,game.world.hud.height-16.0,if desk.escape { "Esc  back to the editor" } else { "Ctrl P  back to the editor" },size:13.0,opacity:0.82,align:.Center)
     std.mem.swap(mut w,mut game.world)
 }
 
@@ -77,6 +78,7 @@ priv fn edit_start<H: std.Storable>(mut a: App<EditDesk>, mut games: Vec<App<H>>
             std.mem.swap(mut a.world,mut game.world)
             games.push(move game)
             a.game.first = true
+            a.game.escape = kit.escape
             a.game.drawn = 0
             a.world.cut()
         },
@@ -162,7 +164,6 @@ priv fn edit_desk(move editor: Editor, roles: [EditRole]) -> App<EditDesk> {
     let ed = move editor
     for r in roles { ed.roles.push(EditRole {role:r.role.clone(),label:r.label.clone(),note:r.note.clone()}) }
     let app = App.new(EditDesk {editor:move ed,rest:World.new()})
-    app.world.hud.height = 900.0
     app.held = true
     app
 }

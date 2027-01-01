@@ -70,7 +70,7 @@ priv fn edit_under(ed: Editor, w: World, g: Gizmos, aspect: f32) -> Option<u64> 
         let b = ed.stage.boxes[i]
         let .Some(p) = screen_point(g,b.lo.lerp(b.hi,0.5)) else { continue }
         let d = edit_far(ed.ui.x,ed.ui.y,p,p)
-        if d < limit {
+        if d < limit && b.lo.sub(w.camera.eye).length() < 45.0 {
             limit = d
             best = .Some(i)
         }
@@ -187,12 +187,15 @@ priv fn edit_overlay(mut ed: Editor, mut w: World, g: Gizmos, lit: Option<EditGr
         if ed.stage.shown[i] { continue }
         let b = ed.stage.boxes[i]
         let .Some(p) = screen_point(g,b.lo.lerp(b.hi,0.5)) else { continue }
+        // Far away they would only cover each other.
+        let near = 1.0-((b.lo.sub(w.camera.eye).length()-25.0)/20.0).clamp(0.0,1.0)
+        if near <= 0.0 && !on { continue }
         // A lamp is round and shows its color. Any other place is a small diamond.
         if o.lamp is .Some(l) {
             w.hud.rect(p.x-7.0,p.y-7.0,14.0,14.0,color:srgb(EDIT_GROUND),opacity:0.7,radius:7.0)
             w.hud.rect(p.x-5.0,p.y-5.0,10.0,10.0,color:(try hex_color("","",l.color)).ok() ?? splat(1.0),radius:5.0)
         } else {
-            let ink = splat(1.0).extend(if on { 1.0 } else { 0.7 })
+            let ink = splat(1.0).extend(if on { 1.0 } else { 0.7*near })
             for (ax,ay,bx,by) in [(0.0f32,-6.0f32,6.0f32,0.0f32),(6.0,0.0,0.0,6.0),(0.0,6.0,-6.0,0.0),(-6.0,0.0,0.0,-6.0)] { w.hud.line(p.x+ax,p.y+ay,p.x+bx,p.y+by,1.6,ink) }
         }
         if on { w.hud.text(p.x+12.0,p.y+5.0,o.id,size:13.0,opacity:0.9) }
@@ -292,7 +295,8 @@ priv fn edit_shortcuts(mut ed: Editor, flying: bool) {
     let act = if control {
         if i.just_pressed(.Z) { if shift { "redo" } else { "undo" } }
         else if i.just_pressed(.Y) { "redo" } else if i.just_pressed(.S) { "save" }
-        else if i.just_pressed(.D) { "copy" } else if i.just_pressed(.A) { "all" } else { "" }
+        else if i.just_pressed(.D) { "copy" } else if i.just_pressed(.A) { "all" }
+        else if i.just_pressed(.Minus) { "smaller" } else if i.just_pressed(.Equals) { "larger" } else { "" }
     } else if i.just_pressed(.W) { "move" } else if i.just_pressed(.E) { "turn" } else if i.just_pressed(.R) { "scale" }
         else if i.just_pressed(.X) { "axes" } else if i.just_pressed(.G) { "grid" } else if i.just_pressed(.F) { "frame" }
         else if i.just_pressed(.H) { if shift { "show.all" } else { "hide" } } else if i.just_pressed(.L) { "lock" }
@@ -376,6 +380,7 @@ pub fn Editor.frame(mut ed: Editor, mut w: World, input: Input, dt: f32, rules: 
             if ed.camera.goal is .Some(at) { ed.camera.eye = at }
         }
     }
+    w.hud.height = ed.tall.max(1100.0/aspect)
     ui_begin(mut ed.ui,mut w.hud,input,dt)
     edit_floor(mut ed,mut w)
     edit_poll(mut ed,mut w)

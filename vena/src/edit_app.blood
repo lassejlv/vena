@@ -30,6 +30,8 @@ pub struct Editor {
     snap: EditSnap = EditSnap {},
     /// Handles along the object's own axes.
     own_axes: bool = false,
+    /// Height of the canvas. More makes everything on it smaller.
+    tall: f32 = 900.0,
     roles: Vec<EditRole> = [],
     /// Set by the editor when the person wants to play, and for from where the camera is.
     play: bool = false,
@@ -162,8 +164,17 @@ priv fn edit_rows_of(doc: Scene, ids: [str]) -> Vec<u64> {
 
 priv fn edit_frame_rows(mut ed: Editor, rows: [u64]) {
     let box = stage_box(ed.stage,rows) ?? Aabb {lo:v3(-4.0,0.0,-4.0),hi:v3(4.0,2.0,4.0)}
+    if rows.len() > 8 {
+        // A ground that reaches far would leave the rest a speck, so the middles of things count.
+        box = Aabb {lo:splat(1.0e9),hi:splat(-1.0e9)}
+        for i in rows {
+            if i >= ed.stage.boxes.len() { continue }
+            let c = ed.stage.boxes[i].lo.lerp(ed.stage.boxes[i].hi,0.5)
+            box = Aabb {lo:box.lo.min(c),hi:box.hi.max(c)}
+        }
+    }
     let size = (box.hi.sub(box.lo).length()*0.5).max(0.6)
-    ed.camera.reach = size/std.f32.tan(0.44)*1.8
+    ed.camera.reach = size/std.f32.tan(0.44)*(if rows.len() > 8 { 1.1 } else { 1.8 })
     ed.camera.goal = .Some(box.lo.lerp(box.hi,0.5).sub(edit_ahead(ed.camera).mul(ed.camera.reach)))
 }
 
@@ -206,6 +217,8 @@ priv fn edit_do(mut ed: Editor, mut w: World, name: str) needs { std.sys.Fs } {
             ed.search = ""
             ed.list_top = 0
         },
+        "smaller" => ed.tall = (ed.tall*1.1).min(2000.0),
+        "larger" => ed.tall = (ed.tall/1.1).max(620.0),
         "all" => ed.session.view.picked = [o.id.clone() for o in ed.session.doc.objects if !ed.session.view.locked.contains(o.id) && !ed.session.view.hidden.contains(o.id)],
         "none" => {
             ed.session.view.picked.clear()
