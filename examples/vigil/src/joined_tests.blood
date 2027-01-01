@@ -17,10 +17,11 @@ priv fn play_keys(mut app: vena.App<Vigil>, frames: u64) needs { std.sys.Fs } {
     let input = vena.Input.new()
     for i in 0..frames {
         app.world.poll_load(vigil_rules)
-        input.set(.W,i%400 < 360)
-        input.set(.Space,i%90 < 20)
-        input.set(.MouseLeft,i%70 < 3)
-        input.dx = (i%11).to_f32()*0.4-2.0
+        // The wall takes its time, and the way through it is narrow.
+        input.set(.W,i > 200 && i%400 < 360)
+        input.set(.Space,i > 400 && i%90 < 20)
+        input.set(.MouseLeft,i > 400 && i%70 < 3)
+        if i > 400 { input.dx = (i%11).to_f32()*0.4-1.5 }
         app.step(TICK,input)
         input.clear_edges()
     }

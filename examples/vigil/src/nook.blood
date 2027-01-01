@@ -1,0 +1,90 @@
+namespace vigil
+
+// Where the camera stands when a wall leaves it no room behind the player. It goes
+// aside, turns toward the two and takes a wider view, and does not climb until it
+// looks straight down.
+
+/// How steep and how wide it gets, and how far it turns from where the player looks.
+/// In a corner that leaves nothing else, it looks down by as much as NOOK_LAST.
+priv const NOOK_STEEP: f32 = 0.64
+priv const NOOK_LAST: f32 = 0.95
+priv const NOOK_WIDE: f32 = 1.32
+priv const NOOK_TURN: f32 = 0.55
+
+@derive(Copy)
+priv struct Nook {
+    /// Right, up and back from above the player's head, like Look.arm.
+    arm: vena.Vec3,
+    pitch: f32, turn: f32, fov: f32,
+    bad: f32,
+}
+
+/// Whom the picture is about. Alone, the player looks at a place ahead.
+@derive(Copy)
+priv struct Pair { body: vena.Vec3, him: vena.Vec3, tall: f32, fight: bool }
+
+/// The view from one place, and how wide it has to be to hold both.
+priv fn nook_from(stand: vena.Vec3, ahead: vena.Vec3, side: vena.Vec3, p: Pair, seen: f32, aspect: f32, steep: f32) -> Nook {
+    let (mine,his) = (p.body.sub(stand),p.him.sub(stand))
+    let (a,b) = (std.f32.atan2(mine.dot(side),mine.dot(ahead).max(0.01)),std.f32.atan2(his.dot(side),his.dot(ahead).max(0.01)))
+    let turn = (0.5*(a+b)).clamp(-NOOK_TURN,NOOK_TURN)
+    let (s,c) = std.f32.sin_cos(turn)
+    let (forward,right) = (ahead.mul(c).add(side.mul(s)),side.mul(c).sub(ahead.mul(s)))
+    let points = [p.body.add(v(0.0,0.75,0.0)),p.body.add(v(0.0,-0.30,0.0)),p.him.add(v(0.0,p.tall,0.0)),p.him.add(v(0.0,if p.fight { -0.1 } else { 0.2 },0.0))]
+    let (least,most): (f32,f32) = (2.0,-2.0)
+    for q in points {
+        let d = q.sub(stand)
+        let down = std.f32.atan2(-d.y,d.dot(forward).max(0.05))
+        least = least.min(down)
+        most = most.max(down)
+    }
+    let pitch = (0.5*(least+most)).clamp(0.0,steep)
+    if !p.fight { pitch = pitch.clamp(seen-0.25,seen+0.30) }
+    let (sp,cp) = std.f32.sin_cos(pitch)
+    let need: f32 = 0.0
+    for q in points {
+        let d = q.sub(stand)
+        let along = d.dot(forward)
+        let deep = along*cp-d.y*sp
+        if deep < 0.12 { need = 9.0; break }
+        need = need.max((along*sp+d.y*cp).abs()/deep).max((d.dot(right).abs()+0.22)/(deep*aspect))
+    }
+    Nook { arm: vena.Vec3 {}, pitch, turn, fov: 2.0*std.f32.atan(need*1.05), bad: 0.0 }
+}
+
+/// The best place in a small room. `arm` is where the camera is now, so that it
+/// stays there unless another place is clearly better.
+priv fn find_nook(w: vena.World, pivot: vena.Vec3, ahead: vena.Vec3, side: vena.Vec3, p: Pair, seen: f32, usual: f32, aspect: f32, arm: vena.Vec3) -> Option<Nook> {
+    let best: Option<Nook> = .None
+    let least: f32 = 1000.0
+    for up in [0.0f32,0.45,0.9,1.4,2.0] {
+        let rise = room_for(w,pivot,v(0.0,up,0.0))
+        if up > 0.0 && rise < up-0.3 { break }
+        let top = pivot.add(v(0.0,rise,0.0))
+        for step in [0.0f32,0.8,-0.8,1.5,-1.5,2.2,-2.2] {
+            let room = room_for(w,top,side.mul(step))
+            if room < step.abs()-0.45 { continue }
+            let aside = top.add(side.mul(if step < 0.0 { -room } else { room }))
+            let stand = aside.sub(ahead.mul(room_for(w,aside,ahead.mul(-2.4))))
+            let d = stand.sub(pivot)
+            let close = stand.sub(p.body.add(v(0.0,0.65,0.0))).length()
+            for steep in [NOOK_STEEP,NOOK_LAST] {
+                let n = nook_from(stand,ahead,side,p,seen,aspect,steep)
+                n.arm = v(d.dot(side),d.y,-d.dot(ahead))
+                n.bad = 9.0*(n.fov-NOOK_WIDE).max(0.0)+1.2*(n.fov-usual).max(0.0)+2.0*(n.pitch-0.35).max(0.0)+5.0*(n.pitch-NOOK_STEEP).max(0.0)
+                    +0.8*n.turn.abs()+2.0*(1.2-close).max(0.0)+(if close < 0.8 { 9.0f32 } else { 0.0 })+0.35*n.arm.sub(arm).length()
+                // Not right behind the player, whose back would hide the other.
+                if p.fight { n.bad += 6.0*(0.45-covers(stand,p.him.add(v(0.0,0.5,0.0)),p.body)).max(0.0) }
+                if n.bad >= least || !clear(w,pivot,stand) { continue }
+                n.bad += (if p.fight { in_the_way(w,stand,p.him,p.body) } else if hides(w,stand,p.body.add(v(0.0,0.35,0.0))) { 5.0 } else { 0.0 })
+                // And not one that something stands in front of on the way there.
+                let way = arm.lerp(n.arm,0.3)
+                if arm.length() > 0.0 && !clear(w,pivot,pivot.add(side.mul(way.x)).add(v(0.0,way.y,0.0)).sub(ahead.mul(way.z))) { n.bad += 4.0 }
+                if n.bad >= least { continue }
+                least = n.bad
+                best = .Some(n)
+            }
+        }
+    }
+    best
+}

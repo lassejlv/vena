@@ -97,3 +97,50 @@ test "both fighters stay in the picture with the player's back to any wall" {
         assert s.fight > 120 && s.either*50 <= s.fight
     }
 }
+
+/// Look down no steeper than this, in radians. At 0.9 the floor fills the picture.
+priv const DOWN: f32 = 0.70
+
+priv fn in_frame(w: vena.World, at: vena.Vec3) -> bool { w.camera.project(at,16.0/9.0) is .Some(p) && p.x > 0.0 && p.x < 1.0 && p.y > 0.0 && p.y < 1.0 }
+
+test "in the Cistern's small rooms the camera does not look at the floor, and the player is in the picture" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let app = game("$LEVELS/cistern.level.json",false)?
+        start_at(mut app,skip_to("cistern","lantern-shrine"))
+        one_guard(mut app,v(0.0,0.0,0.0),0.0)
+        hold(mut app,[],30)
+        let (player,guard) = (app.game.now.player.body,app.game.now.guard.body)
+        // The shrine, the stair behind it and the way along the lever.
+        for (low,high) in [(v(-2.0,-3.3,-33.0),v(2.0,-3.3,-27.4)),(v(-1.4,-2.0,-40.0),v(1.4,-2.0,-34.0)),(v(9.5,0.0,-30.0),v(12.0,0.0,-16.0))] { for fight in [false,true] {
+            let (looks,lost,unseen,floor): (u64,u64,u64,u64) = (0,0,0,0)
+            for k in 0..400 {
+                if looks == 50 { break }
+                let yaw = 6.283*noise(k*5+3)
+                let at = v(std.f32.lerp(low.x,high.x,noise(k*5+1)),low.y,std.f32.lerp(low.z,high.z,noise(k*5+2)))
+                let .Some(p) = app.game.mesh.nearest(at,0.4) else { continue }
+                let .Some(q) = app.game.mesh.nearest(p.add(forward_of(yaw).mul(1.3+3.2*noise(k*5+4))),0.4) else { continue }
+                let to = q.sub(p)
+                if flat(to).length() < 1.0 || to.y.abs() > 1.6 || hides(app.world,p.add(v(0.0,1.4,0.0)),q.add(v(0.0,1.4,0.0))) { continue }
+                put_at(mut app,player,p,yaw_to(to))
+                put_at(mut app,guard,if fight { q } else { v(0.0,-60.0,0.0) },yaw_to(to)+std.f32.PI)
+                app.game.now.follow.pitch = 0.28
+                for _i in 0..50 {
+                    app.game.now.foe.state = if fight { .Recover } else { .Patrol }
+                    app.game.now.foe.age = 1
+                    hold(mut app,[],1)
+                }
+                app.world.propagate()
+                let w: view vena.World = app.world
+                let (a,b) = (drawn(w,player),drawn(w,guard))
+                let gaze = w.camera.target.sub(w.camera.eye).unit()
+                // Only a corner that leaves nothing else may do that, and not straight down.
+                assert -gaze.y < std.f32.sin(NOOK_LAST+0.02)
+                if -gaze.y > std.f32.sin(DOWN) { floor += 1 }
+                looks += 1
+                if !(in_frame(w,a.add(v(0.0,0.6,0.0))) && in_frame(w,a.add(v(0.0,0.35,0.0))) && w.visible(app.game.warden.root)) { lost += 1 }
+                if fight && !in_frame(w,b.add(v(0.0,0.6,0.0))) { unseen += 1 }
+            }
+            assert looks > 30 && floor*10 <= looks && lost*20 <= looks && unseen*20 <= looks
+        } }
+    }
+}
