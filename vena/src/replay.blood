@@ -8,6 +8,9 @@ pub const REPLAY_VERSION: u64 = 1
 @derive(Copy)
 priv struct ReplayStamp { tick: u64, input: Input }
 
+/// A level that the game opened with finish_load, and its content.
+priv struct ReplaySwap { tick: u64, level: str, hash: str }
+
 /// The input every fixed tick saw, starting at the first tick of a game.
 pub struct Replay {
     /// Seconds per tick.
@@ -17,6 +20,7 @@ pub struct Replay {
     level_hash: str = "",
     ticks: u64 = 0,
     priv stamps: Vec<ReplayStamp> = [],
+    priv swaps: Vec<ReplaySwap> = [],
 }
 
 // Every field of Input appears in these two lists. A field that is missing
@@ -101,13 +105,14 @@ pub fn Replay.input(r: Replay, tick: u64) -> Input {
 
 /// A copy where one tick sees something else. The ticks around it keep theirs.
 pub fn Replay.with_input(r: Replay, tick: u64, input: Input) -> Replay {
-    let next = Replay {fixed_dt:r.fixed_dt,level:r.level.clone(),level_hash:r.level_hash.clone()}
+    let next = Replay {fixed_dt:r.fixed_dt,level:r.level.clone(),level_hash:r.level_hash.clone(),swaps:r.swaps.clone()}
     for i in 0..r.ticks { replay_append(mut next,if i == tick { input } else { r.input(i) }) }
     next
 }
 
 /// One line for each tick whose input is not simply the tick before it with
-/// the edges and deltas cleared.
+/// the edges and deltas cleared. Before the end comes a line for each level that
+/// opened on the way.
 pub fn Replay.encode(r: Replay) -> str {
     let out = "vena-replay $REPLAY_VERSION\ntick ${r.fixed_dt}\nlevel"
     if r.level.is_empty() { out.push(" none") } else { out.push(" ${r.level_hash} ${r.level}") }
@@ -127,6 +132,7 @@ pub fn Replay.encode(r: Replay) -> str {
         out.push("\n")
         last = s.input
     }
+    for s in r.swaps { out.push("swap ${s.tick} ${s.hash} ${s.level}\n") }
     out.push("end ${r.ticks}\n")
     out
 }
@@ -183,6 +189,13 @@ pub fn Replay.decode(text: str) -> Replay fails { EngineError } {
     for i in 3..last {
         let words = std.text.split_whitespace(lines[i])
         if words.is_empty() { fail replay_error(i+1,"expected a tick number") }
+        if words[0] == "swap" {
+            if words.len() != 4 { fail replay_error(i+1,"expected swap, its tick, the level's hash and its ID") }
+            let at = replay_number(i+1,words[1])?
+            if at >= r.ticks { fail replay_error(i+1,"tick $at is past the end at ${r.ticks}") }
+            r.swaps.push(ReplaySwap {tick:at,level:words[3].clone(),hash:words[2].clone()})
+            continue
+        }
         let tick = replay_number(i+1,words[0])?
         if !r.stamps.is_empty() && tick <= r.stamps[r.stamps.len()-1].tick { fail replay_error(i+1,"tick $tick is out of order") }
         if tick >= r.ticks { fail replay_error(i+1,"tick $tick is past the end at ${r.ticks}") }

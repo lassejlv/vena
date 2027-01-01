@@ -441,6 +441,10 @@ pub extern service Platform {
     @objc("processInfo") fn process(cls: Id) -> Id
     @objc("operatingSystemVersionString") fn system_version(process: Id) -> Id
 
+    // Levels beside the game: how many threads may decode
+    @objc("activeProcessorCount") fn processors(process: Id) -> u64
+    fn sdl_processors() -> i32 = "SDL_GetNumLogicalCPUCores"
+
     // Sound: the Mac's output, and files that are read while they play.
     fn new_queue(format: SoundFormat, done: u64, context: u64, runloop: u64, mode: u64, flags: u32, mut queue: u64) -> i32 = "AudioQueueNewOutput"
     fn queue_buffer(queue: u64, size: u32, mut buffer: u64) -> i32 = "AudioQueueAllocateBuffer"

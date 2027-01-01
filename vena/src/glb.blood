@@ -149,16 +149,25 @@ priv fn validate_bindings(nodes: [ModelNode], groups: [Vec<Primitive>], skeleton
 /// Import a GLB from memory. All asset handles are local to the destination
 /// world's Assets. A rejected file never leaves partially installed geometry.
 pub fn import_glb(mut assets: Assets, bytes: [u8]) -> Prefab fails { EngineError } {
+    let none: Map<str,DecodedImage> = Map.new()
+    import_model(mut assets,bytes,mut none,"")?
+}
+
+/// More pixels than this in one file are refused.
+priv const MODEL_PIXELS: u64 = 134217728
+
+/// The same, with images that were decoded ahead under this name.
+priv fn import_model(mut assets: Assets, bytes: [u8], mut ready: Map<str,DecodedImage>, name: str) -> Prefab fails { EngineError } {
     let (doc, offset) = read_header(bytes)?
     let data = bytes[offset..offset+doc.buffers[0].length]
     let images: Vec<Texture> = []
     let pixels: u64 = 0
-    for image in doc.images {
-        let b = view_data(doc,image.buffer_view)?
-        if image.mime != "image/png" { fail invalid("use load_glb for JPEG textures") }
-        let tex = decode_png(data[b.offset..b.offset+b.length])?
+    for i in 0..doc.images.len() {
+        let b = view_data(doc,doc.images[i].buffer_view)?
+        if doc.images[i].mime != "image/png" { fail invalid("use load_glb for JPEG textures") }
+        let tex = take_image(mut ready,model_image(name,i),data[b.offset..b.offset+b.length])?
         pixels += tex.width*tex.height
-        if pixels > 134217728 { fail invalid("combined texture budget exceeded") }
+        if pixels > MODEL_PIXELS { fail invalid("combined texture budget exceeded") }
         images.push(move tex)
     }
     install_model(mut assets,doc,data,move images)?
@@ -202,7 +211,7 @@ pub fn load_glb(mut assets: Assets, path: str) -> Prefab needs { std.sys.Fs, Pla
             _ => fail invalid("unsupported embedded image format"),
         }
         pixels += tex.width*tex.height
-        if pixels > 134217728 { fail invalid("combined texture budget exceeded") }
+        if pixels > MODEL_PIXELS { fail invalid("combined texture budget exceeded") }
         images.push(move tex)
     }
     install_model(mut assets,doc,bin,move images)?

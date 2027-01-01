@@ -18,28 +18,30 @@ priv fn file_mark(bytes: [u8]) -> FileMark { FileMark { size:bytes.len(),crc:std
 /// Where a level names an asset, so a missing file reports its object and field.
 priv struct AssetRef { file: str, owner: str, field: str, limit: u64 }
 
-priv fn read_asset(mut sources: SourceSet, base: str, asset: AssetRef) needs { std.sys.Fs } fails { EngineError } {
+priv fn read_asset(mut sources: SourceSet, base: str, gauge: LoadGauge, asset: AssetRef) needs { std.sys.Fs } fails { EngineError } {
     if sources.slots.contains(asset.file) { return }
+    gauge_check(gauge)?
     let path = std.path.join(base,asset.file)
     let bytes = scene_bytes(path,asset.limit) catch { EngineError {message} => fail scene_error(asset.owner,asset.field,message) }
     sources.slots.insert(asset.file.clone(),sources.dependencies.len())
     sources.dependencies.push(Dependency {file:asset.file.clone(),mark:file_mark(bytes)})
+    let _ = gauge.read.fetch_add(bytes.len(),.Relaxed)
     sources.content.push(move bytes)
 }
 
-priv fn read_sources(doc: Scene, base: str) -> SourceSet needs { std.sys.Fs } fails { EngineError } {
+priv fn read_sources(doc: Scene, base: str, gauge: LoadGauge) -> SourceSet needs { std.sys.Fs } fails { EngineError } {
     let sources = SourceSet {slots:Map.new()}
     for m in doc.materials {
         for (field,path) in material_images(m) {
-            if !path.is_empty() { read_asset(mut sources,base,file:path.clone(),owner:m.id.clone(),field:field.clone(),limit:67108864)? }
+            if !path.is_empty() { read_asset(mut sources,base,gauge,file:path.clone(),owner:m.id.clone(),field:field.clone(),limit:67108864)? }
         }
     }
     for a in doc.areas {
-        if !a.panorama.is_empty() { read_asset(mut sources,base,file:a.panorama.clone(),owner:a.id.clone(),field:"panorama",limit:67108864)? }
+        if !a.panorama.is_empty() { read_asset(mut sources,base,gauge,file:a.panorama.clone(),owner:a.id.clone(),field:"panorama",limit:67108864)? }
     }
     for p in doc.prefabs {
         let limit: u64 = if p.path.ends_with(".glb") { 268435456 } else { 4194304 }
-        read_asset(mut sources,base,file:p.path.clone(),owner:p.id.clone(),field:"path",limit:limit)?
+        read_asset(mut sources,base,gauge,file:p.path.clone(),owner:p.id.clone(),field:"path",limit:limit)?
     }
     sources
 }
@@ -83,13 +85,72 @@ priv fn make_parts(bytes: [u8], id: str, names: SceneNames) -> Prefab fails { En
     model
 }
 
+/// An image of a level, still packed. The key is its file, and its place in a model.
+priv struct PackedImage { key: str, bytes: Vec<u8>, pixels: u64 }
+/// One that was decoded ahead, or why that failed. They are kept by key, and what is
+/// missing is decoded when it is needed.
+priv struct DecodedImage { key: str, image: Option<Texture> = .None, why: str = "" }
+
+priv fn model_image(file: str, index: u64) -> str { "$file#$index" }
+
+// What the header says, before anything is decoded. Zero if it says nonsense.
+priv fn png_pixels(bytes: [u8]) -> u64 {
+    if bytes.len() < 24 { return 0 }
+    let (width,height) = (std.bytes.load_u32_be(bytes,16).to_u64(),std.bytes.load_u32_be(bytes,20).to_u64())
+    if width > 8192 || height > 8192 { 0 } else { width*height }
+}
+
+/// Take the images out of the files, so that several threads can decode them.
+/// Anything odd stays where it is, for prepare_bank to refuse in its usual words.
+priv fn packed_images(doc: Scene, mut files: SourceSet) -> Vec<PackedImage> {
+    let out: Vec<PackedImage> = []
+    for i in 0..files.dependencies.len() {
+        let file = files.dependencies[i].file.clone()
+        if doc.prefabs.any({ p => p.path == file }) {
+            if !file.ends_with(".glb") { continue }
+            let bytes: [u8] = files.content[i]
+            let (model,offset) = read_header(bytes) catch { EngineError {..} => continue }
+            let total: u64 = 0
+            for k in 0..model.images.len() {
+                let image: view FileImage = model.images[k]
+                if image.mime != "image/png" { break }
+                let b = view_data(model,image.buffer_view) catch { EngineError {..} => break }
+                let packed = bytes[offset+b.offset..offset+b.offset+b.length]
+                let pixels = png_pixels(packed)
+                total += pixels
+                if total > MODEL_PIXELS { break }
+                out.push(PackedImage {key:model_image(file,k),bytes:packed.to_vec(),pixels})
+            }
+        } else {
+            let bytes = std.Vec.take(mut files.content,i) catch { std.NotFound {} => continue }
+            let pixels = png_pixels(bytes)
+            out.push(PackedImage {key:move file,bytes:move bytes,pixels})
+        }
+    }
+    out
+}
+
+priv fn decode_packed(move p: PackedImage) -> DecodedImage {
+    let PackedImage {key,bytes,..} = move p
+    let image = decode_png(bytes) catch { EngineError {message} => return DecodedImage {key:move key,why:message.clone()} }
+    DecodedImage {key:move key,image:.Some(move image)}
+}
+
+/// The image that was decoded ahead, or the same failure as decoding it now.
+priv fn take_image(mut ready: Map<str,DecodedImage>, key: str, bytes: [u8]) -> Texture fails { EngineError } {
+    let .Some(found) = ready.remove(key) else { return decode_png(bytes)? }
+    let DecodedImage {image,why,..} = move found
+    let .Some(texture) = move image else { fail EngineError {message:move why} }
+    texture
+}
+
 /// Decode a texture once, however many materials name it.
-priv fn scene_image(mut store: Assets, mut known: Map<str,TextureId>, files: SourceSet, id: str, field: str, path: str)
+priv fn scene_image(mut store: Assets, mut known: Map<str,TextureId>, files: SourceSet, mut ready: Map<str,DecodedImage>, id: str, field: str, path: str)
     -> Option<TextureId> fails { EngineError } {
     if path.is_empty() { return .None }
     if known.get_view(path) is .Some(t) { return .Some(t) }
     let index = files.slots.get(path) catch { std.NotFound {} => fail scene_error(id,field,"missing file") }
-    let image = decode_png(files.content[index]) catch { EngineError {message} => fail scene_error(id,field,"$path: $message") }
+    let image = take_image(mut ready,path,files.content[index]) catch { EngineError {message} => fail scene_error(id,field,"$path: $message") }
     let handle = store.add_texture(move image)
     known.insert(path.clone(),handle)
     .Some(handle)
@@ -97,7 +158,7 @@ priv fn scene_image(mut store: Assets, mut known: Map<str,TextureId>, files: Sou
 
 /// All files and meshes are checked in an isolated store. Loading two aliases
 /// of the same relative path shares one decoded model or texture.
-priv fn prepare_bank(doc: Scene, names: SceneNames, files: SourceSet) -> Published fails { EngineError } {
+priv fn prepare_bank(doc: Scene, names: SceneNames, files: SourceSet, mut ready: Map<str,DecodedImage>, gauge: LoadGauge) -> Published fails { EngineError } {
     let store = Assets.new()
     let textures: Map<str,TextureId> = Map.new()
     let slots: Map<str,u64> = Map.new()
@@ -111,10 +172,10 @@ priv fn prepare_bank(doc: Scene, names: SceneNames, files: SourceSet) -> Publish
             material.opacity = m.opacity
             material.blend = .Alpha
         }
-        material.texture = scene_image(mut store,mut textures,files,m.id,"texture",m.texture)?
-        material.normal_texture = scene_image(mut store,mut textures,files,m.id,"normal_texture",m.normal_texture)?
-        material.surface_texture = scene_image(mut store,mut textures,files,m.id,"surface_texture",m.surface_texture)?
-        material.emission_texture = scene_image(mut store,mut textures,files,m.id,"emission_texture",m.emission_texture)?
+        material.texture = scene_image(mut store,mut textures,files,mut ready,m.id,"texture",m.texture)?
+        material.normal_texture = scene_image(mut store,mut textures,files,mut ready,m.id,"normal_texture",m.normal_texture)?
+        material.surface_texture = scene_image(mut store,mut textures,files,mut ready,m.id,"surface_texture",m.surface_texture)?
+        material.emission_texture = scene_image(mut store,mut textures,files,mut ready,m.id,"emission_texture",m.emission_texture)?
         let _ = store.add_material(material)
     }
     for ref in doc.prefabs {
@@ -122,10 +183,11 @@ priv fn prepare_bank(doc: Scene, names: SceneNames, files: SourceSet) -> Publish
             models.slots.push(i)
             continue
         }
+        gauge_check(gauge)?
         let index = files.slots.get(ref.path) catch { std.NotFound {} => fail scene_error(ref.id,"path","missing file") }
         let bytes: [u8] = files.content[index]
         let model = if ref.path.ends_with(".glb") {
-            import_glb(mut store,bytes) catch { EngineError {message} => fail scene_error(ref.id,"path","${ref.path}: $message") }
+            import_model(mut store,bytes,mut ready,ref.path) catch { EngineError {message} => fail scene_error(ref.id,"path","${ref.path}: $message") }
         } else { make_parts(bytes,ref.id,names)? }
         for group in mut model.groups {
             for part in mut group {
@@ -133,6 +195,7 @@ priv fn prepare_bank(doc: Scene, names: SceneNames, files: SourceSet) -> Publish
                 part.material.generation = store.identity
             }
         }
+        let _ = gauge.work.fetch_add(model_work(bytes),.Relaxed)
         let slot = models.items.len()
         slots.insert(ref.path.clone(),slot)
         models.items.push(move model)
@@ -147,15 +210,41 @@ priv fn prepare_bank(doc: Scene, names: SceneNames, files: SourceSet) -> Publish
     }
     let panoramas: Map<str,TextureId> = Map.new()
     for a in doc.areas {
-        if scene_image(mut store,mut textures,files,a.id,"panorama",a.panorama)? is .Some(t) {
+        if scene_image(mut store,mut textures,files,mut ready,a.id,"panorama",a.panorama)? is .Some(t) {
             let image: view Texture = store.textures[t.index]
             if image.width != image.height*2 { fail scene_error(a.id,"panorama","${a.panorama}: must be twice as wide as high") }
             panoramas.insert(a.panorama.clone(),TextureId {index:t.index,generation:store.identity})
         }
     }
+    let mapped = mapped_meshes(doc,names,store,models)
+    for i in 0..mapped.len() {
+        gauge_check(gauge)?
+        if !mapped[i] || !store.meshes[i].tangents.is_empty() { continue }
+        let tangents = mesh_tangents(store.meshes[i])
+        store.meshes[i].tangents = move tangents
+    }
     let bank = adopt_bank(move store)
+    bank.mapped = move mapped
     bank.panoramas = move panoramas
     Published {bank:move bank,models:move models}
+}
+
+/// What a model costs beside its images, in the same measure as their pixels.
+priv fn model_work(bytes: [u8]) -> u64 { bytes.len()/4 }
+
+/// Meshes that something in the level draws with a normal map.
+priv fn mapped_meshes(doc: Scene, names: SceneNames, store: Assets, models: SceneModels) -> Vec<bool> {
+    let mapped = Vec.filled(store.meshes.len(),false)
+    for o in doc.objects {
+        if o.mesh.is_empty() || o.material.is_empty() { continue }
+        if store.materials[names.materials.get(o.material) ?? 0].normal_texture is .Some(_) { mapped[names.meshes.get(o.mesh) ?? 0] = true }
+    }
+    for model in models.items {
+        for group in model.groups {
+            for part in group { if store.materials[part.material.index].normal_texture is .Some(_) { mapped[part.mesh.index] = true } }
+        }
+    }
+    mapped
 }
 
 priv fn same_content(initial: [Dependency], other: [Dependency]) -> bool {

@@ -15,6 +15,8 @@ priv struct SceneScreen {
 /// Run a game whose level can change while it plays. The host checks the level
 /// files between frames and handles the level keys, so systems and App.step
 /// never touch the file system. Rules check each version before it loads.
+/// Everything happens on the main thread, and a large level stops the picture
+/// while it loads. run_game does the same beside the game.
 pub fn run_live<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<EngineError>, options: Window)
     needs { Platform, std.sys.Fs } fails { EngineError } {
     let keys = options.level_keys
@@ -22,12 +24,47 @@ pub fn run_live<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<Eng
 }
 
 priv fn scene_frame(mut w: World, rules: fn(Scene) -> Option<EngineError>, input: Input, keys: bool, now: u64) needs { std.sys.Fs } {
-    if w.scene.mounted is .None { return }
-    if keys { scene_keys(mut w,rules,input,now) }
+    let keyed = w.scene.mounted is .Some(_)
+    if keyed && keys { scene_keys(mut w,input,now) }
+    w.poll_load(rules)
+    settle_load(mut w,now)
+    if !keyed { return }
     if now-w.scene.screen.last_poll >= POLL_NS {
         w.scene.screen.last_poll = now
         if w.poll_scene(rules) { scene_note(mut w,"Level updated",now) }
     }
+    fade_note(mut w,now)
+}
+
+/// The same with a worker.
+priv fn level_frame(mut w: World, rules: fn(Scene) -> Option<EngineError>, desk: LoadDesk, input: Input, keys: bool, now: u64) needs { std.sys.Fs } {
+    if desk.worker is .None {
+        scene_frame(mut w,rules,input,keys,now)
+        return
+    }
+    if keys && w.scene.mounted is .Some(_) { scene_keys(mut w,input,now) }
+    load_exchange(mut w,rules,desk)
+    settle_load(mut w,now)
+    if w.scene.mounted is .Some(_) && now-w.scene.screen.last_poll >= POLL_NS {
+        w.scene.screen.last_poll = now
+        watch_beside(mut w,desk)
+    }
+    fade_note(mut w,now)
+}
+
+/// Loads that the game did not ask for swap by themselves, between two frames.
+priv fn settle_load(mut w: World, now: u64) {
+    let .Some(order) = w.scene.load.order else { return }
+    if order.kind == .Open || !load_ready(w) { return }
+    let (kind,note) = (order.kind,order.note.clone())
+    let before = w.scene.serial
+    if !load_land(mut w) { return }
+    if kind == .Switch && w.scene_doc() is .Some(doc) { scene_note(mut w,"Opened ${doc.name}",now) }
+    else if !note.is_empty() { scene_note(mut w,note,now) }
+    else if w.scene.serial != before { scene_note(mut w,"Level updated",now) }
+}
+
+priv fn fade_note(mut w: World, now: u64) {
     let screen = now-w.scene.screen.note_start
     w.scene.screen.note_opacity = if screen >= NOTE_NS { 0.0 }
         else { ((NOTE_NS-screen).to_f32()/FADE_NS.to_f32()).min(1.0) }
@@ -38,12 +75,12 @@ priv fn scene_note(mut w: World, text: str, now: u64) {
     w.scene.screen.note_start = now
 }
 
-priv fn scene_keys(mut w: World, rules: fn(Scene) -> Option<EngineError>, input: Input, now: u64) needs { std.sys.Fs } {
+priv fn scene_keys(mut w: World, input: Input, now: u64) needs { std.sys.Fs } {
     let shift = input.down(.Shift)
     if input.just_pressed(.H) { w.scene.screen.panel = !w.scene.screen.panel }
     if input.just_pressed(.J) {
         if w.scene.files.dirty && !shift { scene_note(mut w,"Unsaved edits. Shift J drops them",now) }
-        else if (try w.reload_scene(rules,shift)) is .Ok(_) { scene_note(mut w,"Level reloaded",now) }
+        else if !game_loads(mut w,now) { load_ask(mut w,.Refresh,w.scene.files.path.clone(),"Level reloaded",shift) }
     }
     if input.just_pressed(.K) {
         let quiet = !w.scene.files.dirty && !shift && w.scene.files.problem.is_empty()
@@ -54,10 +91,17 @@ priv fn scene_keys(mut w: World, rules: fn(Scene) -> Option<EngineError>, input:
             else if result is .Err(e) && !w.scene.files.conflict { report_refusal(mut w,e.message) }
         }
     }
-    if input.just_pressed(.L) { next_level(mut w,rules,now) }
+    if input.just_pressed(.L) { next_level(mut w,now) }
 }
 
-priv fn next_level(mut w: World, rules: fn(Scene) -> Option<EngineError>, now: u64) needs { std.sys.Fs } {
+// The level keys leave a load of the game's own alone.
+priv fn game_loads(mut w: World, now: u64) -> bool {
+    if load_kind(w) != .Some(.Open) { return false }
+    scene_note(mut w,"The game is loading a level",now)
+    true
+}
+
+priv fn next_level(mut w: World, now: u64) {
     let count = w.scene.files.levels.len()
     if count == 0 { return }
     if w.scene.files.dirty {
@@ -67,11 +111,7 @@ priv fn next_level(mut w: World, rules: fn(Scene) -> Option<EngineError>, now: u
     let here = w.scene.files.path.clone()
     let at = w.scene.files.levels.find_index { p => p == here }
     let next = w.scene.files.levels[if at is .Some(i) { (i+1)%count } else { 0u64 }].clone()
-    if next == here { return }
-    if (try w.load_scene(next,rules)) is .Ok(_) {
-        let name = if w.scene_doc() is .Some(doc) { doc.name.clone() } else { next }
-        scene_note(mut w,"Opened $name",now)
-    }
+    if next != here && !game_loads(mut w,now) { load_ask(mut w,.Switch,next,"") }
 }
 
 // The portable font covers printable ASCII only.

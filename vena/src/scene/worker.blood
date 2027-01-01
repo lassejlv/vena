@@ -1,0 +1,251 @@
+namespace vena
+
+// The worker of run_game. It owns what it works on: orders go in by one
+// channel, answers come back by another, and the host never waits for either.
+
+priv enum LoadJob {
+    Read(ReadOrder),
+    Build(BuildOrder),
+    /// Look at the files of the running level.
+    Watch { files: SceneFiles },
+    /// Free an old level.
+    Retire(Vec<SceneBank>),
+}
+
+priv enum LoadNews {
+    Page { ticket: u64, page: LevelPage },
+    Level { ticket: u64, level: ReadyLevel },
+    Refused { ticket: u64, why: str },
+    Watched { files: SceneFiles, changed: bool },
+}
+
+/// The host's side.
+priv linear struct LoadDesk {
+    jobs: std.sync.Channel<LoadJob>,
+    news: std.sync.Channel<LoadNews>,
+    gauge: std.sync.Shared<LoadGauge>,
+    /// None when the system gave no thread. The host then does the work itself.
+    worker: Option<std.sys.Thread<u64>>,
+}
+
+/// The worker's side.
+priv linear struct LoadBench {
+    jobs: std.sync.Receiver<LoadJob>,
+    news: std.sync.Sink<LoadNews>,
+    gauge: std.sync.Shared<LoadGauge>,
+    helpers: u64,
+}
+
+priv fn close_bench(move b: LoadBench) {
+    let LoadBench {jobs,news,gauge,..} = move b
+    std.sync.Receiver.release(move jobs)
+    std.sync.Sink.release(move news)
+    std.sync.Shared.release(move gauge)
+}
+
+priv fn open_desk(helpers: u64) -> LoadDesk needs { std.sys.Fs, std.sys.Threads } {
+    let orders: std.sync.Channel<LoadJob> = std.sync.Channel.new(0)
+    let news: std.sync.Channel<LoadNews> = std.sync.Channel.new(0)
+    let gauge = std.sync.Shared.new(new_gauge())
+    let jobs = orders.with_receiver { r => r.share() }
+    let bench = LoadBench {jobs:move jobs,news:news.sink(),gauge:gauge.share(),helpers}
+    let started = std.sys.Thread.spawn(move bench) { move b =>
+        let done = serve_bench(b)
+        close_bench(move b)
+        done
+    }
+    let worker: Option<std.sys.Thread<u64>> = match move started {
+        .Ok(thread) => .Some(move thread),
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError {arg,..} = move refused
+            close_bench(move arg)
+            .None
+        },
+    }
+    LoadDesk {jobs:move orders,news:move news,gauge:move gauge,worker:move worker}
+}
+
+/// Stops a load in the middle and waits for the worker, which takes one image at most.
+priv fn close_desk(move d: LoadDesk) {
+    let LoadDesk {jobs,news,gauge,worker} = move d
+    gauge.with { g => g.wanted.store(std.u64.MAX,.SeqCst) }
+    std.sync.Channel.close(jobs)
+    if move worker is .Some(thread) { let _ = std.sys.Thread.join(move thread) }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move news)
+    std.sync.Shared.release(move gauge)
+}
+
+/// Runs until the desk closes. Returns how many jobs it did.
+priv fn serve_bench(b: LoadBench) -> u64 needs { std.sys.Fs, std.sys.Threads } {
+    let done: u64 = 0
+    while (try b.jobs.recv()) is .Ok(job) {
+        match move job {
+            .Read(order) => bench_read(b,move order),
+            .Build(order) => bench_build(b,move order),
+            .Watch {files} => {
+                let changed = files_changed(mut files)
+                let _ = b.news.send(LoadNews.Watched {files:move files,changed})
+            },
+            .Retire(_) => {},
+        }
+        done += 1
+    }
+    done
+}
+
+priv fn bench_wants(b: LoadBench, ticket: u64) -> bool { b.gauge.with { g => g.wanted.load(.SeqCst) == ticket } }
+
+priv fn bench_read(b: LoadBench, move order: ReadOrder) needs { std.sys.Fs } {
+    let ticket = order.ticket
+    if !bench_wants(b,ticket) { return }
+    b.gauge.with { g => gauge_start(g,ticket) }
+    try {
+        let page = read_level_step(order)?
+        let _ = b.news.send(LoadNews.Page {ticket,page:move page})
+    } catch { EngineError {message} => { let _ = b.news.send(LoadNews.Refused {ticket,why:message.clone()}) } }
+}
+
+priv fn bench_build(b: LoadBench, move order: BuildOrder) needs { std.sys.Fs, std.sys.Threads } {
+    let ticket = order.ticket
+    if !bench_wants(b,ticket) { return }
+    let result = b.gauge.with { g => try build_level_step(move order.clone(),g) { move images => decode_beside(move images,b.gauge,b.helpers) } }
+    match move result {
+        .Ok(level) => { let _ = b.news.send(LoadNews.Level {ticket,level:move level}) },
+        .Err(e) => { let _ = b.news.send(LoadNews.Refused {ticket,why:e.message.clone()}) },
+    }
+}
+
+/// Threads beside the worker that decode images. One processor stays free for the
+/// game and one for the sound and the system.
+priv fn decode_helpers() -> u64 needs { Platform } {
+    let count = if std.os.target() is .MacOs { Platform.processors(Platform.process(Platform.process_class())) } else { std.num.max(Platform.sdl_processors(),1).to_u64() }
+    if count <= 3 { 0 } else { std.num.min(count-3,3) }
+}
+
+priv linear struct DecodeBench {
+    images: std.sync.Receiver<PackedImage>,
+    done: std.sync.Sink<DecodedImage>,
+    gauge: std.sync.Shared<LoadGauge>,
+}
+
+priv fn close_decoder(move b: DecodeBench) {
+    let DecodeBench {images,done,gauge} = move b
+    std.sync.Receiver.release(move images)
+    std.sync.Sink.release(move done)
+    std.sync.Shared.release(move gauge)
+}
+
+priv fn decode_rest(b: DecodeBench) -> u64 {
+    let count: u64 = 0
+    while b.images.try_recv() is .Ok(p) {
+        let pixels = p.pixels
+        // The load may have been dropped. What is left in the channel goes with it.
+        if b.gauge.with({ g => (try gauge_check(g)) is .Err(_) }) { break }
+        let _ = b.done.send(decode_packed(move p))
+        b.gauge.with { g => let _ = g.work.fetch_add(pixels,.Relaxed) }
+        count += 1
+    }
+    count
+}
+
+/// Decode on this thread and a few more. The order of the result is not fixed, and
+/// nothing may depend on it.
+priv fn decode_beside(move images: Vec<PackedImage>, gauge: std.sync.Shared<LoadGauge>, helpers: u64) -> Vec<DecodedImage> needs { std.sys.Threads } {
+    let count = images.len()
+    // The largest first, so that no thread starts one when the others are done.
+    images.sort_by { a, b => b.pixels.cmp(a.pixels) }
+    let queue: std.sync.Channel<PackedImage> = std.sync.Channel.new(0)
+    let done: std.sync.Channel<DecodedImage> = std.sync.Channel.new(0)
+    for p in move images { let _ = queue.send(move p) }
+    std.sync.Channel.close(queue)
+    let threads: Vec<std.sys.Thread<u64>> = Vec.new_linear()
+    for _i in 0..std.num.min(helpers,std.num.max(count,1)-1) {
+        let input = queue.with_receiver { r => r.share() }
+        let bench = DecodeBench {images:move input,done:done.sink(),gauge:gauge.share()}
+        let started = std.sys.Thread.spawn(move bench) { move b =>
+            let n = decode_rest(b)
+            close_decoder(move b)
+            n
+        }
+        match move started {
+            .Ok(thread) => threads.push_linear(move thread),
+            .Err(refused) => {
+                let std.sys.Thread.SpawnError {arg,..} = move refused
+                close_decoder(move arg)
+            },
+        }
+    }
+    let input = queue.with_receiver { r => r.share() }
+    let own = DecodeBench {images:move input,done:done.sink(),gauge:gauge.share()}
+    let _ = decode_rest(own)
+    close_decoder(move own)
+    Vec.drain_with(move threads) { move thread => let _ = std.sys.Thread.join(move thread) }
+    std.sync.Channel.release(move queue)
+    let out: Vec<DecodedImage> = []
+    while done.try_recv() is .Ok(image) { out.push(move image) }
+    std.sync.Channel.release(move done)
+    out
+}
+
+/// Between two frames: take the answers, hand out what is next. Nothing here waits.
+priv fn load_exchange(mut w: World, rules: fn(Scene) -> Option<EngineError>, desk: LoadDesk) {
+    w.scene.load.beside = true
+    load_look(mut w)
+    desk.gauge.with { g => g.wanted.store(w.scene.load.ticket,.SeqCst) }
+    while desk.news.try_recv() is .Ok(news) {
+        match move news {
+            .Page {ticket,page} => if load_judge(mut w,ticket,move page,rules) is .Some(order) { let _ = desk.jobs.send(LoadJob.Build(move order)) },
+            .Level {ticket,level} => load_deliver(mut w,ticket,move level),
+            .Refused {ticket,why} => load_refuse(mut w,ticket,why),
+            .Watched {files,changed} => {
+                w.scene.load.watching = false
+                // Something else has looked at the files since.
+                if files.epoch == w.scene.files.epoch && w.scene.mounted is .Some(_) {
+                    let SceneFiles {watched,pending,..} = move files
+                    w.scene.files.watched = move watched
+                    w.scene.files.pending = pending
+                    if changed {
+                        if w.scene.load.order is .None { load_ask(mut w,.Refresh,w.scene.files.path.clone(),"") }
+                        else { w.scene.files.pending = true }
+                    }
+                }
+            },
+        }
+    }
+    if load_start(mut w) is .Some(order) { let _ = desk.jobs.send(LoadJob.Read(move order)) }
+    let ticket = w.scene.load.ticket
+    if w.scene.load.order is .Some(_) { w.scene.load.part = w.scene.load.part.max(desk.gauge.with { g => gauge_part(g,ticket) }) }
+    if !w.scene.load.retired.is_empty() {
+        let _ = desk.jobs.send(LoadJob.Retire(std.mem.replace(mut w.scene.load.retired,[])))
+    }
+}
+
+/// Have the worker look at the files. A change asks for a refresh.
+priv fn watch_beside(mut w: World, desk: LoadDesk) {
+    if w.scene.load.order is .Some(_) || w.scene.load.watching { return }
+    w.scene.load.watching = true
+    let files = SceneFiles {watched:w.scene.files.watched.clone(),pending:w.scene.files.pending,epoch:w.scene.files.epoch}
+    let _ = desk.jobs.send(LoadJob.Watch {files:move files})
+}
+
+/// Like run_live, but levels are read, decoded and checked on worker threads and
+/// reach the GPU in portions, so neither begin_load, the level keys nor a changed
+/// file holds up a frame. The game needs the .Scheduler capability for it.
+pub fn run_game<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<EngineError>, options: Window)
+    needs { Platform, std.sys.Fs, std.sys.Threads } fails { EngineError } {
+    let keys = options.level_keys
+    let desk = open_desk(decode_helpers())
+    let result = try run_host(mut app,options) { a, input => level_frame(mut a.world,rules,desk,input,keys,std.perf.now_ns()) }
+    close_desk(move desk)
+    leave_desk(mut app.world)
+    result?
+}
+
+/// What was still under way is gone with the worker.
+priv fn leave_desk(mut w: World) {
+    drop_load(mut w)
+    w.scene.load.beside = false
+    w.scene.load.watching = false
+    w.scene.load.retired.clear()
+}
