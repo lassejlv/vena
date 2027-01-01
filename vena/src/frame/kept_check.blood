@@ -44,7 +44,7 @@ priv fn resize_stage(mut s: ReviewStage, width: u64, height: u64) needs { Platfo
     if s.width == width && s.height == height { return }
     stage_finish(mut s)?
     if std.os.target() is .MacOs {
-        s.metal[0].dst = Platform.auto(new_texture(s.metal[0].device,width:width,height:height,format:SRGB_BGRA,shared:true,usage:4)?)
+        s.metal[0].dst = Platform.auto(new_texture(s.metal[0].device,width:width,height:height,format:DISPLAY_BGRA,shared:true,usage:4)?)
     } else {
         let next = vk_texture(s.vk[0].device,width:width.to_u32(),height:height.to_u32(),format:VK_RGBA,usage:2)?
         Platform.free_texture(s.vk[0].device,s.vk[0].dst)
