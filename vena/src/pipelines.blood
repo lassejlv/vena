@@ -3,7 +3,8 @@ namespace vena
 @derive(Show)
 pub struct EngineError { message: str }
 
-priv const SRGB_BGRA: u64 = 81
+// The window and captures. Shaders write encoded sRGB, see output.glsl.
+priv const DISPLAY_BGRA: u64 = 80
 priv const SRGB_RGBA: u64 = 71
 priv const HDR_RGBA: u64 = 115
 priv const DEPTH32: u64 = 252

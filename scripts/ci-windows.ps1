@@ -23,7 +23,9 @@ $games = 'build\windows-x64'
 Check 'Lab'
 foreach ($path in @(
         @('Vena', 'assets/review/beacon', @()),
+        @('Vena', 'assets/review/panels', @('--scene', 'panels')),
         @('Relay', 'examples/relay/review/solar-pass', @('--demo')),
+        @('Relay', 'examples/relay/review/title', @()),
         @('Trail', 'examples/trail/review/quarry', @('--demo')),
         @('Vigil', 'examples/vigil/review/ruin', @('--demo')))) {
     $game, $at, $options = $path

@@ -1,0 +1,30 @@
+namespace gallery
+
+// The overlay on every kind of ground: letters and see-through panels over light,
+// gray and dark cards and over the scene itself. `assets/review/panels.path`
+// compares it between Metal and Vulkan.
+priv fn panel_scene(mut w: vena.World, mut g: Game) {
+    cube_scene(mut w,mut g)
+    let (black,white) = (vena.splat(0.0),vena.splat(1.0))
+    let grounds = [0xf4f0e6u32,0x808080,0x14181c]
+    for i in 0..4u64 {
+        let x = 20.0+i.to_f32()*312.0
+        if i < 3 { w.hud.rect(x,20.0,300.0,560.0,color: vena.srgb(grounds[i]),radius: 16.0) }
+        for k in 0..4u64 {
+            let y = 100.0+k.to_f32()*118.0
+            w.hud.rect(x+12.0,y,276.0,106.0,color: if k < 2 { black } else { white },opacity: if k%2 == 0 { 0.35 } else { 0.7 },radius: 12.0)
+            panel_words(mut w.hud,x+24.0,y+30.0,white)
+            panel_words(mut w.hud,x+160.0,y+30.0,black)
+        }
+        panel_words(mut w.hud,x+24.0,44.0,white)
+        panel_words(mut w.hud,x+160.0,44.0,black)
+    }
+    w.hud.fade(0.0,596.0,1280.0,52.0,color: black,start: 1.0,end: 0.0,vertical: false)
+    w.hud.fade(0.0,656.0,1280.0,52.0,color: white,start: 0.0,end: 1.0,vertical: false)
+}
+
+priv fn panel_words(mut hud: vena.Hud, x: f32, y: f32, color: vena.Vec3) {
+    hud.text(x,y,"Light it",size: 24.0,color: color)
+    hud.text(x,y+20.0,"Press E to rest",size: 14.0,color: color)
+    hud.text(x,y+40.0,"half there",size: 18.0,color: color,opacity: 0.5)
+}
