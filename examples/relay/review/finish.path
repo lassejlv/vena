@@ -1,0 +1,6 @@
+vena-path 1
+# The result over the track: relay --demo --review examples/relay/review/finish.path
+size 960 540
+hud on
+tolerance mean=0.01 patch=0.06
+frame 45 finish

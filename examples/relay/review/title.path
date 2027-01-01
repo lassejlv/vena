@@ -1,0 +1,6 @@
+vena-path 1
+# The title over the track. Relay waits here, so play it without --demo.
+size 960 540
+hud on
+tolerance mean=0.01 patch=0.06
+frame 0.2 title
