@@ -6,6 +6,8 @@ Set-Location (Split-Path $PSScriptRoot)
 function Check($what) { if ($LASTEXITCODE -ne 0) { throw "$what failed with $LASTEXITCODE" } }
 
 $env:BLOOD_NO_VERDICT_CACHE = '1'
+# Whole games are played in the tests, and this machine may take its time.
+$env:BLOOD_TEST_TIMEOUT_MS = '120000'
 blood test --release --offline
 Check 'Tests'
 

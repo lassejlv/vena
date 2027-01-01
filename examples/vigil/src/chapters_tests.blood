@@ -67,31 +67,37 @@ priv fn watch_chapter(w: vena.World, g: Vigil, mut t: vena.RunTrace) {
     if !g.bound.is_empty() { t.reach("on to ${g.bound}") }
 }
 
-test "the recorded runs of the later chapters end the same at any frame rate, with and without a look" {
+test "the recorded run of the Cistern ends the same at any frame rate, with and without a look" {
     provide { std.sys.SystemFs, vena.Platform } {
-        let runs: Vec<(str,u64,Vec<str>)> = [("cistern",12709361991186203408,["lantern-gallery","lantern-sluice","water","lantern-shrine","ember","bowl-shrine","bowl-west","bowl-east","on to crown"]),
-            ("crown",14018862317699389410,["lantern-top","keeper-dark","keeper-blaze","lit"])]
-        for (name,digest,marks) in runs {
-            let run = vena.Replay.load("examples/vigil/assets/replays/$name.replay")?
-            let first = open_chapter(name)?
-            first.watch(watch_chapter)
-            first.replay(run,[TICK])?
-            for mark in marks { assert first.trace.reached_at(mark) is .Some(_) }
-            assert first.trace.digest() == digest
-            for frames in [[1.0f64/30.0,1.0/30.0],[1.0/144.0,1.0/144.0],[0.041,0.0071]] {
-                let app = open_chapter(name)?
-                app.watch(watch_chapter)
-                app.replay(run,frames)?
-                assert first.trace.difference(app.trace) == .None && state_of(app) == state_of(first)
-            }
-            let .Some(i) = chapter_named(name) else { assert false; return }
-            let full = game("$LEVELS/${CHAPTERS[i].file}",false)?
-            start_at(mut full,skip_to(name,""))
-            full.watch(watch_chapter)
-            full.replay(run,[1.0/144.0])?
-            assert first.trace.difference(full.trace) == .None
-        }
+        run_again("cistern",12709361991186203408,["lantern-gallery","lantern-sluice","water","lantern-shrine","ember","bowl-shrine","bowl-west","bowl-east","on to crown"])?
     }
+}
+
+test "the recorded run of the Crown ends the same at any frame rate, with and without a look" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        run_again("crown",14018862317699389410,["lantern-top","keeper-dark","keeper-blaze","lit"])?
+    }
+}
+
+priv fn run_again(name: str, digest: u64, marks: [str]) -> () needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let run = vena.Replay.load("examples/vigil/assets/replays/$name.replay")?
+    let first = open_chapter(name)?
+    first.watch(watch_chapter)
+    first.replay(run,[TICK])?
+    for mark in marks { assert first.trace.reached_at(mark) is .Some(_) }
+    assert first.trace.digest() == digest
+    for frames in [[1.0f64/30.0,1.0/30.0],[1.0/144.0,1.0/144.0],[0.041,0.0071]] {
+        let app = open_chapter(name)?
+        app.watch(watch_chapter)
+        app.replay(run,frames)?
+        assert first.trace.difference(app.trace) == .None && state_of(app) == state_of(first)
+    }
+    let .Some(i) = chapter_named(name) else { assert false; return }
+    let full = game("$LEVELS/${CHAPTERS[i].file}",false)?
+    start_at(mut full,skip_to(name,""))
+    full.watch(watch_chapter)
+    full.replay(run,[1.0/144.0])?
+    assert first.trace.difference(full.trace) == .None
 }
 
 test "the fire in the Ruin opens the wall behind it, and not before" {
