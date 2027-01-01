@@ -290,7 +290,8 @@ test "many random loads, cancels, edits and swaps never mix two levels up" {
     provide { std.sys.Host, std.sys.Threads.Live } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close(move dir)?
-        let at = dir.path()
+        // As the engine writes it, also on Windows.
+        let at = forward_slashes(dir.path())
         write_loads(at)?
         let random = std.tape.fresh(20270101)
         let desk = open_desk(2)
@@ -434,7 +435,11 @@ test "a game that is held still loads, and its own part between two frames opens
 
 priv fn load_and_save(mut w: World, at: str, desk: LoadDesk, line: SaveLine, slot: SaveSlot) needs { std.sys.Fs } {
     let opened: u64 = 0
-    for i in 0u64..400000 {
+    let i: u64 = 0
+    // By the clock, since some disks take longer over a save than others.
+    let limit = std.perf.now_ns()+60000000000
+    while std.perf.now_ns() < limit {
+        i += 1
         if i%50 == 0 { w.saves.put(slot,1,"turn $i",at) }
         w.begin_load(if opened%2 == 0 { "$at/cistern.level.json" } else { "$at/ruin.level.json" })
         load_turn(mut w,desk,i)

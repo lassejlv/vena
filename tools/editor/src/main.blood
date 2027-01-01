@@ -107,7 +107,7 @@ priv fn edit(cfg: Options) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env
     let said = try vena.edit_level_beside(move editor,kit,vena.any_scene,size,{ path => try vena.edit_walk(path) },{ ed => beside(mut ed,mut running,mut shown,mut words,cfg.game) })
     stop(mut running)
     Vec.drain_with(move running) { move c => std.sys.IoChild.abort(move c) }
-    if std.sys.Fs.exists(copy) ?? false { let _ = try std.sys.Fs.remove(copy) }
+    if std.sys.Fs.exists(copy) ?? false { std.sys.Fs.remove(copy) catch { std.sys.IoError {..} => return said? } }
     said?
 }
 
