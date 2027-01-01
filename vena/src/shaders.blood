@@ -5726,28 +5726,29 @@ float3 inspected(constant Frame& u, thread float4& gl_FragCoord, texture2d<float
     {
         float param = d;
         float3 param_1 = float3(exp((-viewDistance(param, u)) * 0.0500000007450580596923828125));
-        float3 _239 = plainly(param_1);
-        return _239;
+        float3 _254 = plainly(param_1);
+        return _254;
     }
-    float3 _244;
+    float3 _259;
     if (d < 1.0)
     {
-        _244 = motion.read(uint2(at), 0).xyz;
+        _259 = motion.read(uint2(at), 0).xyz;
     }
     else
     {
-        _244 = float3(0.0);
+        _259 = float3(0.0);
     }
-    float3 m = _244;
+    float3 m = _259;
     float3 param_2 = float3(((m.xy * u.view.screen.xy) / float2(64.0)) + float2(0.5), m.z / 64.0);
-    float3 _274 = plainly(param_2);
-    return _274;
+    float3 _289 = plainly(param_2);
+    return _289;
 }
 
 static inline __attribute__((always_inline))
-float3 displayColor(thread const float3& c)
+float3 displayColor(thread float3& c)
 {
-    return c;
+    c = fast::max(c, float3(0.0));
+    return select(c * 12.9200000762939453125, (pow(c, float3(0.4166666567325592041015625)) * 1.05499994754791259765625) - float3(0.054999999701976776123046875), c > float3(0.003130800090730190277099609375));
 }
 
 static inline __attribute__((always_inline))
@@ -5782,7 +5783,8 @@ fragment finish_fs_out finish_fs(finish_fs_in in [[stage_in]], constant Frame& u
     if (u.picture.tone.z > 0.5)
     {
         float3 param = inspected(u, gl_FragCoord, depth, depthSmplr, motion, motionSmplr);
-        out.result = float4(displayColor(param), 1.0);
+        float3 _301 = displayColor(param);
+        out.result = float4(_301, 1.0);
         return out;
     }
     float3 c = scene.sample(sceneSmplr, in.uv).xyz;
@@ -5793,10 +5795,11 @@ fragment finish_fs_out finish_fs(finish_fs_in in [[stage_in]], constant Frame& u
     }
     float3 param_1 = c;
     float3 param_2 = exposed(param_1, u) * eye.read(uint2(int2(0)), 0).x;
-    float3 _327 = graded(param_2, u);
-    float3 param_3 = _327;
+    float3 _342 = graded(param_2, u);
+    float3 param_3 = _342;
     float3 param_4 = toneMapped(param_3);
-    out.result = float4(displayColor(param_4), 1.0);
+    float3 _346 = displayColor(param_4);
+    out.result = float4(_346, 1.0);
     return out;
 }
 "# }
@@ -9751,9 +9754,10 @@ struct hud_fs_in
 };
 
 static inline __attribute__((always_inline))
-float3 displayColor(thread const float3& c)
+float3 displayColor(thread float3& c)
 {
-    return c;
+    c = fast::max(c, float3(0.0));
+    return select(c * 12.9200000762939453125, (pow(c, float3(0.4166666567325592041015625)) * 1.05499994754791259765625) - float3(0.054999999701976776123046875), c > float3(0.003130800090730190277099609375));
 }
 
 fragment hud_fs_out hud_fs(hud_fs_in in [[stage_in]], texture2d<float> atlas [[texture(0)]], sampler atlasSmplr [[sampler(0)]])
@@ -9763,8 +9767,6 @@ fragment hud_fs_out hud_fs(hud_fs_in in [[stage_in]], texture2d<float> atlas [[t
     if (in.kind.y == 1.0)
     {
         alpha *= atlas.sample(atlasSmplr, in.uv).x;
-        float tone = sqrt(fast::clamp(dot(in.color.xyz, float3(0.2125999927520751953125, 0.715200006961822509765625, 0.072200000286102294921875)), 0.0, 1.0));
-        alpha = mix(1.0 - pow(1.0 - fast::clamp(alpha, 0.0, 1.0), 2.2000000476837158203125), pow(fast::clamp(alpha, 0.0, 1.0), 2.2000000476837158203125), tone);
     }
     else
     {
@@ -9776,7 +9778,8 @@ fragment hud_fs_out hud_fs(hud_fs_in in [[stage_in]], texture2d<float> atlas [[t
         }
     }
     float3 param = in.color.xyz;
-    out.result = float4(displayColor(param), alpha);
+    float3 _119 = displayColor(param);
+    out.result = float4(_119, alpha);
     return out;
 }
 "# }

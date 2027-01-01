@@ -241,7 +241,7 @@ You need `glslc`, `spirv-val`, `spirv-cross` and Python 3, and `clang` anywhere 
 - **To add a shader,** add a row to `SHADERS` in [shaders.py](../scripts/shaders.py) and use its name in a `PipeSpec`. The row says how many textures, buffers and uniforms it has. Both backends take the numbers from there.
 - **What the check proves:** both versions compile and validate, every slot is one that the host binds, each fragment shader reads only what its vertex shader writes, and the Metal text is well formed. On a Mac with Xcode, Apple's compiler does the last part. Elsewhere clang checks syntax, names, types and address spaces against [a list of Metal's functions](../scripts/metal/metal_stdlib). If a shader needs a function that is missing there, add it with Apple's signature.
 - **What it cannot prove without a Mac:** that Apple's compiler accepts the text and that the picture is right.
-- **`METAL`** is defined only for the Metal version. Use it for real differences between the backends. Today that is the slot numbers and who encodes sRGB.
+- **`METAL`** is defined only for the Metal version. Use it for real differences between the backends. Today that is only the slot numbers.
 - If a shader fails on a Mac, the error names the shader and quotes the line.
 
 ## Bring your own renderer

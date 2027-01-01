@@ -33,7 +33,7 @@ pub fn film<G: std.Storable>(mut app: App<G>, f: Film, frames: u64, every: u64, 
         let device = open_device()?
         let r = open_renderer(device,f.graphics)?
         defer close_renderer(mut r)
-        let dst = Platform.auto(new_texture(device,width:f.width,height:f.height,format:SRGB_BGRA,shared:true,usage:4)?)
+        let dst = Platform.auto(new_texture(device,width:f.width,height:f.height,format:DISPLAY_BGRA,shared:true,usage:4)?)
         let plan = RenderPlan.new()
         for i in 0..frames {
             let p = pool()

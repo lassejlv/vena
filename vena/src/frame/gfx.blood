@@ -33,7 +33,7 @@ priv enum Pixels {
 }
 
 priv fn metal_pixels(p: Pixels) -> u64 {
-    match p { .None => 0, .Color => SRGB_RGBA, .Data => 70, .Hdr => HDR_RGBA, .Number => 55, .Depth => DEPTH32, .Display => SRGB_BGRA }
+    match p { .None => 0, .Color => SRGB_RGBA, .Data => 70, .Hdr => HDR_RGBA, .Number => 55, .Depth => DEPTH32, .Display => DISPLAY_BGRA }
 }
 priv fn vk_pixels(g: Gfx, p: Pixels) -> u32 {
     match p { .None => 0, .Color => VK_SRGB, .Data => VK_RGBA, .Hdr => VK_FLOAT, .Number => 30, .Depth => VK_DEPTH, .Display => g.display }

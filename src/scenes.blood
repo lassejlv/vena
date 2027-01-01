@@ -111,6 +111,7 @@ priv fn make_app(cfg: Config) -> vena.App<Game> needs { std.sys.Fs, vena.Platfor
         .Compare => compare_scene(mut app.world, mut app.game),
         .Rooms => room_scene(mut app.world, mut app.game, cfg),
         .Moving => moving_scene(mut app.world, mut app.game, cfg)?,
+        .Panels => panel_scene(mut app.world, mut app.game),
     }
     app.game.orbit.yaw += cfg.turn*std.f32.PI/180.0
     app.game.initial = app.game.orbit

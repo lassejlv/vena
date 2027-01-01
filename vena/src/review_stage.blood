@@ -41,7 +41,7 @@ priv fn open_metal_stage(width: u64, height: u64, graphics: Graphics, read: bool
     errdefer Platform.drain(session)
     let device = open_device()?
     let renderer = open_renderer(device,graphics)?
-    let dst = new_texture(device,width:width,height:height,format:SRGB_BGRA,shared:read,usage:4) catch {
+    let dst = new_texture(device,width:width,height:height,format:DISPLAY_BGRA,shared:read,usage:4) catch {
         e => {
             close_renderer(mut renderer)
             fail e

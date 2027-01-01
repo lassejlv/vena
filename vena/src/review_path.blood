@@ -19,7 +19,7 @@ pub struct CameraPath {
     height: u64 = 360,
     /// Frames drawn before each saved one, for effects that build up over time.
     settle: u64 = 8,
-    /// Text is drawn with the fonts of the system, so it is left out by default.
+    /// Left out by default, so that a changed word does not count as a changed picture.
     hud: bool = false,
     tolerance: FrameTolerance = FrameTolerance {},
     outline: OutlineLimit = OutlineLimit {},

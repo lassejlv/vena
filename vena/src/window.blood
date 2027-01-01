@@ -40,7 +40,7 @@ priv fn open_window(device: Id, options: Window) -> Desktop needs { Platform } f
     Platform.title(win, ns(options.title))
     let layer_id = Platform.make_layer(Platform.layer_class())
     Platform.set_device(layer_id, device)
-    Platform.pixel_format(layer_id, SRGB_BGRA)
+    Platform.pixel_format(layer_id, DISPLAY_BGRA)
     Platform.framebuffer_only(layer_id, true)
     Platform.max_drawables(layer_id, 3)
     Platform.sync(layer_id, options.vsync)

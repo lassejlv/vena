@@ -309,7 +309,7 @@ priv fn metal_snapshot(mut w: World, width: u64, height: u64, graphics: Graphics
     let device = open_device()?
     let r = open_renderer(device, graphics)?
     defer close_renderer(mut r)
-    let dst = Platform.auto(new_texture(device, width: width, height: height, format: SRGB_BGRA, shared: true, usage: 4)?)
+    let dst = Platform.auto(new_texture(device, width: width, height: height, format: DISPLAY_BGRA, shared: true, usage: 4)?)
     let plan = RenderPlan.new()
     for _i in 0..settling_frames(w) { render_frame(mut r, mut w, mut plan, dst, .None)? }
     flush_renderer(mut r)?

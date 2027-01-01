@@ -179,7 +179,7 @@ priv fn metal_offscreen<G: std.Storable>(mut app: App<G>, frames: u64, cfg: Benc
     let device = open_device()?
     let r = open_renderer(device,cfg.graphics)?
     defer close_renderer(mut r)
-    let dst = Platform.auto(new_texture(device,width:cfg.width,height:cfg.height,format:SRGB_BGRA,usage:4)?)
+    let dst = Platform.auto(new_texture(device,width:cfg.width,height:cfg.height,format:DISPLAY_BGRA,usage:4)?)
     let plan = RenderPlan.new()
     let input = Input {aspect:cfg.width.to_f32()/cfg.height.to_f32()}
     app.start()
