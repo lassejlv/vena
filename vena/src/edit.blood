@@ -1,0 +1,245 @@
+namespace vena
+
+// The level while somebody works on it. Everything here is plain data: no window,
+// no files and no world. A change is checked whole by the engine's own rules and
+// becomes one step that can be taken back, or it is refused and nothing moves.
+
+/// What the person has picked, hidden and locked, by id. None of it is in the file.
+@derive(Eq)
+pub struct EditView {
+    /// The last one picked leads: its turn and place are what the handles use.
+    picked: Vec<str> = [],
+    hidden: Vec<str> = [],
+    locked: Vec<str> = [],
+}
+
+/// The difference between two lists: the rows that changed when they are equally
+/// long, and the part in the middle that differs when they are not.
+priv struct EditRows<T> { from: u64 = 0, old: Vec<T> = [], new: Vec<T> = [], rows: Vec<(u64,T,T)> = [] }
+
+priv fn edit_rows<T: std.Eq + std.Clone + std.Storable>(a: [T], b: [T]) -> EditRows<T> {
+    let out: EditRows<T> = EditRows {from:0,old:[],new:[],rows:[]}
+    if a.len() == b.len() {
+        for i in 0..a.len() { if a[i] != b[i] { out.rows.push((i,a[i].clone(),b[i].clone())) } }
+        return out
+    }
+    let less = std.num.min(a.len(),b.len())
+    while out.from < less && a[out.from] == b[out.from] { out.from += 1 }
+    let end: u64 = 0
+    while end < less-out.from && a[a.len()-1-end] == b[b.len()-1-end] { end += 1 }
+    for i in out.from..a.len()-end { out.old.push(a[i].clone()) }
+    for i in out.from..b.len()-end { out.new.push(b[i].clone()) }
+    out
+}
+
+priv fn edit_put<T: std.Eq + std.Clone + std.Storable>(mut list: Vec<T>, d: EditRows<T>, forward: bool) {
+    for (i,old,new) in d.rows { list[i] = if forward { new.clone() } else { old.clone() } }
+    if d.old.is_empty() && d.new.is_empty() { return }
+    let gone = if forward { d.old.len() } else { d.new.len() }
+    let next: Vec<T> = Vec.with_capacity(list.len())
+    for i in 0..d.from { next.push(list[i].clone()) }
+    if forward { for v in d.new { next.push(v.clone()) } } else { for v in d.old { next.push(v.clone()) } }
+    for i in d.from+gone..list.len() { next.push(list[i].clone()) }
+    list = move next
+}
+
+/// One thing that was done, with what it takes to undo it and do it again.
+priv struct EditStep {
+    label: str,
+    names: [str;4],
+    settings: EditRows<SceneSetting>,
+    meshes: EditRows<SceneMesh>,
+    materials: EditRows<SceneMaterial>,
+    prefabs: EditRows<ScenePrefab>,
+    areas: EditRows<SceneArea>,
+    objects: EditRows<SceneObject>,
+    before: EditView,
+    after: EditView,
+}
+
+priv fn edit_step(label: str, a: Scene, b: Scene, before: EditView, after: EditView) -> EditStep {
+    EditStep {
+        label:label.clone(),names:[a.id.clone(),a.name.clone(),b.id.clone(),b.name.clone()],
+        settings:edit_rows(a.settings,b.settings),meshes:edit_rows(a.meshes,b.meshes),materials:edit_rows(a.materials,b.materials),
+        prefabs:edit_rows(a.prefabs,b.prefabs),areas:edit_rows(a.areas,b.areas),objects:edit_rows(a.objects,b.objects),
+        before:before.clone(),after:after.clone(),
+    }
+}
+
+priv fn edit_take(mut doc: Scene, s: EditStep, forward: bool) {
+    doc.id = s.names[if forward { 2 } else { 0 }].clone()
+    doc.name = s.names[if forward { 3 } else { 1 }].clone()
+    edit_put(mut doc.settings,s.settings,forward)
+    edit_put(mut doc.meshes,s.meshes,forward)
+    edit_put(mut doc.materials,s.materials,forward)
+    edit_put(mut doc.prefabs,s.prefabs,forward)
+    edit_put(mut doc.areas,s.areas,forward)
+    edit_put(mut doc.objects,s.objects,forward)
+}
+
+/// Steps that are kept. The oldest go first.
+priv const EDIT_STEPS: u64 = 5000
+
+pub struct EditSession {
+    doc: Scene,
+    view: EditView = EditView {},
+    /// What the file says, as text and as a level. Saving writes only the difference.
+    priv text: str = "",
+    priv was: Scene,
+    priv steps: Vec<EditStep> = [],
+    /// How many of the steps are done. The rest can be done again.
+    priv done: u64 = 0,
+    /// The level and the view when a drag began.
+    priv held: Option<(Scene,EditView)> = .None,
+    /// Counts every change of doc, also while a drag goes on.
+    revision: u64 = 1,
+}
+
+/// A level with nothing in it, which is what a file that is not there yet opens as.
+pub fn edit_blank_level(id: str, name: str) -> Scene { Scene {id:id.clone(),name:name.clone()} }
+
+/// Text is what the file says now, or nothing when there is no file.
+pub fn EditSession.new(move doc: Scene, text: str) -> EditSession { EditSession {was:doc.clone(),doc:move doc,text:text.clone()} }
+
+pub fn EditSession.dirty(s: EditSession) -> bool { s.text.is_empty() || s.doc != s.was }
+pub fn EditSession.encode(s: EditSession) -> str fails { EngineError } {
+    if s.text.is_empty() { s.doc.encode()? } else { s.doc.encode_over(s.text,s.was)? }
+}
+/// The file now says this, and the level is the same.
+pub fn EditSession.saved(mut s: EditSession, text: str) {
+    s.text = text.clone()
+    s.was = s.doc.clone()
+}
+/// The file says something else now, and the level goes along with it as one step.
+/// With keep it stays as it is, and the file is only what a save compares with.
+pub fn EditSession.rebase(mut s: EditSession, move doc: Scene, text: str, keep: bool) {
+    s.text = text.clone()
+    s.was = doc.clone()
+    if keep || doc == s.doc { return }
+    let after = edit_living(doc,s.view)
+    edit_record(mut s,"Changes in the file",move doc,move after)
+}
+
+/// The view without ids that the level does not have.
+priv fn edit_living(doc: Scene, v: EditView) -> EditView {
+    let names: Set<str> = Set.new()
+    for o in doc.objects { let _ = names.insert(o.id.clone()) }
+    EditView {
+        picked:[id.clone() for id in v.picked if names.contains(id)],
+        hidden:[id.clone() for id in v.hidden if names.contains(id)],
+        locked:[id.clone() for id in v.locked if names.contains(id)],
+    }
+}
+
+priv fn edit_record(mut s: EditSession, label: str, move doc: Scene, move view: EditView) {
+    let step = edit_step(label,s.doc,doc,s.view,view)
+    s.steps.truncate(s.done)
+    s.steps.push(move step)
+    if s.steps.len() > EDIT_STEPS { let _ = s.steps.remove(0) catch { _ => return } }
+    s.done = s.steps.len()
+    if s.doc != doc { s.revision += 1 }
+    s.doc = move doc
+    s.view = move view
+}
+
+/// Do something as one step. If the level would not be valid afterwards, nothing
+/// happens and the failure says which object and field. True if anything changed.
+pub fn EditSession.change(mut s: EditSession, label: str, edit: (mut Scene, mut EditView) -> () from {}) -> bool fails { EngineError } {
+    s.cancel()
+    let doc = s.doc.clone()
+    let view = s.view.clone()
+    edit(mut doc,mut view)
+    s.adopt(label,move doc,move view)?
+}
+/// The same for a level and a view that were worked out elsewhere.
+pub fn EditSession.adopt(mut s: EditSession, label: str, move doc: Scene, move view: EditView) -> bool fails { EngineError } {
+    s.cancel()
+    if doc == s.doc && view == s.view { return false }
+    doc.validate()?
+    view = edit_living(doc,view)
+    edit_record(mut s,label,move doc,move view)
+    true
+}
+
+/// Begin something that goes on, such as a drag. Each `hold` starts from the
+/// level as it was here, and `release` makes one step of it all.
+pub fn EditSession.grab(mut s: EditSession) { if s.held is .None { s.held = .Some((s.doc.clone(),s.view.clone())) } }
+pub fn EditSession.holding(s: EditSession) -> bool { s.held is .Some(_) }
+pub fn EditSession.hold(mut s: EditSession, edit: (mut Scene) -> () from {}) fails { EngineError } {
+    let .Some(start) = s.held else { return }
+    let doc = start.0.clone()
+    edit(mut doc)
+    if doc == s.doc { return }
+    doc.validate()?
+    s.doc = move doc
+    s.revision += 1
+}
+pub fn EditSession.release(mut s: EditSession, label: str) -> bool {
+    let .Some(start) = std.mem.replace(mut s.held,.None) else { return false }
+    let (from,view) = move start
+    if from == s.doc && view == s.view { return false }
+    let doc = std.mem.replace(mut s.doc,move from)
+    let after = std.mem.replace(mut s.view,move view)
+    edit_record(mut s,label,move doc,move after)
+    true
+}
+/// Let go without having done anything.
+pub fn EditSession.cancel(mut s: EditSession) {
+    let .Some(start) = std.mem.replace(mut s.held,.None) else { return }
+    let (from,view) = move start
+    if from != s.doc { s.revision += 1 }
+    s.doc = move from
+    s.view = move view
+}
+
+pub fn EditSession.undo_label(s: EditSession) -> Option<str> { if s.done == 0 { .None } else { .Some(s.steps[s.done-1].label.clone()) } }
+pub fn EditSession.redo_label(s: EditSession) -> Option<str> { if s.done == s.steps.len() { .None } else { .Some(s.steps[s.done].label.clone()) } }
+
+/// Add to the last step what it could not know before it was shown.
+priv fn edit_same_step(mut s: EditSession, edit: (mut Scene) -> () from {}) {
+    if s.done == 0 || s.done != s.steps.len() { return }
+    let doc = s.doc.clone()
+    edit(mut doc)
+    if doc == s.doc || (try doc.validate()) is .Err(_) { return }
+    let label = s.steps[s.done-1].label.clone()
+    let view = s.view.clone()
+    edit_take_back(mut s)
+    edit_record(mut s,label,move doc,move view)
+}
+
+/// Forget the last step as if it never was. For a change that turned out not to work.
+priv fn edit_take_back(mut s: EditSession) {
+    let _ = s.undo()
+    s.steps.truncate(s.done)
+}
+
+/// Both give the name of what they did, or none when there is nothing left.
+pub fn EditSession.undo(mut s: EditSession) -> Option<str> {
+    s.cancel()
+    if s.done == 0 { return .None }
+    s.done -= 1
+    edit_take(mut s.doc,s.steps[s.done],false)
+    s.view = s.steps[s.done].before.clone()
+    s.revision += 1
+    .Some(s.steps[s.done].label.clone())
+}
+pub fn EditSession.redo(mut s: EditSession) -> Option<str> {
+    s.cancel()
+    if s.done == s.steps.len() { return .None }
+    edit_take(mut s.doc,s.steps[s.done],true)
+    s.view = s.steps[s.done].after.clone()
+    s.done += 1
+    s.revision += 1
+    .Some(s.steps[s.done-1].label.clone())
+}
+
+/// Picking is not a step of its own, but undoing one picks what it had picked.
+pub fn EditSession.pick(mut s: EditSession, id: str, more: bool) {
+    let at = s.view.picked.find_index { p => p == id }
+    if !more { s.view.picked.clear() }
+    if at is .Some(i) && more { let _ = s.view.picked.remove(i) catch { _ => return } } else { s.view.picked.push(id.clone()) }
+}
+pub fn EditSession.leader(s: EditSession) -> Option<u64> {
+    if s.view.picked.is_empty() { return .None }
+    s.doc.find(s.view.picked[s.view.picked.len()-1])
+}

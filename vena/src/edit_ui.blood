@@ -1,0 +1,429 @@
+namespace vena
+
+// The few widgets that the editor needs on top of Hud: buttons, fields to type
+// in, and a list to choose from. Each is drawn and read in one call per frame.
+// What the person did comes out as events, and the editor carries them out.
+
+priv const EDIT_TEXT: f32 = 14.0
+priv const EDIT_ROW: f32 = 32.0
+priv const EDIT_GAP: f32 = 8.0
+priv const EDIT_GROUND: u32 = 0x0a0a0a
+priv const EDIT_RAISED: u32 = 0x1c1c1c
+priv const EDIT_RED: u32 = 0xff7a6b
+priv const EDIT_STRONG: f32 = 1.0
+priv const EDIT_PLAIN: f32 = 0.82
+priv const EDIT_MUTED: f32 = 0.62
+priv const EDIT_FAINT: f32 = 0.48
+priv const EDIT_OFF: f32 = 0.34
+
+/// What a field is about: a record of the level by its list and id, and the path of the value in it.
+@derive(Eq)
+priv struct EditRef { section: str, id: str = "", path: str }
+
+priv enum EditEvent {
+    /// A value was chosen or typed.
+    Set { at: EditRef, text: str },
+    /// A command by its name, such as undo.
+    Do(str),
+    /// Choose a value from a list, which opens under a rectangle.
+    Choose { at: EditRef, under: Vec4 },
+}
+
+@derive(Copy, Eq)
+priv enum EditLetters { Number, Name, Color, Any }
+
+/// The field that is being typed in. The caret and the other end of what is marked count bytes.
+priv struct EditTyping { at: EditRef, text: str, first: str, caret: u64 = 0, mark: u64 = 0, letters: EditLetters, rect: Vec4 = Vec4 {} }
+
+priv struct EditOption { value: str, label: str, note: str = "", head: str = "" }
+priv struct EditPopup { at: EditRef, under: Vec4, options: Vec<EditOption>, query: str = "", row: u64 = 0, top: u64 = 0, fresh: bool = true,
+    /// What is typed will do as well.
+    free: bool = false }
+
+priv struct EditUi {
+    width: f32 = 0.0,
+    height: f32 = 0.0,
+    x: f32 = 0.0,
+    y: f32 = 0.0,
+    /// The left button went down, is down, or came up, and nothing on top took it.
+    press: bool = false,
+    down: bool = false,
+    wheel: f32 = 0.0,
+    input: Input = Input {},
+    clock: f32 = 0.0,
+    /// How long the key that repeats has been down.
+    priv held: f32 = 0.0,
+    typing: Option<EditTyping> = .None,
+    popup: Option<EditPopup> = .None,
+    events: Vec<EditEvent> = [],
+    /// Where everything was drawn, by name, for tests and for the Tab key.
+    spots: Vec<(str,Vec4)> = [],
+    fields: Vec<(EditRef,EditLetters,str)> = [],
+    priv ordered: Vec<(EditRef,EditLetters,str)> = [],
+    priv widths: Map<str,f32> = Map.new(),
+    /// The name of a button the pointer rests on, and its key.
+    tip: str = "",
+    tip_rect: Vec4 = Vec4 {},
+    priv tip_since: f32 = 0.0,
+    priv tip_last: str = "",
+}
+
+priv fn edit_field_name(at: EditRef) -> str { "${at.section}/${at.id}/${at.path}" }
+
+/// Begin a frame. Typing and an open list take the keys and the pointer first.
+priv fn ui_begin(mut ui: EditUi, mut hud: Hud, input: Input, dt: f32) {
+    hud.clear()
+    ui.height = hud.height
+    ui.width = hud.height*ui_aspect(input.aspect)
+    ui.x = input.x*ui.width
+    ui.y = input.y*ui.height
+    ui.press = input.just_pressed(.MouseLeft)
+    ui.down = input.down(.MouseLeft)
+    ui.wheel = input.scroll
+    ui.input = input
+    ui.clock += dt
+    let again = ui_again(mut ui,input,dt)
+    ui.events.clear()
+    ui.spots.clear()
+    std.mem.swap(mut ui.ordered,mut ui.fields)
+    ui.fields.clear()
+    if ui.popup is .Some(_) { return }
+    let shift = input.down(.Shift)
+    let elsewhere = input.just_pressed(.MouseRight) || (ui.press && !(ui.typing is .Some(t) && ui_inside(t.rect,ui.x,ui.y)))
+    let end = ui.typing is .Some(_) && (elsewhere || input.just_pressed(.Return) || input.just_pressed(.Tab))
+    if input.just_pressed(.Escape) && ui.typing is .Some(_) {
+        ui.typing = .None
+        ui.input.clear_edges()
+        return
+    }
+    if end {
+        let tab = input.just_pressed(.Tab)
+        let .Some(t) = std.mem.replace(mut ui.typing,.None) else { return }
+        if tab {
+            let n = ui.ordered.len()
+            if ui.ordered.find_index({ f => f.0 == t.at }) is .Some(i) && n > 1 {
+                let f = ui.ordered[if shift { (i+n-1)%n } else { (i+1)%n }].clone()
+                ui_type(mut ui,f.0,f.2,f.1)
+            }
+        }
+        if t.text != t.first { ui.events.push(.Set {at:t.at.clone(),text:t.text.clone()}) }
+        if !elsewhere { ui.input.clear_edges() }
+        return
+    }
+    let typing = false
+    if ui.typing is .Some(t) {
+        typing = true
+        let next = EditTyping {at:t.at.clone(),text:t.text.clone(),first:t.first.clone(),caret:t.caret,mark:t.mark,letters:t.letters,rect:t.rect}
+        ui_keys(mut next,input,again)
+        // A search runs while it is typed.
+        if next.at.section == "ui" && next.text != t.text { ui.events.push(.Set {at:next.at.clone(),text:next.text.clone()}) }
+        ui.typing = .Some(move next)
+    }
+    if typing { ui.input.release_all(); ui.input.clear_edges() }
+}
+
+/// Whether the keys that repeat count once more. They wait first and then go quickly.
+priv fn ui_again(mut ui: EditUi, input: Input, dt: f32) -> bool {
+    let holds = input.down(.Backspace) || input.down(.Left) || input.down(.Right) || input.down(.Up) || input.down(.Down)
+    let before = ui.held
+    ui.held = if holds { ui.held+dt } else { 0.0 }
+    ui.held > 0.4 && (ui.held/0.04).floor() != (before/0.04).floor()
+}
+
+/// Start typing in a field, with everything in it marked.
+priv fn ui_type(mut ui: EditUi, at: EditRef, text: str, letters: EditLetters) {
+    ui.typing = .Some(EditTyping {at:at.clone(),text:text.clone(),first:text.clone(),caret:text.len(),letters})
+}
+
+/// What a key writes. Keys are known by their place on a US keyboard. A Danish
+/// one has its dash where the slash is, and neither names nor numbers use a slash.
+priv fn ui_letter(key: Key, shift: bool, letters: EditLetters) -> str {
+    let names = "abcdefghijklmnopqrstuvwxyz"
+    let n = key_bit(key).trailing_zeros()
+    if n < 26 {
+        let low = names[n..n+1].clone()
+        if letters == .Number { return if low == "e" { low } else { "" } }
+        if letters == .Color && n > 5 { return "" }
+        return if shift { std.text.upper(low) } else { low }
+    }
+    if n < 36 {
+        let digits = "0123456789"
+        if !shift { return digits[n-26..n-25].clone() }
+        let marks = ")!@#$$%^&*("
+        return if letters == .Any || (letters == .Color && n == 29) { marks[n-26..n-25].clone() } else { "" }
+    }
+    match key {
+        .Minus => if shift && letters != .Number { "_" } else { "-" },
+        .Slash => if letters == .Any { if shift { "?" } else { "/" } } else if shift && letters != .Number { "_" } else { "-" },
+        .Period => ".",
+        .Comma => if letters == .Number { "." } else if letters == .Any { "," } else { "" },
+        .Space => if letters == .Any { " " } else { "" },
+        .Semicolon => if letters == .Any { if shift { ":" } else { ";" } } else { "" },
+        .Quote => if letters == .Any { if shift { "\"" } else { "'" } } else { "" },
+        .Equals => if letters == .Any { if shift { "+" } else { "=" } } else { "" },
+        _ => "",
+    }
+}
+
+priv const EDIT_KEYS: [Key;47] = [.A,.B,.C,.D,.E,.F,.G,.H,.I,.J,.K,.L,.M,.N,.O,.P,.Q,.R,.S,.T,.U,.V,.W,.X,.Y,.Z,
+    .Zero,.One,.Two,.Three,.Four,.Five,.Six,.Seven,.Eight,.Nine,.Space,.Minus,.Equals,.Semicolon,.Quote,.Comma,.Period,.Slash,.LeftBracket,.RightBracket,.Backslash]
+
+priv fn ui_keys(mut t: EditTyping, input: Input, again: bool) {
+    let shift = input.down(.Shift)
+    if input.down(.Control) {
+        if input.just_pressed(.A) {
+            t.mark = 0
+            t.caret = t.text.len()
+        }
+        return
+    }
+    let (from,to) = (std.num.min(t.caret,t.mark),std.num.max(t.caret,t.mark))
+    if input.just_pressed(.Left) || (again && input.down(.Left)) {
+        t.caret = if from != to && !shift { from } else if t.caret > 0 { t.text.floor_char_boundary(t.caret-1) } else { 0 }
+        if !shift { t.mark = t.caret }
+    }
+    if input.just_pressed(.Right) || (again && input.down(.Right)) {
+        t.caret = if from != to && !shift { to } else { ui_next_letter(t.text,t.caret) }
+        if !shift { t.mark = t.caret }
+    }
+    if input.just_pressed(.Up) { t.caret = 0; if !shift { t.mark = 0 } }
+    if input.just_pressed(.Down) { t.caret = t.text.len(); if !shift { t.mark = t.caret } }
+    if input.just_pressed(.Backspace) || (again && input.down(.Backspace)) {
+        if t.caret == t.mark && t.caret > 0 { t.mark = t.text.floor_char_boundary(t.caret-1) }
+        ui_write(mut t,"")
+    }
+    for k in EDIT_KEYS { if input.just_pressed(k) {
+        let s = ui_letter(k,shift,t.letters)
+        if !s.is_empty() && t.text.len() < 200 { ui_write(mut t,s) }
+    } }
+}
+priv fn ui_next_letter(text: str, at: u64) -> u64 {
+    let i = std.num.min(at+1,text.len())
+    while i < text.len() && !text.is_char_boundary(i) { i += 1 }
+    i
+}
+/// Put text in place of what is marked.
+priv fn ui_write(mut t: EditTyping, text: str) {
+    let (from,to) = (std.num.min(t.caret,t.mark),std.num.max(t.caret,t.mark))
+    let next = t.text[..from].clone()
+    next.push(text)
+    next.push(t.text[to..])
+    t.text = next
+    t.caret = from+text.len()
+    t.mark = t.caret
+}
+
+priv fn ui_width(mut ui: EditUi, hud: Hud, text: str, size: f32) -> f32 {
+    if ui.widths.get_view(text) is .Some(w) { return w*size }
+    if ui.widths.len() > 4000 { ui.widths = Map.new() }
+    let w = hud.measure(text,Label {size:20.0})/20.0
+    ui.widths.insert(text.clone(),w)
+    w*size
+}
+
+/// The text, cut at the end if it is too wide.
+priv fn ui_fit(mut ui: EditUi, hud: Hud, text: str, size: f32, width: f32) -> str {
+    if ui_width(mut ui,hud,text,size) <= width { return text.clone() }
+    let end = text.len()
+    while end > 0 {
+        end = text.floor_char_boundary(end-1)
+        let short = "${text[..end]}…"
+        if ui_width(mut ui,hud,short,size) <= width { return short }
+    }
+    ""
+}
+
+@derive(Copy)
+priv struct EditInk { size: f32 = 14.0, color: Vec3 = Vec3 {x:1.0,y:1.0,z:1.0}, opacity: f32 = 0.82, align: Align = .Left }
+
+/// Text in the middle of a row, cut to fit.
+priv fn ui_say(mut ui: EditUi, mut hud: Hud, r: Vec4, text: str, ink: EditInk) {
+    let short = ui_fit(mut ui,hud,text,ink.size,r.z)
+    let x = match ink.align { .Left => r.x, .Center => r.x+r.z*0.5, .Right => r.x+r.z }
+    hud.text(x,r.y+r.w*0.5+ink.size*0.36,short,size:ink.size,color:ink.color,opacity:ink.opacity,align:ink.align)
+}
+
+priv fn ui_over(ui: EditUi, r: Vec4) -> bool { ui.popup is .None && ui_inside(r,ui.x,ui.y) }
+priv fn ui_mark(mut ui: EditUi, name: str, r: Vec4) { ui.spots.push((name.clone(),r)) }
+
+@derive(Copy, Eq)
+priv enum EditLook { Quiet, Filled, Main }
+
+priv struct EditButton { label: str, look: EditLook = .Quiet, on: bool = false, off: bool = false, tip: str = "", align: Align = .Center }
+
+/// True when it is clicked.
+priv fn ui_button(mut ui: EditUi, mut hud: Hud, r: Vec4, name: str, b: EditButton) -> bool {
+    ui_mark(mut ui,name,r)
+    let over = ui_over(ui,r) && !b.off
+    let main = b.look == .Main
+    let fill: f32 = if main { if over { 1.0 } else { 0.92 } } else if b.on { if over { 0.18 } else { 0.14 } } else if over { 0.08 } else if b.look == .Filled { 0.05 } else { 0.0 }
+    hud.rect(r.x,r.y,r.z,r.w,color:splat(1.0),opacity:fill,radius:10.0)
+    let ink = if main { EditInk {color:srgb(UI_INK),opacity:1.0,align:b.align} }
+        else { EditInk {opacity:if b.off { EDIT_OFF } else if b.on || over { EDIT_STRONG } else { EDIT_PLAIN },align:b.align} }
+    ui_say(mut ui,mut hud,v4(r.x+10.0,r.y,r.z-20.0,r.w),b.label,ink)
+    if ui_over(ui,r) && !b.tip.is_empty() {
+        ui.tip = b.tip.clone()
+        ui.tip_rect = r
+    }
+    over && ui.press
+}
+
+/// A button as wide as its text. The edge moves along.
+priv fn ui_next_button(mut ui: EditUi, mut hud: Hud, mut x: f32, y: f32, name: str, b: EditButton) -> bool {
+    let w = ui_width(mut ui,hud,b.label,EDIT_TEXT)+22.0
+    let hit = ui_button(mut ui,mut hud,v4(x,y,w,EDIT_ROW),name,b)
+    x += w+4.0
+    hit
+}
+
+/// Something to type in. What was typed comes as an event, once it is done.
+priv fn ui_field(mut ui: EditUi, mut hud: Hud, r: Vec4, at: EditRef, value: str, letters: EditLetters, hint: str) {
+    ui_mark(mut ui,edit_field_name(at),r)
+    ui.fields.push((at.clone(),letters,value.clone()))
+    let over = ui_over(ui,r)
+    let here = ui.typing is .Some(t) && t.at == at
+    if over && ui.press {
+        if !here { ui_type(mut ui,at,value,letters) }
+        here = true
+    }
+    hud.rect(r.x,r.y,r.z,r.w,color:splat(1.0),opacity:if here { 0.14 } else if over { 0.1 } else { 0.05 },radius:10.0)
+    let inner = v4(r.x+10.0,r.y,r.z-16.0,r.w)
+    if !here {
+        let empty = value.is_empty()
+        ui_say(mut ui,mut hud,inner,if empty { hint } else { value },EditInk {opacity:if empty { EDIT_FAINT } else { EDIT_PLAIN }})
+        return
+    }
+    let (text,caret,mark,began) = if ui.typing is .Some(t) { (t.text.clone(),t.caret,t.mark,t.rect.z > 0.0) } else { return }
+    // Show the part around the caret when it does not all fit.
+    let start: u64 = 0
+    while start < caret && ui_width(mut ui,hud,text[start..caret].clone(),EDIT_TEXT) > inner.z-4.0 { start = ui_next_letter(text,start) }
+    let end = text.len()
+    while end > caret && ui_width(mut ui,hud,text[start..end].clone(),EDIT_TEXT) > inner.z { end = text.floor_char_boundary(end-1) }
+    if ui.typing is .Some(t) { ui.typing = .Some(EditTyping {rect:r,text:t.text.clone(),at:t.at.clone(),first:t.first.clone(),..t.clone()}) }
+    if over && ui.press && began {
+        let place = start
+        while place < end && inner.x+ui_width(mut ui,hud,text[start..ui_next_letter(text,place)].clone(),EDIT_TEXT)-3.0 < ui.x { place = ui_next_letter(text,place) }
+        caret = place
+        mark = place
+        if ui.typing is .Some(t) { ui.typing = .Some(EditTyping {caret,mark,..t.clone()}) }
+    }
+    let (a,b) = (std.num.max(std.num.min(caret,mark),start),std.num.min(std.num.max(caret,mark),end))
+    if a < b {
+        let from = inner.x+ui_width(mut ui,hud,text[start..a].clone(),EDIT_TEXT)
+        hud.rect(from,r.y+7.0,ui_width(mut ui,hud,text[a..b].clone(),EDIT_TEXT),r.w-14.0,color:splat(1.0),opacity:0.22,radius:3.0)
+    }
+    hud.text(inner.x,r.y+r.w*0.5+EDIT_TEXT*0.36,text[start..end].clone(),size:EDIT_TEXT)
+    let at_caret = inner.x+ui_width(mut ui,hud,text[start..caret].clone(),EDIT_TEXT)
+    hud.rect(at_caret,r.y+8.0,1.5,r.w-16.0,color:splat(1.0))
+}
+
+/// Something to choose from a list.
+priv fn ui_choice(mut ui: EditUi, mut hud: Hud, r: Vec4, at: EditRef, label: str, hint: str) {
+    let name = edit_field_name(at)
+    let over = ui_over(ui,r)
+    ui_mark(mut ui,name,r)
+    hud.rect(r.x,r.y,r.z,r.w,color:splat(1.0),opacity:if over { 0.1 } else { 0.05 },radius:10.0)
+    ui_say(mut ui,mut hud,v4(r.x+10.0,r.y,r.z-32.0,r.w),if label.is_empty() { hint } else { label },EditInk {opacity:if label.is_empty() { EDIT_FAINT } else { EDIT_PLAIN }})
+    let (cx,cy) = (r.x+r.z-15.0,r.y+r.w*0.5+1.5)
+    for way in [-1.0f32,1.0] { hud.line(cx+way*3.5,cy-3.0,cx,cy,1.2,splat(1.0).extend(EDIT_MUTED)) }
+    if over && ui.press { ui.events.push(.Choose {at:at.clone(),under:r}) }
+}
+
+/// On or off.
+priv fn ui_switch(mut ui: EditUi, mut hud: Hud, r: Vec4, at: EditRef, on: bool) {
+    let box = v4(r.x,r.y+(r.w-20.0)*0.5,34.0,20.0)
+    let hit = v4(r.x,r.y,box.z,r.w)
+    let over = ui_over(ui,hit)
+    ui_mark(mut ui,edit_field_name(at),hit)
+    hud.rect(box.x,box.y,box.z,box.w,color:splat(1.0),opacity:if on { 0.92 } else if over { 0.18 } else { 0.12 },radius:10.0)
+    hud.rect(box.x+(if on { 16.0 } else { 2.0 }),box.y+2.0,16.0,16.0,color:if on { srgb(EDIT_GROUND) } else { splat(1.0) },opacity:if on { 1.0 } else { 0.62 },radius:8.0)
+    if over && ui.press { ui.events.push(.Set {at:at.clone(),text:if on { "false" } else { "true" }}) }
+}
+
+priv fn ui_matches(text: str, query: str) -> bool { query.is_empty() || (std.text.lower(text).contains(std.text.lower(query))) }
+
+/// The open list, on top of everything. Typing narrows it down.
+priv fn ui_popup(mut ui: EditUi, mut hud: Hud) {
+    let .Some(p) = std.mem.replace(mut ui.popup,.None) else { return }
+    let input = ui.input
+    let pop = move p
+    let fresh = pop.fresh
+    pop.fresh = false
+    let typed = EditTyping {at:pop.at.clone(),text:pop.query.clone(),first:"",caret:pop.query.len(),mark:pop.query.len(),letters:.Any}
+    if !input.just_pressed(.Left) && !input.just_pressed(.Right) && !input.just_pressed(.Up) && !input.just_pressed(.Down) { ui_keys(mut typed,input,false) }
+    if typed.text != pop.query {
+        pop.query = typed.text.clone()
+        pop.row = 0
+        pop.top = 0
+    }
+    let found: Vec<u64> = []
+    for i in 0..pop.options.len() { if ui_matches(pop.options[i].label,pop.query) || ui_matches(pop.options[i].head,pop.query) { found.push(i) } }
+    let searches = pop.options.len() > 8 || pop.free
+    let own = pop.options.len()
+    if pop.free && !pop.query.is_empty() && !pop.options.any({ o => o.value == pop.query }) {
+        pop.options.push(EditOption {value:pop.query.clone(),label:"Use “${pop.query}”"})
+        found.push(own)
+    }
+    let width = pop.under.z.max(220.0)
+    let head = if searches { EDIT_ROW+4.0 } else { 0.0 }
+    let most = std.num.min(found.len(),14)
+    let tall = head+most.to_f32()*EDIT_ROW+8.0+(if found.is_empty() { EDIT_ROW } else { 0.0 })
+    let x = pop.under.x.min(ui.width-width-8.0).max(8.0)
+    let y = if pop.under.y+pop.under.w+4.0+tall < ui.height-8.0 { pop.under.y+pop.under.w+4.0 } else { (pop.under.y-4.0-tall).max(8.0) }
+    hud.rect(x-1.0,y-1.0,width+2.0,tall+2.0,color:splat(1.0),opacity:0.08,radius:13.0)
+    hud.rect(x,y,width,tall,color:srgb(EDIT_RAISED),radius:12.0)
+    if searches {
+        let asks = if pop.free { "Type a new one, or to search" } else { "Type to search" }
+        let r = v4(x+14.0,y+4.0,width-28.0,EDIT_ROW)
+        ui_say(mut ui,mut hud,r,if pop.query.is_empty() { asks } else { pop.query },EditInk {opacity:if pop.query.is_empty() { EDIT_FAINT } else { EDIT_STRONG }})
+    }
+    let step = if input.just_pressed(.Down) { 1i64 } else if input.just_pressed(.Up) { -1 } else { 0 }
+    if !found.is_empty() {
+        pop.row = std.num.clamp(pop.row.to_i64()+step,0,found.len().to_i64()-1).to_u64()
+        if step != 0 && pop.row < pop.top { pop.top = pop.row }
+        if step != 0 && pop.row >= pop.top+most { pop.top = pop.row+1-most }
+        if ui.wheel != 0.0 && ui_inside(v4(x,y,width,tall),ui.x,ui.y) {
+            pop.top = std.num.clamp(pop.top.to_i64()+(if ui.wheel > 0.0 { -2i64 } else { 2 }),0,(found.len()-most).to_i64()).to_u64()
+        }
+        pop.top = std.num.min(pop.top,found.len()-most)
+    } else { ui_say(mut ui,mut hud,v4(x+14.0,y+head,width-28.0,EDIT_ROW+8.0),"Nothing called that",EditInk {opacity:EDIT_FAINT}) }
+    let chosen: Option<u64> = .None
+    if input.just_pressed(.Return) && !found.is_empty() { chosen = .Some(found[pop.row]) }
+    for k in 0..most {
+        let i = found[pop.top+k]
+        let o: view EditOption = pop.options[i]
+        let r = v4(x+4.0,y+head+4.0+k.to_f32()*EDIT_ROW,width-8.0,EDIT_ROW)
+        ui_mark(mut ui,"option/${o.value}",r)
+        let over = ui_inside(r,ui.x,ui.y)
+        if over && (input.dx != 0.0 || input.dy != 0.0) { pop.row = pop.top+k }
+        if pop.top+k == pop.row { hud.rect(r.x,r.y,r.z,r.w,color:splat(1.0),opacity:0.08,radius:8.0) }
+        ui_say(mut ui,mut hud,v4(r.x+10.0,r.y,r.z-20.0,r.w),o.label,EditInk {opacity:EDIT_STRONG})
+        if !o.note.is_empty() { ui_say(mut ui,mut hud,v4(r.x+r.z*0.45,r.y,r.z*0.55-10.0,r.w),o.note,EditInk {opacity:EDIT_FAINT,align:.Right}) }
+        if over && ui.press && !fresh { chosen = .Some(i) }
+    }
+    if chosen is .Some(i) {
+        ui.events.push(.Set {at:pop.at.clone(),text:pop.options[i].value.clone()})
+        return
+    }
+    let away = ui.press && !fresh && !ui_inside(v4(x,y,width,tall),ui.x,ui.y)
+    if away || input.just_pressed(.Escape) { return }
+    pop.options.truncate(own)
+    ui.popup = .Some(move pop)
+}
+
+/// What a button does, once the pointer has rested on it for a moment.
+priv fn ui_tip(mut ui: EditUi, mut hud: Hud) {
+    if ui.tip != ui.tip_last {
+        ui.tip_last = ui.tip.clone()
+        ui.tip_since = ui.clock
+    }
+    if !ui.tip.is_empty() && ui.clock-ui.tip_since > 0.5 && ui.popup is .None {
+        let text = ui.tip.clone()
+        let w = ui_width(mut ui,hud,text,13.0)+20.0
+        let x = (ui.tip_rect.x+ui.tip_rect.z*0.5-w*0.5).clamp(8.0,(ui.width-w-8.0).max(8.0))
+        let y = ui.tip_rect.y+ui.tip_rect.w+6.0
+        hud.rect(x,y,w,28.0,color:srgb(0x262626),radius:8.0)
+        ui_say(mut ui,mut hud,v4(x+10.0,y,w-20.0,28.0),text,EditInk {size:13.0,opacity:EDIT_STRONG})
+    }
+    ui.tip = ""
+}

@@ -1,0 +1,76 @@
+namespace vena
+
+priv const HAND_WRITTEN: str = r##"{
+  "id": "yard", "version": 2,
+  "name": "Yard",
+
+  "meshes": [ {"id":"cube","primitive":"box"} ],
+  "materials": [{"id": "paint", "color": "#FFffff", "roughness": 0.50}],
+  "objects": [
+    { "id": "floor",
+      "mesh": "cube", "material": "paint",
+      "position": {"x": 0, "y": -1, "z": 0.0},
+      "body": {"half": {"x":5,"y":0.5,"z":5}} },
+
+    {"id":"lamp", "lamp": {"color":"#ffffff","range":4}, "position": {"y": 3.00}},
+    {"id":"box", "position": {"x": 1e0}}
+  ]
+}
+"##
+
+test "a level saved over its own text keeps every byte that did not change" {
+    let was = Scene.decode(HAND_WRITTEN)?
+    assert was.encode_over(HAND_WRITTEN,was)? == HAND_WRITTEN
+
+    let doc = was.clone()
+    doc.objects[0].position.y = -1.5
+    assert doc.encode_over(HAND_WRITTEN,was)? == std.text.replace(HAND_WRITTEN,"\"y\": -1,","\"y\": -1.5,")
+
+    doc = was.clone()
+    if doc.objects[1].lamp is .Some(l) { doc.objects[1].lamp = .Some(SceneLamp {strength:2.5,..l.clone()}) }
+    assert doc.encode_over(HAND_WRITTEN,was)? == std.text.replace(HAND_WRITTEN,"\"color\":\"#ffffff\",\"range\":4","\"color\":\"#ffffff\",\"strength\": 2.5,\"range\":4")
+
+    doc = was.clone()
+    doc.objects[2].id = "crate"
+    assert doc.encode_over(HAND_WRITTEN,was)? == std.text.replace(HAND_WRITTEN,"\"id\":\"box\"","\"id\":\"crate\"")
+}
+
+test "records come and go without touching their neighbours" {
+    let was = Scene.decode(HAND_WRITTEN)?
+    let doc = was.clone()
+    let _ = doc.objects.remove(1)?
+    assert doc.encode_over(HAND_WRITTEN,was)? == std.text.replace(HAND_WRITTEN,"\n\n    {\"id\":\"lamp\", \"lamp\": {\"color\":\"#ffffff\",\"range\":4}, \"position\": {\"y\": 3.00}},","")
+    doc = was.clone()
+    doc.objects.push(SceneObject {id:"more",position:v3(1.0,2.0,0.25)})
+    doc.objects[0].body = .None
+    doc.settings.push(SceneSetting {key:"speed",value:2.0})
+    let text = doc.encode_over(HAND_WRITTEN,was)?
+    assert text.contains("{\"id\":\"box\", \"position\": {\"x\": 1e0}},\n\n    {\"id\": \"more\", \"position\": {\"x\":1.0,\"y\":2.0,\"z\":0.25}}\n  ]")
+    assert text.contains("\"position\": {\"x\": 0, \"y\": -1, \"z\": 0.0} },")
+    assert Scene.decode(text)? == doc
+    // Going back from there gives a level that says the same.
+    assert Scene.decode(was.encode_over(text,doc)?)? == was
+}
+
+test "the levels in this repository are saved unchanged, and one move changes one line" {
+    provide { std.sys.SystemFs } {
+        for path in ["../examples/vigil/assets/levels/vigil/ruin.level.json","../games/starter/assets/levels/starter/yard.level.json"] {
+            let file = if std.sys.Fs.exists(path)? { path.clone() } else { path[3..].clone() }
+            let text = std.sys.Fs.read_text(file)?
+            let was = Scene.decode(text)?
+            assert was.encode_over(text,was)? == text
+            for i in [0u64,3,was.objects.len()-1] {
+                let doc = was.clone()
+                doc.objects[i].position.x += 0.5
+                let next = doc.encode_over(text,was)?
+                let a = text.split("\n")
+                let b = next.split("\n")
+                assert a.len() == b.len()
+                let changed: u64 = 0
+                for k in 0..a.len() { if a[k] != b[k] { changed += 1 } }
+                assert changed == 1
+                assert next == doc.encode()?
+            }
+        }
+    }
+}

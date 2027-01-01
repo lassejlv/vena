@@ -41,6 +41,8 @@ pub struct App<G> {
     priv observer: Option<fn(World, G, mut RunTrace) -> ()> = .None,
     /// What the observer set with watch has reported so far.
     trace: RunTrace = RunTrace {},
+    /// A step does nothing. The editor's window steps the game that plays in it by itself.
+    priv held: bool = false,
     fixed_dt: f64 = 0.016666666666666666,
     max_steps: u64 = 8,
     dropped_ticks: u64 = 0,
@@ -79,6 +81,7 @@ pub fn App.start<G: std.Storable>(mut a: App<G>) {
 /// render-only frames and reach exactly one fixed tick, even during catch-up.
 pub fn App.step<G: std.Storable>(mut a: App<G>, delta: f64, input: Input = Input {}) {
     a.start()
+    if a.held { return }
     assert a.fixed_dt >= 0.000001 && a.fixed_dt.is_finite() && a.max_steps > 0
     let dt = if delta.is_finite() { delta.clamp(0.0, 0.25) } else { 0.0 }
     a.clock += dt

@@ -1,0 +1,185 @@
+namespace vena
+
+// The edited level in a world that stands still, so that it can be drawn and
+// picked. This is the only part of the editor that knows how a level is mounted.
+
+/// One mesh of an object, with the box around it in its own space.
+@derive(Copy)
+priv struct EditSolid { row: u64, entity: Entity, mesh: MeshId, lo: Vec3, hi: Vec3 }
+
+priv struct EditStage {
+    solids: Vec<EditSolid> = [],
+    /// The box around each object in the world. An object without a mesh has the
+    /// box of its collider, or a point.
+    boxes: Vec<Aabb> = [],
+    /// Whether an object has anything to see. The others get a mark.
+    shown: Vec<bool> = [],
+    /// Boxes of the meshes, by place in the store that the generation names.
+    priv meshes: Map<u64,(Vec3,Vec3)> = Map.new(),
+    priv generation: u64 = 0,
+    /// The rooms of the level, when the light is the editor's own.
+    even: bool = true,
+}
+
+/// Put a version of the level in the world. Files are read only when the meshes,
+/// materials or prefabs changed. If anything is missing, the world stays as it was.
+priv fn stage_level(mut st: EditStage, mut w: World, path: str, doc: Scene, view: EditView, fresh: bool) needs { std.sys.Fs } fails { EngineError } {
+    w.physics.paused = true
+    let same = !fresh && w.scene.mounted is .Some(m) && same_catalog(m.doc,doc)
+    let next = if same { stage_edit(w,doc.clone(),any_scene)? } else { prepare_scene(mut w,path,doc.clone(),any_scene,false)? }
+    commit_scene(mut w,move next,.Reload)
+    w.scene.files.path = path.clone()
+    w.scene.clock = 0.0
+    // A level that runs has its platforms somewhere on their way. Here they are where the file says.
+    for t in w.scene.travelers {
+        let pose = doc.objects[t.row].pose()
+        let _ = w.transforms.edit(t.entity) { at => at = pose }
+    }
+    if st.even { w.scene.areas.clear() }
+    for o in doc.objects {
+        if w.scene_entity(o.id) is .Some(e) { w.set_visible(e,!view.hidden.contains(o.id)) }
+    }
+    w.propagate()
+    stage_measure(mut st,w,doc)
+}
+
+priv fn stage_measure(mut st: EditStage, w: World, doc: Scene) {
+    let .Some(m) = w.scene.mounted else { return }
+    if st.generation != w.assets.bank.generation {
+        st.meshes = Map.new()
+        st.generation = w.assets.bank.generation
+    }
+    st.solids.clear()
+    st.boxes.clear()
+    st.shown.clear()
+    for i in 0..doc.objects.len() {
+        let box: Option<Aabb> = .None
+        let parts: Vec<Entity> = [m.roots[i]]
+        if m.models[i] is .Some(model) { for e in model.primitives { parts.push(e) } }
+        for e in parts {
+            let .Some(r) = w.renderables.get(e) else { continue }
+            if !w.assets.has_mesh(r.mesh) { continue }
+            let slot = mesh_slot(w.assets,r.mesh)
+            let (lo,hi) = st.meshes.lookup(slot) ?? edit_mesh_box(mesh_at(w.assets,slot))
+            if !st.meshes.contains(slot) { st.meshes.insert(slot,(lo,hi)) }
+            st.solids.push(EditSolid {row:i,entity:e,mesh:r.mesh,lo,hi})
+            let .Some(at) = w.global(e) else { continue }
+            let here = edit_box_around(at,lo,hi)
+            box = .Some(if box is .Some(b) { unite_bounds(b,here) } else { here })
+        }
+        st.shown.push(box is .Some(_))
+        let at = edit_matrix(doc,i)
+        st.boxes.push(box ?? edit_body_box(doc.objects[i],at))
+    }
+}
+
+priv fn edit_mesh_box(m: Mesh) -> (Vec3,Vec3) {
+    let lo = m.vertices[0].position
+    let hi = lo
+    for v in m.vertices {
+        lo = lo.min(v.position)
+        hi = hi.max(v.position)
+    }
+    (lo,hi)
+}
+priv fn edit_corner(lo: Vec3, hi: Vec3, i: u64) -> Vec3 {
+    v3(if (i&1) == 0 { lo.x } else { hi.x },if (i&2) == 0 { lo.y } else { hi.y },if (i&4) == 0 { lo.z } else { hi.z })
+}
+priv fn edit_box_around(m: Mat4, lo: Vec3, hi: Vec3) -> Aabb {
+    let first = m.point(lo)
+    let out = Aabb {lo:first,hi:first}
+    for i in 1u64..8 {
+        let p = m.point(edit_corner(lo,hi,i))
+        out = Aabb {lo:out.lo.min(p),hi:out.hi.max(p)}
+    }
+    out
+}
+priv fn edit_body_reach(b: SceneBody) -> Vec3 {
+    match b.shape {
+        "sphere" => splat(b.radius),
+        "capsule" => v3(b.radius,b.half_length+b.radius,b.radius),
+        _ => b.half,
+    }
+}
+priv fn edit_body_box(o: SceneObject, at: Mat4) -> Aabb {
+    let p = at.w.xyz()
+    let .Some(b) = o.body else { return Aabb {lo:p,hi:p} }
+    let pose = Transform {translation:p,rotation:o.pose().rotation}.matrix()
+    let r = edit_body_reach(b)
+    edit_box_around(pose,b.offset.sub(r),b.offset.add(r))
+}
+
+@derive(Copy)
+priv struct EditHit { row: u64, distance: f32, point: Vec3, normal: Vec3 }
+
+/// The first mesh a ray meets. This sees what the camera sees, also where there
+/// is no collider. Skip says which rows to look through.
+priv fn stage_ray(st: EditStage, w: World, ray: Ray, skip: [bool]) -> Option<EditHit> {
+    let best: Option<EditHit> = .None
+    let limit: f32 = 10000.0
+    for s in st.solids {
+        if (s.row < skip.len() && skip[s.row]) || !w.visible(s.entity) || !w.assets.has_mesh(s.mesh) { continue }
+        let .Some(m) = w.global(s.entity) else { continue }
+        // The direction is not made a unit again, so distances stay those of the world.
+        let o = edit_unpoint(m,ray.origin)
+        let d = edit_undirect(m,ray.direction)
+        if !edit_ray_box(o,d,s.lo,s.hi,limit) { continue }
+        let mesh: view Mesh = mesh_at(w.assets,mesh_slot(w.assets,s.mesh))
+        for k in 0..mesh.indices.len()/3 {
+            let a = mesh.vertices[mesh.indices[3*k].to_u64()].position
+            let b = mesh.vertices[mesh.indices[3*k+1].to_u64()].position
+            let c = mesh.vertices[mesh.indices[3*k+2].to_u64()].position
+            let t = edit_ray_triangle(o,d,a,b,c)
+            if t <= 0.0 || t >= limit { continue }
+            limit = t
+            // Turned by the inverse transpose, which for three axes is a sum of their cross products.
+            let n = b.sub(a).cross(c.sub(a))
+            let (x,y,z) = (m.x.xyz(),m.y.xyz(),m.z.xyz())
+            let out = y.cross(z).mul(n.x).add(z.cross(x).mul(n.y)).add(x.cross(y).mul(n.z)).unit()
+            best = .Some(EditHit {row:s.row,distance:t,point:ray.origin.add(ray.direction.mul(t)),normal:if out.dot(ray.direction) > 0.0 { out.negated() } else { out }})
+        }
+    }
+    best
+}
+priv fn edit_ray_box(o: Vec3, d: Vec3, lo: Vec3, hi: Vec3, limit: f32) -> bool {
+    let near: f32 = 0.0
+    let far = limit
+    for k in 0u64..3 {
+        let (p,v) = (o.component(k),d.component(k))
+        let (a,b) = (lo.component(k)-0.0001,hi.component(k)+0.0001)
+        if v.abs() < 1.0e-9 {
+            if p < a || p > b { return false }
+            continue
+        }
+        let s = (a-p)/v
+        let t = (b-p)/v
+        near = near.max(s.min(t))
+        far = far.min(s.max(t))
+    }
+    near <= far
+}
+/// Zero when it misses. Either side counts.
+priv fn edit_ray_triangle(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> f32 {
+    let (e,f) = (b.sub(a),c.sub(a))
+    let p = d.cross(f)
+    let det = e.dot(p)
+    if det.abs() < 1.0e-12 { return 0.0 }
+    let s = o.sub(a)
+    let u = s.dot(p)/det
+    if u < 0.0 || u > 1.0 { return 0.0 }
+    let q = s.cross(e)
+    let v = d.dot(q)/det
+    if v < 0.0 || u+v > 1.0 { return 0.0 }
+    f.dot(q)/det
+}
+
+/// The box around some rows, or none when there are none.
+priv fn stage_box(st: EditStage, rows: [u64]) -> Option<Aabb> {
+    let out: Option<Aabb> = .None
+    for i in rows {
+        if i >= st.boxes.len() { continue }
+        let b = st.boxes[i]
+        out = .Some(if out is .Some(a) { unite_bounds(a,b) } else { b })
+    }
+    out
+}

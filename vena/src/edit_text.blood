@@ -1,0 +1,226 @@
+namespace vena
+
+// Saving from the editor changes only what was edited. A record that is the same
+// keeps its own bytes, and a changed one keeps the bytes of its other fields, so
+// a small change is a small difference whoever wrote the file.
+
+/// Where a value stands in a text. Names and kids are the members of an object
+/// and the items of a list. Starts are where the names begin.
+priv struct EditSpan { from: u64, to: u64, names: Vec<str> = [], starts: Vec<u64> = [], kids: Vec<EditSpan> = [] }
+
+priv fn edit_blank(b: u8) -> bool { b == ' ' || b == '\n' || b == '\r' || b == '\t' }
+priv fn edit_skip(text: [u8], at: u64) -> u64 {
+    let i = at
+    while i < text.len() && edit_blank(text[i]) { i += 1 }
+    i
+}
+priv fn edit_quoted_end(text: [u8], at: u64) -> u64 {
+    let i = at+1
+    while i < text.len() && text[i] != '"' { i += if text[i] == 92 { 2 } else { 1 } }
+    i+1
+}
+
+/// The text has been decoded before, so it is well formed.
+priv fn edit_spans(text: str, at: u64) -> EditSpan {
+    let bytes: [u8] = text
+    let from = edit_skip(bytes,at)
+    let out = EditSpan {from,to:from}
+    if from >= bytes.len() { return out }
+    let open = bytes[from]
+    if open == '"' {
+        out.to = edit_quoted_end(bytes,from)
+        return out
+    }
+    if open != '{' && open != '[' {
+        let i = from
+        while i < bytes.len() && !edit_blank(bytes[i]) && bytes[i] != ',' && bytes[i] != '}' && bytes[i] != ']' { i += 1 }
+        out.to = i
+        return out
+    }
+    let i = edit_skip(bytes,from+1)
+    while i < bytes.len() && bytes[i] != '}' && bytes[i] != ']' {
+        if open == '{' {
+            let end = edit_quoted_end(bytes,i)
+            out.starts.push(i)
+            out.names.push(std.json.decode<str>(text[i..end]) catch { std.json.Bad {..} => text[i+1..end-1].clone() })
+            i = edit_skip(bytes,end)+1
+        }
+        let kid = edit_spans(text,i)
+        i = edit_skip(bytes,kid.to)
+        out.kids.push(move kid)
+        if i < bytes.len() && bytes[i] == ',' { i = edit_skip(bytes,i+1) }
+    }
+    out.to = i+1
+    out
+}
+
+/// One member or item of the new text: the blanks before it, its name, itself, and the blanks after it.
+priv struct EditPiece { lead: str, name: str, body: str, tail: str = "" }
+
+priv fn edit_join(pieces: [EditPiece], open: str, close: str, end: str) -> str {
+    let out = open.clone()
+    for i in 0..pieces.len() {
+        let p: view EditPiece = pieces[i]
+        if i > 0 { out.push(",") }
+        out.push(p.lead)
+        out.push(p.name)
+        out.push(p.body)
+        out.push(p.tail)
+    }
+    out.push(end)
+    out.push(close)
+    out
+}
+
+/// What stands around the kids of a span. The end is the blanks before the closing bracket.
+priv fn edit_lead(text: str, s: EditSpan, i: u64) -> str {
+    let begin = if s.names.is_empty() { s.kids[i].from } else { s.starts[i] }
+    let bytes: [u8] = text
+    let k = begin
+    while k > 0 && edit_blank(bytes[k-1]) { k -= 1 }
+    text[k..begin].clone()
+}
+priv fn edit_tail(text: str, s: EditSpan, i: u64) -> str {
+    if i+1 == s.kids.len() { return "" }
+    text[s.kids[i].to..edit_skip(text,s.kids[i].to)].clone()
+}
+priv fn edit_end(text: str, s: EditSpan) -> str {
+    if s.kids.is_empty() { "" } else { text[s.kids[s.kids.len()-1].to..s.to-1].clone() }
+}
+
+/// The text of a value that was `old` and is now `new`.
+priv fn edit_merge(text: str, s: EditSpan, old: std.json.Value, new: std.json.Value, bodies: std.json.Value) -> str {
+    if old == new { return text[s.from..s.to].clone() }
+    let .Object {keys,..} = new else { return new.encode() }
+    if !old.is_object() || text.byte(s.from) != '{' { return new.encode() }
+    let pieces: Vec<EditPiece> = []
+    let have: Vec<str> = []
+    for i in 0..s.kids.len() {
+        let name: view str = s.names[i]
+        let .Some(next) = new.get_view(name) else { continue }
+        let before = old.get_view(name) ?? std.json.Value.Null
+        let body = edit_merge(text,s.kids[i],before,next,bodies)
+        pieces.push(EditPiece {lead:edit_lead(text,s,i),name:text[s.starts[i]..s.kids[i].from].clone(),body,tail:edit_tail(text,s,i)})
+        have.push(name.to_owned())
+    }
+    // A new field follows the one that it follows in a file that Vena wrote.
+    let gap = if s.kids.len() > 1 { edit_lead(text,s,1) } else { " " }
+    let last: Option<u64> = .None
+    for j in 0..keys.len() {
+        let key = keys.get(j)
+        if have.find_index({ h => h == key }) is .Some(at) {
+            last = .Some(at)
+            continue
+        }
+        let next = new.get_view(key) ?? std.json.Value.Null
+        // The file leaves it out because it has its usual value, and it still has.
+        if old.get_view(key) is .Some(before) && before == next { continue }
+        let at = if last is .Some(k) { k+1 } else { 0 }
+        let body = if key == "body" { compact_object(next,bodies,.Null) } else { next.encode() }
+        pieces.insert(at,EditPiece {lead:if at == 0 { "" } else { gap.clone() },name:"${std.json.encode(key)}: ",body}) catch { _ => continue }
+        have.insert(at,key.clone()) catch { _ => continue }
+        last = .Some(at)
+    }
+    edit_join(pieces,"{","}",edit_end(text,s))
+}
+
+/// A list of records as it was read and as it is now.
+priv struct EditRecords { old: Vec<std.json.Value> = [], new: Vec<std.json.Value> = [], defaults: std.json.Value, bodies: std.json.Value = .Null }
+
+priv fn edit_values<T: std.Json>(rows: [T]) -> Vec<std.json.Value> fails { EngineError } {
+    let out: Vec<std.json.Value> = Vec.with_capacity(rows.len())
+    for r in rows { out.push(encoded_value(r)?) }
+    out
+}
+priv fn edit_name(v: std.json.Value) -> str {
+    if v.get_view("id") is .Some(id) && id.as_str() is .Some(s) { return s.clone() }
+    if v.get_view("key") is .Some(id) && id.as_str() is .Some(s) { s.clone() } else { "" }
+}
+priv fn edit_same_but_name(a: std.json.Value, b: std.json.Value) -> bool {
+    let .Object {keys,..} = a else { return false }
+    if a.len() != b.len() { return false }
+    for j in 0..keys.len() {
+        let k = keys.get(j)
+        if k == "id" || k == "key" { continue }
+        if !(a.get_view(k) is .Some(x) && b.get_view(k) is .Some(y) && x == y) { return false }
+    }
+    true
+}
+
+priv fn edit_list(text: str, s: EditSpan, r: EditRecords) -> str {
+    if r.old == r.new || s.kids.len() != r.old.len() { return if r.old == r.new { text[s.from..s.to].clone() } else { edit_fresh(r) } }
+    let rows: Map<str,u64> = Map.new()
+    for i in 0..r.old.len() { rows.insert(edit_name(r.old[i]),i) }
+    let used: Vec<bool> = Vec.filled(r.old.len(),false)
+    let from: Vec<Option<u64>> = []
+    for v in r.new {
+        let at = rows.lookup(edit_name(v))
+        if at is .Some(i) { used[i] = true }
+        from.push(at)
+    }
+    for k in 0..r.new.len() {
+        if from[k] is .Some(_) { continue }
+        for i in 0..r.old.len() {
+            if used[i] || !edit_same_but_name(r.old[i],r.new[k]) { continue }
+            used[i] = true
+            from[k] = .Some(i)
+            break
+        }
+    }
+    let pieces: Vec<EditPiece> = []
+    let lead = "\n    "
+    if s.kids.len() > 1 { lead = edit_lead(text,s,1) } else if !s.kids.is_empty() && edit_lead(text,s,0).contains("\n") { lead = edit_lead(text,s,0) }
+    for k in 0..r.new.len() {
+        if from[k] is .Some(i) {
+            pieces.push(EditPiece {lead:edit_lead(text,s,i),name:"",body:edit_merge(text,s.kids[i],r.old[i],r.new[k],r.bodies),tail:edit_tail(text,s,i)})
+        } else { pieces.push(EditPiece {lead:lead.clone(),name:"",body:compact_object(r.new[k],r.defaults,r.bodies)}) }
+    }
+    if pieces.is_empty() { return "[]" }
+    edit_join(pieces,"[","]",if s.kids.is_empty() { "\n  " } else { edit_end(text,s) })
+}
+
+priv fn edit_fresh(r: EditRecords) -> str {
+    if r.new.is_empty() { return "[]" }
+    let pieces = [EditPiece {lead:"\n    ",name:"",body:compact_object(v,r.defaults,r.bodies)} for v in r.new]
+    edit_join(pieces,"[","]","\n  ")
+}
+
+/// The level as text, given the text it was read from and what that said. It is
+/// the same text, byte for byte, when the two levels are the same.
+pub fn Scene.encode_over(doc: Scene, text: str, was: Scene) -> str fails { EngineError } {
+    doc.validate()?
+    if doc == was { return text.clone() }
+    let whole = edit_spans(text,0)
+    let old = was.version == SCENE_VERSION && !whole.names.contains("nodes") && !text.is_empty()
+    if !old { return doc.encode()? }
+    let blank = std.json.Value.Null
+    let bodies = encoded_value(SceneBody {})?
+    let lists: Vec<(str,EditRecords)> = [
+        ("settings",EditRecords {old:edit_values(was.settings)?,new:edit_values(doc.settings)?,defaults:blank.clone()}),
+        ("meshes",EditRecords {old:edit_values(was.meshes)?,new:edit_values(doc.meshes)?,defaults:encoded_value(SceneMesh {id:"",primitive:""})?}),
+        ("materials",EditRecords {old:edit_values(was.materials)?,new:edit_values(doc.materials)?,defaults:encoded_value(SceneMaterial {id:""})?}),
+        ("prefabs",EditRecords {old:edit_values(was.prefabs)?,new:edit_values(doc.prefabs)?,defaults:blank.clone()}),
+        ("areas",EditRecords {old:edit_values(was.areas)?,new:edit_values(doc.areas)?,defaults:encoded_value(SceneArea {id:""})?}),
+        ("objects",EditRecords {old:edit_values(was.objects)?,new:edit_values(doc.objects)?,defaults:blank.clone(),bodies}),
+    ]
+    let pieces: Vec<EditPiece> = []
+    for i in 0..whole.kids.len() {
+        let name: view str = whole.names[i]
+        let s: view EditSpan = whole.kids[i]
+        let body = text[s.from..s.to].clone()
+        if name == "id" && doc.id != was.id { body = std.json.encode(doc.id) }
+        if name == "name" && doc.name != was.name { body = std.json.encode(doc.name) }
+        for (section,rows) in lists { if section == name { body = edit_list(text,s,rows) } }
+        pieces.push(EditPiece {lead:edit_lead(text,whole,i),name:text[whole.starts[i]..s.from].clone(),body,tail:edit_tail(text,whole,i)})
+    }
+    for (section,rows) in lists {
+        if rows.new.is_empty() || whole.names.contains(section) { continue }
+        pieces.push(EditPiece {lead:"\n  ",name:"${std.json.encode(section)}: ",body:edit_fresh(rows)})
+    }
+    let out = text[..whole.from].clone()
+    out.push(edit_join(pieces,"{","}",edit_end(text,whole)))
+    out.push(text[whole.to..])
+    // Whatever the file looked like, what is written has to say what the level says.
+    let back = try Scene.decode(out)
+    if back is .Ok(read) && read == doc { out } else { doc.encode()? }
+}

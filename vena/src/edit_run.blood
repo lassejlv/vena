@@ -1,0 +1,166 @@
+namespace vena
+
+// Editing and playing in one window. The game runs in a world of its own, so
+// the editor is exactly as it was when the game is over.
+
+/// What a game tells the editor about itself.
+pub struct EditKit<H> {
+    title: str = "Vena editor",
+    roles: Vec<EditRole> = [],
+    /// Put the player at a place, looking along a heading in radians. For playing from here.
+    place: Option<fn(mut App<H>, Vec3, f32) -> ()> = .None,
+    /// Escape ends the game. Say no for a game that uses it itself. Ctrl P always does.
+    escape: bool = true,
+}
+
+pub struct EditWindow { width: u64 = 1440, height: u64 = 900, frame_limit: u64 = 0 }
+
+/// What the window holds while it edits. A game that plays is kept beside it.
+priv struct EditDesk {
+    editor: Editor,
+    /// The world that is not on screen: the editor's while a game plays.
+    rest: World,
+    /// What a game and the line over it drew last, and whether this is its first frame.
+    drawn: u64 = 0,
+    first: bool = false,
+    last: u64 = 0,
+}
+
+/// Where unsaved work on a level is kept. Nothing when the system names no home folder.
+pub fn edit_recovery_path(level: str) -> str needs { std.sys.Env } {
+    player_path("recovery/${std.text.fmt_hex_u64(std.hash.xxh64(level,0),16)}.json","editor") ?? ""
+}
+
+/// One frame of the game, in its own world.
+priv fn edit_step_game<H: std.Storable>(mut w: World, mut desk: EditDesk, mut game: App<H>, delta: f64, input: Input) {
+    std.mem.swap(mut w,mut game.world)
+    game.world.hud.ops.truncate(std.num.min(desk.drawn,game.world.hud.ops.len()))
+    let heard = input
+    if desk.first { heard.clear_edges() }
+    desk.first = false
+    game.step(delta,heard)
+    desk.drawn = game.world.hud.ops.len()
+    let middle = game.world.hud.height*ui_aspect(input.aspect)*0.5
+    game.world.hud.rect(middle-112.0,game.world.hud.height-34.0,224.0,26.0,color:srgb(EDIT_GROUND),opacity:0.6,radius:9.0)
+    game.world.hud.text(middle,game.world.hud.height-16.0,"Ctrl P  back to the editor",size:13.0,opacity:0.82,align:.Center)
+    std.mem.swap(mut w,mut game.world)
+}
+
+priv fn edit_start<H: std.Storable>(mut a: App<EditDesk>, mut games: Vec<App<H>>, kit: EditKit<H>, open: (str) -> Result<App<H>,EngineError> from {}) needs { std.sys.Fs } {
+    let here = a.game.editor.play_here
+    a.game.editor.play = false
+    a.game.editor.play_here = false
+    if !a.game.editor.problem.is_empty() {
+        edit_tell(mut a.game.editor,a.game.editor.problem.clone(),true)
+        return
+    }
+    let path = a.game.editor.write_play() catch {
+        EngineError {message} => {
+            edit_tell(mut a.game.editor,message,true)
+            return
+        },
+    }
+    let opened = open(path)
+    a.game.editor.drop_play()
+    match move opened {
+        .Err(e) => edit_tell(mut a.game.editor,e.message,true),
+        .Ok(made) => {
+            let game = move made
+            game.start()
+            if here && kit.place is .Some(place) {
+                let c = a.game.editor.camera
+                place(mut game,c.eye,c.yaw)
+            }
+            a.world.capture_pointer = false
+            std.mem.swap(mut a.world,mut a.game.rest)
+            std.mem.swap(mut a.world,mut game.world)
+            games.push(move game)
+            a.game.first = true
+            a.game.drawn = 0
+            a.world.cut()
+        },
+    }
+}
+
+priv fn edit_stop(mut a: App<EditDesk>) {
+    std.mem.swap(mut a.world,mut a.game.rest)
+    a.game.rest = World.new()
+    a.world.cut()
+    a.world.exit_requested = false
+    a.game.editor.ui.input.release_all()
+}
+
+/// A copy of the level as it is now, for a game to open. It is beside the level.
+pub fn Editor.write_play(ed: Editor) -> str needs { std.sys.Fs } fails { EngineError } {
+    let path = ed.play_path()
+    let folder = level_folder(path)
+    if !folder.is_empty() { std.sys.Fs.make_dir_all(folder) catch { e => fail EngineError {message:"Cannot write $path: $e"} } }
+    write_scene(path,ed.session.encode()?)?
+    path
+}
+pub fn Editor.drop_play(ed: Editor) needs { std.sys.Fs } {
+    let path = ed.play_path()
+    if std.sys.Fs.exists(path) ?? false { std.sys.Fs.remove(path) catch { std.sys.IoError {..} => return } }
+}
+/// Show a line to the person. A bad one stays longer and says that something was not done.
+pub fn Editor.tell(mut ed: Editor, text: str, bad: bool) { edit_tell(mut ed,text,bad) }
+
+/// What happens between two frames, with or without a window.
+priv fn edit_between<H: std.Storable>(mut a: App<EditDesk>, mut games: Vec<App<H>>, input: Input, dt: f64, kit: EditKit<H>, rules: fn(Scene) -> Option<EngineError>,
+    open: (str) -> Result<App<H>,EngineError> from {}, beside: (mut Editor) -> () from {}) needs { std.sys.Fs } {
+    if !games.is_empty() {
+        let leave = (input.down(.Control) && input.just_pressed(.P)) || (kit.escape && input.just_pressed(.Escape))
+        // Its own way out leads back here as well.
+        if leave || a.world.exit_requested {
+            games.clear()
+            edit_stop(mut a)
+        } else {
+            for game in mut games { edit_step_game(mut a.world,mut a.game,mut game,dt,input) }
+            return
+        }
+    }
+    a.game.editor.frame(mut a.world,input,dt.to_f32().min(0.1),rules)
+    beside(mut a.game.editor)
+    if a.game.editor.play { edit_start(mut a,mut games,kit,open) }
+}
+
+/// Edit a level in a window until the person closes it. Rules are the game's own
+/// check, the same as for run_live. What they miss is shown while a level is being
+/// built, and has to be right before it plays. Open makes the game from a level
+/// file, for playing. Gives what there is to say afterwards.
+///
+///     vena.edit_level(editor,kit,rules,vena.EditWindow {},{ path => try open_game(path) })?
+pub fn edit_level<H: std.Storable>(move editor: Editor, kit: EditKit<H>, rules: fn(Scene) -> Option<EngineError>, size: EditWindow, open: (str) -> Result<App<H>,EngineError> from {}) -> str
+    needs { Platform, std.sys.Fs } fails { EngineError } {
+    edit_level_beside(move editor,kit,rules,size,open,{ _ed => () })?
+}
+
+/// The same, with something of your own after each frame of the editor. It can
+/// take a request to play by setting `play` back, for a game in another process.
+pub fn edit_level_beside<H: std.Storable>(move editor: Editor, kit: EditKit<H>, rules: fn(Scene) -> Option<EngineError>, size: EditWindow, open: (str) -> Result<App<H>,EngineError> from {},
+    beside: (mut Editor) -> () from {}) -> str needs { Platform, std.sys.Fs } fails { EngineError } {
+    let app = edit_desk(move editor,kit.roles)
+    let games: Vec<App<H>> = []
+    let title = "${kit.title}   ·   ${app.game.editor.session.doc.name}"
+    app.game.last = std.perf.now_ns()
+    let result = try run_host(mut app,.{title,width:size.width,height:size.height,show_stats:false,debug_keys:false,exit_on_escape:false,level_keys:false,frame_limit:size.frame_limit}) { a, input =>
+        let now = std.perf.now_ns()
+        let dt = (now-a.game.last).to_f64()*0.000000001
+        a.game.last = now
+        edit_between(mut a,mut games,input,dt,kit,rules,open,beside)
+    }
+    // Whatever ended it, the work is not lost.
+    edit_keep(mut app.game.editor,true)
+    result?
+    if !app.game.editor.session.dirty() { return "" }
+    if app.game.editor.kept == 0 { "${app.game.editor.path} was not saved." } else { "${app.game.editor.path} was not saved. Your work is kept and offered the next time you open it." }
+}
+
+priv fn edit_desk(move editor: Editor, roles: [EditRole]) -> App<EditDesk> {
+    let ed = move editor
+    for r in roles { ed.roles.push(EditRole {role:r.role.clone(),label:r.label.clone(),note:r.note.clone()}) }
+    let app = App.new(EditDesk {editor:move ed,rest:World.new()})
+    app.world.hud.height = 900.0
+    app.held = true
+    app
+}
