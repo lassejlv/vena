@@ -46,9 +46,9 @@ The times for a new player are what the sections are built for. Nobody new has p
 
 `Progress` is everything that gets saved: the chapter, its last lantern, what the player carries, what burns or stands open, health, time and defeats. `Vigil.kept` holds the one of the last lantern and `Vigil.keeps` counts them. `start_at` starts from one. Every lantern heals, so health is always full there.
 
-At the way out the picture goes black, `Vigil.bound` names the next chapter and the game stands still. Whoever runs it calls `cross` between two steps, which loads the level, and the game settles in with what the player carried.
+At the way out the picture goes black, `Vigil.bound` names the next chapter and the game stands still. The screens around the game see that in `chapter_over`, load the next level in the dark and call `land`, which starts the chapter with what the player carried. Without those screens, in a demo or with `--chapter`, `cross` loads the level between two steps. After the last scene `Vigil.ended` is set, and the credits run.
 
-R starts the chapter over as it was entered, and after the ending the whole game.
+R asks whether to go back to the last lantern. In a demo or with `--chapter` it starts the chapter over as it was entered.
 
 ### A quiet hand
 
