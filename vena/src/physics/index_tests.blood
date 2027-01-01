@@ -328,6 +328,7 @@ test "a step that skips what stands still ends like one that looks at everything
         let worlds = [World.new(),World.new()]
         let tapes = [std.tape.fresh(seed+size),std.tape.fresh(seed+size)]
         let lists: Vec<Vec<Entity>> = [[],[]]
+        let saved = [Components.new<Transform>(),Components.new<Transform>()]
         for k in 0..2 {
             let mesh = worlds[k].assets.add_mesh(floor_mesh(6))
             let ground = worlds[k].spawn(at(0.0,-3.0,0.0))
@@ -343,7 +344,10 @@ test "a step that skips what stands still ends like one that looks at everything
                 let mesh = worlds[k].assets.add_mesh(floor_mesh(2))
                 if tick%4 == 1 { for _ in 0..tapes[k].pick(4) { index_change(mut tapes[k],mut worlds[k],mut lists[k],mesh,span) } }
                 if k == 1 { worlds[k].physics.gathered = false }
-                worlds[k].physics.paused = tick%17 == 5
+                if tick%23 == 0 { saved[k] = worlds[k].transforms.clone() }
+                if tick%23 == 15 { worlds[k].transforms = saved[k].clone() }
+                if tick%31 == 9 { worlds[k] = worlds[k].clone() }
+                worlds[k].physics.paused = tick%17 == 5 || tick%23 == 15
                 worlds[k].physics.step(mut worlds[k].transforms,1.0/60.0)
             }
             assert index_state(worlds[0]) == index_state(worlds[1])

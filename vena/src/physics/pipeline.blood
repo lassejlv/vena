@@ -121,10 +121,12 @@ priv fn drift(mut p: Physics, dt: f32) {
     }
 }
 
+@inline(always)
 priv fn accepts(a: Body, b: Body) -> bool {
     (a.motion != .Static || b.motion != .Static) && (a.mask & b.layer) != 0 && (b.mask & a.layer) != 0
 }
 
+@inline(always)
 priv fn add_pair(mut p: Physics, first: u64, second: u64, horizon: f32) {
     let i = first
     let j = second
@@ -314,6 +316,7 @@ priv fn finish_tick(mut p: Physics, mut poses: Components<Transform>, dt: f32) {
                 let _ = p.targets.remove(s.entity)
             }
             poses.values[s.row] = pose
+            // The index follows here, where everything about the body is at hand.
             if s.leaf != NO_LEAF { index_moved(mut p,s.leaf,b,pose) }
         }
         p.bodies.values[i] = b

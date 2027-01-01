@@ -172,6 +172,7 @@ priv const NOWHERE: Aabb = Aabb { lo: Vec3 { x:3.0e38,y:3.0e38,z:3.0e38 }, hi: V
 
 /// Everything of a body that a query can touch, also where its box was changed
 /// after its parts or its mesh.
+@inline(always)
 priv fn body_bounds(p: Physics, e: Entity, b: Body, t: Transform) -> Aabb {
     let g = body_geometry(b,t)
     let bounds = geometry_bounds(g)
@@ -186,6 +187,7 @@ priv fn body_bounds(p: Physics, e: Entity, b: Body, t: Transform) -> Aabb {
     bounds
 }
 
+@inline(always)
 priv fn measurable(b: Aabb) -> bool {
     b.lo.x <= b.hi.x && b.lo.y <= b.hi.y && b.lo.z <= b.hi.z && b.lo.x > -1.0e6 && b.lo.y > -1.0e6 && b.lo.z > -1.0e6 && b.hi.x < 1.0e6 && b.hi.y < 1.0e6 && b.hi.z < 1.0e6
 }
@@ -210,7 +212,10 @@ priv fn index_drop(mut ix: BodyIndex, at: Place) {
 }
 
 priv fn index_body(mut p: Physics, mut poses: Components<Transform>, slot: u64) {
-    while p.index.places.len() <= slot { p.index.places.push(Place {}) }
+    if p.index.places.len() <= slot {
+        p.index.places.reserve(slot+1-p.index.places.len())
+        while p.index.places.len() <= slot { p.index.places.push(Place {}) }
+    }
     let old = p.index.places[slot]
     let bounds = NOWHERE
     let entity = Entity { slot:0,generation:0 }
@@ -305,7 +310,7 @@ priv fn index_follow(mut p: Physics, mut poses: Components<Transform>) {
         for e in p.bodies.owners { watch_slot(mut p.bodies,e.index()) }
         for i in 0..p.bodies.len() { note_slot(mut p.bodies,p.bodies.owners[i].index()) }
     }
-    while p.index.trees.len() < 2 { p.index.trees.push(BodyTree {}) }
+    if p.index.trees.is_empty() { for _k in 0..2 { p.index.trees.push(BodyTree {}) } }
     for k in 0..p.bodies.changed.len() { index_body(mut p,mut poses,p.bodies.changed[k].to_u64()) }
     for k in 0..poses.changed.len() {
         let slot = poses.changed[k].to_u64()

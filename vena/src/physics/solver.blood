@@ -15,6 +15,7 @@ priv struct Rigid {
     root: u64 = 0, quiet: bool = true,
     /// On the list of this step.
     live: bool = false,
+    /// Where the index keeps it, if it can move.
     leaf: u64 = NO_LEAF,
 }
 

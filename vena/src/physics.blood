@@ -205,7 +205,7 @@ pub fn Physics.step(mut p: Physics, mut poses: Components<Transform>, dt: f32) {
     defer span.end()
     p.events.clear()
     if p.paused || !dt.is_finite() || dt <= 0.0 {
-        if !p.bodies.changed.is_empty() || !poses.changed.is_empty() { p.gathered = false }
+        if !p.bodies.changed.is_empty() || !poses.changed.is_empty() || !index_holds(p,poses) { p.gathered = false }
         index_follow(mut p,mut poses)
         return
     }
