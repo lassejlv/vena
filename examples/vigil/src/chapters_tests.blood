@@ -1,0 +1,22 @@
+namespace vigil
+
+/// A chapter as the game starts it, without a look.
+priv fn open_chapter(name: str, demo: bool = false, at: str = "") -> vena.App<Vigil> needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let .Some(i) = chapter_named(name) else { fail vena.EngineError { message: "No chapter $name" } }
+    let app = simulation("$LEVELS/${CHAPTERS[i].file}",demo)?
+    start_at(mut app,skip_to(name,at))
+    app
+}
+
+test "the autopilot gets through the Cistern" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let app = open_chapter("cistern",true)?
+        let log: Vec<str> = []
+        for i in 0..14000 {
+            app.step(TICK)
+            if i%120 == 0 { log.push("${app.game.now.ticks} ${me(app)} ${app.game.now.foe.state} ${him(app)} ${app.game.now.reached} ${app.game.now.lit} ${app.game.now.items} d${app.game.defeats} h${app.game.now.health(app.game.now.player.body)} n${app.game.pilot.next}\n") }
+            if !app.game.bound.is_empty() { break }
+        }
+        assert app.game.bound == std.text.join(log,"")
+    }
+}

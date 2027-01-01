@@ -169,9 +169,8 @@ pub struct Tuning {
     landing: f32 = 9.0,
     impact: f32 = 13.0,
     lever: f32 = 50.0,
-    /// How far water carries when it goes, and a fire that wakes.
-    sluice: f32 = 60.0,
-    fire: f32 = 24.0,
+    /// The same for the water when it goes.
+    sluice: f32 = 36.0,
     /// Seconds for a gate to go up and to come down.
     lift: f32 = 1.8,
     fall: f32 = 1.2,

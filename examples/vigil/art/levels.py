@@ -212,7 +212,7 @@ def cistern(materials):
     East: stones in dark water. Both lead to the lever. With the water gone, drowned stairs
     lead down to the floor and into the shrine under the island, and from there up again to
     the door in the north."""
-    l = Level("cistern", "The Cistern", [m for m in materials if m["id"] != "turf"])
+    l = Level("cistern", "The Cistern", [{**m, "color": "#3c4743", "metallic": 0.7, "roughness": 0.05} if m["id"] == "water" else m for m in materials if m["id"] != "turf"])
     low, spring, rise = -3.6, 6.6, 2.2
     common(l)
     l.put("guard_health", 110)
@@ -226,12 +226,13 @@ def cistern(materials):
     l.put("water.low", -3.35)
     l.put("great-door.lift", 3.3)
     l.put("grate.lift", -2.1)
+    l.put("bowl-shrine.reach", 7)
     l.areas = [
         {"id": "hall", "center": vec((0, 2.6, -24)), "half": vec((12.2, 6.3, 25.2)), "fade": vec((0.3, 0.3, 0.3)),
-         "horizon": "#2f3330", "zenith": "#141312", "ground": "#1c201e", "light": 0.55, "panorama": "textures/undercroft_around.png"},
+         "horizon": "#262d2a", "zenith": "#131413", "ground": "#1a1e1c", "light": 1.5},
         {"id": "shrine", "center": vec((0, -1.9, -30.3)), "half": vec((2.2, 1.6, 2.9)), "fade": vec((0.2, 0.2, 0.8)),
          "horizon": "#5a3a22", "zenith": "#241811", "ground": "#3c2a1b", "light": 0.6}]
-    l.add("spawn", (0, 3.9, -0.6), role="spawn")
+    l.add("spawn", (0, 3.9, -1.3), role="spawn")
 
     # The shell. Each wall is in pieces, so that only those in the picture are drawn.
     l.box("basin", (-12, 12), (low - 0.4, low), (-40, -4), "wet", 0)
@@ -301,7 +302,7 @@ def cistern(materials):
     l.box("sluice-spoke-1", (11.8, 11.92), (1.3, 2.5), (-22.44, -22.36), "iron", 0.02, False)
     l.box("sluice-spoke-2", (11.8, 11.92), (1.86, 1.94), (-23.0, -21.8), "iron", 0.02, False)
     # The drowned stairs, which the water covers at first.
-    l.steps("drowned", (3.9, 9.4), (-28.6, -26.4), low, 0, 12, "x", low - 0.2)
+    l.steps("drowned", (5.2, 9.4), (-29.9, -27.7), low, 0, 12, "x", low - 0.2)
 
     # The island and the shrine under it. Its roof is the floor above.
     l.box("island", (-2.6, 2.6), (-0.4, 0), (-33.5, -27), "paving", 0)
@@ -343,14 +344,14 @@ def cistern(materials):
     l.steps("way-step", (-1.5, 1.5), (-48.4, -51), 0, 1.8, 6, "z", -0.4)
     l.box("way-back", (-1.5, 1.5), (1.8, 4.2), (-51.4, -51), "dark", 0.03)
     l.zone("way-up", (-1.5, 1.5), (0, 2.4), (-48.6, -46.6), "exit")
-    for s, x in (("west", -9.8), ("east", 9.8)):
+    for s, x in (("west", -8.0), ("east", 8.0)):
         l.bowl(f"bowl-{s}", (x, 3.3, -44.35), "great-door")
         l.box(f"bowl-{s}-corbel", (x - 0.2, x + 0.2), (2.6, 2.93), (-45, -44.1), "stone", 0.05, False)
 
     # Light: flames on the guarded way, caps on the others.
     l.lamp("lamp-gallery", (-5.6, 5.3, 1.0), (0, -1), "key")
     l.lamp("lamp-stair", (-12, 2.3, -10.4), (1, 0))
-    l.lamp("lamp-sluice", (12, 2.6, -24.9), (-1, 0))
+    l.lamp("lamp-sluice", (12, 2.6, -20.1), (-1, 0))
     l.lamp("lamp-door-west", (-2.5, 2.9, -45), (0, 1), "key")
     l.lamp("lamp-door-east", (2.5, 2.9, -45), (0, 1))
     l.lamp("lamp-north", (-12, 2.3, -35.5), (1, 0))
@@ -359,7 +360,7 @@ def cistern(materials):
     l.ball("bridge-post-flame", (-0.3, 2.36, -18.1), 0.11, "flame", (0.66, 1.6, 0.66), role="flame")
     l.add("bridge-post-light", (-0.3, 2.62, -17.9), role="light-key")
     l.add("bridge-post-sound", (-0.3, 2.36, -18.1), role="sound-flame")
-    for i, at in enumerate(((11.5, 3, -2.9), (9.0, 1.7, -7.0), (7.7, 0.1, -12.5), (11.6, 0, -29.4), (-11.6, 0, -24.6), (2.9, low, -24.6), (-5.0, low, -33.0), (11.4, 0, -40.6), (-2.1, -0.0, -32.9))):
+    for i, at in enumerate(((11.5, 3, -2.9), (9.0, 1.7, -7.0), (7.7, 0.1, -12.5), (11.6, 0, -29.4), (-11.6, 0, -24.6), (2.9, low, -24.6), (-5.0, low, -33.0), (8.3, 0, -44.5), (-8.3, 0, -44.5), (-2.1, -0.0, -32.9))):
         l.glow(f"caps-{i + 1}", at)
 
     # The water, and what guards stand where.
@@ -368,14 +369,18 @@ def cistern(materials):
     for i, at in enumerate(((-10.7, 0, -12.0), (-10.7, 0, -17.2), (6.6, 0, -17.2), (-4.0, 0, -17.2))):
         l.add(f"rounds-bridge-{i + 1}", at, role="patrol", target="guard-bridge")
     l.add("guard-north", (-10.7, 0.9, -30.0), role="guard", rotation=turn(math.pi))
-    for i, at in enumerate(((-10.7, 0, -27.5), (0.4, 0, -29.6), (-10.7, 0, -37.5), (7.4, 0, -42.8))):
+    for i, at in enumerate(((-10.7, 0, -27.5), (0.4, 0, -29.6), (-10.7, 0, -37.5))):
         l.add(f"rounds-north-{i + 1}", at, role="patrol", target="guard-north")
+    l.add("guard-door", (7.6, 0.9, -42.6), role="guard", rotation=turn(math.pi / 2))
+    for i, at in enumerate(((-7.6, 0, -42.6), (7.6, 0, -42.6))):
+        l.add(f"rounds-door-{i + 1}", at, role="patrol", target="guard-door")
     l.zone("rest-bridge", (8.2, 9.8), (0, 2), (-17.9, -16.3), "rest", -math.pi / 2)
-    l.zone("rest-basin", (2.2, 4.4), (low, low + 2), (-28.5, -26.0), "rest", math.pi / 2)
+    l.zone("rest-basin", (4.8, 7.0), (low, low + 2), (-26.6, -23.4), "rest", math.pi / 2)
     l.zone("hint-dark", (-12, -7.6), (0, 2.4), (-15.4, -4), "hint")
     l.zone("hint-stones", (7.5, 11.6), (2.9, 5), (-4.2, -1.5), "hint")
     l.zone("hint-walk", (-12, 7.4), (2.9, 5), (-4, -2.6), "hint")
-    l.zone("hint-water", (1.5, 5.5), (low, low + 2), (-29.5, -23), "hint")
+    l.zone("hint-walk-2", (-1.5, 1.5), (-3.4, 0), (-38.6, -33.6), "hint")
+    l.zone("hint-water", (1.5, 7.5), (low, low + 2), (-30, -22), "hint")
     l.zone("hint-door", (-2.4, 2.4), (-0.4, 2), (-45, -38.8), "hint")
     l.add("sun", (-0.4, 1.0, 0.3), role="sun")
     l.zone("hall", (-13, 13), (-5, 10), (-52, 5), "area")
@@ -384,7 +389,7 @@ def cistern(materials):
         l.add(f"drip-{i + 1}", at, role="sound-drip")
     l.add("draught-entry", (0, 4.4, 2), role="sound-draught")
     l.add("hum-ember", (0, -2.3, -30.25), role="sound-hum")
-    for i, (kind, at) in enumerate((("way", (4.0, 3, -2.0)), ("way", (9.5, 3, -2.4)), ("leap", (9.5, 3, -4.0)), ("way", (9.5, 1.7, -6.5)), ("leap", (9.55, 1.7, -7.1)),
+    for i, (kind, at) in enumerate((("way", (2.6, 3, -0.6)), ("way", (5.4, 3, -0.6)), ("way", (9.5, 3, -2.4)), ("leap", (9.5, 3, -4.0)), ("way", (9.5, 1.7, -6.5)), ("leap", (9.55, 1.7, -7.1)),
                                     ("way", (9.6, 0.85, -9.4)), ("leap", (9.35, 0.85, -9.9)), ("way", (8.3, 0.1, -12.1)), ("leap", (8.6, 0.1, -12.6)),
                                     ("way", (10.0, 0.1, -14.5)), ("way", (10.4, 0, -17.0)), ("way", (10.8, 0, -19.4)))):
         l.add(f"route-{i + 1}", at, role=kind)
@@ -397,8 +402,8 @@ def crown(materials):
     l = Level("crown", "The Crown", materials)
     common(l)
     l.put("guard_health", 240)
-    for name, value in (("sun.red", 1.5), ("sun.green", 0.62), ("sun.blue", 0.26), ("sun.shadows", 60), ("sky.ambient", 0.34), ("sky.exposure", 1.05), ("sky.dawn", 1),
-                        ("horizon.red", 0.36), ("horizon.green", 0.20), ("horizon.blue", 0.13), ("zenith.red", 0.045), ("zenith.green", 0.055), ("zenith.blue", 0.070),
+    for name, value in (("sun.red", 1.5), ("sun.green", 0.62), ("sun.blue", 0.26), ("sun.shadows", 60), ("sky.ambient", 0.62), ("sky.exposure", 1.05), ("sky.dawn", 1),
+                        ("horizon.red", 0.40), ("horizon.green", 0.25), ("horizon.blue", 0.17), ("zenith.red", 0.065), ("zenith.green", 0.085), ("zenith.blue", 0.115),
                         ("gates.open", 1)):
         l.put(name, value)
     kinds(l)

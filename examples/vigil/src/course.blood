@@ -24,7 +24,9 @@ pub struct Post { id: str, at: vena.Vec3, yaw: f32, patrol: Vec<vena.Vec3> }
 
 /// A dead fire. A hand lights it from close by, and a bolt from anywhere once the
 /// player carries the ember. The door it belongs to opens when all of its fires burn.
-pub struct Bowl { id: str, at: vena.Vec3, door: str }
+pub struct Bowl { id: str, at: vena.Vec3, door: str,
+    /// How far off a guard notices it when it wakes.
+    reach: f32 }
 
 /// A door that only the story opens: its fires, or the end of the chapter.
 /// A seal stands open and shuts behind the player.
@@ -145,6 +147,8 @@ priv const GATES: u64 = 2
 /// Guards beside the first one. The game makes this many when it starts.
 priv const CREW: u64 = 2
 priv const GATE_LAYER: u32 = 2
+/// A fire that wakes is noticed from here, unless the level says otherwise.
+priv const FIRE: f32 = 34.0
 
 // The Warden's left hand in "interact": here when it grips, then down to 0.86 m
 // and 0.44 m ahead. The turning point below keeps the bar in the hand all the way.
@@ -344,7 +348,9 @@ priv fn read_lever(doc: vena.Scene, lever: u64, mut c: Course) fails { vena.Engi
 
 priv fn read_bowl(doc: vena.Scene, o: vena.SceneObject) -> Bowl fails { vena.EngineError } {
     if !o.target.is_empty() && role_of(doc,o.target) != "door" { fail refuse(o.id,"target","expected a door") }
-    Bowl { id: o.id.clone(), at: o.position, door: o.target.clone() }
+    let reach = doc.setting("${o.id}.reach",FIRE)
+    if reach < 0.0 || reach > 200.0 { fail refuse(doc.id,"${o.id}.reach","expected a setting from 0 to 200") }
+    Bowl { id: o.id.clone(), at: o.position, door: o.target.clone(), reach }
 }
 
 /// The surface lies where the object does. The body under it is what guards keep
