@@ -592,6 +592,9 @@ experimental enum ReviewFault { None, Edges, Shadows, Object, Texture, Color, Gl
 experimental struct ReviewFrame { name: str, at: f32, outlines: Vec<str> = [] }
 experimental struct ReviewSubject { name: str, body: Entity }
 stable struct RunDifference { tick: u64, entity: str, detail: str } derives Eq, Show
+experimental struct RunLog linear { ... }
+experimental fn RunLog.close(move log: RunLog, well: bool) needs { Platform, std.sys.Fs }
+experimental fn RunLog.open(folder: str, about: [str]) -> RunLog needs { Platform, std.sys.Fs }
 stable struct RunMark { name: str, tick: u64 } derives Eq, Show
 stable struct RunTrace { reached: Vec<RunMark> = [], ... }
 stable fn RunTrace.difference(a: RunTrace, b: RunTrace) -> Option<RunDifference>
@@ -767,7 +770,7 @@ stable struct WalkSettings { speed: f32 = 5.5, acceleration: f32 = 45.0, braking
 stable struct Walker { settings: WalkSettings = WalkSettings {}, velocity: Vec3 = Vec3 {}, carry: Vec3 = Vec3 {}, grounded: bool = false, ground: Option<Entity> = .None, ground_normal: Vec3 = Vec3 {}, jumping: bool = false, sliding: bool = false, crushed: bool = false, air_time: f32 = 0.0, step_offset: f32 = 0.0, ... }
 stable fn Walker.new(settings: WalkSettings = WalkSettings {}) -> Walker
 stable fn Walker.world_velocity(p: Walker) -> Vec3
-stable struct Window { title: str = "Vena", width: u64 = 1080, height: u64 = 680, vsync: bool = true, retina: bool = true, show_stats: bool = true, debug_keys: bool = true, exit_on_escape: bool = true, level_keys: bool = true, command_keys: bool = false, frame_limit: u64 = 0, graphics: Graphics = Graphics {} }
+stable struct Window { title: str = "Vena", width: u64 = 1080, height: u64 = 680, vsync: bool = true, retina: bool = true, show_stats: bool = true, debug_keys: bool = true, exit_on_escape: bool = true, level_keys: bool = true, command_keys: bool = false, frame_limit: u64 = 0, name_graphics: bool = false, graphics: Graphics = Graphics {} }
 stable struct Work { ... } derives Copy
 stable fn Work.finish(w: Work) needs { Platform } fails { EngineError }
 stable fn Work.pass(w: Work, spec: PassSpec) -> Pass needs { Platform }
@@ -877,6 +880,8 @@ internal fn check_typing() -> str needs { Platform } fails { EngineError }
 experimental fn compare_frames(reference: Texture, frame: Texture) -> (ImageDifference,Vec<u8>) fails { EngineError }
 experimental fn compare_span_traces(before: TraceCosts, after: TraceCosts) -> TraceDiff
 experimental fn compare_traces(a: str, b: str, tolerance: f32 = 0.0) -> Option<TraceSplit>
+experimental fn crash_left(folder: str) -> bool needs { std.sys.Fs }
+experimental fn crash_text(folder: str, game: str) -> str needs { std.sys.Fs, std.sys.Env }
 stable fn cuboid(size: Vec3, corner: f32 = 0.0) -> Mesh
 experimental fn cycle_levels<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<EngineError>, paths: [str], loads: u64, cfg: Benchmark = Benchmark {}) -> Vec<CycleSample> needs { Platform, std.sys.Fs } fails { EngineError }
 stable fn cylinder(radius: f32, height: f32, segments: u64 = 48, bevel: f32 = 0.0) -> Mesh
@@ -891,6 +896,7 @@ experimental fn edit_walk(path: str) -> App<EditWalk> needs { std.sys.Fs } fails
 experimental fn edit_walk_from(mut a: App<EditWalk>, at: Vec3, yaw: f32)
 experimental fn film<G: std.Storable>(mut app: App<G>, f: Film, frames: u64, every: u64, each: (mut App<G>, u64, Shot) -> () from {}) needs { Platform } fails { EngineError }
 stable fn flip_rows(t: Texture) -> Vec<u8>
+experimental fn forget_crash(folder: str) needs { std.sys.Fs }
 stable fn import_glb(mut assets: Assets, bytes: [u8]) -> Prefab fails { EngineError }
 stable fn lathe(points: [Profile], segments: u64, sweep: f32 = std.f32.TAU) -> Mesh
 stable fn level_path(file: str, home: LevelHome) -> str needs { Platform, std.sys.Fs, std.sys.Env } fails { EngineError }
@@ -910,6 +916,7 @@ stable fn perspective(fov_y: f32, aspect: f32, near: f32, far: f32) -> Mat4
 stable fn player_path(file: str, name: str) -> Option<str> needs { std.sys.Env }
 stable fn png_bgra(width: u64, height: u64, bgra: [u8]) -> Vec<u8>
 stable fn profile(r: f32, y: f32, dr: f32, dy: f32) -> Profile
+experimental fn remove_level_copies(name: str) needs { std.sys.Fs, std.sys.Env }
 experimental fn review<G: std.Storable>(mut app: App<G>, r: Review, subjects: G -> Vec<ReviewSubject>) -> str needs { Platform, std.sys.Fs } fails { EngineError }
 experimental fn review_options(mut args: Vec<str>) -> Option<Review> fails { EngineError }
 stable fn run<G: std.Storable>(mut app: App<G>, options: Window) needs { Platform } fails { EngineError }
@@ -933,3 +940,4 @@ experimental fn two_bone(root: Vec3, joint: Vec3, end: Vec3, target: Vec3, bend:
 stable fn v3(x: f32, y: f32, z: f32) -> Vec3
 stable fn v4(x: f32, y: f32, z: f32, w: f32) -> Vec4
 stable fn wav(samples: [f32], rate: u32 = 48000, channels: u16 = 1) -> Vec<u8>
+experimental fn write_crash_report(folder: str, game: str) -> str needs { std.sys.Fs, std.sys.Env } fails { EngineError }

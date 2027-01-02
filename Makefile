@@ -45,6 +45,7 @@ check:
 	@if command -v glslc >/dev/null && command -v spirv-cross >/dev/null && command -v spirv-val >/dev/null; then ./scripts/shaders.sh --check; \
 	else echo 'Shaders NOT checked: install glslc, spirv-tools and spirv-cross, then run make shaders'; fi
 	python3 scripts/api.py
+	@if [ -e LICENSE ] || [ -e vena/LICENSE ]; then cmp LICENSE vena/LICENSE; fi
 	blood check --offline
 	blood lint vena
 	blood lint gallery

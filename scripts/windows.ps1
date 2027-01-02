@@ -41,6 +41,8 @@ try {
     Copy-Item -LiteralPath "$blood\THIRD-PARTY-NOTICES.md" -Destination "$out\BLOOD-THIRD-PARTY-NOTICES.md"
     Copy-Item -LiteralPath "$blood\UNICODE-LICENSE.txt" -Destination "$out\UNICODE-LICENSE.txt"
     Copy-Item -LiteralPath 'vena\fonts\LICENSE.md' -Destination "$out\FONT-LICENSES.md"
+    if (Test-Path 'vena\LICENSE') { Copy-Item 'vena\LICENSE' "$out\VENA-LICENSE.txt" }
+    else { Write-Warning 'There is no vena/LICENSE yet, so nobody else may pass this on. See docs/release.md.' }
     foreach ($target in $targets.GetEnumerator()) {
         & blood build $target.Value --release --opt 3 -o "$out\$($target.Key).exe"
         if ($LASTEXITCODE -ne 0) { throw "Build failed for $($target.Value)" }

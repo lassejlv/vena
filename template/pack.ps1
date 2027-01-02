@@ -19,6 +19,9 @@ try {
     New-Item -ItemType Directory $out | Out-Null
     & blood build "$game.main" --release --opt 3 -o "$out\$game.exe"
     Check 'The build'
+    # Without this a second, black window for text opens beside the game. Comes with Visual Studio.
+    & editbin /NOLOGO /SUBSYSTEM:WINDOWS "$out\$game.exe"
+    Check 'Hiding the text window'
     Copy-Item assets "$out\assets" -Recurse
     # Blood's library, SDL, the fonts and Vena are part of every game.
     Copy-Item "$sdk\lib\x64\SDL3.dll" $out

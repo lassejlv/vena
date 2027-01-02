@@ -112,7 +112,7 @@ Keep the `.p12` and `.p8` files and their password somewhere safe outside the re
 
 ## The licence
 
-This repository has no licence, and only its owner can choose one. Put it into a file named `LICENSE` at the root. Every package then carries it as `LICENSE.txt`, and until then `release.sh` says that it is missing.
+This repository has no licence, and only its owner can choose one. It belongs in `vena/LICENSE`, because a game that fetches Vena gets only that folder, and the same text in `LICENSE` at the root, where GitHub looks for it. `make check` fails if the two differ. Every pack script, of Vigil and of a [game of your own](start.md#the-licence), then puts it into the package as `VENA-LICENSE.txt`, and until then says that it is missing.
 
 What waits for it: without a licence nobody but the owner may copy, change or pass on the engine, the template or the game, even though everybody can read them. So before a public download, players need at least a sentence that they may play and share it, and a game built on Vena by somebody else needs a licence for the engine. The parts by others keep their own, see [the notices](desktop.md#license-notices).
 

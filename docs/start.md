@@ -143,7 +143,7 @@ Package {
 |---|---|---|
 | macOS | `orbit.app` | Signed for your Mac only. Others need a [Developer ID and notarization](https://developer.apple.com/developer-id/), or they have to allow it in the system settings |
 | Linux | `orbit/`, started with the file `orbit` | Runs where glibc is as new as yours or newer, so build on the oldest system you want to reach. SDL comes along |
-| Windows | `orbit\`, started with `orbit.exe` | SDL comes along. It has no signature, so Windows warns |
+| Windows | `orbit\`, started with `orbit.exe` | SDL comes along. No text window opens beside the game. It has no signature, so Windows warns |
 
 Hand out the whole folder or app. It holds the licence notices that have to go with the game. The name, the identifier and the version are at the top of the script.
 
@@ -151,7 +151,7 @@ Hand out the whole folder or app. It holds the licence notices that have to go w
 
 **Vena has no licence yet.** Until its author chooses one, the law gives nobody else the right to copy it, change it or hand it out, and every game contains Vena. So you can read and try it, and not give away a game made with it. The pack scripts say so each time.
 
-The licence will be `vena/LICENSE`, inside the package, so that every game gets it with Vena. The pack scripts then put it beside the other notices as `VENA-LICENSE.txt` and stop warning.
+The licence will be `vena/LICENSE`, inside the package, so that every game gets it with Vena. Every pack script then puts it beside the other notices as `VENA-LICENSE.txt` and stops warning. The same text is in `LICENSE` at the root, for GitHub.
 
 ## If something is wrong
 

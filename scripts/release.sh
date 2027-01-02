@@ -21,11 +21,9 @@ if [ $# = 0 ]; then
     else echo "Without SDL3_WINDOWS_SDK and SDL3_LINUX_LIBRARY there are no packages for Windows and Linux."; fi
     if [ $# = 0 ]; then exit 1; fi
 fi
-if [ ! -f LICENSE ]; then echo "There is no LICENSE file, so the packages name no licence for Vigil itself. See docs/release.md."; fi
 
 describe() { # folder for the texts, folder for the assets
     sed -e "s/@VERSION@/$version/" -e "s/@COMMIT@/$commit/" examples/vigil/README.txt > "$1/README.txt"
-    if [ -f LICENSE ]; then cp LICENSE "$1/LICENSE.txt"; fi
     printf 'version %s\ncommit %s\n' "$version" "$commit" > "$2/release.txt"
 }
 checksum() { # a package

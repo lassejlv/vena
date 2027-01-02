@@ -19,6 +19,9 @@ try {
         & .\pack.ps1 -SdlRoot $SdlRoot
     } finally { Pop-Location }
     $game = "$work\outside_game\build\package\outside_game\outside_game.exe"
+    # 2 is a program with windows, 3 one that also opens a text window.
+    $bytes = [System.IO.File]::ReadAllBytes($game)
+    if ([System.BitConverter]::ToUInt16($bytes,[System.BitConverter]::ToInt32($bytes,60) + 92) -ne 2) { throw 'The game opens a text window' }
     Push-Location $env:SystemRoot
     try {
         & $game --snapshot "$work\picture.png" | Out-Null

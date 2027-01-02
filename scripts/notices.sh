@@ -17,3 +17,6 @@ cp "$from/UNICODE-LICENSE.txt" "$dest/UNICODE-LICENSE.txt"
 cp vena/fonts/LICENSE.md "$dest/FONT-LICENSES.md"
 # SDL opens the window on Windows and Linux. Vigil's credits name this file everywhere.
 cp vena/licenses/SDL-LICENSE.txt "$dest/SDL-LICENSE.txt"
+# Vena's own. It asks for no line in the credits. docs/release.md says where it belongs.
+if [ -f vena/LICENSE ]; then cp vena/LICENSE "$dest"/VENA-LICENSE.txt
+else echo 'There is no vena/LICENSE yet, so nobody else may pass this on. See docs/release.md.' >&2; fi
