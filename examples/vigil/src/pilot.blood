@@ -197,7 +197,7 @@ pub fn Pilot.go_on(mut p: Pilot, w: vena.World, g: Vigil) -> Plan {
     let door = v(x.at.x,0.0,x.at.z+1.6)
     // Round the brazier, which stands in front of it.
     let side = v(g.course.brazier.x+2.5,0.2,g.course.brazier.z)
-    if at.z > g.course.brazier.z { return Plan { walk: p.toward(g,at.sub(v(0.0,HIP,0.0)),side) } }
+    if at.z > g.course.brazier.z+0.1 { return Plan { walk: p.toward(g,at.sub(v(0.0,HIP,0.0)),side) } }
     Plan { walk: if flat(door.sub(at)).length() > 0.5 && at.z > door.z { p.toward(g,at.sub(v(0.0,HIP,0.0)),door) } else { v(0.0,0.0,-1.0) } }
 }
 
