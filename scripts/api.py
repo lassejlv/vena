@@ -91,7 +91,7 @@ def read_source():
         if path.name.endswith("_tests.blood"):
             continue
         text = clean(path.read_text())
-        for m in re.finditer(r"^((?:@[^\n]*\n|@[^\n]*\) )*)pub (extern service|service|fn|struct|enum|const|type|trait) ([\w.]+)", text, re.M):
+        for m in re.finditer(r"^((?:@[^\n]*\n|@[^\n]*\) )*)pub (extern service|service|fn|(?:linear )?struct|enum|const|type|trait) ([\w.]+)", text, re.M):
             marks, kind, name = m.groups()
             if kind == "fn":
                 end = close(text, text.index("(", m.end()))
@@ -102,7 +102,7 @@ def read_source():
                 shape = whole(text[m.end():end])
             elif kind == "const":
                 shape = whole(text[m.end():text.index("\n", m.end())])
-            elif kind in ("struct", "enum"):
+            elif kind in ("struct", "linear struct", "enum"):
                 at = text.index("{", m.end())
                 fields = parts(text[at + 1:close(text, at) - 1])
                 seen = [f for f in fields if not re.match(r"(?:@\S+ )*priv ", f)]
@@ -115,7 +115,7 @@ def read_source():
                 shape = ""
             if name in names:
                 sys.exit(f"{name} is public twice")
-            names[name] = ("service" if "service" in kind else kind, whole(shape))
+            names[name] = (kind.split()[-1], ("linear " if "linear" in kind else "") + whole(shape))
     return names
 
 
