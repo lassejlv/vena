@@ -9,6 +9,7 @@ export PATH="$CACHE/zig-x86_64-linux-0.15.2:$PATH"
 export SDL3_WINDOWS_SDK="$CACHE/sdk/SDL3-3.4.22" SDL3_LINUX_LIBRARY="$CACHE/old-sdl/libSDL3.so.0"
 ./scripts/release.sh windows linux
 ./scripts/release-check.sh build/release/Vigil-*-linux-x64.tar.gz
+./scripts/window-check.sh build/release/Vigil-*-linux-x64.tar.gz
 if [ "${1:-}" = vigil ]; then exit; fi
 VENA_PLATFORMS=linux ./scripts/cross-desktop.sh
 tar czf build/Vena-linux-x64.tar.gz -C build linux-x64

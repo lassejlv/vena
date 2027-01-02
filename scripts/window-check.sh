@@ -21,7 +21,8 @@ fi
 
 export DISPLAY=:7 XDG_RUNTIME_DIR=/tmp/run
 mkdir -m 700 "$XDG_RUNTIME_DIR"
-Xvfb :7 -screen 0 1280x800x24 > /tmp/xvfb.log 2>&1 &
+# Unlike Xvfb, this virtual screen can change its size.
+Xvnc :7 -geometry 1280x800 -depth 24 -SecurityTypes None -localhost > /tmp/screen.log 2>&1 &
 sound() { pulseaudio -n --daemonize=yes --exit-idle-time=-1 -L module-native-protocol-unix -L 'module-null-sink sink_name=first' -L 'module-null-sink sink_name=second' 2> /dev/null; }
 sound
 sleep 2

@@ -178,6 +178,8 @@ In a source checkout, the game reads and saves the file in the repository. A pac
 
 A copy you never edited follows new versions of the game. One you edited is left alone. Delete it to get the shipped level back.
 
+A finished game can also read its levels where they are installed, with `vena.asset_path`, as [Vigil](../examples/vigil/src/evening.blood) does. Then a new version brings its own levels and an old one too. `vena.remove_level_copies("orbit")` takes back the copies that an earlier version made.
+
 For a file of your own, such as saved controls, `vena.player_path("controls.txt", "orbit")` returns a path in `Vena/orbit` in the same place. It creates nothing.
 
 ## Check for leaks

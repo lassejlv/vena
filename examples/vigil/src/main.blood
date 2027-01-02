@@ -268,7 +268,8 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Thre
                 return 1
             },
         }
-        std.sys.Stdio.write_out("$result\n") catch { std.sys.IoError { .. } => return 1 }
+        // Opened from the desktop on Windows, a program has nowhere to write this, and that is no fault.
+        let _ = try std.sys.Stdio.write_out("$result\n")
     }
     0
 }
