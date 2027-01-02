@@ -1,0 +1,7 @@
+vena-path 1
+# The overlay on light, gray, dark and the scene, with the scene's own camera.
+#   vena --scene panels --review assets/review/panels.path
+size 960 540
+hud on
+tolerance mean=0.01 patch=0.06
+frame 0.2 panels

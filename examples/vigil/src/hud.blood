@@ -13,7 +13,8 @@ priv fn meter(mut hud: vena.Hud, x: f32, y: f32, width: f32, share: f32, trail: 
 /// What to say now: something to use first, then the next thing to learn.
 priv fn advice(w: vena.World, g: Vigil, device: vena.InputDevice) -> (str,str) {
     let key = labels(g.actions,device)
-    if g.now.phase == .Won { return if g.now.since > 3.0 { (key.restart.clone(),"Play again") } else { ("","") } }
+    if chapter_advice(w,g,key) is .Some(said) { return said }
+    if g.now.phase == .Won { return if g.now.since > 3.0 && !g.flow.on { (key.restart.clone(),"Play again") } else { ("","") } }
     if g.now.phase == .Defeated { return ("","") }
     if g.now.player.act == .Use { return ("","") }
     if g.usable(w) is .Some(u) {
@@ -39,6 +40,8 @@ priv fn advice(w: vena.World, g: Vigil, device: vena.InputDevice) -> (str,str) {
     let away = middle(w,g.now.guard.body).sub(at)
     // Only in an opening. From the front the guard stops everything else.
     if !did.swing && away.length() < 4.5 && g.now.foe.state is .Recover | .Stagger { return (key.attack.clone(),"Swing") }
+    // It hears a run from some way off, and a walk not at all.
+    if g.now.foe.state == .Patrol && g.now.player.speed() > RUNS && away.length() < 14.0 && in_view(w,g) { return (key.walk.clone(),"Hold to walk quietly") }
     // From a distance. Close by, there is no time to aim, and it blocks.
     if !did.cast && away.length() > 6.0 && away.length() < 18.0 && in_view(w,g) {
         return if g.now.wish.aiming { (key.attack.clone(),"Cast") } else { (key.aim.clone(),"Hold to aim") }
@@ -46,11 +49,11 @@ priv fn advice(w: vena.World, g: Vigil, device: vena.InputDevice) -> (str,str) {
     ("","")
 }
 
-priv struct Labels { look: str, go: str, jump: str, attack: str, aim: str, use: str, restart: str }
+priv struct Labels { look: str, go: str, jump: str, attack: str, aim: str, use: str, walk: str, restart: str }
 priv fn labels(a: vena.Actions, device: vena.InputDevice) -> Labels {
     Labels {
         look: if device == .Gamepad { "Right stick" } else { "Mouse" }, go: a.label("move",device), jump: a.label("jump",device),
-        attack: a.label("attack",device), aim: a.label("aim",device), use: a.label("use",device), restart: a.label("restart",device),
+        attack: a.label("attack",device), aim: a.label("aim",device), use: a.label("use",device), walk: a.label("walk",device), restart: a.label("restart",device),
     }
 }
 
@@ -75,16 +78,17 @@ priv fn interface(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     let dt = frame.time.delta
     let s = g.settings
     w.quality = s.quality
-    w.audio.volume = s.volume.to_f32()/100.0
+    w.audio.volume = s.volume.to_f32()/100.0*g.flow.sound
     w.audio.buses = vena.BusVolumes { effects: s.level(.Effects), voice: s.level(.Voice), music: s.level(.Music), interface: s.level(.Interface) }
     let screen = s.screen(frame.input.aspect)
     screen.begin(mut w.hud)
     let canvas = screen.width()
-    let device = frame.input.device
-    let (mine,his) = (g.now.health(g.now.player.body),g.now.health(g.now.guard.body))
+    let device = hands(g.flow,frame.input)
+    let (mine,his) = (g.now.health(g.now.player.body),foe_health(g))
     let slow = 1.0-std.f32.exp(-3.5*dt)
     g.look.mine = if mine > g.look.mine { mine } else { g.look.mine+(mine-g.look.mine)*slow }
     g.look.his = if his > g.look.his { his } else { g.look.his+(his-g.look.his)*slow }
+    if draw_flow(mut w,mut g,frame,screen,device) { return }
     edges(mut w.hud,canvas,0xc03018,0.40*g.look.hurt)
     // Black while a defeat goes back to the lantern.
     let dark = if g.now.phase == .Defeated { ((g.now.since-g.tuning.defeat+0.7)/0.6).clamp(0.0,1.0) } else { g.look.wake }
@@ -93,14 +97,16 @@ priv fn interface(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
         g.menu.draw(mut w.hud,g.actions,screen,device)
         return
     }
+    // A scene has its own picture, and so has the way into the next chapter.
+    if stage_picture(mut w,mut g,screen,device,dt) { return }
     // Larger text needs the whole width at the bottom, so the line moves up.
     let low = if s.text == 100 { w.hud.height-EDGE-6.0 } else { EDGE }
     if g.now.phase != .Won { meter(mut w.hud,EDGE,low,METER.min((canvas-1.3*METER)*0.5-2.0*EDGE),mine,g.look.mine,1.0-dark) }
     // The guard's line is there once the two have met.
-    let met = g.now.guard.up() && (g.now.foe.state != .Patrol || his < 1.0)
+    let met = foe_met(g,his)
     g.look.met += ((if met { 1.0f32 } else { 0.0 })-g.look.met)*(1.0-std.f32.exp(-7.0*dt))
     if g.look.met > 0.02 { meter(mut w.hud,(canvas-1.3*METER)*0.5,EDGE,1.3*METER,his,g.look.his,g.look.met*(1.0-dark)) }
-    let (key,text) = advice(w,g,device)
+    let (key,text) = if g.flow.notice > 0.0 { ("",g.flow.told.clone()) } else { advice(w,g,device) }
     if text != g.look.said || key != g.look.key {
         // Gone first, then the next one.
         g.look.saying = (g.look.saying-8.0*dt).max(0.0)
@@ -115,4 +121,5 @@ priv fn interface(mut w: vena.World, mut g: Vigil, frame: vena.Frame) {
     g.look.subtitles.captions = s.captions
     g.look.subtitles.tick(dt,camera)
     g.look.subtitles.draw(mut w.hud,screen,camera,top)
+    draw_travel(mut w.hud,g,screen)
 }

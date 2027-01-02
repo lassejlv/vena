@@ -1,0 +1,273 @@
+namespace vena
+
+// A level that loads beside the game moves to the GPU in portions, while the old
+// one is still drawn. When the levels swap, its handles only change hands.
+
+/// Bytes that one frame may copy. At 60 frames a second this is 480 MB a second.
+priv const UPLOAD_BUDGET: u64 = 8388608
+/// Making a buffer or a texture costs time too, however small it is. Each counts
+/// as this many bytes.
+priv const UPLOAD_OBJECT: u64 = 32768
+
+@derive(Copy, Eq)
+priv enum ParcelKind { Vertices, Indices, Weights, Tangents, Color, Data }
+
+/// One buffer or texture, and how much of it has been copied.
+@derive(Copy)
+priv struct Parcel { kind: ParcelKind, index: u64, bytes: u64 }
+
+/// The level on its way in. Its lists are in the order of the bank.
+priv struct Incoming {
+    generation: u64 = 0,
+    parcels: Vec<Parcel> = [],
+    /// The parcel that is being copied, and the bytes of it that are there.
+    next: u64 = 0,
+    offset: u64 = 0,
+    sent: u64 = 0,
+    size: u64 = 0,
+    meshes: Vec<MeshBuffers> = [],
+    color_maps: Vec<u64> = [],
+    data_maps: Vec<u64> = [],
+    /// SDL only: where a frame's portion waits for the GPU.
+    staging: u64 = 0,
+    staging_size: u64 = 0,
+}
+
+/// A part of a parcel, in the staging buffer at `from`.
+@derive(Copy)
+priv struct Portion { parcel: Parcel, from: u64, offset: u64, bytes: u64, last: bool }
+
+priv fn free_incoming(mut r: Renderer) needs { Platform } {
+    for m in r.incoming.meshes { free_mesh(r.gfx,m) }
+    for id in r.incoming.color_maps { gfx_free_texture(r.gfx,id) }
+    for id in r.incoming.data_maps { gfx_free_texture(r.gfx,id) }
+    free_staging(r)
+    r.incoming = Incoming {}
+}
+priv fn free_staging(r: Renderer) needs { Platform } {
+    if r.incoming.staging != 0 && !(std.os.target() is .MacOs) { Platform.free_transfer(r.gfx.device,r.incoming.staging) }
+}
+
+/// List what the level needs, in the color spaces that its materials use.
+priv fn plan_incoming(bank: SceneBank) -> Incoming {
+    let out = Incoming {generation:bank.generation,meshes:Vec.filled(bank.meshes.len(),MeshBuffers {vertices:0,indices:0,weights:0,count:0}),
+        color_maps:Vec.filled(bank.textures.len(),0),data_maps:Vec.filled(bank.textures.len(),0)}
+    for i in 0..bank.meshes.len() {
+        let m: view Mesh = bank.meshes[i]
+        out.meshes[i].count = m.indices.len()
+        out.parcels.push(Parcel {kind:.Vertices,index:i,bytes:m.vertices.len()*std.mem.size_of<Vertex>()})
+        out.parcels.push(Parcel {kind:.Indices,index:i,bytes:m.indices.len()*4})
+        if !m.influences.is_empty() { out.parcels.push(Parcel {kind:.Weights,index:i,bytes:m.influences.len()*std.mem.size_of<Influence>()}) }
+        if i < bank.mapped.len() && bank.mapped[i] && !m.tangents.is_empty() { out.parcels.push(Parcel {kind:.Tangents,index:i,bytes:m.tangents.len()*16}) }
+    }
+    let color = Vec.filled(bank.textures.len(),false)
+    let data = Vec.filled(bank.textures.len(),false)
+    for m in bank.materials {
+        for map in [m.texture,m.emission_texture] { if map is .Some(t) { color[t.index] = true } }
+        for map in [m.normal_texture,m.surface_texture] { if map is .Some(t) { data[t.index] = true } }
+    }
+    for t in bank.panoramas.values() { color[t.index] = true }
+    for i in 0..bank.textures.len() {
+        if color[i] { out.parcels.push(Parcel {kind:.Color,index:i,bytes:bank.textures[i].rgba.len()}) }
+        if data[i] { out.parcels.push(Parcel {kind:.Data,index:i,bytes:bank.textures[i].rgba.len()}) }
+    }
+    for p in out.parcels { out.size += p.bytes }
+    out
+}
+
+/// The smallest piece of a parcel that can be copied by itself.
+priv fn parcel_grain(bank: SceneBank, p: Parcel) -> u64 {
+    match p.kind {
+        .Vertices => std.mem.size_of<Vertex>(), .Indices => 4, .Weights => std.mem.size_of<Influence>(), .Tangents => 16,
+        .Color | .Data => bank.textures[p.index].width*4,
+    }
+}
+
+priv fn parcel_handle(r: Renderer, p: Parcel) -> u64 {
+    match p.kind {
+        .Vertices => r.incoming.meshes[p.index].vertices, .Indices => r.incoming.meshes[p.index].indices,
+        .Weights => r.incoming.meshes[p.index].weights, .Tangents => r.incoming.meshes[p.index].tangents,
+        .Color => r.incoming.color_maps[p.index], .Data => r.incoming.data_maps[p.index],
+    }
+}
+
+/// An empty buffer or texture for a parcel.
+priv fn make_parcel(mut r: Renderer, bank: SceneBank, p: Parcel) needs { Platform } fails { EngineError } {
+    let pixels: Pixels = if p.kind == .Color { .Color } else { .Data }
+    let id = match p.kind {
+        .Color | .Data => gfx_empty_image(r.gfx,bank.textures[p.index].width,bank.textures[p.index].height,pixels)?,
+        .Vertices | .Indices | .Weights | .Tangents => gfx_empty_buffer(r.gfx,p.bytes,p.kind == .Indices)?,
+    }
+    match p.kind {
+        .Vertices => r.incoming.meshes[p.index].vertices = id,
+        .Indices => r.incoming.meshes[p.index].indices = id,
+        .Weights => r.incoming.meshes[p.index].weights = id,
+        .Tangents => r.incoming.meshes[p.index].tangents = id,
+        .Color => r.incoming.color_maps[p.index] = id,
+        .Data => r.incoming.data_maps[p.index] = id,
+    }
+}
+
+/// Choose what this frame copies, and make the objects it goes to. At least one
+/// piece moves, so that a level always gets there.
+priv fn cut_portions(mut r: Renderer, bank: SceneBank, budget: u64) -> Vec<Portion> needs { Platform } fails { EngineError } {
+    let out: Vec<Portion> = []
+    let room = budget
+    let from: u64 = 0
+    while r.incoming.next < r.incoming.parcels.len() {
+        let p = r.incoming.parcels[r.incoming.next]
+        let grain = parcel_grain(bank,p)
+        let left = p.bytes-r.incoming.offset
+        let bytes = std.num.min(left,room/grain*grain)
+        if bytes == 0 {
+            if !out.is_empty() { break }
+            bytes = grain
+        }
+        if r.incoming.offset == 0 { make_parcel(mut r,bank,p)? }
+        let last = bytes == left
+        out.push(Portion {parcel:p,from,offset:r.incoming.offset,bytes,last})
+        from += (bytes+15)/16*16
+        if last {
+            r.incoming.next += 1
+            r.incoming.offset = 0
+        } else { r.incoming.offset += bytes }
+        let cost = bytes+UPLOAD_OBJECT
+        if cost >= room { break }
+        room -= cost
+    }
+    out
+}
+
+/// Copy one portion to memory at `dst`.
+priv fn copy_portion(bank: SceneBank, p: Portion, dst: u64) needs { Platform } {
+    let i = p.parcel.index
+    let grain = parcel_grain(bank,p.parcel)
+    let (a,b) = (p.offset/grain,(p.offset+p.bytes)/grain)
+    match p.parcel.kind {
+        .Vertices => { let _ = Platform.copy_vertices(dst,bank.meshes[i].vertices[a..b],p.bytes) },
+        .Indices => { let _ = Platform.copy_indices(dst,bank.meshes[i].indices[a..b],p.bytes) },
+        .Weights => { let _ = Platform.copy_weights(dst,bank.meshes[i].influences[a..b],p.bytes) },
+        .Tangents => { let _ = Platform.copy_rows(dst,bank.meshes[i].tangents[a..b],p.bytes) },
+        .Color | .Data => { let _ = Platform.copy_bytes(dst,bank.textures[i].rgba[p.offset..p.offset+p.bytes],p.bytes) },
+    }
+}
+
+/// Copy up to `budget` bytes of the level. Call it before the first pass of a frame.
+priv fn send_portions(mut r: Renderer, bank: SceneBank, budget: u64) needs { Platform } fails { EngineError } {
+    let portions = cut_portions(mut r,bank,budget)?
+    if portions.is_empty() { return }
+    let total: u64 = 0
+    for p in portions { total += p.bytes }
+    if std.os.target() is .MacOs {
+        for p in portions {
+            let id = Id { raw: parcel_handle(r,p.parcel) }
+            match p.parcel.kind {
+                .Color | .Data => {
+                    let t: view Texture = bank.textures[p.parcel.index]
+                    let pitch = t.width*4
+                    Platform.write_pixels(id,Region { y: p.offset/pitch, width: t.width, height: p.bytes/pitch },0,t.rgba[p.offset..p.offset+p.bytes],pitch)
+                    if p.last && t.width*t.height > 1 { generate_mips(Id { raw: r.gfx.queue },id) }
+                },
+                .Vertices | .Indices | .Weights | .Tangents => copy_portion(bank,p,Platform.contents(id)+p.offset),
+            }
+        }
+    } else { vk_send_portions(mut r,bank,portions)? }
+    r.incoming.sent += total
+    r.sent += total
+}
+
+priv fn vk_send_portions(mut r: Renderer, bank: SceneBank, portions: [Portion]) needs { Platform } fails { EngineError } {
+    let device = r.gfx.device
+    let end = portions[portions.len()-1]
+    let size = end.from+end.bytes
+    if size > std.u32.MAX_U64 { fail EngineError {message:"A level has more than 4 GiB in one piece"} }
+    if r.incoming.staging_size < size {
+        free_staging(r)
+        r.incoming.staging = 0
+        r.incoming.staging_size = 0
+        let wanted = std.num.max(size,std.num.min(UPLOAD_BUDGET,r.incoming.size))
+        r.incoming.staging = vk_need(Platform.transfer_buffer(device,BufferInfo {usage:0,size:wanted.to_u32()}),"Allocate level upload")?
+        r.incoming.staging_size = wanted
+    }
+    // SDL hands out another piece of memory while the GPU still reads the last one.
+    let ptr = vk_need(Platform.map_transfer(device,r.incoming.staging,true),"Map level upload")?
+    for p in portions { copy_portion(bank,p,ptr+p.from) }
+    Platform.unmap_transfer(device,r.incoming.staging)
+    let pass = Platform.begin_copy(r.gfx.command)
+    for p in portions {
+        let id = parcel_handle(r,p.parcel)
+        match p.parcel.kind {
+            .Color | .Data => {
+                let width = bank.textures[p.parcel.index].width
+                let rows = (p.bytes/(width*4)).to_u32()
+                Platform.upload_texture(pass,ImageTransfer {buffer:r.incoming.staging,offset:p.from.to_u32(),pitch:width.to_u32(),rows},
+                    TextureRegion {texture:id,y:(p.offset/(width*4)).to_u32(),width:width.to_u32(),height:rows},false)
+            },
+            .Vertices | .Indices | .Weights | .Tangents => Platform.upload_buffer(pass,BufferAddress {buffer:r.incoming.staging,offset:p.from.to_u32()},
+                BufferRegion {buffer:id,offset:p.offset.to_u32(),size:p.bytes.to_u32()},false),
+        }
+    }
+    Platform.end_copy(pass)
+    for p in portions {
+        if !p.last || (p.parcel.kind != .Color && p.parcel.kind != .Data) { continue }
+        let t: view Texture = bank.textures[p.parcel.index]
+        if t.width*t.height > 1 { Platform.generate_levels(r.gfx.command,parcel_handle(r,p.parcel)) }
+    }
+}
+
+/// Move the next portion of a level that waits to be opened, or let go of one
+/// that nobody wants any more.
+priv fn send_level(mut r: Renderer, mut w: World) needs { Platform } {
+    w.scene.load.undrawn = 0
+    let wanted: u64 = if w.scene.load.level is .Some(level) && level.next.published is .Some(p) { p.bank.generation } else { 0 }
+    if r.incoming.generation != wanted { free_incoming(mut r) }
+    if wanted == 0 { return }
+    let problem = ""
+    if w.scene.load.level is .Some(level) && level.next.published is .Some(p) {
+        if r.incoming.generation == 0 { r.incoming = plan_incoming(p.bank) }
+        send_portions(mut r,p.bank,UPLOAD_BUDGET) catch { EngineError {message} => problem = message.clone() }
+    }
+    if !problem.is_empty() {
+        // The open level has all it needs, so it plays on.
+        free_incoming(mut r)
+        load_refuse(mut w,w.scene.load.ticket,problem)
+        return
+    }
+    w.scene.load.size = r.incoming.size
+    w.scene.load.sent = r.incoming.sent
+}
+
+/// The level that came in is now the open one. What a hurried swap left behind is
+/// copied now.
+priv fn adopt_level(mut r: Renderer, bank: SceneBank) needs { Platform } fails { EngineError } {
+    if bank.generation == 0 || r.incoming.generation != bank.generation { return }
+    while r.incoming.next < r.incoming.parcels.len() { send_portions(mut r,bank,std.u32.MAX_U64/2)? }
+    for m in r.incoming.meshes { r.meshes.push(m) }
+    for id in r.incoming.color_maps { r.color_maps.push(id) }
+    for id in r.incoming.data_maps { r.data_maps.push(id) }
+    free_staging(r)
+    r.incoming = Incoming {}
+}
+
+/// A texture with room for mipmaps and no pixels yet.
+priv fn gfx_empty_image(g: Gfx, width: u64, height: u64, pixels: Pixels) -> u64 needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs {
+        new_texture(Id { raw: g.device },TextureSpec { width, height, format: metal_pixels(pixels), shared: true, usage: 1, mipmapped: width > 1 || height > 1 })?.raw
+    } else {
+        let levels: u32 = 1
+        let edge = std.num.max(width,height)
+        while edge > 1 { edge = edge/2; levels += 1 }
+        vk_texture(g.device,TextureInfo {format:vk_pixels(g,pixels),width:width.to_u32(),height:height.to_u32(),usage:1,levels})?
+    }
+}
+
+/// A buffer that shaders read, or that holds the indices of a mesh.
+priv fn gfx_empty_buffer(g: Gfx, bytes: u64, indices: bool) -> u64 needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs {
+        let .Some(buffer) = Platform.buffer(Id { raw: g.device },bytes,0) else { fail EngineError { message: "Insufficient Metal memory for a mesh" } }
+        buffer.raw
+    } else {
+        if bytes > 1073741824 { fail EngineError {message:"Vulkan buffer exceeds 1 GiB"} }
+        vk_need(Platform.gpu_buffer(g.device,BufferInfo {usage:if indices { 2 } else { 8 },size:bytes.to_u32()}),"Create GPU buffer")?
+    }
+}

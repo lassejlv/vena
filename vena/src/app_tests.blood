@@ -63,3 +63,33 @@ test "moving bodies are drawn between ticks only when a game asks for it" {
         assert app.world.global(body) is .Some(far) && far.point(Vec3 {}).x == 40.0
     }
 }
+
+test "a hold stops the ticks and keeps what was pressed meanwhile away from them" {
+    for rate in [30.0f64,60.0,144.0] {
+        let a = App.new(Counter { events: [] })
+        a.add_plugin(counter_plugin)
+        let input = Input {}
+        for _i in 0..20 { a.step(1.0/rate,input) }
+        let (ticks,shown) = (a.tick,a.frame)
+        a.world.hold = true
+        for i in 0..50 {
+            input.set(.Space,i%4 < 2)
+            a.step(1.0/rate,input)
+            input.clear_edges()
+        }
+        assert a.tick == ticks && a.frame == shown+50 && a.game.edges == 0 && a.dropped_ticks == 0
+        // The press that ends the hold is not for the game either, and the next one is.
+        input.set(.Space,true)
+        a.world.hold = false
+        a.step(1.0/rate,input)
+        input.clear_edges()
+        for _i in 0..20 { a.step(1.0/rate,input) }
+        assert a.tick > ticks && a.game.edges == 0
+        input.set(.Space,false)
+        input.set(.Space,true)
+        a.step(1.0/rate,input)
+        input.clear_edges()
+        for _i in 0..5 { a.step(1.0/rate,input) }
+        assert a.game.edges == 1
+    }
+}

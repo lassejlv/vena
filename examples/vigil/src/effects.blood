@@ -3,7 +3,7 @@ namespace vigil
 // Particles, trails and marks. Colors are linear, and above one they bloom.
 
 @derive(Copy, Eq)
-priv enum Glow { Warm, Pale, Dust }
+priv enum Glow { Warm, Pale, Dust, Wet }
 
 /// Sparks or dust from one point. `size` is a radius, `weight` is how fast they fall.
 priv fn burst(mut w: vena.World, kind: Glow, count: u64, at: vena.Vec3, way: vena.Vec3, spread: f32, size: f32, life: f32, weight: f32 = 9.0) {
@@ -11,6 +11,11 @@ priv fn burst(mut w: vena.World, kind: Glow, count: u64, at: vena.Vec3, way: ven
         vena.Emitter {
             burst: 2*count, life: 1.7*life, vary: 0.4, size: 4.0*size, size_end: 11.0*size, color: vena.srgb(0xb8ab93), color_end: vena.srgb(0xb8ab93),
             opacity: 0.42, velocity: way, spread, drag: 3.2, gravity: 0.06*weight, turn: 1.2, sprite: .Puff,
+        }
+    } else if kind == .Wet {
+        vena.Emitter {
+            burst: 2*count, life, vary: 0.5, size: 1.1*size, size_end: 0.5*size, color: vena.srgb(0xa8a498), color_end: vena.srgb(0x8d8a80),
+            opacity: 0.5, opacity_end: 0.0, velocity: way, spread, drag: 0.6, gravity: weight, stretch: 0.02, warm: true,
         }
     } else {
         let (hot,cool) = if kind == .Warm { (vena.srgb(0xffc070).mul(9.0),vena.srgb(0xff6a1c).mul(5.0)) } else { (vena.srgb(0xffe2b8).mul(8.0),vena.srgb(0xffb060).mul(6.0)) }
@@ -94,6 +99,8 @@ priv struct Shows {
     flown: Vec<Option<vena.Vec3>> = [],
     wick: Option<vena.EmitterId> = .None,
     fire: Vec<(vena.EmitterId,f32)> = [],
+    bowls: Vec<vena.EmitterId> = [],
+    ember: Option<vena.EmitterId> = .None,
 }
 
 /// Start over, after a change to the level or for a new game.
@@ -103,6 +110,8 @@ priv fn start_effects(mut w: vena.World, mut s: Shows, g: Vigil) {
         vena.Figure { entity: g.now.player.body, center: v(0.0,0.04,0.0), height: 1.86, radius: 0.46 },
         vena.Figure { entity: g.now.guard.body, center: v(0.0,0.06,0.0), height: 1.95, radius: 0.55 },
     ]
+    if g.now.keeper is .Some(b) { w.effects.figures[1] = vena.Figure { entity: b.entity, center: v(0.0,0.05,0.0), height: 2.9, radius: 0.75 } }
+    for x in g.now.others { w.effects.figures.push(vena.Figure { entity: x.guard.body, center: v(0.0,0.06,0.0), height: 1.95, radius: 0.55 }) }
     s.mine = .Some(w.effects.add_trail(vena.Trail { life: 0.16, width: 0.10, color: vena.srgb(0xffcf94).mul(3.2), color_end: vena.srgb(0xff9a48).mul(1.6) }))
     s.his = .Some(w.effects.add_trail(vena.Trail { life: 0.18, width: 0.20, color: vena.srgb(0xffa24d).mul(6.0), color_end: vena.srgb(0xff5a18).mul(3.0) }))
     s.bolts.clear()
@@ -116,7 +125,11 @@ priv fn start_effects(mut w: vena.World, mut s: Shows, g: Vigil) {
     for at in flames { let _ = w.effects.emit(flame_look(0.34,34.0),vena.Transform { translation: at.sub(v(0.0,0.08,0.0)) }) }
     s.wick = .Some(w.effects.emit(flame_look(0.46,0.0),vena.Transform { translation: g.course.wick.sub(v(0.0,0.10,0.0)) }))
     let bowl = vena.Transform { translation: g.course.brazier.add(v(0.0,0.62,0.0)) }
-    s.fire = [(w.effects.emit(flame_look(1.05,0.0),bowl),80.0),(w.effects.emit(ember_look(0.0),bowl),18.0),(w.effects.emit(smoke_look(0.0),vena.Transform { translation: bowl.translation.add(v(0.0,0.9,0.0)) }),6.0)]
+    // The great beacon burns as high as two people.
+    let size: f32 = if g.course.keeper is .Some(_) { 2.3 } else { 1.05 }
+    s.fire = [(w.effects.emit(flame_look(size,0.0),bowl),80.0),(w.effects.emit(ember_look(0.0),bowl),18.0),(w.effects.emit(smoke_look(0.0),vena.Transform { translation: bowl.translation.add(v(0.0,0.9,0.0)) }),6.0)]
+    s.bowls = [w.effects.emit(flame_look(0.62,0.0),vena.Transform { translation: b.at.sub(v(0.0,0.06,0.0)) }) for b in g.course.bowls]
+    s.ember = if g.course.ember is .Some(at) { .Some(w.effects.emit(ember_look(0.0),vena.Transform { translation: at })) } else { .None }
     for a in g.course.areas { if a.motes > 0.0 { let _ = w.effects.emit(mote_look(a.half,a.motes),vena.Transform { translation: a.at }) } }
 }
 
@@ -146,6 +159,8 @@ priv fn lead_effects(mut w: vena.World, mut s: Shows, g: Vigil, ahead: f32, alph
         s.flown[i] = .Some(at)
     }
     if s.wick is .Some(id) { let _ = w.effects.set_rate(id,if g.look.wick > 0.02 { 44.0*g.look.wick } else { 0.0 }) }
+    for i in 0..s.bowls.len() { let _ = w.effects.set_rate(s.bowls[i],if g.look.woken[i] > 0.03 { 52.0*g.look.woken[i] } else { 0.0 }) }
+    if s.ember is .Some(id) { let _ = w.effects.set_rate(id,if g.now.items.contains("ember") { 0.0 } else { 9.0 }) }
     for (id,rate) in s.fire { let _ = w.effects.set_rate(id,if g.look.fire > 0.03 { rate*g.look.fire } else { 0.0 }) }
 }
 

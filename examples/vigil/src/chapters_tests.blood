@@ -1,0 +1,645 @@
+namespace vigil
+
+/// A chapter as the game starts it, without a look.
+priv fn open_chapter(name: str, demo: bool = false, at: str = "") -> vena.App<Vigil> needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let .Some(i) = chapter_named(name) else { fail vena.EngineError { message: "No chapter $name" } }
+    let app = simulation("$LEVELS/${CHAPTERS[i].file}",demo)?
+    start_at(mut app,skip_to(name,at))
+    app
+}
+
+/// The chapter that is open.
+priv fn here(app: vena.App<Vigil>) -> str { if chapter_of(app.game.course.id) is .Some(i) { CHAPTERS[i].name.clone() } else { "" } }
+
+test "the autopilot plays the whole game, and takes along what it found" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        for rate in [37.0f64] {
+            let app = simulation("$LEVELS/$LEVEL",true,CREW)?
+            app.game.story = true
+            start_at(mut app,Progress {})
+            let seen: Vec<str> = []
+            let most: u64 = 0
+            let place = "ruin"
+            for _i in 0..60000 {
+                app.world.poll_load(vigil_rules)
+                app.step(1.0/rate)
+                if here(app) != place { place = here(app); seen.push(place.clone()) }
+                if app.game.now.show is .Some(s) && !seen.contains("${s.scene}") { seen.push("${s.scene}") }
+                most = std.num.max(most,app.game.now.others.len())
+                if app.game.ended { break }
+            }
+            let g: view Vigil = app.game
+            assert seen == ["Scene.Opening","cistern","Scene.Descent","crown","Scene.Summit","Scene.Ending"]
+            assert g.ended && g.now.phase == .Won && here(app) == "crown" && g.now.items == ["ember"] && most == 2
+            // Time and defeats run on from chapter to chapter.
+            assert g.seconds > 120.0 && g.seconds < 600.0 && g.defeats <= 2
+            assert g.kept.chapter == "crown" && g.kept.items == ["ember"]
+        }
+    }
+}
+
+priv fn stand(mut app: vena.App<Vigil>, at: vena.Vec3, yaw: f32) {
+    let player = app.game.now.player.body
+    put_at(mut app,player,at,yaw)
+}
+
+/// Every guard but the first out of the way, and the first at a place of the test's choosing.
+priv fn one_guard(mut app: vena.App<Vigil>, at: vena.Vec3, yaw: f32) {
+    while !app.game.now.others.is_empty() {
+        let Watcher { guard, .. } = app.game.now.others.remove(0) catch { std.NotFound {} => break }
+        let _ = app.world.physics.bodies.edit(guard.body) { b => b.active = false }
+        let _ = app.world.transforms.edit(guard.body) { t => t.translation = v(0.0,-60.0,0.0) }
+    }
+    let guard = app.game.now.guard.body
+    app.game.now.foe.posts = [at.add(v(0.0,HIP,0.0))]
+    put_at(mut app,guard,at,yaw)
+}
+
+priv fn watch_chapter(w: vena.World, g: Vigil, mut t: vena.RunTrace) {
+    t.pose("player",w,g.now.player.body)
+    // By body and not by who is in front, which changes.
+    t.pose("first",w,g.first)
+    for i in 0..g.crew.len() { t.pose("crew-$i",w,g.crew[i].0) }
+    let parts = gates(w,g.course)
+    for i in 0..parts.len() { t.pose("part-$i",w,parts[i]) }
+    for id in g.now.reached { t.reach(id) }
+    for id in standing(g) { t.reach(id) }
+    for id in g.now.items { t.reach(id) }
+    if g.now.phase == .Won { t.reach("lit") }
+    if !g.bound.is_empty() { t.reach("on to ${g.bound}") }
+}
+
+test "the recorded run of the Cistern ends the same at any frame rate, with and without a look" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        run_again("cistern",12709361991186203408,["lantern-gallery","lantern-sluice","water","lantern-shrine","ember","bowl-shrine","bowl-west","bowl-east","on to crown"])?
+    }
+}
+
+test "the recorded run of the Crown ends the same at any frame rate, with and without a look" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        run_again("crown",14018862317699389410,["lantern-top","keeper-dark","keeper-blaze","lit"])?
+    }
+}
+
+priv fn run_again(name: str, digest: u64, marks: [str]) -> () needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let run = vena.Replay.load("examples/vigil/assets/replays/$name.replay")?
+    let first = open_chapter(name)?
+    first.watch(watch_chapter)
+    first.replay_levels(run,vigil_rules,[TICK])?
+    for mark in marks { assert first.trace.reached_at(mark) is .Some(_) }
+    assert first.trace.digest() == digest
+    for frames in [[1.0f64/30.0,1.0/30.0],[1.0/144.0,1.0/144.0],[0.041,0.0071]] {
+        let app = open_chapter(name)?
+        app.watch(watch_chapter)
+        app.replay_levels(run,vigil_rules,frames)?
+        assert first.trace.difference(app.trace) == .None && state_of(app) == state_of(first)
+    }
+    let .Some(i) = chapter_named(name) else { assert false; return }
+    let full = game("$LEVELS/${CHAPTERS[i].file}",false)?
+    start_at(mut full,skip_to(name,""))
+    full.watch(watch_chapter)
+    full.replay_levels(run,vigil_rules,[1.0/144.0])?
+    assert first.trace.difference(full.trace) == .None
+}
+
+test "the fire in the Ruin opens the wall behind it, and not before" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let app = open()?
+        alone(mut app)
+        stand(mut app,v(3.5,0.0,-24.9),0.0)
+        hold(mut app,[.W],120)
+        assert app.game.bound == "" && me(app).z > -26.0 && app.game.now.doors == [0.0f32]
+        stand(mut app,v(3.5,0.0,-24.9),0.0)
+        app.game.now.phase = .Won
+        app.game.now.since = 0.0
+        hold(mut app,[],200)
+        assert app.game.now.doors == [1.0f32]
+        // The mouse still turns the camera, and the way on leads to the next chapter with everything.
+        assert app.game.pointer
+        app.game.seconds = 200.0
+        app.game.defeats = 3
+        hold(mut app,[.W],120)
+        assert app.game.bound == "cistern" && app.game.carried is .Some(p) && p.chapter == "cistern" && p.defeats == 3 && p.seconds > 200.0 && p.checkpoint == "" && p.lit.is_empty()
+        // Nothing moves until the level is there.
+        let still = state_of(app)
+        hold(mut app,[.W],30)
+        assert state_of(app) == still
+    }
+}
+
+test "a flame gives the player away, and the dark hides them" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        // On the bridge, seven metres from a guard who looks along it. The lamp is in the middle.
+        for (x,seen) in [(1.2f32,true),(7.6,false)] {
+            let app = open_chapter("cistern")?
+            one_guard(mut app,v(x-7.0,0.0,-17.0),-std.f32.HALF_PI)
+            app.game.now.foe.posts.clear()
+            app.game.now.foe.time = 0.0
+            stand(mut app,v(x,0.0,-17.0),std.f32.HALF_PI)
+            hold(mut app,[],2)
+            assert app.game.now.lit_up == seen
+            let noticed = false
+            for _i in 0..90 { hold(mut app,[],1); if app.game.now.foe.state != .Patrol { noticed = true } }
+            assert noticed == seen
+            // Whoever aims lights the staff.
+            if !seen {
+                hold(mut app,[.MouseRight],3)
+                assert app.game.now.lit_up
+            }
+        }
+    }
+}
+
+test "deep water gives the player back to dry land, and shallow water slows a step and carries it" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let app = open_chapter("cistern")?
+        one_guard(mut app,v(-10.7,0.0,-38.0),0.0)
+        stand(mut app,v(10.5,0.0,-28.0),0.0)
+        hold(mut app,[],30)
+        let dry = app.game.now.dry
+        assert flat(dry.sub(v(10.5,0.0,-28.0))).length() < 0.1
+        // The guards' mesh keeps out of the water.
+        assert app.game.mesh.path(v(10.5,0.0,-28.0),v(5.0,-3.6,-24.0),0.4) is .None
+        stand(mut app,v(6.0,0.0,-24.0),0.0)
+        hold(mut app,[],45)
+        assert app.game.now.sunk > 0.0
+        hold(mut app,[],80)
+        assert app.game.now.sunk == 0.0 && me(app).sub(dry).length() < 2.5 && app.game.now.health(app.game.now.player.body) == 1.0 && app.game.defeats == 0
+        app.game.now.drained = true
+        stand(mut app,dry.sub(v(0.0,HIP,0.0)),0.0)
+        hold(mut app,[],320)
+        assert app.game.now.ebb == 1.0 && app.game.mesh.path(v(10.5,0.0,-28.0),v(5.0,-3.6,-24.0),0.4) is .Some(_)
+        // Walking is silent on stone, and not in water.
+        stand(mut app,v(0.0,-3.6,-22.0),0.0)
+        hold(mut app,[.W,.Shift],30)
+        assert app.game.now.player.speed() < app.game.tuning.walk*0.9 && app.game.now.sunk == 0.0
+        listen_for(app.world,mut app.game)
+        assert app.game.now.noises.len() == 1 && app.game.now.noises[0].reach > 3.0
+        app.game.now.noises.clear()
+        stand(mut app,v(10.5,0.0,-28.0),0.0)
+        hold(mut app,[.W,.Shift],30)
+        listen_for(app.world,mut app.game)
+        assert app.game.now.noises.is_empty()
+    }
+}
+
+/// Cast once at a dead fire from a place on the floor.
+priv fn cast_at(mut app: vena.App<Vigil>, from: vena.Vec3, i: u64) {
+    stand(mut app,from,yaw_to(app.game.course.bowls[i].at.sub(from)))
+    hold(mut app,[],70)
+    let pilot = Pilot {}
+    for _i in 0..90 {
+        let plan = pilot.fire_at(app.world,app.game,me(app).sub(v(0.0,HIP,0.0)),i)
+        let input = vena.Input.new()
+        let turn = wrap(yaw_to(plan.look)-app.game.now.follow.yaw)
+        let tilt = -std.f32.atan2(plan.look.y,flat(plan.look).length())-app.game.now.follow.pitch
+        input.dx = std.f32.round(-turn*0.5/LOOK)
+        input.dy = std.f32.round(tilt*0.5/LOOK)
+        input.set(.MouseRight,plan.aim)
+        input.set(.MouseLeft,plan.click)
+        app.step(TICK,input)
+    }
+}
+
+test "only the ember lights a dead fire, and the door waits for both of its own" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let app = open_chapter("cistern")?
+        one_guard(mut app,v(-10.7,0.0,-12.0),std.f32.PI)
+        let spot = v(0.0,0.0,-41.2)
+        cast_at(mut app,spot,1)
+        assert app.game.fires() == 0 && app.game.now.learned.cast
+        app.game.now.items.push("ember")
+        cast_at(mut app,spot,1)
+        assert app.game.fires() == 1 && app.game.now.doors[1] == 0.0
+        cast_at(mut app,spot,2)
+        hold(mut app,[],200)
+        assert app.game.fires() == 2 && app.game.now.doors[1] == 1.0 && app.game.now.doors[0] == 0.0
+        // One that goes out shuts it again.
+        snuff(mut app.game,1)
+        hold(mut app,[],90)
+        assert app.game.fires() == 1 && app.game.now.doors[1] == 0.0
+    }
+}
+
+test "a fire that wakes draws a guard to it, and the others stay where they are" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let app = open_chapter("cistern")?
+        stand(mut app,v(0.0,-3.3,-35.0),0.0)
+        app.game.wake(1)
+        let near: f32 = 100.0
+        for _i in 0..900 {
+            hold(mut app,[],1)
+            for x in app.game.now.guards() { near = near.min(flat(middle(app.world,x).sub(app.game.course.bowls[1].at)).length()) }
+        }
+        assert near < 1.6
+    }
+}
+
+test "a saved game comes back at each lantern with what was done until there" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        for c in CHAPTERS {
+            let plain = open_chapter(c.name)?
+            let lanterns = [x.id.clone() for x in plain.game.course.checkpoints if !x.rest]
+            for id in lanterns {
+                let p = skip_to(c.name,id)
+                p.seconds = 321.5
+                p.defeats = 4
+                let app = open_chapter(c.name)?
+                start_at(mut app,p)
+                assert app.game.progress() == p && app.game.kept == p
+                hold(mut app,[],30)
+                // On firm ground, at the lantern, and able to walk.
+                let at = me(app)
+                assert app.game.now.player.walker.grounded && app.game.now.phase == .Playing && app.game.now.sunk == 0.0
+                let found: Vec<vena.Entity> = []
+                let player = app.game.now.player.body
+                app.world.overlaps(vena.Body { shape: .Capsule { radius: RADIUS-0.02, half_length: HIP-RADIUS } },vena.Transform { translation: at },mut found,ignore: .Some(player))
+                assert found.is_empty() && app.game.now.reached.contains(id)
+                // Once more from the lantern, and R goes back to it.
+                hold(mut app,[.W],40)
+                tap(mut app,.R)
+                assert flat(me(app).sub(at)).length() < 0.3 && app.game.defeats == 4 && app.game.now.items == p.items
+            }
+        }
+    }
+}
+
+test "two guards at once: each of them fights, each blow lands once, and a checkpoint brings both back" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let app = open_chapter("crown")?
+        // The Cistern has the guards, the basin has the room.
+        app = open_chapter("cistern")?
+        app.game.now.drained = true
+        app.game.now.ebb = 0.99
+        hold(mut app,[],30)
+        let bodies = app.game.now.guards()
+        stand(mut app,v(0.0,-3.6,-14.0),0.0)
+        put_at(mut app,bodies[0],v(-1.0,-3.6,-11.0),0.0)
+        put_at(mut app,bodies[1],v(1.0,-3.6,-11.2),0.0)
+        app.game.now.foe.alert = 1.0
+        for i in 0..app.game.now.others.len() { if app.game.now.others[i].guard.body == bodies[1] { app.game.now.others[i].foe.alert = 1.0; app.game.now.others[i].foe.yaw = 0.0 } }
+        let pilot = Pilot {}
+        let seen: Vec<(u64,vena.Entity)> = []
+        let struck: Vec<vena.Entity> = []
+        let fronts: Vec<vena.Entity> = []
+        for i in 0..2400 {
+            let input = pilot.steer(app.world,app.game)
+            app.step(TICK,input)
+            if !fronts.contains(app.game.now.guard.body) { fronts.push(app.game.now.guard.body) }
+            for c in app.game.cues {
+                let .Hit(h) = c else { continue }
+                assert !(seen.any { s => s.0 == h.swing && s.1 == h.victim })
+                seen.push((h.swing,h.victim))
+                if !struck.contains(h.victim) { struck.push(h.victim) }
+            }
+            if i == 300 {
+                // In the middle of it: the same twice from here.
+                app.game.remember(app.world)
+                let runs: Vec<str> = []
+                for _round in 0..2 {
+                    hold(mut app,[.S],240)
+                    runs.push("${state_of(app)} ${[ "${x.foe.state} ${x.foe.time} ${middle(app.world,x.guard.body)}" for x in app.game.now.others]}")
+                    app.game.resume(mut app.world)
+                }
+                assert runs[0] == runs[1]
+            }
+            if app.game.now.phase != .Playing { break }
+        }
+        assert fronts.len() >= 2 && struck.len() >= 2
+    }
+}
+
+test "a player who keeps falling gets a hand: a place to start from nearby, and softer blows" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let app = open_chapter("cistern")?
+        one_guard(mut app,v(-10.7,0.0,-38.0),std.f32.PI)
+        let .Some(k) = app.game.course.checkpoints.find_index({ c => c.id == "rest-bridge" }) else { assert false; return }
+        let spot = app.game.course.checkpoints[k].at.sub(v(0.0,app.game.course.checkpoints[k].half.y,0.0))
+        hold(mut app,[],5)
+        stand(mut app,spot,0.0)
+        hold(mut app,[],20)
+        assert !app.game.now.reached.contains("rest-bridge") && mercy(app.game) == 0.0
+        app.game.tries = 2
+        let saves = app.game.keeps
+        hold(mut app,[],20)
+        assert app.game.now.reached.contains("rest-bridge") && app.game.keeps == saves+1 && app.game.tries == 0
+        // A save names the last lantern and not the quiet place.
+        assert app.game.progress().checkpoint == "lantern-gallery"
+        let harm: Vec<f32> = []
+        for tries in [0u64,4] {
+            let duel = open()?
+            duel.game.tries = tries
+            face_off(mut duel,1.5)
+            for _i in 0..900 {
+                hold(mut duel,[],1)
+                if count(duel,"hit") > 0 { break }
+            }
+            harm.push(1.0-duel.game.now.health(duel.game.now.player.body))
+        }
+        assert harm[1] > 0.1 && harm[1] < 0.7*harm[0]
+    }
+}
+
+test "a lantern in the middle of a swing does not leave the player swinging" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let app = open()?
+        alone(mut app)
+        stand(mut app,v(0.0,0.0,15.6),0.0)
+        hold(mut app,[],3)
+        hold(mut app,[.MouseLeft],1)
+        assert app.game.now.player.act == .Swing && app.game.now.reached.is_empty()
+        stand(mut app,v(0.0,0.0,18.0),0.0)
+        hold(mut app,[],10)
+        assert app.game.now.reached == ["checkpoint-1"] && app.game.now.player.act == .Free
+        hold(mut app,[.MouseLeft],1)
+        assert app.game.now.player.act == .Swing
+    }
+}
+
+test "every scene can be skipped, and nobody hunts while one plays" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        for c in CHAPTERS {
+            let app = open_chapter(c.name)?
+            app.game.story = true
+            start_at(mut app,skip_to(c.name,""))
+            let at = me(app)
+            hold(mut app,[.W],60)
+            assert app.game.now.show is .Some(_) && flat(me(app).sub(at)).length() < 0.05 && app.game.now.foe.state == .Patrol
+            tap(mut app,.Space)
+            assert app.game.now.show is .None
+            hold(mut app,[.W],40)
+            assert flat(me(app).sub(at)).length() > 0.5
+            // From a lantern there is no scene.
+            start_at(mut app,skip_to(c.name,app.game.course.checkpoints[0].id))
+            assert app.game.now.show is .None
+        }
+        let last = open_chapter("crown")?
+        last.game.story = true
+        last.game.now.phase = .Won
+        hold(mut last,[],130)
+        assert last.game.now.show is .Some(s) && s.scene == .Ending && !last.game.ended
+        tap(mut last,.E)
+        assert last.game.ended && last.game.now.show is .None
+        // And from there the whole game starts over.
+        tap(mut last,.R)
+        assert last.game.bound == "ruin" && last.game.carried == .Some(Progress {})
+    }
+}
+
+test "the gate of the Crown shuts behind the player, and only then does the Keeper rise" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let app = open_chapter("crown")?
+        assert app.game.now.raised == .Some(app.game.course.first) && app.game.now.gates[app.game.course.first] == 1.0 && app.game.now.doors == [1.0f32]
+        hold(mut app,[],60)
+        assert keeper_state(app) == .Some(.Wait) && app.game.now.doors == [1.0f32] && !app.game.now.guard.up()
+        stand(mut app,v(0.0,0.0,10.4),0.0)
+        hold(mut app,[],90)
+        assert app.game.now.doors == [0.0f32] && keeper_state(app) == .Some(.Rise)
+    }
+}
+
+priv fn keeper_state(app: vena.App<Vigil>) -> Option<KeeperState> { if app.game.now.keeper is .Some(b) { .Some(b.mind.state) } else { .None } }
+
+/// Everything about the Keeper in one tick, on top of state_of.
+priv fn keeper_now(app: vena.App<Vigil>) -> str {
+    let .Some(b) = app.game.now.keeper else { return "" }
+    "${state_of(app)} ${keeper_line(b.mind,b.view_,b.intent)} ${b.ring is .Some(_)} ${b.gale} ${b.walker.velocity} ${app.game.now.lit} ${app.game.now.raised}"
+}
+
+test "the autopilot beats the Keeper, and gates, fires, light and lanterns follow its stages" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let app = open_chapter("crown",true)?
+        let stages: Vec<KeeperStage> = []
+        let (gusts,lit,saves): (u64,u64,u64) = (0,0,app.game.keeps)
+        let darkest: f32 = 0.0
+        while app.game.now.phase != .Won && app.game.now.ticks < 30000 {
+            app.step(TICK)
+            let .Some(b) = app.game.now.keeper.clone() else { assert false; return }
+            if !stages.contains(b.mind.stage) { stages.push(b.mind.stage) }
+            if b.mind.stage == .Dark { darkest = darkest.max(gloom_of(app.game)) }
+            if count_of(app.game.cues) { lit += 1 }
+            for cue in b.cues {
+                match cue {
+                    .Gusts => { gusts += 1; assert app.game.fires() == 0 },
+                    .Gives => assert app.game.now.health(app.game.now.player.body) == 1.0 && app.game.memory is .Some(m) && m.now.keeper is .Some(kept_) && kept_.mind.stage == b.mind.stage,
+                    _ => {},
+                }
+            }
+            assert app.game.usable(app.world) != .Some(.Gift) || keeper_offers(b.mind)
+        }
+        assert app.game.now.phase == .Won && stages == [.Watch,.Dark,.Blaze] && gusts > 0 && lit > 0 && darkest > 0.9
+        // The lantern and two changes of stage.
+        assert app.game.keeps >= saves+2 && keeper_state(app) == .Some(.Given)
+    }
+}
+
+priv fn count_of(cues: [Cue]) -> bool { cues.any { c => c is .Woken(_) } }
+
+test "the lever drops a gate on the Keeper, and the gate rests on its shoulders" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let app = open_chapter("crown")?
+        let p = skip_to("crown","lantern-top")
+        p.lit.push(KEEPER_DARK.clone())
+        start_at(mut app,p)
+        stand(mut app,v(0.13,0.0,4.97),0.0)
+        hold(mut app,[],230)
+        let .Some(b) = app.game.now.keeper.clone() else { assert false; return }
+        assert b.mind.stage == .Dark
+        // It stands under the gate that is up, and listens.
+        b.mind.state = .Listen
+        b.mind.sure = false
+        let gate = app.game.course.gates[0].at
+        let _ = app.world.transforms.edit(b.entity) { t => t.translation = v(gate.x,KEEPER_HIP+0.02,0.0) }
+        app.game.now.keeper = .Some(move b)
+        assert app.game.usable(app.world) == .Some(.Lever)
+        tap(mut app,.E)
+        let held: u64 = 0
+        for _i in 0..260 {
+            hold(mut app,[],1)
+            if keeper_state(app) != .Some(.Pinned) { continue }
+            held += 1
+            assert gate_pose(app.game.course.gates[0],app.game.now.gates[0]).y-app.game.course.gates[0].half.y > KEEPER_HEAD-0.1
+        }
+        assert held > 100 && app.game.now.raised == .Some(1)
+    }
+}
+
+test "mashing loses to the Keeper in its own arena, and the fight goes on from the last stage" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        for stage in ["",KEEPER_DARK,KEEPER_BLAZE] {
+            let app = open_chapter("crown")?
+            let p = skip_to("crown","lantern-top")
+            if !stage.is_empty() { p.lit.push(stage.clone()) }
+            start_at(mut app,p)
+            let before: KeeperStage = if app.game.now.keeper is .Some(b) { b.mind.stage } else { .Watch }
+            app.game.demo = true
+            app.game.pilot.play = .Masher
+            for _i in 0..9000 {
+                app.step(TICK)
+                if app.game.defeats > 0 { break }
+            }
+            assert app.game.defeats == 1 && app.game.now.health(app.game.now.player.body) == 1.0
+            assert app.game.now.keeper is .Some(b) && b.mind.stage == before && (stage.is_empty() || app.game.progress().lit.contains(stage))
+        }
+    }
+}
+
+test "a copy taken in any stage of the Keeper comes back exactly, twice" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let tape: Vec<vena.Input> = []
+        let app = open_chapter("crown")?
+        let pilot = Pilot {}
+        let moments: Vec<u64> = []
+        let kinds: Vec<str> = []
+        while app.game.now.phase != .Won && tape.len() < 30000 {
+            let input = pilot.steer(app.world,app.game)
+            app.step(TICK,input)
+            tape.push(input)
+            let .Some(b) = app.game.now.keeper else { break }
+            // One moment of each kind: every state in every stage, a ring on its way and a gale.
+            let kind = "${b.mind.stage} ${b.mind.state} ${if b.mind.state is .Tell | .Strike { "${b.mind.plan}" } else { "" }} ${b.ring is .Some(_)} ${b.gale is .Some(_)}"
+            if b.mind.age == 7 && !kinds.contains(kind) {
+                kinds.push(kind)
+                moments.push(tape.len())
+            }
+        }
+        assert app.game.now.phase == .Won && kinds.len() > 20
+        let again = open_chapter("crown")?
+        for i in 0..tape.len() {
+            again.step(TICK,tape[i])
+            if !moments.contains(i+1) { continue }
+            again.game.remember(again.world)
+            // A lantern on the way would take its place.
+            let copy = again.game.memory.clone()
+            let here_ = keeper_now(again)
+            let first: Vec<str> = []
+            for round in 0..2 {
+                for k in (i+1)..std.num.min(i+121,tape.len()) {
+                    again.step(TICK,tape[k])
+                    let now = keeper_now(again)
+                    if round == 0 { first.push(now) } else { assert first[k-i-1] == now }
+                }
+                again.game.memory = copy.clone()
+                again.game.resume(mut again.world)
+                assert keeper_now(again) == here_
+            }
+        }
+        assert keeper_now(again) == keeper_now(app)
+    }
+}
+
+test "the player and the Keeper stay in the picture, also in the gateways" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let app = game("$LEVELS/crown.level.json",true)?
+        start_at(mut app,skip_to("crown",""))
+        let (fight,mine,his): (u64,u64,u64) = (0,0,0)
+        while app.game.now.phase != .Won && app.game.now.ticks < 30000 {
+            app.step(TICK)
+            app.world.propagate()
+            let .Some(b) = app.game.now.keeper else { break }
+            if !opposed(app.game) || app.game.now.wish.aiming { continue }
+            let (a,k) = (drawn(app.world,app.game.now.player.body),drawn(app.world,b.entity))
+            if k.sub(a).length() > 5.5 || wrap(yaw_to(k.sub(a))-app.game.now.follow.yaw).abs() > 0.6 { continue }
+            fight += 1
+            let w: view vena.World = app.world
+            if !(w.visible(app.game.warden.root) && shows(w,a.add(v(0.0,0.6,0.0)),k,0.3)) { mine += 1 }
+            if !(shows(w,k.add(v(0.0,1.15,0.0)),a,0.2) || shows(w,k.add(v(0.0,0.5,0.0)),a,0.2)) { his += 1 }
+        }
+        assert app.game.now.phase == .Won && fight > 600 && mine*50 <= fight && his*25 <= fight
+    }
+}
+
+test "the later levels survive two save cycles, and a bad edit is refused" {
+    provide { std.sys.Host, vena.Platform } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        for c in CHAPTERS {
+            if c.name == "ruin" { continue }
+            let shipped = std.sys.Fs.read_text("$LEVELS/${c.file}")?
+            let path = dir.join(c.file)?
+            copy_maps(path)?
+            std.sys.Fs.write_atomic(path,shipped)?
+            let w = vena.World.new()
+            for _i in 0..2 {
+                w.load_scene(path,vigil_rules)?
+                w.save_scene()?
+                assert std.sys.Fs.read_text(path)? == shipped
+            }
+        }
+        let doc = vena.Scene.load("$LEVELS/cistern.level.json")?
+        for (id,why) in [("bowl-west","door"),("water","mask 0"),("lever","gate")] {
+            let bad = doc.clone()
+            let .Some(i) = bad.find(id) else { assert false; return }
+            if id == "water" { if bad.objects[i].body.clone() is .Some(b) { b.mask = 1; bad.objects[i].body = .Some(b) } } else { bad.objects[i].target = "basin" }
+            assert vigil_rules(bad) is .Some(e) && e.message.contains(why)
+        }
+    }
+}
+
+test "every light of the later chapters burns at once, and the camera stays out of the walls" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        for c in CHAPTERS {
+            if c.name == "ruin" { continue }
+            let app = game("$LEVELS/${c.file}",false)?
+            start_at(mut app,skip_to(c.name,""))
+            let g: view Course = app.game.course
+            assert g.lights.len()+g.bowls.len()+g.checkpoints.len()+2 <= LAMPS
+            for k in g.checkpoints.clone() {
+                for turn in 0..6 {
+                    stand(mut app,k.at.sub(v(0.0,k.half.y,0.0)),turn.to_f32()*1.047)
+                    hold(mut app,[],16)
+                    let found: Vec<vena.Entity> = []
+                    app.world.overlaps(vena.Body { shape: .Sphere(0.08) },vena.Transform { translation: app.world.camera.eye },mut found,mask: GROUND_LAYER | GATE_LAYER)
+                    assert found.is_empty()
+                }
+            }
+        }
+    }
+}
+
+test "an evening from the title through all three chapters to the credits, and a break in the middle of it" {
+    provide { std.sys.Host, vena.Platform } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let e = evening_of_three(desk_in(dir.join("Vena/vigil")?))?
+        choose(mut e,.Keys,"close")
+        choose(mut e,.Keys,"new")
+        // The opening plays, and the name of the chapter waits for it.
+        assert at(e,.Playing) && e.app.game.now.show is .Some(_) && e.app.game.flow.glide == 0.0
+        e.app.game.demo = true
+        let saved: Vec<str> = []
+        let broke = false
+        for _i in 0..60000 {
+            frame(mut e)
+            let p = kept(e.desk)
+            let place = "${p.chapter} ${p.checkpoint} ${p.items}"
+            if !p.chapter.is_empty() && !saved.contains(place) { saved.push(place) }
+            if at(e,.Credits) { break }
+            if !broke && p.checkpoint == "lantern-shrine" {
+                // Save and quit, and come back another day.
+                broke = true
+                let seconds = e.app.game.flow.seconds
+                hit(mut e,.Key(.Escape))
+                choose(mut e,.Keys,"leave")
+                assert e.app.world.exit_requested
+                e = evening_of_three(e.desk)?
+                choose(mut e,.Keys,"continue")
+                frames(mut e,60)
+                assert at(e,.Playing) && here(e.app) == "cistern" && e.app.game.now.drained && e.app.game.now.show is .None
+                assert e.app.game.flow.seconds >= seconds && e.app.game.flow.seconds < seconds+3.0
+                e.app.game.demo = true
+            }
+        }
+        frame(mut e)
+        assert at(e,.Credits) && broke && saves_read(e.desk) is .Empty
+        assert saved == ["ruin checkpoint-1 []","ruin checkpoint-2 []","cistern  []","cistern lantern-gallery []","cistern lantern-sluice []","cistern lantern-shrine []",
+            "crown  [ember]","crown lantern-top [ember]"]
+    }
+}
+
+priv fn evening_of_three(desk: Desk) -> Evening needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let app = game("$LEVELS/$LEVEL",false,CREW)?
+    app.game.story = true
+    let _ = open_flow(mut app,desk)
+    Evening { app: move app, desk: desk.clone() }
+}

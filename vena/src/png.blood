@@ -44,32 +44,108 @@ pub fn png_bgra(width: u64, height: u64, bgra: [u8]) -> Vec<u8> {
 
 priv fn png_error(why: str) -> EngineError { EngineError { message: "PNG: $why" } }
 
-priv fn paeth(a: u8, b: u8, c: u8) -> u8 {
-    let x = a.to_i32()
-    let y = b.to_i32()
-    let z = c.to_i32()
-    let pa = (y-z).abs()
-    let pb = (x-z).abs()
-    let pc = (x+y-2*z).abs()
-    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+// The byte to the left, above or above left, whichever is closest to their sum.
+@inline(always) @overflow(wrap)
+priv fn paeth(x: i32, a: i32, b: i32, c: i32) -> i32 {
+    let p = b-c
+    let q = a-c
+    let pa = p.abs()
+    let pb = q.abs()
+    let pc = (p+q).abs()
+    (x+(if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c })) & 255
 }
 
-priv fn unfilter(mut data: Vec<u8>, pitch: u64, bpp: u64, height: u64) fails { EngineError } {
-    for y in 0..height {
-        let start = y*pitch
-        let filter = data[start]
-        if filter == 0 { continue }
-        if filter > 4 { fail png_error("unknown scanline filter") }
-        for i in (start+1)..(start+pitch) {
-            let a: u8 = if i > start+bpp { data[i-bpp] } else { 0 }
-            let b: u8 = if y > 0 { data[i-pitch] } else { 0 }
-            let c: u8 = if y > 0 && i > start+bpp { data[i-pitch-bpp] } else { 0 }
-            let predict = match filter {
-                1 => a, 2 => b, 3 => ((a.to_u16()+b.to_u16())/2).to_u8(),
-                _ => paeth(a,b,c),
+// Each channel depends on its own last byte, so those stay in locals and the
+// processor can work on the channels side by side.
+@overflow(wrap)
+priv fn unfilter_paeth(mut row: [u8], up: [u8], bpp: u64) {
+    let n = row.len()
+    assert up.len() == n && n%bpp == 0
+    let (a0,a1,a2,a3): (i32,i32,i32,i32) = (0,0,0,0)
+    let (c0,c1,c2,c3): (i32,i32,i32,i32) = (0,0,0,0)
+    let i: u64 = 0
+    if bpp >= 3 {
+        while i+bpp <= n {
+            let (b0,b1,b2) = (up[i].to_i32(),up[i+1].to_i32(),up[i+2].to_i32())
+            a0 = paeth(row[i].to_i32(),a0,b0,c0)
+            a1 = paeth(row[i+1].to_i32(),a1,b1,c1)
+            a2 = paeth(row[i+2].to_i32(),a2,b2,c2)
+            row[i] = a0.to_u8()
+            row[i+1] = a1.to_u8()
+            row[i+2] = a2.to_u8()
+            c0 = b0
+            c1 = b1
+            c2 = b2
+            if bpp == 4 {
+                let b3 = up[i+3].to_i32()
+                a3 = paeth(row[i+3].to_i32(),a3,b3,c3)
+                row[i+3] = a3.to_u8()
+                c3 = b3
             }
-            data[i] = data[i].wrapping_add(predict)
+            i += bpp
         }
+        return
+    }
+    while i < n {
+        for k in 0..bpp {
+            let left: i32 = if i >= bpp { row[i+k-bpp].to_i32() } else { 0 }
+            let corner: i32 = if i >= bpp { up[i+k-bpp].to_i32() } else { 0 }
+            row[i+k] = paeth(row[i+k].to_i32(),left,up[i+k].to_i32(),corner).to_u8()
+        }
+        i += bpp
+    }
+}
+
+@overflow(wrap)
+priv fn unfilter_row(filter: u8, mut row: [u8], up: [u8], bpp: u64) fails { EngineError } {
+    let n = row.len()
+    match filter {
+        0 => {},
+        1 => for i in bpp..n { row[i] = row[i].wrapping_add(row[i-bpp]) },
+        2 => for i in 0..n { row[i] = row[i].wrapping_add(up[i]) },
+        3 => for i in 0..n {
+            let left: u32 = if i >= bpp { row[i-bpp].to_u32() } else { 0 }
+            row[i] = row[i].wrapping_add(((left+up[i].to_u32())/2).to_u8())
+        },
+        4 => unfilter_paeth(mut row,up,bpp),
+        _ => fail png_error("unknown scanline filter"),
+    }
+}
+
+/// Undo the filters in place. Each row starts with the number of its filter.
+priv fn unfilter(mut data: Vec<u8>, pitch: u64, bpp: u64, height: u64) fails { EngineError } {
+    let up = Vec.zeroed_u8(pitch-1)
+    for y in 0..height {
+        let start = y*pitch+1
+        unfilter_row(data[start-1],mut data.slice_mut(start,start+pitch-1),up,bpp)?
+        let _ = std.slice.copy_bytes(mut up,data[start..start+pitch-1])
+    }
+}
+
+/// One row of pixels as RGBA8.
+@overflow(wrap)
+priv fn expand_row(mut out: [u8], row: [u8], mode: u8, colors: [u32], clear: u32) fails { EngineError } {
+    let count = out.len()/4
+    match mode {
+        0 => for x in 0..count {
+            let a = row[x].to_u32()
+            std.bytes.store_u32_le_slice(mut out,x*4,a|(a << 8)|(a << 16)|(if a == clear { 0u32 } else { 0xff000000 }))
+        },
+        2 => for x in 0..count {
+            let c = row[x*3].to_u32()|(row[x*3+1].to_u32() << 8)|(row[x*3+2].to_u32() << 16)
+            std.bytes.store_u32_le_slice(mut out,x*4,if c == clear { c } else { c|0xff000000 })
+        },
+        3 => for x in 0..count {
+            let k = row[x].to_u64()
+            if k >= colors.len() { fail png_error("palette index out of bounds") }
+            std.bytes.store_u32_le_slice(mut out,x*4,colors[k])
+        },
+        4 => for x in 0..count {
+            let a = row[x*2].to_u32()
+            std.bytes.store_u32_le_slice(mut out,x*4,a|(a << 8)|(a << 16)|(row[x*2+1].to_u32() << 24))
+        },
+        6 => { let _ = std.slice.copy_bytes(mut out,row) },
+        _ => fail png_error("unsupported color type"),
     }
 }
 
@@ -131,35 +207,22 @@ pub fn decode_png(src: [u8]) -> Texture fails { EngineError } {
     }
     if raw.len() != expected { fail png_error("incorrect scanline length") }
     unfilter(mut raw, pitch, channels, height)?
-    let pixels: Vec<u8> = Vec.with_capacity(width*height*4)
-    for row in 0..height {
-        let start = row*pitch+1
-        if mode == 6 {
-            pixels.push_bytes(raw.view_range(start,start+width*4))
-            continue
-        }
-        for x in 0..width {
-            let i = start+x*channels
-            let a = raw[i]
-            match mode {
-                0 | 4 => {
-                    let opacity: u8 = if mode == 4 { raw[i+1] }
-                        else if alpha.len() == 2 && alpha[0] == 0 && a == alpha[1] { 0 } else { 255 }
-                    pixels.push_bytes([a,a,a,opacity])
-                },
-                2 => {
-                    let transparent = alpha.len() == 6 && alpha[0] == 0 && alpha[2] == 0 && alpha[4] == 0
-                        && a == alpha[1] && raw[i+1] == alpha[3] && raw[i+2] == alpha[5]
-                    pixels.push_bytes([a,raw[i+1],raw[i+2],if transparent { 0 } else { 255 }])
-                },
-                3 => {
-                    let k = a.to_u64()
-                    if k*3+2 >= palette.len() { fail png_error("palette index out of bounds") }
-                    pixels.push_bytes([palette[k*3],palette[k*3+1],palette[k*3+2],if k < alpha.len() { alpha[k] } else { 255 }])
-                },
-                _ => fail png_error("unsupported color type"),
-            }
-        }
+    // Colors as red, green and blue from the low byte up, for a whole pixel at a time.
+    let colors: Vec<u32> = []
+    for k in 0..palette.len()/3 {
+        let opacity: u32 = if k < alpha.len() { alpha[k].to_u32() } else { 255 }
+        colors.push(palette[k*3].to_u32()|(palette[k*3+1].to_u32() << 8)|(palette[k*3+2].to_u32() << 16)|(opacity << 24))
+    }
+    // The one gray or color that is see-through, or a number that no pixel has.
+    let clear: u32 = std.u32.MAX
+    if mode == 0 && alpha.len() == 2 && alpha[0] == 0 { clear = alpha[1].to_u32() }
+    if mode == 2 && alpha.len() == 6 && alpha[0] == 0 && alpha[2] == 0 && alpha[4] == 0 {
+        clear = alpha[1].to_u32()|(alpha[3].to_u32() << 8)|(alpha[5].to_u32() << 16)
+    }
+    let pixels = Vec.zeroed_u8(width*height*4)
+    for y in 0..height {
+        let row: [u8] = raw[y*pitch+1..(y+1)*pitch]
+        expand_row(mut pixels.slice_mut(y*width*4,(y+1)*width*4),row,mode,colors,clear)?
     }
     Texture { width, height, rgba: move pixels }
 }

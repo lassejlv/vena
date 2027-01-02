@@ -7,10 +7,41 @@ pub enum Step { Go, Leap }
 @derive(Copy)
 pub struct Waypoint { step: Step, at: vena.Vec3 }
 
-pub struct Checkpoint { id: str, at: vena.Vec3, half: vena.Vec3 }
+pub struct Checkpoint {
+    id: str, at: vena.Vec3, half: vena.Vec3,
+    /// Which way a player who comes back to it looks.
+    yaw: f32 = 0.0,
+    /// No lantern, and no word about it. It only counts for a player who has
+    /// fallen a few times since the last one.
+    rest: bool = false,
+}
 
 /// A gate where it stands when it is shut.
 pub struct Gateway { id: str, at: vena.Vec3, half: vena.Vec3 }
+
+/// A guard, where it stands when the level begins, and its rounds.
+pub struct Post { id: str, at: vena.Vec3, yaw: f32, patrol: Vec<vena.Vec3> }
+
+/// A dead fire, out of reach. A bolt lights it once the player carries the ember. The door it belongs to opens when all of its fires burn.
+pub struct Bowl { id: str, at: vena.Vec3, door: str,
+    /// How far off a guard notices it when it wakes.
+    reach: f32 }
+
+/// A door that only the story opens: its fires, or the end of the chapter.
+/// A seal stands open and shuts behind the player.
+pub struct Door { gate: Gateway, lift: f32, fires: bool, seal: bool = false }
+
+/// Water that one pull of the lever lets out. Heights are of its surface.
+pub struct Flood { id: str, at: vena.Vec3, half: vena.Vec3, high: f32, low: f32 }
+
+/// The way to the next chapter.
+pub struct Exit { at: vena.Vec3, half: vena.Vec3, to: str }
+
+/// Where the game says something, once for each time someone is there.
+pub struct Hint { id: str, at: vena.Vec3, half: vena.Vec3 }
+
+/// A named point that someone in the level can use.
+pub struct Place { id: str, at: vena.Vec3 }
 
 /// A lamp, a glow or daylight, where the level puts it. The renderer decides how
 /// many of them it can show.
@@ -80,10 +111,43 @@ pub struct Course {
     guard_speed: f32 = 0.0,
     player_health: f32 = 0.0,
     guard_health: f32 = 0.0,
+    // What a level has or does not have.
+    has_lever: bool = false,
+    has_brazier: bool = false,
+    has_wick: bool = false,
+    wick_id: str = "",
+    /// The guards after the first one.
+    others: Vec<Post> = [],
+    bowls: Vec<Bowl> = [],
+    doors: Vec<Door> = [],
+    flood: Option<Flood> = .None,
+    /// The fire that never went out. Whoever takes it can light things from afar.
+    ember: Option<vena.Vec3> = .None,
+    exit: Option<Exit> = .None,
+    places: Vec<Place> = [],
+    /// Where the Keeper walks when it knows of nobody.
+    keeper_rounds: Vec<vena.Vec3> = [],
+    hints: Vec<Hint> = [],
+    /// The first gate is up when the chapter begins.
+    open_gate: bool = false,
+    /// How far a guard sees someone who stands in the dark. Zero where there is no dark to hide in.
+    dark: f32 = 0.0,
+    /// The Keeper waits here, and there is no guard.
+    keeper: Option<Post> = .None,
+    /// The colors of the sky, and how much it still warms up when the last fire burns.
+    horizon: vena.Vec3 = vena.Vec3 {},
+    zenith: vena.Vec3 = vena.Vec3 {},
+    dawn: f32 = 0.0,
 }
 
 priv const GATES: u64 = 2
+/// Guards beside the first one. The game makes this many when it starts.
+priv const CREW: u64 = 2
 priv const GATE_LAYER: u32 = 2
+/// Nobody stands on water.
+priv const WATER_LAYER: u32 = 8
+/// A fire that wakes is noticed from here, unless the level says otherwise.
+priv const FIRE: f32 = 34.0
 
 // The Warden's left hand in "interact": here when it grips, then down to 0.86 m
 // and 0.44 m ahead. The turning point below keeps the bar in the hand all the way.
@@ -116,6 +180,11 @@ priv fn one(doc: vena.Scene, role: str) -> u64 fails { vena.EngineError } {
     for i in 0..doc.objects.len() { if doc.objects[i].role == role { found.push(i) } }
     if found.len() != 1 { fail refuse(doc.id,role,"expected one object with this role, found ${found.len()}") }
     found[0]
+}
+
+/// At most one object with a role that a level can do without.
+priv fn maybe(doc: vena.Scene, role: str) -> Option<u64> fails { vena.EngineError } {
+    if doc.objects.any({ o => o.role == role }) { .Some(one(doc,role)?) } else { .None }
 }
 
 /// A gate or the grille: a box that only the game moves, which no foot steps onto.
@@ -165,31 +234,46 @@ priv fn read_source(doc: vena.Scene, o: vena.SceneObject, kind: Murmur, name: st
 /// plays a good one with it.
 priv fn read_course(doc: vena.Scene) -> Course fails { vena.EngineError } {
     let spawn = one(doc,"spawn")?
-    let guard = one(doc,"guard")?
-    let lever = one(doc,"lever")?
-    let brazier = one(doc,"brazier")?
+    // Either guards, or the Keeper by itself. Its place then stands for the guard that is not there.
+    let alone = maybe(doc,"keeper")?
+    let sentry = doc.objects.find_index({ o => o.role == "guard" })
+    if alone is .Some(_) && sentry is .Some(_) { fail refuse(doc.id,"guard","expected no guard beside the Keeper") }
+    let .Some(guard) = (if sentry is .Some(_) { sentry } else { alone }) else { fail refuse(doc.id,"guard","expected at least one object with this role") }
     let c = Course {
         id: doc.id.clone(),
         start: doc.objects[spawn].position, start_yaw: yaw_of(doc.objects[spawn]),
         post: doc.objects[guard].position, post_yaw: yaw_of(doc.objects[guard]),
-        lever: doc.objects[lever].position, brazier: doc.objects[brazier].position,
         speed: number(doc,"speed",1.0,20.0)?, jump_height: number(doc,"jump_height",0.1,10.0)?,
         guard_speed: number(doc,"guard_speed",0.5,20.0)?,
         player_health: number(doc,"player_health",1.0,10000.0)?, guard_health: number(doc,"guard_health",1.0,10000.0)?,
     }
-    c.wick = doc.objects[one(doc,"wick")?].position
-    c.grille = gateway(doc.objects[one(doc,"grille")?])?
+    if maybe(doc,"brazier")? is .Some(i) {
+        c.brazier = doc.objects[i].position
+        c.has_brazier = true
+    }
+    // The lamp and the grille that it lifts come together.
+    if doc.objects.any({ o => o.role == "wick" || o.role == "grille" }) {
+        let wick = one(doc,"wick")?
+        c.wick = doc.objects[wick].position
+        c.wick_id = doc.objects[wick].id.clone()
+        c.has_wick = true
+        c.grille = gateway(doc.objects[one(doc,"grille")?])?
+    }
     c.sun = vena.Sun { direction: doc.objects[one(doc,"sun")?].position, light: color_of(doc,"sun")?, shadow_distance: number(doc,"sun.shadows",1.0,200.0)? }
     c.ambient = number(doc,"sky.ambient",0.0,10.0)?
     c.exposure = number(doc,"sky.exposure",0.05,20.0)?
-    let handle: view vena.SceneObject = doc.objects[one(doc,"handle")?]
-    if role_of(doc,handle.parent) != "lever" { fail refuse(handle.id,"parent","expected the lever") }
-    let pose = doc.objects[lever].pose()
-    c.stand = pose.translation.add(pose.rotation.rotate(handle.position.sub(v(PIVOT.x,0.0,PIVOT.z))))
-    c.stand_yaw = yaw_of(doc.objects[lever])
+    c.dark = number(doc,"dark.sight",0.0,50.0)?
+    c.open_gate = doc.setting("gates.open",0.0) > 0.0
+    c.dawn = number(doc,"sky.dawn",0.0,1.0)?
+    let (horizon,zenith) = if doc.setting("horizon.red",-1.0) >= 0.0 { (color_of(doc,"horizon")?,color_of(doc,"zenith")?) } else { (vena.srgb(0xdcd2c0),vena.srgb(0x8797a0)) }
+    c.horizon = horizon
+    c.zenith = zenith
+    let lever = maybe(doc,"lever")?
+    if lever is .Some(i) { read_lever(doc,i,mut c)? }
     for o in doc.objects {
         match o.role {
-            "" | "spawn" | "guard" | "lever" | "handle" | "brazier" | "wick" | "grille" | "sun" => {},
+            "" | "spawn" | "lever" | "handle" | "brazier" | "wick" | "grille" | "sun" | "far-fire" => {},
+            "guard" => if o.id != doc.objects[guard].id { c.others.push(Post { id: o.id.clone(), at: o.position, yaw: yaw_of(o), patrol: [] }) },
             // Only for the look: it builds these itself.
             "vault" | "rib" => if o.scale is .None { fail refuse(o.id,"scale","expected width, rise and length") },
             "cloth" | "pool" | "flame" => if o.mesh.is_empty() { fail refuse(o.id,"mesh","expected a mesh") },
@@ -202,22 +286,50 @@ priv fn read_course(doc: vena.Scene) -> Course fails { vena.EngineError } {
             "sound-drip" => c.sources.push(read_source(doc,o,.Drip,"drip")?),
             "sound-hum" => c.sources.push(read_source(doc,o,.Hum,"hum")?),
             "sound-draught" => c.sources.push(read_source(doc,o,.Draught,"draught")?),
-            "checkpoint" => c.checkpoints.push(Checkpoint { id: o.id.clone(), at: o.position, half: sensor(o)? }),
+            "checkpoint" => c.checkpoints.push(Checkpoint { id: o.id.clone(), at: o.position, half: sensor(o)?, yaw: yaw_of(o), rest: false }),
+            "rest" => c.checkpoints.push(Checkpoint { id: o.id.clone(), at: o.position, half: sensor(o)?, yaw: yaw_of(o), rest: true }),
             "gate" => c.gates.push(gateway(o)?),
-            "patrol" => c.patrol.push(o.position),
+            // Rounds without a target belong to the first guard.
+            "patrol" => if !o.target.is_empty() && role_of(doc,o.target) != "guard" { fail refuse(o.id,"target","expected a guard") },
+            "bowl" => c.bowls.push(read_bowl(doc,o)?),
+            "door" => c.doors.push(Door { gate: gateway(o)?, lift: number(doc,"${o.id}.lift",-20.0,20.0)?, fires: doc.objects.any({ x => x.role == "bowl" && x.target == o.id }) }),
+            "seal" => c.doors.push(Door { gate: gateway(o)?, lift: number(doc,"${o.id}.lift",-20.0,20.0)?, fires: false, seal: true }),
+            "hint" => c.hints.push(Hint { id: o.id.clone(), at: o.position, half: sensor(o)? }),
+            "water" => c.flood = .Some(read_flood(doc,o)?),
+            "ember" => c.ember = .Some(o.position),
+            "exit" => c.exit = .Some(Exit { at: o.position, half: sensor(o)?, to: after(doc.id) }),
+            "keeper-place" => c.places.push(Place { id: o.id.clone(), at: o.position }),
+            "keeper" => c.keeper = .Some(Post { id: o.id.clone(), at: o.position, yaw: yaw_of(o), patrol: [] }),
             "way" => c.route.push(Waypoint { step: .Go, at: o.position }),
             "leap" => c.route.push(Waypoint { step: .Leap, at: o.position }),
             "arm" => if role_of(doc,o.parent) != "lever" { fail refuse(o.id,"parent","expected the lever") },
             "fire" => if role_of(doc,o.parent) != "brazier" { fail refuse(o.id,"parent","expected the brazier") },
             "lamp" => if role_of(doc,o.target) != "checkpoint" { fail refuse(o.id,"target","expected a checkpoint") },
-            _ => fail refuse(o.id,"role","choose spawn, guard, patrol, checkpoint, lamp, gate, lever, handle, arm, brazier, fire, wick, grille, flame, light-key, light-lamp, light-glow, light-day, area, sun, sound-flame, sound-drip, sound-hum, sound-draught, vault, rib, cloth, pool, way or leap"),
+            _ => fail refuse(o.id,"role","choose spawn, guard, patrol, checkpoint, lamp, gate, lever, handle, arm, brazier, fire, wick, grille, rest, bowl, door, seal, hint, water, ember, exit, keeper, keeper-place, far-fire, flame, light-key, light-lamp, light-glow, light-day, area, sun, sound-flame, sound-drip, sound-hum, sound-draught, vault, rib, cloth, pool, way or leap"),
         }
     }
-    if c.gates.len() != GATES { fail refuse(doc.id,"gate","expected two objects with this role, found ${c.gates.len()}") }
-    let .Some(first) = c.gates.find_index({ x => x.id == doc.objects[lever].target }) else {
-        fail refuse(doc.objects[lever].id,"target","expected the gate that the first pull opens")
+    for o in doc.objects {
+        if o.role != "patrol" { continue }
+        if o.target.is_empty() || o.target == doc.objects[guard].id { c.patrol.push(o.position) }
+        else if c.others.find_index({ x => x.id == o.target }) is .Some(k) { c.others[k].patrol.push(o.position) }
     }
-    c.first = first
+    if c.others.len() > CREW { fail refuse(doc.id,"guard","expected at most ${CREW+1} objects with this role") }
+    if lever is .Some(i) {
+        let target = doc.objects[i].target.clone()
+        let drains = c.gates.is_empty() && c.flood is .Some(f) && f.id == target
+        if !drains {
+            if c.gates.len() != GATES { fail refuse(doc.id,"gate","expected two objects with this role, found ${c.gates.len()}") }
+            let .Some(first) = c.gates.find_index({ x => x.id == target }) else {
+                fail refuse(doc.objects[i].id,"target","expected the gate that the first pull opens")
+            }
+            c.first = first
+        }
+    } else if !c.gates.is_empty() { fail refuse(doc.id,"lever","expected one object with this role, found 0") }
+    if !c.has_brazier && c.exit is .None { fail refuse(doc.id,"brazier","expected a brazier to light or an exit") }
+    if c.keeper is .Some(k) {
+        for p in c.places { c.keeper_rounds.push(p.at) }
+        c.patrol.push(k.at)
+    }
     if c.patrol.is_empty() { fail refuse(doc.id,"patrol","expected at least one object with this role") }
     if c.route.is_empty() || c.route[c.route.len()-1].step != .Go { fail refuse(doc.id,"route","expected waypoints that end with a way") }
     c
@@ -228,4 +340,30 @@ priv fn vigil_rules(doc: vena.Scene) -> Option<vena.EngineError> {
         .Ok(_) => .None,
         .Err(e) => .Some(vena.EngineError { message: e.message.clone() }),
     }
+}
+
+priv fn read_lever(doc: vena.Scene, lever: u64, mut c: Course) fails { vena.EngineError } {
+    let handle: view vena.SceneObject = doc.objects[one(doc,"handle")?]
+    if role_of(doc,handle.parent) != "lever" { fail refuse(handle.id,"parent","expected the lever") }
+    let pose = doc.objects[lever].pose()
+    c.lever = pose.translation
+    c.stand = pose.translation.add(pose.rotation.rotate(handle.position.sub(v(PIVOT.x,0.0,PIVOT.z))))
+    c.stand_yaw = yaw_of(doc.objects[lever])
+    c.has_lever = true
+}
+
+priv fn read_bowl(doc: vena.Scene, o: vena.SceneObject) -> Bowl fails { vena.EngineError } {
+    if !o.target.is_empty() && role_of(doc,o.target) != "door" { fail refuse(o.id,"target","expected a door") }
+    let reach = doc.setting("${o.id}.reach",FIRE)
+    if reach < 0.0 || reach > 200.0 { fail refuse(doc.id,"${o.id}.reach","expected a setting from 0 to 200") }
+    Bowl { id: o.id.clone(), at: o.position, door: o.target.clone(), reach }
+}
+
+/// The surface lies where the object does. The body under it is what guards keep
+/// out of for as long as the water is deep.
+priv fn read_flood(doc: vena.Scene, o: vena.SceneObject) -> Flood fails { vena.EngineError } {
+    let .Some(b) = o.body else { fail refuse(o.id,"body","expected a kinematic box") }
+    if b.motion != "kinematic" || b.shape != "box" || b.mask != 0 || b.layer != WATER_LAYER { fail refuse(o.id,"body","expected a kinematic box that touches nothing, with layer $WATER_LAYER and mask 0") }
+    let low = number(doc,"${o.id}.low",-100.0,100.0)?
+    Flood { id: o.id.clone(), at: o.position, half: b.half, high: o.position.y+b.half.y, low }
 }

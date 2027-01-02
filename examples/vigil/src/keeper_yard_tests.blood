@@ -1,0 +1,134 @@
+namespace vigil
+
+/// A whole fight, with a check in every tick that nothing hits before its warning is over.
+priv fn judged(seed: u64, play: KeeperPlay, stage: KeeperStage = .Watch, delay: u64 = 15, sloppy: f32 = 0.35) -> KeeperYard needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let w = vena.World.new()
+    let y = keeper_yard(mut w,seed,play,stage)?
+    y.delay = delay
+    y.sloppy = sloppy
+    let r = KeeperReferee { was: y.keeper.mind.state }
+    while !bout_over(y) && y.ticks < 21600 {
+        let (health,before) = (bout_health(y),y.tally.by)
+        bout_step(mut y,mut w)
+        watch_keeper(mut r,y.keeper.mind,y.keeper.intent)
+        // The bell only in its blow, a ring and a gale only when they are not for show.
+        if before[0]+before[1] < y.tally.by[0]+y.tally.by[1] { assert y.keeper.mind.state is .Strike | .Open && y.keeper.mind.age <= 12 }
+        if before[2] < y.tally.by[2] { assert y.keeper.ring is .Some(ring) && !ring.shows }
+        // No single blow takes more than a third, or a little over it.
+        assert health-bout_health(y) < 36.0
+    }
+    y
+}
+
+test "a player who reads the warnings wins, also one who is late" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        for seed in 0..5 {
+            let read = judged(seed,.Reader)?
+            assert keeper_beaten(read.keeper.mind) && read.tally.hurts <= 1 && read.ticks > 2400 && read.ticks < 14400
+            let late = judged(seed,.Reader,.Watch,27,0.8)?
+            assert keeper_beaten(late.keeper.mind) && late.tally.hurts <= 3
+        }
+    }
+}
+
+test "mashing, only shooting, running away and standing still never win, from any stage" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        for seed in 0..2 {
+            for stage in [KeeperStage.Watch,.Dark,.Blaze] {
+                // Even with full health at each stage.
+                let mash = judged(seed,.Masher,stage)?
+                assert mash.act == .Down && mash.keeper.mind.stage == stage
+                let shoot = judged(seed,.Shooter,stage)?
+                assert shoot.act == .Down && !keeper_beaten(shoot.keeper.mind) && (stage == .Watch || shoot.keeper.mind.stage == stage)
+            }
+            assert judged(seed,.Runner)?.act == .Down
+            let still = judged(seed,.Still)?
+            assert still.act == .Down && still.tally.hurts >= 3
+        }
+    }
+}
+
+test "the lever brings it under a gate, and the gate holds it" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let w = vena.World.new()
+        let y = keeper_yard(mut w,1,.Reader,.Dark)?
+        let held: u64 = 0
+        while y.ticks < 2400 && y.keeper.mind.stage == .Dark {
+            bout_step(mut y,mut w)
+            if y.keeper.mind.state == .Pinned {
+                held += 1
+                // The gate rests on it and does not go through it.
+                assert gate_edge(yard_gates(y)[1-y.raised]) > KEEPER_HEAD-0.1
+            }
+        }
+        assert y.tally.pins == 1 && held > 100 && y.tally.hits >= 2 && y.tally.hurts == 0
+    }
+}
+
+test "stone stops the ring and the gale" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        // Behind the foot of the beacon, and in the open.
+        for (place,hidden) in [(v(0.0,0.875,-5.5),true),(v(3.0,0.875,9.5),false)] {
+            for stage in [KeeperStage.Watch,.Blaze] {
+                let w = vena.World.new()
+                let y = keeper_yard(mut w,2,.Still,stage)?
+                let hero = y.hero
+                let _ = w.transforms.edit(hero) { t => t.translation = place }
+                let m: KeeperMove = if stage == .Watch { .Ring } else { .Gale }
+                y.keeper.mind.seen = [true,true,true,true]
+                y.keeper.mind.state = .Tell
+                y.keeper.mind.plan = m
+                y.keeper.mind.age = 0
+                for _i in 0..420 { if y.keeper.mind.state is .Tell | .Strike | .Open { bout_step(mut y,mut w) } else { w.physics.step(mut w.transforms,KEEPER_DT); y.keeper.mind.state = .Open; y.keeper.mind.age = 0; bout_step(mut y,mut w) } }
+                assert (y.tally.by[move_index(m)] == 0) == hidden
+            }
+        }
+    }
+}
+
+test "a copy taken in any stage makes the same decisions" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        for stage in [KeeperStage.Watch,.Dark,.Blaze] {
+            let w = vena.World.new()
+            let y = keeper_yard(mut w,11,.Reader,stage)?
+            for _i in 0..700 { bout_step(mut y,mut w) }
+            let saved = y.clone()
+            let parts: Vec<vena.Entity> = [y.hero]
+            for e in y.gates { parts.push(e) }
+            keeper_parts(y.keeper,mut parts)
+            y.warden.parts(mut parts)
+            let poses = [w.transforms.get(e) ?? vena.Transform {} for e in parts]
+            let first: Vec<str> = []
+            for _i in 0..900 { bout_step(mut y,mut w); first.push(bout_line(y)) }
+            y = move saved
+            for n in 0..parts.len() { let (e,pose) = (parts[n],poses[n]); let _ = w.transforms.edit(e) { t => t = pose } }
+            for n in 0..900 { bout_step(mut y,mut w); assert bout_line(y) == first[n] }
+        }
+    }
+}
+
+priv fn yard_before_system(mut w: vena.World, mut y: KeeperYard, _frame: vena.Frame) { yard_before(mut w,mut y) }
+priv fn yard_after_system(mut w: vena.World, mut y: KeeperYard, _frame: vena.Frame) {
+    yard_after(mut w,mut y)
+    y.log.push(bout_line(y))
+}
+
+test "the fight with the Keeper is the same at 30, 60 and 144 frames per second" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let logs: Vec<Vec<str>> = []
+        for fps in [30.0f64,60.0,144.0] {
+            let w = vena.World.new()
+            let yard = keeper_yard(mut w,9,.Reader)?
+            let app = vena.App.new(move yard)
+            app.world = move w
+            app.add_system(.FixedUpdate,yard_before_system)
+            app.add_system(.AfterPhysics,yard_after_system)
+            while app.game.log.len() < 2400 { app.step(1.0/fps) }
+            assert app.game.tally.hits > 0
+            app.game.log.truncate(2400)
+            logs.push(app.game.log.clone())
+        }
+        assert logs[0] == logs[1] && logs[1] == logs[2]
+        assert logs[0][0].contains("watch rise") && logs[0].any({ x => x.contains("tell ring swing ring") }) && logs[0].any({ x => x.contains("(committed)") })
+    }
+}

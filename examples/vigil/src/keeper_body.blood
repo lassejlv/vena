@@ -1,0 +1,358 @@
+namespace vigil
+
+// The Keeper in the world: its model, how it walks, what its blows meet and what
+// meets it. The mind in keeper.blood decides, and this carries it out with the same
+// Combat, Walker and NavAgent as the guard. In each fixed tick call
+//   keeper_think   before physics, with what there is to hear, the lamps and the gates,
+//   keeper_follow  after physics, before Combat.tick,
+//   keeper_meet    after Combat.tick, with the hits it returned.
+
+/// From its feet to the middle of its capsule.
+pub const KEEPER_HIP: f32 = 1.35
+pub const KEEPER_RADIUS: f32 = 0.5
+/// Top of its head. A gate that comes down stops here.
+pub const KEEPER_HEAD: f32 = 2.75
+/// The ground speeds that its walk and run are made for.
+priv const KEEPER_GAIT: (f32,f32) = (1.5,2.9)
+/// How far the shutters of the cage swing, in radians.
+priv const KEEPER_SWING: f32 = 2.05
+/// Where things are kept that are not in use.
+priv const NOWHERE: vena.Vec3 = vena.Vec3 { x: 0.0,y: -60.0,z: 0.0 }
+
+/// How hard its blows are. Times come from KeeperSettings.
+pub struct KeeperBlows {
+    toll: vena.Swing = vena.Swing { name: "toll",damage: 28.0,push: 7.0,stagger: 24 },
+    snuff: vena.Swing = vena.Swing { name: "snuff",damage: 34.0,push: 5.0,stagger: 28 },
+    ring: vena.Swing = vena.Swing { name: "ring",damage: 20.0,push: 4.0,stagger: 20 },
+    gale: vena.Swing = vena.Swing { name: "gale",damage: 32.0,push: 9.0,stagger: 28 },
+    /// Metres per second of the ring and of the front of the gale, and how far the ring runs.
+    ring_speed: f32 = 6.5,
+    ring_reach: f32 = 15.0,
+    gale_speed: f32 = 16.0,
+}
+
+/// What happened in a tick, for the eyes and ears. Nothing here reads them back.
+@derive(Copy)
+pub enum KeeperCue {
+    Says(KeeperLine), Tells(KeeperMove), Falls { blow: KeeperMove, at: vena.Vec3, shows: bool }, Hit(vena.CombatHit), Glanced { at: vena.Vec3, bolt: bool },
+    Step(vena.Vec3), Caught, Changes(KeeperStage), Gives, Snuffs(u64), Gusts, Cracks(vena.Vec3), Kneels,
+}
+
+/// A gate in this tick. Up is 0 when it is shut and 1 when it is open.
+@derive(Copy)
+pub struct KeeperGate { at: vena.Vec3, half: vena.Vec3, up: f32, falls: bool }
+
+/// Height of the lower edge of a gate.
+priv fn gate_edge(g: KeeperGate) -> f32 { g.at.y-g.half.y+g.up*(2.0*g.half.y-0.12) }
+
+/// The ring that runs over the floor.
+@derive(Copy)
+pub struct KeeperRing { at: vena.Vec3, radius: f32 = 0.3, shows: bool = false }
+
+pub struct KeeperPuppet {
+    root: vena.Entity,
+    nodes: Vec<vena.Entity>,
+    weapon: vena.Entity,
+    tip: vena.Entity,
+    chest: vena.Entity,
+    hands: [vena.Entity; 2],
+    paints: Vec<vena.MaterialId>,
+    bell: Vec<vena.HitVolume>,
+    hurt: Vec<vena.HitVolume>,
+    priv shutters: [vena.Entity; 2],
+    priv hinges: [vena.Quat; 2],
+    priv animator: vena.Animator,
+}
+
+/// Everything of the Keeper that a checkpoint copies. Where its bones are is in keeper_parts.
+pub struct KeeperBody {
+    entity: vena.Entity,
+    mind: Keeper,
+    intent: KeeperIntent = KeeperIntent {},
+    view_: KeeperView = KeeperView { at: vena.Vec3 {} },
+    walker: vena.Walker,
+    way: vena.NavAgent,
+    puppet: KeeperPuppet,
+    blows: KeeperBlows = KeeperBlows {},
+    ring: Option<KeeperRing> = .None,
+    /// Ticks since a gale began, while it blows.
+    gale: Option<u64> = .None,
+    cues: Vec<KeeperCue> = [],
+    /// What there was to hear since it listened last.
+    priv noises: Vec<vena.Noise> = [],
+    priv hurt: Option<KeeperHurt> = .None,
+    priv glanced: Option<vena.Vec3> = .None,
+    priv landed: bool = false,
+    priv clip: str = "idle",
+    priv fresh: bool = false,
+    /// What the ring and the gale strike with: where they come from, and the part of
+    /// them that is closest to the player.
+    priv wave: vena.Entity,
+    priv edge: vena.Entity,
+}
+
+/// Put it in the world, standing at a place on the floor.
+priv fn load_keeper(mut w: vena.World, mut c: vena.Combat, mind: Keeper, feet: vena.Vec3) -> KeeperBody needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let pose = vena.Transform { translation: feet.add(v(0.0,KEEPER_HIP,0.0)), rotation: vena.Quat.y_rotation(mind.yaw) }
+    let entity = w.spawn(pose)
+    if !w.add_body(entity,shape: .Capsule { radius: KEEPER_RADIUS, half_length: KEEPER_HIP-KEEPER_RADIUS },motion: .Kinematic,layer: PEOPLE_LAYER) { fail vena.EngineError { message: "The Keeper has no body" } }
+    let puppet = keeper_puppet(mut w,entity)?
+    let (wave,edge) = (w.spawn(vena.Transform { translation: NOWHERE }),w.spawn(vena.Transform { translation: NOWHERE }))
+    let walker = vena.Walker.new(jump_height: 0.0,acceleration: 14.0,braking: 22.0,step_smoothing: 0.10)
+    walker.settings.speed = 4.0
+    let b = KeeperBody { entity, mind: mind.clone(), walker: move walker, way: vena.NavAgent.new(speed: 4.0,stop: 0.2,radius: KEEPER_RADIUS+0.05), puppet: move puppet, wave, edge }
+    enlist_keeper(b,w,mut c)
+    b.pose(mut w,0.0)
+    b
+}
+
+/// Let it fight. Call it again with a new Combat. Its health is in its mind, so Combat never sees it fall.
+priv fn enlist_keeper(b: KeeperBody, w: vena.World, mut c: vena.Combat) {
+    assert c.add(w,b.entity,b.puppet.hurt,health: 1000000.0,team: 2)
+    assert c.add(w,b.wave,[],health: 1000000.0,team: 2)
+}
+
+priv fn keeper_puppet(mut w: vena.World, body: vena.Entity) -> KeeperPuppet needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let model = vena.load_glb(mut w.assets,vena.asset_path("assets/keeper.glb"))?
+    let stride = length_of(model,"walk")
+    model.mark("walk","step",0.02)?
+    model.mark("walk","step",0.5*stride+0.02)?
+    let states: Vec<vena.AnimState> = [
+        vena.AnimState { name: "idle", fade: 0.25 }, vena.AnimState { name: "listen", fade: 0.35 }, vena.AnimState { name: "pinned", fade: 0.08 }, vena.AnimState { name: "give", fade: 0.3 },
+        vena.AnimState { name: "move", fade: 0.2, gaits: [vena.AnimGait { clip: "walk", pace: KEEPER_GAIT.0 },vena.AnimGait { clip: "run", pace: KEEPER_GAIT.1 }] },
+    ]
+    for (name,fade) in [("toll",0.12f32),("swing",0.12),("ring",0.14),("gale",0.16),("hurt",0.05),("change",0.14),("defeat",0.08)] { states.push(vena.AnimState { name: name.clone(), looping: false, fade }) }
+    let set = w.add_animations(model,vena.AnimSet { states: move states, layers: [vena.AnimLayer { name: "upper", bones: ["spine"] }] })?
+    let it = model.spawn(mut w)
+    if !w.set_parent(it.root,body) { fail vena.EngineError { message: "The model of the Keeper has no body" } }
+    let _ = w.transforms.edit(it.root) { t => t.translation = v(0.0,-KEEPER_HIP,0.0) }
+    let weapon = bone(model,it,"weapon")
+    let tip = bone(model,it,"weapon_tip")
+    // The bell, as it is in keeper.py, and the pole from its hands to there.
+    let bell: Vec<vena.HitVolume> = [vena.HitVolume { node: weapon, shape: .Sphere(0.25), offset: v(0.0,1.75,-0.17) }]
+    if w.hit_volume(weapon,tip,0.05) is .Some(x) { bell.push(x) }
+    let hurt: Vec<vena.HitVolume> = []
+    if w.hit_volume(bone(model,it,"hips"),bone(model,it,"neck"),0.24) is .Some(x) { hurt.push(x) }
+    hurt.push(vena.HitVolume { node: bone(model,it,"chest"), shape: .Sphere(0.33), offset: v(0.0,0.24,0.0) })
+    hurt.push(vena.HitVolume { node: bone(model,it,"head"), shape: .Sphere(0.17), offset: v(0.0,0.12,0.0) })
+    for (from,to) in [("upper_leg.L","foot.L"),("upper_leg.R","foot.R")] { if w.hit_volume(bone(model,it,from),bone(model,it,to),0.12) is .Some(x) { hurt.push(x) } }
+    let paints: Vec<vena.MaterialId> = []
+    for e in it.primitives { if w.renderables.get(e) is .Some(r) && !paints.contains(r.material) { paints.push(r.material) } }
+    let shutters = [bone(model,it,"shutter.L"),bone(model,it,"shutter.R")]
+    let hinges = [(w.transforms.get(shutters[0]) ?? vena.Transform {}).rotation,(w.transforms.get(shutters[1]) ?? vena.Transform {}).rotation]
+    KeeperPuppet {
+        root: it.root, nodes: it.nodes.clone(), weapon, tip, chest: bone(model,it,"chest"), hands: [bone(model,it,"hand.L"),bone(model,it,"hand.R")],
+        paints: move paints, bell: move bell, hurt: move hurt, shutters, hinges, animator: vena.Animator.new(w,set),
+    }
+}
+
+/// Everything in the world that a checkpoint has to put back.
+priv fn keeper_parts(b: KeeperBody, mut out: Vec<vena.Entity>) {
+    out.push(b.entity)
+    out.push(b.puppet.root)
+    for e in b.puppet.nodes { out.push(e) }
+    out.push(b.wave)
+    out.push(b.edge)
+}
+
+priv fn keeper_cage_at(b: KeeperBody, w: vena.World) -> vena.Vec3 { (w.socket(b.puppet.chest) ?? vena.Transform {}).translation.add(v(0.0,0.2,0.0)) }
+priv fn keeper_bell_at(b: KeeperBody, w: vena.World) -> vena.Vec3 { (w.socket(b.puppet.tip) ?? vena.Transform {}).translation }
+/// Between its hands, where the fire is at the end.
+priv fn keeper_hands_at(b: KeeperBody, w: vena.World) -> vena.Vec3 {
+    let (l,r) = ((w.socket(b.puppet.hands[0]) ?? vena.Transform {}).translation,(w.socket(b.puppet.hands[1]) ?? vena.Transform {}).translation)
+    l.lerp(r,0.5)
+}
+
+priv fn keeper_hear(mut b: KeeperBody, n: vena.Noise) { b.noises.push(n) }
+
+/// A gate rests on its shoulders and may not come down further. Ask with where the gate would be next.
+priv fn keeper_holds_up(b: KeeperBody, w: vena.World, g: KeeperGate) -> bool {
+    let away = middle(w,b.entity).sub(g.at)
+    away.x.abs() < g.half.x && away.z.abs() < g.half.z+KEEPER_RADIUS+0.1 && gate_edge(g) < KEEPER_HEAD+0.05
+}
+
+/// Look, listen and decide, and start what was decided.
+priv fn keeper_think(mut b: KeeperBody, w: vena.World, mut c: vena.Combat, player: vena.Entity, up: bool, lamps: [KeeperLamp], gates: [KeeperGate], dt: f32) {
+    b.cues.clear()
+    let view = keeper_look(b.mind,w,b.entity,if up { .Some(player) } else { .None },b.noises)
+    b.noises.clear()
+    view.hurt = b.hurt
+    view.glanced = b.glanced
+    view.landed = b.landed
+    view.down = !up
+    view.lamps = lamps.to_vec()
+    b.hurt = .None
+    b.glanced = .None
+    b.landed = false
+    for g in gates {
+        let away = view.at.sub(g.at)
+        if away.x.abs() > g.half.x+KEEPER_RADIUS || away.z.abs() > g.half.z+0.9 { continue }
+        if g.up > 0.5 { view.under = true }
+        // A gate that waits has stopped a little short of it.
+        if g.falls && keeper_holds_up(b,w,KeeperGate { up: g.up-0.03, ..g }) { view.caught = true }
+    }
+    let (stage,state) = (b.mind.stage,b.mind.state)
+    let i = keeper_decide(mut b.mind,view,dt)
+    b.view_ = move view
+    b.intent = i.clone()
+    let now = b.mind.state
+    if i.says is .Some(line) { b.cues.push(.Says(line)) }
+    if now != state && now is .Stagger | .Change | .Kneel | .Pinned | .Open { if b.mind.why is .Broken | .FromBehind | .WasHit | .StageOver | .Beaten | .Gate { let _ = c.cancel(b.entity) } }
+    if now == .Pinned && state != .Pinned { b.cues.push(.Caught) }
+    if b.mind.stage != stage { b.cues.push(.Changes(b.mind.stage)) }
+    if i.gives { b.cues.push(.Gives) }
+    if now == .Kneel && state != .Kneel {
+        b.cues.push(.Kneels)
+        b.ring = .None
+        b.gale = .None
+        let _ = c.cancel(b.wave)
+    }
+    if i.snuffs is .Some(n) { b.cues.push(.Snuffs(n)) }
+    if i.cracks is .Some(at) { b.cues.push(.Cracks(at)) }
+    if i.swing is .Some(m) {
+        b.cues.push(.Tells(m))
+        let a = keeper_attack(b.mind,m)
+        if m is .Toll | .Snuff {
+            let plan = if m == .Toll { b.blows.toll.clone() } else { b.blows.snuff.clone() }
+            plan.volumes = b.puppet.bell.clone()
+            plan.windup = a.tell
+            plan.active = a.strike
+            plan.recovery = 1
+            let _ = c.cancel(b.entity)
+            assert c.swing(b.entity,plan) is .Some(_)
+        }
+    }
+    if i.falls is .Some(m) {
+        let at = keeper_bell_at(b,w)
+        let floor = v(at.x,view_floor(b),at.z)
+        b.cues.push(.Falls { blow: m, at: floor, shows: i.shows })
+        if m == .Ring { b.launch_ring(mut c,floor,i.shows) }
+        if m == .Gale {
+            b.gale = .Some(0)
+            b.cues.push(.Gusts)
+            if !i.shows { b.launch(mut c,b.blows.gale,a_gale(b),0) }
+        }
+    }
+    b.start_clip(state)
+    if keeper_blocks(b.mind,middle(w,player)) { let _ = c.protect(b.entity,1) }
+}
+
+priv fn view_floor(b: KeeperBody) -> f32 { b.view_.at.y-KEEPER_HIP }
+priv fn a_gale(b: KeeperBody) -> u64 { b.mind.settings.gale.strike }
+
+priv fn KeeperBody.launch_ring(mut b: KeeperBody, mut c: vena.Combat, at: vena.Vec3, shows: bool) {
+    b.ring = .Some(KeeperRing { at, shows })
+    // The level stops it: a wall, a shut gate or the foot of the beacon.
+    if !shows { b.launch(mut c,b.blows.ring,(60.0*b.blows.ring_reach/b.blows.ring_speed).to_u64(),GROUND_LAYER | GATE_LAYER) }
+}
+
+priv fn KeeperBody.launch(b: KeeperBody, mut c: vena.Combat, blow: vena.Swing, active: u64, walls: u32) {
+    let _ = c.cancel(b.wave)
+    let plan = blow.clone()
+    plan.volumes = [vena.HitVolume { node: b.edge, shape: .Sphere(0.2) }]
+    plan.windup = 0
+    plan.active = active
+    plan.recovery = 1
+    plan.walls = walls
+    assert c.swing(b.wave,plan) is .Some(_)
+}
+
+// Which clip goes with what it is doing.
+priv fn KeeperBody.start_clip(mut b: KeeperBody, before: KeeperState) {
+    let k: view Keeper = b.mind
+    let entered = k.state != before || b.intent.swing is .Some(_)
+    let blow = match k.plan { .Toll => "toll", .Snuff => "swing", .Ring => "ring", .Gale => "gale" }
+    let next: str = match k.state {
+        .Wait => "idle", .Rise | .Change => "change", .Tell | .Strike => blow, .Open => if k.why == .Broken { "hurt" } else { blow },
+        .Stagger => "hurt", .Pinned => "pinned", .Kneel => if k.age < k.settings.kneel { "defeat" } else { "give" }, .Given => "give",
+        .Stalk | .Listen => if b.walker.velocity.length() > 0.2 { "move" } else if k.stage == .Dark { "listen" } else { "idle" },
+    }
+    b.fresh = entered && next is "change" | "toll" | "swing" | "ring" | "gale" | "hurt" | "defeat" && !(k.state is .Strike | .Open && next == blow)
+    b.clip = next
+}
+
+priv fn KeeperBody.pose(mut b: KeeperBody, mut w: vena.World, dt: f32) {
+    let lift = b.walker.step_offset-KEEPER_HIP
+    let _ = w.transforms.edit(b.puppet.root) { t => t.translation.y = lift }
+    b.puppet.animator.speed = b.walker.velocity.length()
+    let (clip,fresh) = (b.clip.clone(),b.fresh)
+    b.puppet.animator.play(w,clip,restart: fresh)
+    b.fresh = false
+    if clip == "move" && b.mind.stage == .Dark { b.puppet.animator.play(w,"listen",layer: "upper") } else { b.puppet.animator.stop("upper",0.2) }
+    let nodes = b.puppet.nodes.clone()
+    let seen = b.puppet.animator.tick(mut w,nodes,dt)
+    if seen.events.contains("step") { b.cues.push(.Step(middle(w,b.entity).sub(v(0.0,KEEPER_HIP,0.0)))) }
+    for n in 0..2 {
+        let turn = b.puppet.hinges[n].mul(vena.Quat.y_rotation((if n == 0 { 1.0f32 } else { -1.0 })*KEEPER_SWING*b.intent.cage))
+        let _ = w.transforms.edit(b.puppet.shutters[n]) { t => t.rotation = turn }
+    }
+}
+
+/// Walk, take the pose of this tick, and run the ring and the gale on.
+priv fn keeper_follow(mut b: KeeperBody, mut w: vena.World, mesh: vena.NavMesh, player: vena.Entity, dt: f32) {
+    let me = b.entity
+    let at = middle(w,me)
+    let heading = vena.Vec3 {}
+    if b.intent.go is .Some(goal) {
+        // Along the floor, whatever height a noise came from.
+        let feet = v(at.x,at.y-KEEPER_HIP,at.z)
+        let wide = b.way.settings.radius
+        let place = v(goal.x,feet.y,goal.z)
+        b.way.go(mesh.nearest(place,wide) ?? place)
+        heading = b.way.steer(mesh,feet,[],dt)
+        // A gate came down beside it: first away from that.
+        if b.way.state == .OffMesh && mesh.nearest(feet,wide) is .Some(free) { heading = flat(free.sub(feet)).unit() }
+    } else { b.way.halt() }
+    let yaw = vena.Quat.y_rotation(b.mind.yaw)
+    let _ = w.transforms.edit(me) { t => t.rotation = yaw }
+    let top = b.walker.settings.speed
+    let _ = w.walk(me,mut b.walker,vena.WalkIntent { direction: heading.mul(b.intent.speed/top) },dt)
+    b.pose(mut w,dt)
+
+    let him = middle(w,player)
+    let (wave,edge) = (b.wave,b.edge)
+    let (from,near) = (NOWHERE,NOWHERE)
+    if b.ring is .Some(last) {
+        let r = KeeperRing { radius: last.radius+b.blows.ring_speed*dt, ..last }
+        b.ring = if r.radius < b.blows.ring_reach { .Some(r) } else { .None }
+        let way = flat(him.sub(r.at))
+        let point = r.at.add((if way.length() > 0.01 { way.unit() } else { v(0.0,0.0,1.0) }).mul(r.radius))
+        // On the floor, also where that is a step higher.
+        if w.cast(vena.Ray { origin: point.add(v(0.0,1.3,0.0)), direction: v(0.0,-1.0,0.0) },distance: 2.0,mask: GROUND_LAYER | GATE_LAYER) is .Some(hit) { point = hit.point }
+        near = point.add(v(0.0,0.2,0.0))
+        from = r.at.add(v(0.0,0.7,0.0))
+    }
+    if b.gale is .Some(age) {
+        b.gale = if age+1 < a_gale(b) { .Some(age+1) } else { .None }
+        from = at.add(v(0.0,0.3,0.0))
+        let way = him.sub(from)
+        let sheltered = w.cast(vena.Ray { origin: from, direction: way },distance: way.length(),mask: GROUND_LAYER | GATE_LAYER) is .Some(_)
+        near = if !sheltered && way.length() < b.blows.gale_speed*age.to_f32()/60.0 { him } else { NOWHERE }
+    }
+    let _ = w.transforms.edit(wave) { t => t.translation = from }
+    let _ = w.transforms.edit(edge) { t => t.translation = near }
+}
+
+/// What came of it. Push and stagger of the player are up to the game, as with the guard.
+priv fn keeper_meet(mut b: KeeperBody, w: vena.World, mut c: vena.Combat, hits: [vena.CombatHit]) {
+    for hit in hits {
+        if hit.victim == b.entity {
+            b.hurt = .Some(KeeperHurt { from: middle(w,hit.attacker), damage: hit.damage, bolt: hit.bolt })
+            b.cues.push(.Hit(hit))
+        }
+        if hit.attacker == b.entity || (hit.attacker == b.wave && b.gale is .Some(_)) { b.landed = true }
+    }
+    let gone: Vec<u64> = []
+    for event in c.events {
+        if event is .Evaded { attacker, victim, swing } && victim == b.entity {
+            let bolt = c.bolts.any({ x => x.id == swing })
+            if bolt { gone.push(swing) }
+            let from = middle(w,attacker)
+            b.glanced = .Some(from)
+            let way = flat(from.sub(middle(w,b.entity))).unit()
+            b.cues.push(.Glanced { at: keeper_cage_at(b,w).add(way.mul(0.4)).sub(v(0.0,0.3,0.0)), bolt })
+        }
+    }
+    // A bolt that glances off ends there.
+    c.bolts.retain { x => !gone.contains(x.id) }
+}

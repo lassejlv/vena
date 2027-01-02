@@ -27,6 +27,14 @@ paths() {
     echo "relay examples/relay/review/solar-pass.path high --demo"
     echo "trail examples/trail/review/quarry.path high --demo"
     for quality in high medium low; do echo "vigil examples/vigil/review/ruin.path $quality --demo"; done
+    # The overlay has no shadows, outlines or timings to look at.
+    case "$mode" in check|update)
+        echo "vena assets/review/panels.path high --scene panels"
+        echo "relay examples/relay/review/title.path high"
+        echo "relay examples/relay/review/finish.path high --demo"
+        for screen in title paused credits; do echo "vigil examples/vigil/review/$screen.path high --screen $screen"; done
+        for chapter in cistern crown; do echo "vigil examples/vigil/review/$chapter.path high --demo --chapter $chapter"; done ;;
+    esac
 }
 draw() { # folder, game, path, options
     folder=$1 game=$2 path=$3
@@ -50,9 +58,10 @@ mkdir -p "$OUT"
 paths > "$OUT/paths.txt"
 while read -r game path quality options; do
     options="$options --review-quality $quality"
-    label=$game references=${path%.path}
-    if [ "$quality" != high ]; then label="$game $quality" references=$references-$quality; fi
-    frames=$OUT/$game-$quality
+    references=${path%.path}
+    label="$game $(basename "$references")"
+    frames=$OUT/$game-$(basename "$references")-$quality
+    if [ "$quality" != high ]; then label="$label $quality" references=$references-$quality; fi
     case "$mode" in
         check)
             draw "$frames" "$game" "$path" $options

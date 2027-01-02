@@ -1,0 +1,95 @@
+namespace vigil
+
+// The title stands in the first hall, over the Warden's shoulder. Right, up and
+// ahead of the place where a game starts, in metres.
+priv const TITLE_EYE: vena.Vec3 = vena.Vec3 { x: -1.15, y: 0.35, z: -2.3 }
+priv const TITLE_FAR: f32 = 8.3
+priv const TITLE_FOV: f32 = 0.92
+/// Seconds from there to the camera of the game.
+priv const GLIDE: f32 = 2.2
+
+priv fn row(id: str, label: str, danger: bool = false) -> vena.MenuRow { vena.MenuRow { id: id.clone(), label: label.clone(), danger } }
+
+priv fn no_menu() -> vena.Menu { vena.Menu.new("",[]) }
+
+/// A menu whose rows only lead on.
+priv fn way_menu(title: str, body: str, move rows: Vec<vena.MenuRow>) -> vena.Menu {
+    let m = vena.Menu.new(title,move rows)
+    m.body = body.clone()
+    m.width = 560.0
+    m.resets = false
+    m
+}
+
+priv fn title_menu(f: Flow) -> vena.Menu {
+    let rows: Vec<vena.MenuRow> = [row("new","New game"),row("settings","Settings"),row("quit","Quit")]
+    let body = ""
+    if f.saved is .Some(p) {
+        rows = [row("continue","Continue"),rows[0].clone(),rows[1].clone(),rows[2].clone()]
+        body = whereabouts(f,p)
+    }
+    if !f.told.is_empty() { body = f.told.clone() }
+    let m = way_menu("Vigil",body,move rows)
+    m.place = .Left
+    m.width = 420.0
+    m.closes = false
+    m
+}
+
+/// Such as "The Ruin, 12 minutes".
+priv fn whereabouts(f: Flow, p: Progress) -> str {
+    let minutes = (p.seconds.max(0.0)/60.0).to_u64()
+    let time = if minutes == 0 { "under a minute" } else if minutes == 1 { "1 minute" } else { "$minutes minutes" }
+    if chapter_index(f,p.chapter) is .Some(i) { "${f.chapters[i].name}, $time" } else { time }
+}
+
+priv fn replace_menu(f: Flow) -> vena.Menu {
+    let there = if f.saved is .Some(p) { whereabouts(f,p) } else { "" }
+    way_menu("Start a new game?","You have a game in progress: $there. The new one replaces it when you light the first lantern.",
+        [row("close","Keep my game"),row("replace","Start a new game",true)])
+}
+
+priv fn reading_menu(s: vena.Settings) -> vena.Menu {
+    let rows = [r.clone() for r in s.rows() if r.id is "text" | "subtitles" | "captions"]
+    for r in mut rows { r.section = "" }
+    // The size first, because it changes the page that the rest is read on.
+    rows.sort_by { a, b => (if a.id == "text" { 0u64 } else { 1 }).cmp(if b.id == "text" { 0u64 } else { 1 }) }
+    rows.push(row("close","Go on"))
+    let m = way_menu("Before you start","Choose how large text is, and whether you want to read what is said and heard. All of it is in the settings later.",move rows)
+    m.width = 640.0
+    m
+}
+
+/// Where the title looks from, in any level: behind the place where it starts.
+priv fn title_view(w: vena.World, g: Vigil, now: f32, aspect: f32) -> (vena.Vec3,vena.Vec3) {
+    let (ahead,start) = (forward_of(g.course.start_yaw),g.course.start)
+    let side = v(-ahead.z,0.0,ahead.x)
+    // It sways by a few centimetres, like somebody who waits.
+    let sway = v(0.05*std.f32.sin(now*0.31),0.03*std.f32.sin(now*0.23+1.0),0.0)
+    let from = start.add(v(0.0,0.6,0.0))
+    let way = beside_start(TITLE_EYE.add(sway),start,side,ahead).sub(from)
+    // The Warden stands at the right in a wide window, and is still there in an upright one.
+    let half = std.f32.atan(std.f32.tan(0.5*TITLE_FOV)*aspect.clamp(0.3,1.8))
+    let turn = std.f32.atan2(-TITLE_EYE.x,-TITLE_EYE.z)-0.72*half
+    let gaze = v(TITLE_EYE.x+TITLE_FAR*std.f32.tan(turn),0.15,TITLE_EYE.z+TITLE_FAR)
+    (from.add(way.unit().mul(room_for(w,from,way))),beside_start(gaze,start,side,ahead))
+}
+
+priv fn beside_start(p: vena.Vec3, start: vena.Vec3, side: vena.Vec3, ahead: vena.Vec3) -> vena.Vec3 { start.add(side.mul(p.x)).add(v(0.0,p.y,0.0)).add(ahead.mul(p.z)) }
+
+/// The camera of the title, and from there to the one that follows the player.
+priv fn title_camera(mut w: vena.World, g: Vigil, now: f32, aspect: f32) {
+    let away = if g.flow.stage == .Title { 1.0 } else { ease(0.0,1.0,g.flow.glide) }
+    if away <= 0.0 { return }
+    let (eye,gaze) = title_view(w,g,now,aspect)
+    w.camera.eye = w.camera.eye.lerp(eye,away)
+    w.camera.target = w.camera.target.lerp(gaze,away)
+    w.camera.fov_y = std.f32.lerp(w.camera.fov_y,TITLE_FOV,away)
+    w.set_visible(g.warden.root,true)
+}
+
+/// Dark at the side where the words are.
+priv fn title_shade(mut hud: vena.Hud, canvas: f32, strength: f32) {
+    let wide = (canvas*0.62).max(700.0)
+    hud.fade(0.0,0.0,wide,hud.height,vena.Fade { color: vena.Vec3 {}, start: 0.86*strength, end: 0.0, vertical: false })
+}

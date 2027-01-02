@@ -95,6 +95,8 @@ Set it from a system on any tick. It works in `vena.run` and `vena.run_live` and
 - A playback of a recording never takes the pointer. A recording holds input only, so set `capture_pointer` from game state in a fixed tick.
 - While the pointer is held, `dx` and `dy` are the mouse's own counts on Windows and Linux, without the system's acceleration. On macOS they are accelerated like the pointer. Offer a sensitivity setting.
 
+`world.hide_pointer` only hides it, for credits or a menu in which nobody has moved the mouse for a while. It still points and clicks. Set it back to `false` when the mouse moves.
+
 A game with its own renderer uses `Canvas.capture` on macOS and lets go itself when `input.focused` turns false. See [Trail](../examples/trail/src/game.blood) for free look with a setting that goes back to dragging.
 
 ## Rebind

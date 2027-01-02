@@ -1,0 +1,417 @@
+namespace vigil
+
+priv struct Evening { app: vena.App<Vigil>, desk: Desk, input: vena.Input = vena.Input.new() }
+
+priv fn evening(desk: Desk) -> Evening needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let app = game("$LEVELS/$LEVEL",false)?
+    let _ = open_flow(mut app,desk)
+    // One chapter is enough for the screens. The others have tests of their own.
+    app.game.flow.chapters = [app.game.flow.chapters[0].clone()]
+    Evening { app: move app, desk: desk.clone() }
+}
+
+priv fn kept(desk: Desk) -> Progress needs { std.sys.Fs } { if saves_read(desk) is .Loaded(body) { progress_from(body) ?? Progress {} } else { Progress {} } }
+
+/// What the window does in one frame, without its threads.
+priv fn frame(mut e: Evening, dt: f64 = TICK) needs { std.sys.Fs, std.sys.Env, vena.Platform } {
+    e.app.world.poll_load(vigil_rules)
+    if e.app.world.saves.busy() { e.app.world.saves.settle() }
+    flow_step(mut e.app,e.desk,e.input,dt.to_f32())
+    e.app.step(dt,e.input)
+    e.input.clear_edges()
+}
+priv fn frames(mut e: Evening, n: u64) needs { std.sys.Fs, std.sys.Env, vena.Platform } { for _i in 0..n { frame(mut e) } }
+
+priv fn hit(mut e: Evening, c: vena.Control) needs { std.sys.Fs, std.sys.Env, vena.Platform } {
+    for down in [true,false] {
+        match c {
+            .Key(k) => e.input.set(k,down),
+            .Pad(b) => { e.input.pad.connected = true; e.input.pad.set(b,down); e.input.device = .Gamepad },
+            .Motion(_) => {},
+        }
+        frames(mut e,2)
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Hand { Keys, Pad, Mouse }
+
+/// Go to a row of the open screen and choose it, with one device alone.
+priv fn choose(mut e: Evening, hand: Hand, id: str) needs { std.sys.Fs, std.sys.Env, vena.Platform } {
+    let .Some(want) = e.app.game.flow.menu.rows.find_index({ r => r.id == id }) else { assert false; return }
+    match hand {
+        .Keys => { for _i in 0..30 { if e.app.game.flow.menu.row != want { hit(mut e,.Key(.Down)) } }; assert e.app.game.flow.menu.row == want; hit(mut e,.Key(.Return)) },
+        .Pad => { for _i in 0..30 { if e.app.game.flow.menu.row != want { hit(mut e,.Pad(.DpadDown)) } }; assert e.app.game.flow.menu.row == want; hit(mut e,.Pad(.South)) },
+        .Mouse => {
+            // From the bottom up until the row takes the focus. It may have had it from the start.
+            let over = e.app.game.flow.menu.row != want
+            for x in [0.5f32,0.12] {
+                for i in 0..90 {
+                    if e.app.game.flow.menu.row != want { over = true } else if over { break }
+                    e.input.x = x
+                    e.input.y = 0.95-0.01*i.to_f32()
+                    frame(mut e)
+                }
+            }
+            assert e.app.game.flow.menu.row == want
+            hit(mut e,.Key(.MouseLeft))
+        },
+    }
+}
+
+priv fn at(e: Evening, stage: VigilStage, page: Page = .None) -> bool { e.app.game.flow.stage == stage && e.app.game.flow.page == page && e.app.world.hold == (stage != .Playing) }
+
+test "a stranger goes through every screen with the keys, the mouse or a controller alone" {
+    provide { std.sys.Host, vena.Platform } {
+        for hand in [Hand.Keys,.Pad,.Mouse] {
+            let dir = std.r#test.TempDir.new()?
+            defer std.r#test.TempDir.close(move dir)?
+            let e = evening(desk_in(dir.join("Vena/vigil")?))?
+            e.input.aspect = 1.78
+            frames(mut e,3)
+            assert at(e,.Title,.Reading) && !e.app.world.capture_pointer
+            choose(mut e,hand,"text")
+            if hand == .Pad || hand == .Keys { hit(mut e,if hand == .Pad { .Pad(.DpadRight) } else { .Key(.Right) }) }
+            assert e.app.game.settings.text > 100
+            choose(mut e,hand,"close")
+            assert at(e,.Title) && !(e.app.game.flow.menu.rows.any { r => r.id == "continue" })
+            choose(mut e,hand,"settings")
+            assert at(e,.Title,.Settings)
+            hit(mut e,if hand == .Pad { .Pad(.East) } else { .Key(.Escape) })
+            assert at(e,.Title) && e.app.game.flow.menu.rows[e.app.game.flow.menu.row].id == "settings"
+            choose(mut e,hand,"new")
+            assert at(e,.Playing) && e.app.game.flow.veil == 0.0 && e.app.game.flow.glide > 0.0
+            // The press that chose does not swing, jump or cast.
+            frames(mut e,20)
+            assert e.app.game.now.player.act == .Free && e.app.game.now.player.walker.grounded && e.app.world.capture_pointer
+            let ticks = e.app.game.now.ticks
+            hit(mut e,if hand == .Pad { .Pad(.Start) } else { .Key(.Escape) })
+            frames(mut e,60)
+            assert at(e,.Paused) && e.app.game.now.ticks-ticks <= 1 && !e.app.world.capture_pointer && e.app.world.audio.volume == 0.0
+            choose(mut e,hand,"resume")
+            frames(mut e,60)
+            assert at(e,.Playing) && e.app.world.audio.volume == 1.0 && e.app.game.now.player.act == .Free
+            hit(mut e,if hand == .Pad { .Pad(.Back) } else { .Key(.R) })
+            // R asks first, with the focus where it used to lead.
+            assert at(e,.Paused) && e.app.game.flow.menu.rows[e.app.game.flow.menu.row].id == "back"
+            choose(mut e,hand,"back")
+            assert at(e,.Playing)
+            hit(mut e,if hand == .Pad { .Pad(.Start) } else { .Key(.C) })
+            choose(mut e,hand,"leave")
+            assert e.app.world.exit_requested
+            // The offer came once, and what was chosen is there tomorrow.
+            let next = evening(e.desk)?
+            assert at(next,.Title) && next.app.game.settings.text == e.app.game.settings.text && next.app.game.flow.saved is .None
+        }
+    }
+}
+
+test "a run through pauses, lost focus and a lost controller is the same run in every tick" {
+    provide { std.sys.Host, vena.Platform } {
+        let plain = open()?
+        plain.watch(watch_vigil)
+        plain.replay(vena.Replay.load(ROUTE)?,[TICK])?
+        let e = evening(Desk {})?
+        e.app.watch(watch_vigil)
+        e.app.record()?
+        choose(mut e,.Keys,"new")
+        // The first ticks had no keys, and neither has the recording for the pilot.
+        let pilot = Pilot {}
+        let pauses: u64 = 0
+        let (ticks,after): (u64,u64) = (e.app.game.now.ticks,0)
+        for i in 0..20000 {
+            if at(e,.Credits) { break }
+            e.input = pilot.steer(e.app.world,e.app.game)
+            if i%611 == 600 {
+                // In the middle of whatever is going on, one of four ways.
+                let before = state_of(e.app)
+                match pauses%4 {
+                    0 => e.input.set(.Escape,true),
+                    1 => e.input.focused = false,
+                    2 => { e.input.pad.connected = true; e.input.device = .Gamepad; flow_step(mut e.app,e.desk,e.input,0.0); e.input.pad.connected = false },
+                    _ => e.input.set(.R,true),
+                }
+                frame(mut e)
+                assert at(e,.Paused)
+                assert state_of(e.app) == before
+                e.input = vena.Input.new()
+                for k in [vena.Key.Down,.Space,.Down,.Up] { if k != .Space || pauses%3 == 0 { hit(mut e,.Key(k)) } }
+                if at(e,.Paused,.Settings) { hit(mut e,.Key(.Escape)) }
+                choose(mut e,.Keys,"resume")
+                pauses += 1
+                // What the pilot pressed in the frame that paused is lost, so it presses again.
+                pilot.keys = vena.Input.new()
+                continue
+            }
+            frame(mut e)
+            if e.app.game.now.phase == .Won { after += 1 }
+        }
+        assert at(e,.Credits) && pauses > 5 && e.app.game.now.ticks > ticks+2000 && after > 300
+        let taken = e.app.stop_recording()?
+        // The recording has no trace of a pause in it, and plays back without any screens.
+        let again = open()?
+        again.watch(watch_vigil)
+        again.replay(taken,[TICK])?
+        assert e.app.trace.difference(again.trace) == .None && state_of(again) == state_of(e.app)
+        assert again.trace.reached_at("lit") is .Some(_) && plain.trace.reached_at("lit") is .Some(_)
+    }
+}
+
+test "a player comes back to the last lantern, and a damaged save still leads somewhere" {
+    provide { std.sys.Host, vena.Platform } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let desk = desk_in(dir.join("Vena/vigil")?)
+        let e = evening(desk)?
+        choose(mut e,.Keys,"close")
+        choose(mut e,.Keys,"new")
+        // Both lanterns, one after the other.
+        for (k,id) in [(0u64,"checkpoint-1"),(1,"checkpoint-2")] {
+            // What a player has done by then.
+            if k == 0 { e.app.game.now.kindled = true } else { e.app.game.now.raised = .Some(0) }
+            let c = e.app.game.course.checkpoints[k].clone()
+            put_at(mut e.app,e.app.game.now.player.body,c.at.sub(v(0.0,c.half.y,0.0)),0.0)
+            frames(mut e,10)
+            let p = kept(desk)
+            assert p.checkpoint == id && p.chapter == "ruin" && p.lit.len() == k+1
+        }
+        hit(mut e,.Key(.Escape))
+        choose(mut e,.Keys,"leave")
+        assert e.app.world.exit_requested
+
+        let back = evening(desk)?
+        assert at(back,.Title) && back.app.game.flow.menu.rows[0].id == "continue"
+        choose(mut back,.Keys,"continue")
+        frames(mut back,60)
+        let c = back.app.game.course.checkpoints[1].clone()
+        assert at(back,.Playing) && flat(me(back.app).sub(c.at)).length() < 0.1 && back.app.game.now.reached == ["checkpoint-1","checkpoint-2"]
+        assert back.app.game.flow.seconds > 0.3 && back.app.game.now.raised is .Some(_)
+        // A new game asks first, and the old one stays until the first lantern.
+        let other = evening(desk)?
+        choose(mut other,.Keys,"new")
+        assert at(other,.Title,.Replace) && other.app.game.flow.menu.row == 0
+        choose(mut other,.Keys,"close")
+        assert at(other,.Title)
+        choose(mut other,.Keys,"new")
+        choose(mut other,.Keys,"replace")
+        frames(mut other,30)
+        assert at(other,.Playing) && kept(desk).checkpoint == "checkpoint-2"
+
+        // Cut short in the middle: the copy from before counts.
+        let save = "${desk.saves}/slot-one"
+        let whole = std.sys.Fs.read_text("$save.save")?
+        std.sys.Fs.write_atomic("$save.save",whole[..whole.len()-9])?
+        let hurt = evening(desk)?
+        assert at(hurt,.Title,.Trouble) && hurt.app.game.flow.troubles == [.SaveOlder]
+        choose(mut hurt,.Pad,"close")
+        choose(mut hurt,.Pad,"continue")
+        frames(mut hurt,60)
+        assert at(hurt,.Playing) && !hurt.app.game.now.reached.is_empty()
+        // Both gone: a new game is the way on.
+        for name in [".save",".backup.save"] { std.sys.Fs.write_atomic("$save$name","\u{0}\u{1}")? }
+        std.sys.Fs.write_atomic(desk.settings,"loud please")?
+        let lost = evening(desk)?
+        assert at(lost,.Title,.Trouble) && lost.app.game.flow.troubles == [.Choices,.SaveLost]
+        hit(mut lost,.Key(.Escape))
+        assert at(lost,.Title,.Trouble)
+        hit(mut lost,.Key(.Return))
+        assert at(lost,.Title) && lost.app.game.flow.menu.rows[0].id == "new"
+        // A file that nobody changed stays as it was.
+        assert std.sys.Fs.read_text(desk.settings)? == "loud please"
+        // A checkpoint that the level no longer has starts the chapter.
+        let .Some(slot) = slot_in(desk.saves) else { assert false; return }
+        slot.write(SAVE_VERSION,std.json.encode(Progress { chapter: "ruin", checkpoint: "gone", lit: ["gone"] }))?
+        let odd = evening(desk)?
+        hit(mut odd,.Key(.Return))
+        choose(mut odd,.Keys,"continue")
+        frames(mut odd,60)
+        assert at(odd,.Playing) && flat(me(odd.app).sub(odd.app.game.course.start)).length() < 0.1
+    }
+}
+
+test "a save that cannot be written says so and leaves three ways on" {
+    provide { std.sys.Host, vena.Platform } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        // A file where the folder should be.
+        std.sys.Fs.write_atomic(dir.join("Vena")?,"in the way")?
+        let e = evening(Desk { saves: dir.join("Vena/vigil/saves")? })?
+        choose(mut e,.Keys,"new")
+        let c = e.app.game.course.checkpoints[0].clone()
+        put_at(mut e.app,e.app.game.now.player.body,c.at.sub(v(0.0,c.half.y,0.0)),0.0)
+        frames(mut e,10)
+        let problem = e.app.world.saves.problem.clone()
+        assert at(e,.Playing) && problem.contains("could not be saved") && e.app.game.flow.notice > 0.0
+        hit(mut e,.Key(.Escape))
+        assert e.app.game.flow.menu.body == problem
+        choose(mut e,.Keys,"leave")
+        assert at(e,.Paused,.Trouble) && !e.app.world.exit_requested && e.app.game.flow.menu.body == problem
+        choose(mut e,.Keys,"retry")
+        assert at(e,.Paused,.Trouble) && !e.app.world.exit_requested
+        choose(mut e,.Keys,"close")
+        assert at(e,.Paused)
+        choose(mut e,.Keys,"leave")
+        // Somebody made room.
+        std.sys.Fs.remove(dir.join("Vena")?)?
+        choose(mut e,.Keys,"retry")
+        assert e.app.world.exit_requested && kept(e.desk).chapter == "ruin"
+    }
+}
+
+test "the next chapter comes out of the dark with the player in it, and a missing one leaves a way on" {
+    provide { std.sys.Host, vena.Platform } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = dir.join("second.level.json")?
+        copy_maps(path)?
+        let e = evening(Desk { saves: dir.join("saves")? })?
+        e.app.game.flow.chapters.push(Chapter { id: "second", file: path.clone(), name: "The Second", line: "" })
+        choose(mut e,.Keys,"new")
+        let body = e.app.game.now.player.body
+        e.app.game.now.phase = .Won
+        frames(mut e,370)
+        assert at(e,.Travelling) || at(e,.Travelling,.Trouble)
+        frames(mut e,60)
+        // It is not there.
+        assert at(e,.Travelling,.Trouble) && e.app.world.scene_doc() is .Some(_)
+        choose(mut e,.Keys,"retry")
+        frames(mut e,60)
+        assert at(e,.Travelling,.Trouble)
+        // Now it is, but cut short, and then whole.
+        let whole = std.sys.Fs.read_text("$LEVELS/$LEVEL")?
+        std.sys.Fs.write_atomic(path,whole[..whole.len()/2])?
+        choose(mut e,.Pad,"retry")
+        frames(mut e,60)
+        assert at(e,.Travelling,.Trouble)
+        std.sys.Fs.write_atomic(path,whole)?
+        e.app.game.flow.going.seems = 2.0
+        choose(mut e,.Mouse,"retry")
+        frames(mut e,60)
+        assert at(e,.Travelling) && e.app.game.flow.going.share > 0.3 && e.app.game.flow.going.share < 0.9
+        // Somebody looks away while it is dark, and comes back to a pause in the new place.
+        e.input.focused = false
+        frames(mut e,120)
+        assert at(e,.Paused) && e.app.game.flow.here == 1 && e.app.game.now.player.body == body && e.app.game.now.phase == .Playing
+        e.input.focused = true
+        choose(mut e,.Keys,"resume")
+        assert at(e,.Playing) && kept(e.desk).chapter == "second" && kept(e.desk).checkpoint.is_empty()
+        // The next start goes there from the title, and the title is still the first hall.
+        let next = evening(e.desk)?
+        next.app.game.flow.chapters = e.app.game.flow.chapters.clone()
+        choose(mut next,.Keys,"continue")
+        frames(mut next,90)
+        assert at(next,.Playing) && next.app.game.flow.here == 1
+        // From the last one the credits run, and after them there is nothing to continue.
+        next.app.game.now.phase = .Won
+        frames(mut next,370)
+        assert at(next,.Credits) && saves_read(e.desk) is .Empty
+        next.input.set(.Down,true)
+        frames(mut next,60*12)
+        next.input.set(.Down,false)
+        frames(mut next,60)
+        assert at(next,.Title) && next.app.game.flow.here == 0 && next.app.game.flow.menu.rows[0].id == "new" && next.app.game.now.phase == .Playing
+    }
+}
+
+priv fn fumble(mut input: vena.Input, n: u64) {
+    let keys = [vena.Key.Return,.Escape,.Down,.Up,.Left,.Right,.Space,.MouseLeft,.C,.R,.W,.E,.Backspace]
+    let pads = [vena.PadButton.South,.East,.Start,.Back,.DpadDown,.DpadUp,.DpadRight,.West]
+    match n%8 {
+        0 | 1 | 2 => input.set(keys[(n/8)%keys.len()],n%128 < 64),
+        3 | 4 => { input.pad.set(pads[(n/8)%pads.len()],n%128 < 64); input.device = .Gamepad },
+        5 => { input.x = (n/8%100).to_f32()/100.0; input.y = (n/800%100).to_f32()/100.0 },
+        6 => if n%7 == 0 { input.focused = !input.focused; input.release_all() },
+        _ => if n%5 == 0 { input.pad.connected = !input.pad.connected },
+    }
+}
+
+/// A known place, with a menu wherever nothing else leads on.
+priv fn on_the_map(e: Evening) -> bool {
+    let f: view Flow = e.app.game.flow
+    (PLACES.any { p => p == (f.stage,f.page) }) && e.app.world.hold == (f.stage != .Playing)
+        && f.menu.open == !(f.stage is .Playing | .Travelling && f.page == .None)
+}
+
+priv fn three_hands(dt: f64) needs { std.sys.Fs, std.sys.Env, vena.Platform } fails { vena.EngineError } {
+    let state: u64 = 20270101
+    let e = evening(Desk {})?
+    let stages: Vec<VigilStage> = []
+    for _i in 0..2500 {
+        for _k in 0..2 {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            fumble(mut e.input,state >> 33)
+        }
+        frame(mut e,dt)
+        if !stages.contains(e.app.game.flow.stage) { stages.push(e.app.game.flow.stage) }
+        assert on_the_map(e)
+        // Somebody quit. The next one sits down.
+        e.app.world.exit_requested = false
+    }
+    assert stages.len() >= 3
+    // From wherever that led, a controller gets back into the game.
+    e.input = vena.Input.new()
+    for _i in 0..12 {
+        if at(e,.Playing) { break }
+        let out = e.app.game.flow.page is .Settings | .Reading
+        hit(mut e,.Pad(if out { .East } else { .South }))
+        frames(mut e,60)
+    }
+    assert at(e,.Playing)
+}
+
+test "nothing that three hands do at once, at any frame rate, ends without a way on" {
+    provide { std.sys.Host, vena.Platform } { for rate in [30.0f64,60.0,144.0] { three_hands(1.0/rate)? } }
+}
+
+test "a window without a game still says what is wrong and lets the player choose" {
+    let app = halt_app()
+    for (key,leaves) in [(vena.Key.Escape,false),(.Return,true)] {
+        let input = vena.Input.new()
+        input.set(key,true)
+        app.step(TICK,input)
+        assert app.world.exit_requested == leaves && app.game.again == leaves
+    }
+    let quit = halt_app()
+    for b in [vena.PadButton.DpadDown,.South] {
+        let input = vena.Input.new()
+        input.pad.set(b,true)
+        quit.step(TICK,input)
+    }
+    assert quit.world.exit_requested && !quit.game.again
+}
+
+test "the first run teaches every control by its use, on the device in hand" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        for device in [vena.InputDevice.Keyboard,.Gamepad] {
+            let app = game("$LEVELS/$LEVEL",true)?
+            let said: Vec<str> = []
+            while app.game.now.phase != .Won && app.game.now.ticks < 6000 {
+                app.step(TICK)
+                let (key,text) = advice(app.world,app.game,device)
+                let line = "$key: $text"
+                if !key.is_empty() && !said.contains(line) { said.push(line) }
+            }
+            let look = labels(app.game.actions,device).look
+            for (k,text) in [("use","Light the lamp"),("jump","Jump"),("use","Pull the lever"),
+                ("aim","Hold to aim"),("attack","Cast"),("attack","Swing"),("use","Light the fire")] {
+                assert said.contains("${app.game.actions.label(k,device)}: $text")
+            }
+            assert said[0] == "$look: Look around"
+            // The autopilot runs before anybody has to tell it, and keeps out of sight.
+            let still = game("$LEVELS/$LEVEL",false)?
+            hold(mut still,[],2)
+            still.game.now.looked = 1.0
+            assert advice(still.world,still.game,device) == (still.game.actions.label("move",device),"Run")
+            // Behind a guard that has not noticed anything.
+            let (player,guard) = (still.game.now.player.body,still.game.now.guard.body)
+            still.game.now.raised = .Some(0)
+            still.game.now.foe.posts = [v(6.0,HIP,5.0)]
+            put_at(mut still,guard,v(6.0,0.0,5.0),0.0)
+            put_at(mut still,player,v(6.0,0.0,16.0),0.0)
+            hold(mut still,[.W],12)
+            assert still.game.now.foe.state == .Patrol && advice(still.world,still.game,device) == (still.game.actions.label("walk",device),"Hold to walk quietly")
+            hold(mut still,[.W,.Shift],20)
+            assert advice(still.world,still.game,device).1 != "Hold to walk quietly"
+        }
+    }
+}

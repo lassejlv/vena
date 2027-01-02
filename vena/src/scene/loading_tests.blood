@@ -1,0 +1,443 @@
+namespace vena
+
+priv fn load_tile(shade: u8) -> Vec<u8> { png_bgra(8,8,Vec.filled(256,shade)) }
+
+/// Two levels that share nothing, and some that cannot open.
+priv fn write_loads(at: str) needs { std.sys.Fs } fails { EngineError, std.sys.IoError, std.Malformed } {
+    std.sys.Fs.make_dir_all(at)?
+    for i in 0u64..6 { std.sys.Fs.write_atomic("$at/tile$i.png",load_tile((40*i+5).to_u8()))? }
+    for (name,first) in [("ruin",0u64),("cistern",3u64)] {
+        let doc = Scene {id:name.clone(),name:name.clone(),
+            meshes:[SceneMesh {id:"cube",primitive:"box"}],
+            materials:[
+                SceneMaterial {id:"wall",texture:"tile$first.png",normal_texture:"tile${first+1}.png"},
+                SceneMaterial {id:"floor",texture:"tile${first+2}.png",surface_texture:"tile${first+1}.png"},
+            ],
+            objects:[
+                SceneObject {id:"spawn",position:v3(first.to_f32(),1.0,0.0)},
+                SceneObject {id:"wall",mesh:"cube",material:"wall",body:.Some(SceneBody {})},
+                SceneObject {id:"floor",mesh:"cube",material:"floor",parent:"spawn"},
+            ]}
+        doc.save("$at/$name.level.json")?
+    }
+    let text = std.sys.Fs.read_text("$at/ruin.level.json")?
+    std.sys.Fs.write_atomic("$at/cut.level.json",text[..text.len()/2])?
+    std.sys.Fs.write_atomic("$at/lost.level.json",std.text.replace(text,"tile1.png","nowhere.png"))?
+    std.sys.Fs.write_atomic("$at/noise.png",[1,2,3])?
+    std.sys.Fs.write_atomic("$at/noise.level.json",std.text.replace(text,"tile2.png","noise.png"))?
+    std.sys.Fs.write_atomic("$at/empty.level.json",std.text.replace(text,"\"spawn\"","\"other\""))?
+}
+
+priv fn load_rules(doc: Scene) -> Option<EngineError> {
+    if doc.find("spawn") is .None { return .Some(EngineError {message:"spawn · id: required"}) }
+    .None
+}
+
+priv const LOAD_BAD: [str; 5] = ["cut","lost","noise","empty","absent"]
+
+/// What a level leaves in the world, whichever way it came in.
+@derive(Eq, Show)
+priv struct LoadPrint { id: str, entities: u64, bodies: u64, meshes: u64, materials: u64, shades: Vec<u8>, tangents: u64, watched: u64, path: str }
+
+priv fn load_print(w: World) -> LoadPrint {
+    let shades: Vec<u8> = []
+    for t in w.assets.bank.textures { shades.push(t.rgba[0]) }
+    let tangents: u64 = 0
+    for m in w.assets.bank.meshes { tangents += m.tangents.len() }
+    LoadPrint {
+        id:if w.scene_doc() is .Some(doc) { doc.id.clone() } else { "" },entities:w.len(),bodies:w.physics.bodies.len(),
+        meshes:w.assets.mesh_count(),materials:w.assets.material_count(),shades:move shades,tangents,watched:w.scene.files.watched.len(),path:w.scene_path(),
+    }
+}
+
+priv fn load_world(at: str) -> World needs { std.sys.Fs } fails { EngineError } {
+    let w = World.new()
+    w.load_scene("$at/ruin.level.json",load_rules)?
+    w
+}
+
+test "a level loads beside the game and the player walks into it with everything it carries" {
+    provide { std.sys.MemFs } {
+        write_loads("levels")?
+        let w = load_world("levels")?
+        let mine = w.assets.add_mesh(cuboid(splat(1.0)))
+        let paint = w.assets.add_material(Material {})
+        let player = w.spawn(Transform {translation:v3(1.0,2.0,3.0)})
+        assert w.add_body(player,Body {motion:.Dynamic,velocity:v3(0.0,0.0,4.0)})
+        let staff = w.spawn_mesh(mine,paint)
+        assert w.set_parent(staff,player)
+        let .Some(wall) = w.scene_entity("wall") else { assert false; return }
+        let .Some(old) = w.renderables.get(wall) else { assert false; return }
+        assert w.loading() is .None && !w.finish_load()
+        w.begin_load("levels/cistern.level.json")
+        assert w.loading() is .Some(start) && start == 0.0
+        assert !w.finish_load() && w.alive(wall)
+        w.poll_load(load_rules)
+        assert w.loading() is .Some(whole) && whole == 1.0
+        // Nothing of the old level has moved until the game says so.
+        assert w.alive(wall) && w.assets.has_mesh(old.mesh) && w.scene_path() == "levels/ruin.level.json"
+        assert w.finish_load() && w.loading() is .None && !w.finish_load()
+        assert !w.alive(wall) && !w.assets.has_mesh(old.mesh) && !w.assets.has_material(old.material)
+        assert w.alive(player) && w.parent(staff) == .Some(player) && w.assets.has_mesh(mine)
+        assert w.transforms.get(player) is .Some(at) && at.translation == v3(1.0,2.0,3.0)
+        assert w.physics.bodies.get(player) is .Some(b) && b.velocity.z == 4.0
+        let fresh = World.new()
+        fresh.load_scene("levels/cistern.level.json",load_rules)?
+        w.despawn(staff)
+        w.despawn(player)
+        let print = load_print(w)
+        print.meshes -= 1
+        print.materials -= 1
+        assert print == load_print(fresh) && print.tangents > 0
+    }
+}
+
+test "a refused load says the same as load_scene and leaves the level alone" {
+    provide { std.sys.MemFs } {
+        write_loads("levels")?
+        for name in LOAD_BAD {
+            let path = "levels/$name.level.json"
+            let w = load_world("levels")?
+            let before = load_print(w)
+            let revision = w.scene_revision()
+            w.begin_load(path)
+            w.poll_load(load_rules)
+            assert w.loading() is .None && !w.finish_load()
+            let other = load_world("levels")?
+            assert (try other.load_scene(path,load_rules)) is .Err(e) && e.message == w.scene_problem()
+            assert load_print(w) == before && w.scene_revision() == revision
+            w.begin_load("levels/cistern.level.json")
+            w.poll_load(load_rules)
+            assert w.finish_load() && w.scene_problem().is_empty()
+        }
+    }
+}
+
+test "a load can be cancelled and replaced at every step" {
+    provide { std.sys.MemFs } {
+        write_loads("levels")?
+        let w = load_world("levels")?
+        w.begin_load("levels/cistern.level.json")
+        w.cancel_load()
+        w.poll_load(load_rules)
+        assert w.loading() is .None && !w.finish_load()
+        w.begin_load("levels/cistern.level.json")
+        w.poll_load(load_rules)
+        w.cancel_load()
+        assert !w.finish_load() && w.scene.load.level is .None
+        w.begin_load("levels/cut.level.json")
+        w.begin_load("levels/cistern.level.json")
+        w.poll_load(load_rules)
+        // The same file again is the same load.
+        w.begin_load("levels/cistern.level.json")
+        assert w.loading() == .Some(1.0)
+        w.load_scene("levels/ruin.level.json",load_rules)?
+        assert w.loading() is .None && !w.finish_load()
+    }
+}
+
+// Ticks in the life of a traveller: it walks, asks for the next level on tick 20
+// and opens it when it can.
+priv struct LoadTrip { body: Entity, wait: bool, opened: u64 = 0, sum: f32 = 0.0 }
+
+priv fn load_trip_tick(mut w: World, mut g: LoadTrip, frame: Frame) {
+    if frame.time.tick == 20 { w.begin_load("levels/cistern.level.json") }
+    if w.finish_load(g.wait) { g.opened = frame.time.tick }
+    let step = frame.input.dx+0.01
+    let _ = w.transforms.edit(g.body) { t => t.translation.x += step }
+    if w.scene_doc() is .Some(doc) { g.sum += doc.objects[0].position.x*step }
+}
+
+priv fn load_trip(wait: bool) -> App<LoadTrip> needs { std.sys.Fs } fails { EngineError } {
+    let w = load_world("levels")?
+    let app = App.new(LoadTrip {body:w.spawn(),wait})
+    app.world = move w
+    app.add_system(.FixedUpdate,load_trip_tick)
+    app
+}
+
+priv fn load_trip_x(a: App<LoadTrip>) -> f32 { if a.world.transforms.get(a.game.body) is .Some(t) { t.translation.x } else { 0.0 } }
+
+test "waiting for a level takes the same ticks at every frame rate and on a slow disk" {
+    provide { std.sys.MemFs } {
+        write_loads("levels")?
+        for (rate,slow) in [(30.0f64,0u64),(60.0,0),(144.0,0),(60.0,45),(144.0,200),(30.0,7)] {
+            let app = load_trip(true)?
+            let waited: u64 = 0
+            while app.tick < 90 {
+                // A disk that takes `slow` frames to answer.
+                if app.world.loading() is .Some(_) { waited += 1 }
+                if waited > slow { app.world.poll_load(load_rules) }
+                app.step(1.0/rate)
+            }
+            assert app.game.opened == 21 && app.dropped_ticks == 0
+        }
+    }
+}
+
+test "a replay opens a level on the tick of the recording however fast it loads" {
+    provide { std.sys.MemFs } {
+        write_loads("levels")?
+        for wait in [false,true] {
+            let app = load_trip(wait)?
+            app.record()?
+            let input = Input {}
+            for i in 0..150 {
+                input.dx = (i%7).to_f32()*0.013
+                if i > 47 { app.world.poll_load(load_rules) }
+                app.step(1.0/60.0,input)
+            }
+            let taken = Replay.decode(app.stop_recording()?.encode())?
+            assert app.game.opened > 20 && taken.swaps.len() == 1 && taken.swaps[0].tick == app.game.opened
+            for frames in [[0.0333f64,0.0333],[0.0166,0.0166],[0.0069,0.0069],[0.004,0.07]] {
+                let again = load_trip(wait)?
+                again.replay_levels(taken,load_rules,frames)?
+                assert again.game.opened == app.game.opened && again.tick == app.tick
+                assert std.f32.to_bits(again.game.sum) == std.f32.to_bits(app.game.sum)
+                assert std.f32.to_bits(load_trip_x(again)) == std.f32.to_bits(load_trip_x(app))
+            }
+            let bare = load_trip(wait)?
+            assert (try bare.replay(taken,[0.0166])) is .Err(e) && e.message.contains("replay_levels")
+            // The second level is checked like the first.
+            let doc = Scene.load("levels/cistern.level.json")?
+            doc.objects[0].position.x = 9.0
+            doc.save("levels/cistern.level.json")?
+            let other = load_trip(wait)?
+            assert (try other.replay_levels(taken,load_rules,[0.0166])) is .Err(e) && e.message.contains("cistern")
+            std.sys.Fs.remove("levels/cistern.level.json")?
+            let gone = load_trip(wait)?
+            assert (try gone.replay_levels(taken,load_rules,[0.0166])) is .Err(e) && e.message.contains("could not be loaded")
+            write_loads("levels")?
+        }
+    }
+}
+
+// What a host with a worker does between two frames, without the keys.
+priv fn load_turn(mut w: World, desk: LoadDesk, now: u64) needs { std.sys.Fs } {
+    level_frame(mut w,load_rules,desk,Input.new(),false,now)
+}
+
+priv fn load_pause(ns: u64) {
+    let end = std.perf.now_ns()+ns
+    while std.perf.now_ns() < end {}
+}
+
+test "a worker gives the same level and the same refusals as the main thread" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let at = dir.path()
+        write_loads(at)?
+        let desk = open_desk(2)
+        defer close_desk(move desk)
+        assert desk.worker is .Some(_)
+        for name in ["cistern","ruin"] {
+            let path = "$at/$name.level.json"
+            let w = load_world(at)?
+            w.begin_load(path)
+            let last: f32 = 0.0
+            while w.loading() is .Some(part) && part < 1.0 {
+                assert part >= last
+                last = part
+                load_turn(mut w,desk,0)
+            }
+            assert w.finish_load()
+            let fresh = World.new()
+            fresh.load_scene(path,load_rules)?
+            assert load_print(w) == load_print(fresh)
+        }
+        for name in LOAD_BAD {
+            let path = "$at/$name.level.json"
+            let w = load_world(at)?
+            w.begin_load(path)
+            while w.loading() is .Some(_) { load_turn(mut w,desk,0) }
+            let other = load_world(at)?
+            assert (try other.load_scene(path,load_rules)) is .Err(e) && e.message == w.scene_problem()
+        }
+    }
+}
+
+test "many random loads, cancels, edits and swaps never mix two levels up" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        // As the engine writes it, also on Windows.
+        let at = forward_slashes(dir.path())
+        write_loads(at)?
+        let random = std.tape.fresh(20270101)
+        let desk = open_desk(2)
+        defer close_desk(move desk)
+        let w = load_world(at)?
+        let player = w.spawn()
+        let (here,next) = ("ruin","")
+        let (swaps,dropped): (u64,u64) = (0,0)
+        let i: u64 = 0
+        // A sanitizer makes the loads slow, not the turns.
+        while i < 3000 || ((swaps < 30 || dropped < 30) && i < 1000000) {
+            i += 1
+            match random.pick(12) {
+                0 | 1 => {
+                    next = ["ruin","cistern"][random.pick(2)].clone()
+                    w.begin_load("$at/$next.level.json")
+                },
+                2 => {
+                    next = ""
+                    w.begin_load("$at/${LOAD_BAD[random.pick(5)]}.level.json")
+                },
+                3 => {
+                    if w.loading() is .Some(_) { dropped += 1 }
+                    next = ""
+                    w.cancel_load()
+                },
+                4 => if random.pick(4) == 0 {
+                    next = ""
+                    w.load_scene("$at/ruin.level.json",load_rules)?
+                    here = "ruin"
+                },
+                5 => if w.loading() is .None {
+                    let x = random.pick(50).to_f32()
+                    let _ = try w.edit_scene(load_rules) { doc => doc.objects[1].position.x = x }
+                },
+                _ => {},
+            }
+            load_turn(mut w,desk,i*POLL_NS)
+            if random.pick(3) == 0 { load_pause(random.pick(300000)) }
+            if w.finish_load() {
+                assert !next.is_empty()
+                here = next.clone()
+                next = ""
+                swaps += 1
+            }
+            let .Some(doc) = w.scene_doc() else { assert false; return }
+            let first: u8 = if here == "ruin" { 5 } else { 125 }
+            assert doc.id == here && w.scene_path() == "$at/$here.level.json" && w.alive(player) && w.len() == 4
+            assert w.assets.bank.textures.len() == 3 && w.assets.bank.textures[0].rgba[0] == first
+            if w.scene_entity("wall") is .Some(e) && w.renderables.get(e) is .Some(r) { assert w.assets.has_mesh(r.mesh) && w.assets.has_material(r.material) }
+        }
+        assert swaps > 20 && dropped > 20
+        leave_desk(mut w)
+        assert w.scene.load.level is .None && w.scene.load.retired.is_empty()
+    }
+}
+
+test "the worker notices a changed file, and an edit in the meantime is not lost" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let at = dir.path()
+        write_loads(at)?
+        let desk = open_desk(0)
+        defer close_desk(move desk)
+        let w = load_world(at)?
+        let player = w.spawn()
+        let .Some(wall) = w.scene_entity("wall") else { assert false; return }
+        let now = POLL_NS
+        // A map that was not watched before.
+        std.sys.Fs.write_atomic("$at/tile1.png",load_tile(200))?
+        while w.assets.bank.textures[1].rgba[0] != 200 {
+            now += POLL_NS
+            load_turn(mut w,desk,now)
+        }
+        assert w.alive(player) && w.scene_entity("wall") == .Some(wall) && w.scene_problem().is_empty()
+        std.sys.Fs.write_atomic("$at/tile1.png",[9])?
+        while w.scene_problem().is_empty() {
+            now += POLL_NS
+            load_turn(mut w,desk,now)
+        }
+        assert w.scene_problem().contains("PNG") && w.assets.bank.textures[1].rgba[0] == 200
+        std.sys.Fs.write_atomic("$at/tile1.png",load_tile(90))?
+        // Slow frames give the worker time to see an order before the next one begins.
+        for shade in 91u64..120 {
+            std.sys.Fs.write_atomic("$at/tile1.png",load_tile(shade.to_u8()))?
+            let turns: u64 = 0
+            while w.assets.bank.textures[1].rgba[0] != shade.to_u8() {
+                now += POLL_NS
+                load_turn(mut w,desk,now)
+                load_pause(200000)
+                turns += 1
+                assert turns < 5000
+            }
+        }
+        std.sys.Fs.write_atomic("$at/tile1.png",load_tile(90))?
+        // Edit the level at the very moment that the worker reads the texture.
+        while load_kind(w) is .None {
+            now += POLL_NS
+            load_turn(mut w,desk,now)
+        }
+        w.edit_scene(load_rules) { doc => doc.objects[1].position.x = 7.0 }?
+        while w.assets.bank.textures[1].rgba[0] != 90 {
+            now += POLL_NS
+            load_turn(mut w,desk,now)
+        }
+        assert w.scene_problem().is_empty() && w.scene_unsaved()
+        assert w.scene_doc() is .Some(doc) && doc.objects[1].position.x == 7.0
+        w.save_scene()?
+        assert Scene.load("$at/ruin.level.json")?.objects[1].position.x == 7.0
+        for _i in 0..60 {
+            now += POLL_NS
+            load_turn(mut w,desk,now)
+        }
+        assert !w.scene_unsaved() && !w.scene_conflict() && w.scene_problem().is_empty()
+    }
+}
+
+test "a game that is held still loads, and its own part between two frames opens the level" {
+    provide { std.sys.MemFs } {
+        write_loads("levels")?
+        let app = load_trip(false)?
+        for _i in 0..10 { app.step(1.0/60.0) }
+        let (tick,x) = (app.tick,load_trip_x(app))
+        app.world.hold = true
+        app.world.begin_load("levels/cistern.level.json")
+        let frames: u64 = 0
+        while app.world.scene_path() != "levels/cistern.level.json" {
+            assert frames < 5
+            app.world.poll_load(load_rules)
+            if app.world.loading() == .Some(1.0) { assert app.world.finish_load() }
+            app.step(1.0/60.0)
+            frames += 1
+        }
+        assert app.tick == tick && load_trip_x(app) == x && app.game.opened == 0
+        app.world.hold = false
+        for _i in 0..3 { app.step(1.0/60.0) }
+        assert app.tick > tick
+    }
+}
+
+priv fn load_and_save(mut w: World, at: str, desk: LoadDesk, line: SaveLine, slot: SaveSlot) needs { std.sys.Fs } {
+    let opened: u64 = 0
+    let i: u64 = 0
+    // By the clock, since some disks take longer over a save than others.
+    let limit = std.perf.now_ns()+60000000000
+    while std.perf.now_ns() < limit {
+        i += 1
+        if i%50 == 0 { w.saves.put(slot,1,"turn $i",at) }
+        w.begin_load(if opened%2 == 0 { "$at/cistern.level.json" } else { "$at/ruin.level.json" })
+        load_turn(mut w,desk,i)
+        save_turn(mut w.saves,line)
+        if w.finish_load() { opened += 1 }
+        if opened >= 12 && w.saves.stored >= 12 { break }
+    }
+    w.saves.put(slot,1,"the last one")
+    assert opened >= 12 && w.saves.stored >= 12 && w.saves.problem.is_empty()
+}
+
+test "one loop loads levels and saves beside the game, and the last save is there at the end" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let at = dir.path()
+        write_loads(at)?
+        let folder = "$at/saves"
+        let slot = SaveSlot.at(folder,"one")?
+        let w = load_world(at)?
+        let desk = open_desk(1)
+        let line = open_save_line(folder)
+        load_and_save(mut w,at,desk,line,slot)
+        let last = close_save_line(move line)
+        close_desk(move desk)
+        leave_desk(mut w)
+        save_rest(mut w.saves,last)
+        assert slot.read(1,{ _version, _body => .None }) == SaveResult.Loaded("the last one")
+    }
+}

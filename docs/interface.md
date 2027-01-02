@@ -86,6 +86,9 @@ game.menu.draw(mut world.hud, game.actions, screen, frame.input.device)
 - A pointer that rests does not take the focus back from the keys.
 - A binding waits for the next key or button. If another row has it, the two swap. If an action that is not in the menu has it, or it is reserved, the menu says so and keeps waiting. Esc and the controller's Menu button always cancel.
 - `changed` stays true until the game has saved and sets it back.
+- `menu.body` is a sentence or two under the title, for a question or for something that went wrong. `MenuRow.danger` marks a row that throws something away, in red. `menu.width` makes a short list narrower, and `menu.resets = false` leaves Reset out.
+- `menu.place` is `.Middle` on a panel, `.Left` with a large title and no panel, or `.Corner` with the rows alone. The last two stand on the picture, so darken it behind them with `hud.fade`.
+- `menu.closes = false` takes away Close, for a title screen that only its rows lead away from.
 - Long labels wrap, long lists scroll, and text that would not fit at the chosen size gets a little smaller.
 - `menu.words` holds the menu's own words. In the sentences `$` stands for a name. The names of keys are English.
 - The layout follows from the tick's own input, so a recording that uses a menu plays back the same. Don't pass `tick` a text size that differs between two runs.
@@ -124,3 +127,26 @@ shake = 50
 ```
 
 What the text leaves out stays as it is. Names it does not know are skipped and returned. A mistake fails with its line, and nothing changes.
+
+## Screens around a game
+
+A title, a pause or credits are not part of the simulation. `World.hold` stops the fixed ticks and leaves `Update` and `PostUpdate` running, so a menu can be drawn over a living picture. Nothing that is pressed during a hold reaches a tick, and neither does the press that ends it. A recording has no trace of a hold, and plays back the same without one.
+
+`vena.run_game` takes a part of the game's own between the frames. It is called after the input came in and before `App.step`, and may use files and clocks.
+
+```blood
+vena.run_game(mut app, rules, title: "Vigil") { a, input => screens(mut a, input, std.perf.now_ns()) }?
+```
+
+`Menu.tick` counts in ticks, so give it 60 a second there as well. Without `level_keys`, `run_game` also keeps the engine's card about a broken level away, because a player cannot mend one.
+
+[Vigil](../examples/vigil/src/flow.blood) has its screens in one place:
+
+| File | What it holds |
+|---|---|
+| `flow.blood` | The stages and every step between them, as a function from what happened to what to do. No files, no world |
+| `evening.blood` | What happens between two frames: menus, files, the trip to another level |
+| `title.blood`, `pause.blood`, `credits.blood`, `travel.blood`, `halt.blood` | What each screen says and how it looks |
+| `showing.blood` | `--screen NAME --snapshot FILE` draws any of them for a look |
+
+`flow_tests.blood` has the table of every stage and everything that can happen in it. `vigil --pilot` plays by itself and leaves the screens to you.

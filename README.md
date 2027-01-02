@@ -1,8 +1,8 @@
 # Vena
 
-Vena is a code-first 3D game engine in **Blood 0.0.26**. It runs natively on macOS, Windows, and Linux. It includes a typed ECS, a pure Blood rigid-body solver, a walking character with a follow camera, blended animation with foot placement, melee and ranged combat, navigation, controller support, input replays, a renderer with shadows, reflections and particles, a sound mixer with places and buses, a settings menu with subtitles, two GPU backends, three playable games, and a starter you can turn into your own game.
+Vena is a code-first 3D game engine in **Blood 0.0.26**. It runs natively on macOS, Windows, and Linux. It includes a typed ECS, a pure Blood rigid-body solver, a walking character with a follow camera, blended animation with foot placement, melee and ranged combat, navigation, controller support, input replays, levels that load and saves that are written beside the game, a renderer with shadows, reflections and particles, a sound mixer with places and buses, a settings menu with subtitles, two GPU backends, three playable games, one of them with a beginning and an end, and a starter you can turn into your own game.
 
-[Roadmap](ROADMAP.md) · [Desktop setup](docs/desktop.md) · [Game programming](docs/guide.md) · [Levels](docs/levels.md) · [Input](docs/input.md) · [Characters](docs/character.md) · [Cameras](docs/camera.md) · [Animation](docs/animation.md) · [Limbs](docs/limbs.md) · [Combat](docs/combat.md) · [Navigation](docs/navigation.md) · [Physics](docs/physics.md) · [Replays](docs/replay.md) · [Rendering](docs/rendering.md) · [Effects](docs/effects.md) · [Sound](docs/sound.md) · [Text](docs/text.md) · [Interface](docs/interface.md) · [Benchmarks and review](docs/performance.md)(docs/performance.md)
+[Roadmap](ROADMAP.md) · [Desktop setup](docs/desktop.md) · [Game programming](docs/guide.md) · [Levels](docs/levels.md) · [Saving](docs/saving.md) · [Input](docs/input.md) · [Characters](docs/character.md) · [Cameras](docs/camera.md) · [Animation](docs/animation.md) · [Limbs](docs/limbs.md) · [Combat](docs/combat.md) · [Navigation](docs/navigation.md) · [Physics](docs/physics.md) · [Replays](docs/replay.md) · [Rendering](docs/rendering.md) · [Effects](docs/effects.md) · [Sound](docs/sound.md) · [Text](docs/text.md) · [Interface](docs/interface.md) · [Benchmarks and review](docs/performance.md)(docs/performance.md)
 
 ![A fast sphere knocks crates out of a wall in Vena Lab](docs/impact.png)
 
@@ -83,10 +83,12 @@ Escape quits. In the controls screen, Mouse look can be set to dragging with a b
 
 ```sh
 blood run vigil.main --release
-blood run vigil.main --release -- --demo   # watch the autopilot
+blood run vigil.main --release -- --pilot   # the autopilot plays, you watch
 ```
 
-You start in a dark undercroft. Light its lamp to lift the grille, and climb out into the ruin. There waits one guard. You have a staff and a lever. Get past the guard and light the brazier in the far court. The lever raises one gate and drops the other, so the guard has to go round. Lanterns heal you and are where you come back.
+A short game with a beginning and an end. The fires that kept the dark away have gone out, and you climb to light them again: out of the **Ruin**, through the flooded **Cistern**, up to the **Crown**, where someone keeps the great beacon dark. It is built for about 15 minutes the first time.
+
+Your place is kept at every lantern, so you can quit and continue later.
 
 | Action | Keyboard and mouse | Controller |
 |---|---|---|
@@ -95,15 +97,13 @@ You start in a dark undercroft. Light its lamp to lift the grille, and climb out
 | Jump | Space | A or Cross |
 | Swing the staff | Left click | Right trigger |
 | Aim, then cast | Hold right click, then left click | Hold left trigger, then right trigger |
-| Use the lamp, the lever or the brazier | E | X or Square |
-| Start again | R | View |
-| Settings and controls | C | Menu |
+| Use a lamp, a lever or a fire | E | X or Square |
+| Pause, settings, controls, save and quit | Escape | Menu |
+| Back to the last lantern | R, which asks first | View |
 
-The settings have volumes, subtitles, sound captions, text size, quality and camera shake. The game can be finished with the sound off: the guard's lines are subtitles, and what you would only hear is a caption with a direction.
+The guards stop hits from the front while they hunt. Wait for the blow and strike after it. When one says "Get back!", step back. When it says "Step aside!", step aside. In the Cistern it is better not to be seen at all. Everything that is said, and every sound that matters, is also on the screen.
 
-The guard stops hits from the front while it hunts. Wait for its blow. When the maul goes out to the side and it says "Get back!", step back. When it goes up and it says "Step aside!", step aside. Then it stands open.
-
-The ruin is a [level file](examples/vigil/assets/levels/vigil) that you can edit while you play. The two characters are [built from Python](assets/rigs) by Blender.
+Want to see how somebody new gets on? There is a [playtest kit](docs/playtest.md). How the game is built is in its [plan](examples/vigil/PLAN.md). To edit a level while you play, start with `-- --level FILE`.
 
 ## Explore the renderer
 
@@ -128,7 +128,7 @@ The [Blender scene](assets/Beacon.blend) and [runtime GLB](assets/beacon.glb) ar
 | `make build` | Build the viewer, Relay, Trail, Vigil and the lab |
 | `make apps` | Package macOS apps or Linux executables |
 | `make smoke` | Capture 28 frames, play the recorded runs of Trail and Vigil, measure lights and motion against known answers, verify the game and physics runs and cycle levels 100 times |
-| `make review` | Draw the camera paths of four programs, and Vigil's at each quality, and compare them with the stored frames |
+| `make review` | Draw the camera paths of four programs, Vigil's Ruin at each quality, and Vigil's screens, and compare them with the stored frames |
 | `make shaders` | Check every shader for Vulkan and Metal. `make test` does it too where the [shader tools](docs/rendering.md#shaders) are installed |
 | `make bench` | Measure CPU physics, render extraction and offscreen graphics |
 | `blood run lab.main --release -- --verify` | Exercise four physics scenes without a GPU or a window |
@@ -151,8 +151,8 @@ On Windows, use [scripts/windows.ps1](scripts/windows.ps1). The [desktop guide](
 | [examples/lab](examples/lab) | Interactive physics stations and headless replays |
 | [examples/relay](examples/relay) | Complete arcade hover racer |
 | [examples/trail](examples/trail) | Third-person traversal course with a recorded route |
-| [examples/vigil](examples/vigil) | An undercroft and a fight with one guard in a ruin, with a recorded run |
-| [assets/rigs](assets/rigs) | Sources of the two characters |
+| [examples/vigil](examples/vigil) | A whole short game: title, three chapters, a last encounter and credits, with a recorded run of each chapter |
+| [assets/rigs](assets/rigs) | Sources of the three characters |
 | [games/starter](games/starter) | Small platform level used by the generator |
 
-Vena is early. Systems run serially, levels load on the main thread, and the asset importer covers a glTF subset. The [roadmap](ROADMAP.md) lists what comes next.
+Vena is early. Systems run serially, and the asset importer covers a glTF subset. The [roadmap](ROADMAP.md) lists what comes next.

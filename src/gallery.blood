@@ -1,7 +1,7 @@
 namespace gallery
 
 @derive(Copy, Eq, Show)
-priv enum Scene { Cube, Wave, Model, Surfaces, Vault, Court, Effects, Compare, Rooms, Moving }
+priv enum Scene { Cube, Wave, Model, Surfaces, Vault, Court, Effects, Compare, Rooms, Moving, Panels }
 @derive(Copy, Eq)
 priv enum Mode { Window, Snapshot, Film, Check, Cpu, Gpu, Lights, Help }
 
@@ -40,7 +40,7 @@ priv struct Usage { message: str }
 
 priv fn help() -> str {
     r#"Vena | native Metal examples
-  blood run -- [--scene beacon|cube|wave|surfaces|vault|court|effects|compare|rooms|moving] [--count N]
+  blood run -- [--scene beacon|cube|wave|surfaces|vault|court|effects|compare|rooms|moving|panels] [--count N]
   --model FILE       View a binary glTF model and play a clip (--clip N)
   --snapshot FILE    Render a PNG without opening a window
   --time SECONDS     Initial scene time
@@ -109,7 +109,7 @@ priv fn options(args: [str]) -> Config fails { Usage } {
                 i += 1
                 match flag {
                     "--scene" => c.scene = match arg {
-                        "beacon" => .Model, "cube" => .Cube, "wave" => .Wave, "surfaces" => .Surfaces, "vault" => .Vault, "court" => .Court, "effects" => .Effects, "compare" => .Compare, "rooms" => .Rooms, "moving" => .Moving,
+                        "beacon" => .Model, "cube" => .Cube, "wave" => .Wave, "surfaces" => .Surfaces, "vault" => .Vault, "court" => .Court, "effects" => .Effects, "compare" => .Compare, "rooms" => .Rooms, "moving" => .Moving, "panels" => .Panels,
                         _ => fail Usage { message: "Unknown scene '$arg'" },
                     },
                     "--quality" => c.quality = match arg {
@@ -181,7 +181,7 @@ priv fn run(cfg: Config, film: Option<vena.Review>) -> str needs { vena.Platform
     }
     match cfg.mode {
         .Window => {
-            let name = match cfg.scene { .Cube => "Materials", .Wave => "Wave", .Model => "Model viewer", .Surfaces => "Surfaces", .Vault => "Vault", .Court => "Court", .Effects => "Effects", .Compare => "Before and after", .Rooms => "Rooms", .Moving => "Moving" }
+            let name = match cfg.scene { .Cube => "Materials", .Wave => "Wave", .Model => "Model viewer", .Surfaces => "Surfaces", .Vault => "Vault", .Court => "Court", .Effects => "Effects", .Compare => "Before and after", .Rooms => "Rooms", .Moving => "Moving", .Panels => "Panels" }
             vena.run(mut app, vena.Window {
                 title: "Vena  /  $name", width: cfg.width, height: cfg.height, graphics: samples,
                 vsync: cfg.vsync, retina: cfg.retina, frame_limit: cfg.frames,

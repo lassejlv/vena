@@ -37,7 +37,7 @@ PLIST
         cp assets/beacon.glb "$root/Resources/assets/"
     elif [ "$id" = relay ] || [ "$id" = trail ] || [ "$id" = vigil ]; then
         ditto "examples/$id/assets" "$root/Resources/assets"
-        if [ "$id" = vigil ]; then cp assets/warden.glb assets/sentry.glb "$root/Resources/assets/"; fi
+        if [ "$id" = vigil ]; then cp assets/warden.glb assets/sentry.glb assets/keeper.glb "$root/Resources/assets/"; fi
     elif [ -d "games/$name/assets" ]; then
         ditto "games/$name/assets" "$root/Resources/assets"
     fi

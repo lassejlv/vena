@@ -14,7 +14,7 @@ priv fn within(a: Area, p: vena.Vec3) -> bool {
 /// Take on the air of the area that the camera is in, over a second or so. The
 /// light from all sides is not in here: the areas of the level bring their own,
 /// and the eye gets used to it.
-priv fn breathe(mut w: vena.World, mut air: Air, c: Course, dt: f32) {
+priv fn breathe(mut w: vena.World, mut air: Air, c: Course, dt: f32, gloom: f32 = 0.0, dawn: f32 = 0.0) {
     let goal = air
     for a in c.areas { if within(a,w.camera.eye) { goal = Air { fog: a.fog, bloom: a.bloom, wind: a.wind, room: a.room, staff: a.staff } } }
     let k = if air.set { 1.0-std.f32.exp(-2.0*dt) } else { 1.0 }
@@ -22,11 +22,15 @@ priv fn breathe(mut w: vena.World, mut air: Air, c: Course, dt: f32) {
         fog: std.f32.lerp(air.fog,goal.fog,k), bloom: std.f32.lerp(air.bloom,goal.bloom,k),
         wind: std.f32.lerp(air.wind,goal.wind,k), room: std.f32.lerp(air.room,goal.room,k), staff: std.f32.lerp(air.staff,goal.staff,k), set: true,
     }
-    w.environment.ambient = c.ambient
+    // Darker while the last encounter wants it, and warmer as the morning comes.
+    w.environment.horizon = c.horizon.mul(1.0-0.80*gloom).lerp(vena.srgb(0xf0b98a),dawn)
+    w.environment.zenith = c.zenith.mul(1.0-0.80*gloom).lerp(vena.srgb(0x8797a0),0.8*dawn)
+    w.environment.ambient = std.f32.lerp(c.ambient*(1.0-0.55*gloom),0.5,dawn)
     w.environment.exposure = c.exposure
     w.environment.fog = air.fog
     w.environment.bloom = air.bloom
     w.sun = c.sun
+    w.sun.light = c.sun.light.mul(1.0-0.9*gloom).lerp(v(3.6,2.3,1.35),dawn)
 }
 
 /// A light as it is in this frame.

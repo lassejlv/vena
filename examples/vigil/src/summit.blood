@@ -1,0 +1,157 @@
+namespace vigil
+
+// The Keeper in the encounter. Its mind and body are in keeper.blood and
+// keeper_body.blood. This gives it what there is to know in each tick, and does to
+// the level and the player what it asks for.
+
+/// How a saved game names the stage that it reached.
+priv const KEEPER_DARK: str = "keeper-dark"
+priv const KEEPER_BLAZE: str = "keeper-blaze"
+/// Its chest is this much higher over its middle than a guard's. For the camera.
+priv const KEEPER_TALLER: f32 = 0.45
+
+/// Put the Keeper where the level wants it, or out of the world.
+priv fn place_keeper(mut w: vena.World, mut g: Vigil) {
+    let here = g.course.keeper is .Some(_)
+    w.set_visible(g.sentry.root,!here)
+    let .Some(b) = g.titan.clone() else { return }
+    w.set_visible(b.puppet.root,here)
+    let .Some(post) = g.course.keeper.clone() else {
+        let _ = w.transforms.edit(b.entity) { t => t.translation = NOWHERE }
+        let _ = w.physics.bodies.edit(b.entity) { x => x.active = false }
+        return
+    }
+    // Nobody is the guard here.
+    g.now.guard.begin(.Down)
+    let guard = g.first
+    let _ = w.transforms.edit(guard) { t => t.translation = v(0.0,-76.0,0.0) }
+    let _ = w.physics.bodies.edit(b.entity) { x => x.active = true }
+    b.mind = new_keeper(g.course.keeper_rounds,5,post.yaw)
+    enlist_keeper(b,w,mut g.now.combat)
+    let pose = vena.Transform { translation: v(post.at.x,post.at.y+KEEPER_HIP,post.at.z), rotation: vena.Quat.y_rotation(post.yaw) }
+    let _ = w.transforms.edit(b.entity) { t => t = pose }
+    let player = g.now.player.body
+    keeper_follow(mut b,mut w,g.mesh,player,0.0)
+    g.now.keeper = .Some(move b)
+}
+
+/// Begin with a later stage, for a saved game that had reached it.
+priv fn wake_keeper_at(mut w: vena.World, mut g: Vigil, stage: KeeperStage) {
+    let .Some(b) = g.now.keeper.clone() else { return }
+    b.mind = new_keeper(g.course.keeper_rounds,5,b.mind.yaw,stage)
+    // On the floor in front of the beacon, where the fight has room.
+    let _ = w.transforms.edit(b.entity) { t => t.translation = v(0.0,KEEPER_HIP,7.0) }
+    g.now.keeper = .Some(move b)
+}
+
+/// It has given the fire back, or there never was one.
+priv fn keeper_gone(g: Vigil) -> bool { if g.now.keeper is .Some(b) { b.mind.state == .Given } else { g.course.keeper is .None } }
+
+priv fn of_keeper(g: Vigil, e: vena.Entity) -> bool { g.now.keeper is .Some(b) && (e == b.entity || e == b.wave) }
+
+/// Everyone who is not stone.
+priv fn foes_of(g: Vigil) -> Vec<vena.Entity> {
+    let all = g.now.guards()
+    if g.now.keeper is .Some(b) { all.push(b.entity) }
+    all
+}
+
+/// A gate that comes down rests on its shoulders.
+priv fn props(w: vena.World, g: Vigil, i: u64, up: f32) -> bool {
+    g.now.keeper is .Some(b) && keeper_holds_up(b,w,KeeperGate { at: g.course.gates[i].at, half: g.course.gates[i].half, up, falls: true })
+}
+
+/// Before physics: it looks, listens and decides.
+priv fn keeper_before(w: vena.World, mut g: Vigil, dt: f32) {
+    if g.now.show is .Some(_) { return }
+    let .Some(b) = std.mem.replace(mut g.now.keeper,.None) else { return }
+    for n in g.now.noises { keeper_hear(mut b,n) }
+    let lamps = [KeeperLamp { at: x.at, lit: g.now.lit.contains(x.id) } for x in g.course.bowls]
+    let all: Vec<KeeperGate> = []
+    for i in 0..g.course.gates.len() { all.push(KeeperGate { at: g.course.gates[i].at, half: g.course.gates[i].half, up: g.now.gates[i], falls: g.now.raised != .Some(i) && g.now.gates[i] > 0.0 }) }
+    // A hand for whoever keeps falling.
+    let (plain,soft) = (KeeperBlows {},1.0-0.4*mercy(g))
+    b.blows.toll.damage = plain.toll.damage*soft
+    b.blows.snuff.damage = plain.snuff.damage*soft
+    b.blows.ring.damage = plain.ring.damage*soft
+    b.blows.gale.damage = plain.gale.damage*soft
+    let player = g.now.player.body
+    keeper_think(mut b,w,mut g.now.combat,player,g.now.player.up(),lamps,all,dt)
+    g.now.keeper = .Some(move b)
+}
+
+/// After physics: it walks, and its ring and its gale run on.
+priv fn keeper_walks(mut w: vena.World, mut g: Vigil, dt: f32) {
+    let .Some(b) = std.mem.replace(mut g.now.keeper,.None) else { return }
+    let player = g.now.player.body
+    keeper_follow(mut b,mut w,g.mesh,player,dt)
+    g.now.keeper = .Some(move b)
+}
+
+/// What the blows of this tick met.
+priv fn keeper_struck(w: vena.World, mut g: Vigil, hits: [vena.CombatHit]) {
+    let .Some(b) = std.mem.replace(mut g.now.keeper,.None) else { return }
+    keeper_meet(mut b,w,mut g.now.combat,hits)
+    g.now.keeper = .Some(move b)
+}
+
+/// At the end of the tick: fires that go out, and the fire that it gives back. The
+/// encounter is copied here, when everything in it has had its turn.
+priv fn keeper_after(w: vena.World, mut g: Vigil) {
+    let .Some(b) = g.now.keeper.clone() else { return }
+    for cue in b.cues {
+        match cue {
+            .Snuffs(n) => if n < g.course.bowls.len() { snuff(mut g,n) },
+            .Gusts => for n in 0..g.course.bowls.len() { snuff(mut g,n) },
+            .Gives => if g.now.player.up() {
+                g.mend(w)
+                g.cues.push(.Saved)
+            },
+            _ => {},
+        }
+    }
+}
+
+/// Somebody is after the player, near or far.
+priv fn opposed(g: Vigil) -> bool {
+    if g.now.keeper is .Some(b) { !keeper_beaten(b.mind) && b.mind.state != .Wait } else { g.now.guard.up() && g.now.foe.state != .Patrol }
+}
+
+/// Health of whoever the player has to do with, and whether the two have met.
+priv fn foe_health(g: Vigil) -> f32 { if g.now.keeper is .Some(b) { if keeper_beaten(b.mind) { 0.0 } else { keeper_share(b.mind) } } else { g.now.health(g.now.guard.body) } }
+priv fn foe_met(g: Vigil, his: f32) -> bool { opposed(g) || (g.now.keeper is .None && g.now.guard.up() && his < 1.0) }
+
+priv fn gloom_of(g: Vigil) -> f32 {
+    // It lifts again once the great fire burns.
+    if g.now.keeper is .Some(b) && g.now.phase != .Won { b.intent.dark } else { 0.0 }
+}
+
+/// Its flames and its light, after everything else in the picture was started anew.
+priv fn light_keeper(mut w: vena.World, mut s: Scenery, g: Vigil) {
+    let (.Some(show),.Some(b)) = (s.keeper.clone(),g.titan.clone()) else { return }
+    if g.now.keeper is .Some(here) {
+        show.start(mut w)
+        show.dress(mut w,here,0.0)
+    } else {
+        // Out of sight, with its light.
+        show.trail = .None
+        show.fire = .None
+        show.held = .None
+        show.dress(mut w,b,0.0)
+    }
+    s.keeper = .Some(move show)
+}
+
+/// What to say in the last encounter. Its own lines say what helps against each blow.
+priv fn keeper_advice(g: Vigil, b: KeeperBody, key: Labels) -> (str,str) {
+    let k: view Keeper = b.mind
+    if k.state == .Given { return ("","Light the great fire") }
+    if keeper_offers(k) { return ("","It holds the fire out") }
+    if keeper_beaten(k) || k.state is .Wait | .Rise | .Change { return ("","") }
+    if g.now.wish.aiming && k.stage == .Blaze && g.fires() == 0 { return (key.attack.clone(),"Cast at a dead fire") }
+    match k.stage {
+        .Watch => if b.ring is .Some(r) && r.shows { (key.jump.clone(),"Jump over the ring") } else { ("","") },
+        .Dark => if g.now.player.speed() > RUNS { (key.walk.clone(),"Hold to walk quietly") } else { ("","") },
+        .Blaze => if g.fires() == 0 && b.gale is .None && k.plan != .Gale { ("","It can only be hurt beside a fire. Wake one") } else { ("","") },
+    }
+}

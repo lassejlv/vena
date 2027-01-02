@@ -1,0 +1,50 @@
+namespace vigil
+
+// Numbers for a playtest: how long each stretch between two lanterns took, how
+// often the player fell there, and how soon they moved again. They are kept in
+// facts.save beside the saved game and go nowhere else.
+
+/// What the stretch that is being played has come to since it was last written down.
+pub struct Notes {
+    facts: vena.Facts = vena.Facts.new(),
+    /// Where it began, such as "cistern/lantern-gallery".
+    from: str = "",
+    seconds: f64 = 0.0,
+    falls: u64 = 0,
+    /// Seconds between a fall and the first step after it.
+    back: f64 = 0.0,
+    down: bool = false,
+}
+
+/// One frame of play. No tick reads this.
+priv fn note_time(mut g: Vigil, dt: f32) {
+    if g.flow.notes.from.is_empty() {
+        let here = if chapter_of(g.course.id) is .Some(i) { CHAPTERS[i].name.clone() } else { g.course.id.clone() }
+        g.flow.notes.from = "$here/${if g.kept.checkpoint.is_empty() { "start" } else { g.kept.checkpoint }}"
+    }
+    g.flow.notes.seconds += dt.to_f64()
+    if g.now.phase == .Defeated && !g.flow.notes.down {
+        g.flow.notes.down = true
+        g.flow.notes.falls += 1
+    }
+    if g.flow.notes.down {
+        g.flow.notes.back += dt.to_f64()
+        if g.now.phase == .Playing && g.now.player.speed() > 0.5 { g.flow.notes.down = false }
+    }
+}
+
+/// Add the stretch to the file, at a lantern, at the end of a chapter and on the way out.
+priv fn note_down(mut app: vena.App<Vigil>) {
+    let folder = app.world.saves.folder.clone()
+    let n: view Notes = app.game.flow.notes
+    let (from,seconds,falls,back) = (n.from.clone(),n.seconds,n.falls,n.back)
+    if !from.is_empty() && seconds > 0.0 {
+        app.game.flow.notes.facts.add("$from seconds",std.f64.round(seconds))
+        if falls > 0 {
+            app.game.flow.notes.facts.add("$from falls",falls.to_f64())
+            app.game.flow.notes.facts.add("$from seconds until moving again",std.f64.round(back))
+        }
+    }
+    app.game.flow.notes = Notes { facts: app.game.flow.notes.facts.clone(), down: app.game.flow.notes.down }
+    if !folder.is_empty() { app.world.saves.put_facts(folder,app.game.flow.notes.facts) }
+}

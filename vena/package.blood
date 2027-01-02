@@ -2,7 +2,7 @@ Package {
     name: "vena"
     version: "0.2.0"
     caps: []
-    test_caps: [.Fs, .Env, .Clock, .Stdio]
+    test_caps: [.Fs, .Env, .Clock, .Stdio, .Scheduler]
     ffi: Ffi {
         symbols: [
             // Studio device changes. The AudioObject calls and the ones after them are for its test.
@@ -13,13 +13,15 @@ Package {
             "setCompareFunction:", "setFragmentSamplerState:atIndex:", "setMagFilter:", "setMinFilter:", "setMipFilter:",
             "setSAddressMode:", "setTAddressMode:",
             // Custom renderers
-            "setArrayLength:", "replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:", "setViewport:", "setClearColor:", "setFragmentBuffer:offset:atIndex:", "CGColorSpaceCreateWithName", "setColorspace:", "CGAssociateMouseAndMouseCursorPosition", "NSCursor", "hide", "unhide", "CGImageGetDataProvider", "CGDataProviderCopyData", "CGImageGetAlphaInfo", "CGImageGetBitmapInfo", "CGImageGetBitsPerPixel", "CGImageGetColorSpace", "CGColorSpaceGetModel", "CGImageGetBytesPerRow", "CGDataProviderCreateWithCFData", "CGFontCreateWithDataProvider", "CTFontCreateWithGraphicsFont", "CTFontCopyGraphicsFont",
+            "setArrayLength:", "replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:", "setViewport:", "setClearColor:", "setFragmentBuffer:offset:atIndex:", "CGColorSpaceCreateWithName", "setColorspace:", "CGAssociateMouseAndMouseCursorPosition", "NSCursor", "hide", "unhide", "setHiddenUntilMouseMoves:", "CGImageGetDataProvider", "CGDataProviderCopyData", "CGImageGetAlphaInfo", "CGImageGetBitmapInfo", "CGImageGetBitsPerPixel", "CGImageGetColorSpace", "CGColorSpaceGetModel", "CGImageGetBytesPerRow", "CGDataProviderCreateWithCFData", "CGFontCreateWithDataProvider", "CTFontCreateWithGraphicsFont", "CTFontCopyGraphicsFont",
             "AVAudioEngine", "AVAudioFile", "AVAudioFormat", "AVAudioMixerNode", "AVAudioPCMBuffer", "AVAudioPlayerNode", "AVAudioUnitEffect", "AudioUnitSetParameter", "CFAttributedStringCreate", "CGContextSetTextPosition", "CTFontCopyFontDescriptor", "CTFontCreateWithFontDescriptor", "CTFontDescriptorCreateCopyWithFeature", "CTLineCreateWithAttributedString", "CTLineDraw", "CTLineGetTypographicBounds", "NSMutableDictionary", "NSNumber", "NSURL", "arrowCursor", "attachNode:", "audioUnit", "channelCount", "connect:to:format:", "fileURLWithPath:", "floatChannelData", "frameLength", "initForReading:error:", "initStandardFormatWithSampleRate:channels:", "initWithAudioComponentDescription:", "initWithPCMFormat:frameCapacity:", "isRunning", "mainMixerNode", "numberWithDouble:", "numberWithInt:", "pointingHandCursor", "processingFormat", "readIntoBuffer:error:", "sampleRate", "scheduleBuffer:atTime:options:completionHandler:", "set", "setFrameLength:", "setObject:forKey:", "setOutputVolume:", "startAndReturnError:",
             // Pointer capture
             "CGDisplayBounds", "CGMainDisplayID", "CGWarpMouseCursorPosition", "NSEvent", "convertPointToScreen:", "pressedMouseButtons",
-            "SDL_GetGlobalMouseState", "SDL_SetWindowRelativeMouseMode", "SDL_WarpMouseInWindow",
+            "SDL_GetGlobalMouseState", "SDL_SetWindowRelativeMouseMode", "SDL_WarpMouseInWindow", "SDL_HideCursor", "SDL_ShowCursor",
             // Names of the hardware and driver for the review tools
             "NSProcessInfo", "SDL_GetGPUDeviceProperties", "SDL_GetStringProperty", "operatingSystemVersionString", "processInfo",
+            // Levels beside the game: how many threads may decode
+            "SDL_GetNumLogicalCPUCores", "activeProcessorCount",
             // Quit from the Dock
             "NSAppleEventManager", "setEventHandler:andSelector:forEventClass:andEventID:", "sharedAppleEventManager",
             // Sound: the Mac's output and streamed files

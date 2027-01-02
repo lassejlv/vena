@@ -316,6 +316,11 @@ class Rig:
         if s == "R":
             shaft = frame(grip, world.col[0])
             at = pose[hand][1] + world @ palm + grip * c["slide"]
+            # Put down: (how far, where its grip lies, which way it points).
+            put, *rest = c.get("laid", (0,))
+            if put > 0:
+                shaft = self.between(shaft, frame(Vector(rest[3:]), Vector((0, 0, 1))), ease(put))
+                at = at.lerp(Vector(rest[:3]), ease(put))
             place("weapon", world=shaft, at=at)
 
     # Hand axes at rest: y to the knuckles, z to the thumb, x to the character's right.

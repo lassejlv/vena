@@ -13,6 +13,10 @@ pub enum Cue {
     Step { heavy: bool, running: bool }, Swing { heavy: bool }, Windup, Jump, Land(f32), Cast(vena.Vec3),
     Hit(vena.CombatHit), Blocked { at: vena.Vec3, bolt: bool }, Dodged(vena.Vec3), Clang { at: vena.Vec3, normal: vena.Vec3, bolt: bool },
     NotReady(vena.Vec3), NotYet, Kindled, Pull, Noticed, Saved, Defeated, Resumed, GuardDown, Lit,
+    /// What follows in the list is about this guard. Without one it is about the one in front.
+    By(vena.Entity),
+    /// A dead fire burns, the water goes, and the player is under water and out of it again.
+    Woken(vena.Vec3), Drained, Sunk, Dried, Taken,
 }
 
 // Both characters are 1.75 m tall. The middle of the capsule is HIP above the feet.
@@ -52,6 +56,8 @@ pub struct Learned { walk: bool = false, jump: bool = false, pull: bool = false,
 /// A checkpoint is a copy of this.
 pub struct Encounter {
     player: Actor,
+    /// The guard that matters most right now, with its mind and its way. Any others
+    /// wait in `others` and change places with it.
     guard: Actor,
     foe: Foe,
     intent: FoeIntent = FoeIntent {},
@@ -81,6 +87,57 @@ pub struct Encounter {
     ticks: u64 = 0,
     reached: Vec<str> = [],
     learned: Learned = Learned {},
+    others: Vec<Watcher> = [],
+    /// What the player carries, and what burns or stands open in this chapter.
+    items: Vec<str> = [],
+    lit: Vec<str> = [],
+    /// How far each door of the story has moved, 0 to 1.
+    doors: Vec<f32> = [],
+    /// The water goes, and how far it has gone.
+    drained: bool = false,
+    ebb: f32 = 0.0,
+    /// The player stands in the light, where a guard sees far.
+    lit_up: bool = true,
+    /// The last dry place underfoot, and seconds under water.
+    dry: vena.Vec3 = vena.Vec3 {},
+    sunk: f32 = 0.0,
+    /// A scene that plays by itself, and the way out of the chapter.
+    show: Option<Showing> = .None,
+    parting: f32 = 0.0,
+    /// The Keeper, in the level that has one. Its guard is then nobody, and down from the start.
+    keeper: Option<KeeperBody> = .None,
+    /// Seconds that the player has walked without a sound. The HUD teaches it.
+    crept: f32 = 0.0,
+}
+
+/// A guard that is not in front.
+pub struct Watcher {
+    guard: Actor, foe: Foe, way: vena.NavAgent,
+    intent: FoeIntent = FoeIntent {}, hurt: Option<vena.Vec3> = .None, missing: bool = false,
+}
+
+/// This guard and the one in front change places.
+priv fn trade(mut e: Encounter, i: u64) {
+    std.mem.swap(mut e.guard,mut e.others[i].guard)
+    std.mem.swap(mut e.foe,mut e.others[i].foe)
+    std.mem.swap(mut e.way,mut e.others[i].way)
+    std.mem.swap(mut e.intent,mut e.others[i].intent)
+    std.mem.swap(mut e.hurt,mut e.others[i].hurt)
+    std.mem.swap(mut e.missing,mut e.others[i].missing)
+}
+
+/// Put a guard in front, and say which place it came from.
+priv fn bring(mut e: Encounter, who: vena.Entity) -> Option<u64> {
+    let .Some(i) = e.others.find_index({ x => x.guard.body == who }) else { return .None }
+    trade(mut e,i)
+    .Some(i)
+}
+
+/// Every guard, the one in front first.
+pub fn Encounter.guards(e: Encounter) -> Vec<vena.Entity> {
+    let all: Vec<vena.Entity> = [e.guard.body]
+    for x in e.others { all.push(x.guard.body) }
+    all
 }
 
 /// How it plays. Plain numbers in metres, seconds and radians, and moves in ticks.
@@ -112,6 +169,8 @@ pub struct Tuning {
     landing: f32 = 9.0,
     impact: f32 = 13.0,
     lever: f32 = 50.0,
+    /// The same for the water when it goes.
+    sluice: f32 = 36.0,
     /// Seconds for a gate to go up and to come down.
     lift: f32 = 1.8,
     fall: f32 = 1.2,
@@ -143,7 +202,7 @@ pub struct Tuning {
 
 /// What there is to use within reach.
 @derive(Copy, Eq)
-pub enum Usable { Lever, Brazier, Lamp }
+pub enum Usable { Lever, Brazier, Lamp, Ember, Gift }
 
 /// Where a body is: the middle of a character, or the place of anything else.
 priv fn middle(w: vena.World, e: vena.Entity) -> vena.Vec3 {
@@ -161,7 +220,7 @@ priv fn enlist(mut c: vena.Combat, w: vena.World, body: vena.Entity, hurt: [vena
     assert c.add(w,body,hurt,health: health,team: team,grace: grace)
 }
 
-priv fn new_encounter(w: vena.World, c: Course, t: Tuning, player: (vena.Entity,Puppet), guard: (vena.Entity,Puppet)) -> Encounter {
+priv fn new_encounter(w: vena.World, c: Course, t: Tuning, player: (vena.Entity,Puppet), guard: (vena.Entity,Puppet), crew: [(vena.Entity,Puppet)] = []) -> Encounter {
     let combat = vena.Combat.new()
     enlist(mut combat,w,player.0,player.1.hurt,c.player_health,1,t.grace)
     enlist(mut combat,w,guard.0,guard.1.hurt,c.guard_health,2,0)
@@ -170,15 +229,25 @@ priv fn new_encounter(w: vena.World, c: Course, t: Tuning, player: (vena.Entity,
     walker.settings.jump_height = c.jump_height
     let foe = Foe.new(c.patrol,7,c.post_yaw,t.foe)
     foe.settings.run = c.guard_speed
-    Encounter {
+    let e = Encounter {
         player: Actor { body: player.0, acting: Acting.new(player.1), heavy: false, walker, facing: c.start_yaw },
         guard: Actor { body: guard.0, acting: Acting.new(guard.1), heavy: true, walker: foe.walker(), facing: c.post_yaw },
         way: vena.NavAgent.new(speed: foe.settings.run,stop: 0.3),
         foe: move foe,
         combat: move combat,
         follow: vena.Follow { yaw: c.start_yaw, height: t.high, distance: t.far, fov: t.wide, pitch: 0.28, max_pitch: 1.0, mask: GROUND_LAYER | GATE_LAYER },
-        gates: Vec.filled(c.gates.len(),0.0),
+        gates: Vec.filled(c.gates.len(),0.0), doors: Vec.filled(c.doors.len(),0.0), dry: c.start,
     }
+    for i in 0..std.num.min(c.others.len(),crew.len()) {
+        enlist(mut e.combat,w,crew[i].0,crew[i].1.hurt,c.guard_health,2,0)
+        let mind = Foe.new(c.others[i].patrol,11+i,c.others[i].yaw,t.foe)
+        mind.settings.run = c.guard_speed
+        e.others.push(Watcher {
+            guard: Actor { body: crew[i].0, acting: Acting.new(crew[i].1), heavy: true, walker: mind.walker(), facing: c.others[i].yaw },
+            way: vena.NavAgent.new(speed: mind.settings.run,stop: 0.3), foe: move mind,
+        })
+    }
+    e
 }
 
 /// Health from 0 to 1.
