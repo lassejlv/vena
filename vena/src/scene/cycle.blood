@@ -15,7 +15,7 @@ pub fn cycle_levels<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option
     let samples: Vec<CycleSample> = Vec.with_capacity(loads)
     let problem: Option<EngineError> = .None
     offscreen(mut app,loads,cfg) { a, i, drawn =>
-        if drawn is .Some(gpu) { samples.push(CycleSample {gpu,entities:a.world.len(),memory:std.perf.rss_bytes()}) }
+        if drawn is .Some(gpu) { samples.push(CycleSample {gpu,entities:a.world.len(),memory:memory_now(cfg)}) }
         else { a.world.load_scene(paths[i%paths.len()],rules) catch { EngineError {message} => problem = .Some(EngineError {message}) } }
     }?
     if problem is .Some(e) { fail EngineError {message:e.message.clone()} }
@@ -80,7 +80,7 @@ pub fn time_loads<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<E
         stage_finish(mut stage)?
         sample.gpu = stage_usage(stage)
         sample.entities = app.world.len()
-        sample.memory = std.perf.rss_bytes()
+        sample.memory = memory_now(cfg)
         samples.push(move sample)
     }
     leave_desk(mut app.world)

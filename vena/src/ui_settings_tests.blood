@@ -36,3 +36,50 @@ test "every row of the settings screen changes its own setting" {
     assert settings == Settings { volume: 95, effects: 95, voice: 95, music: 95, interface: 95, subtitles: false, captions: false, text: 200, quality: .Medium, shake: 95 }
     assert settings.level(.Music) == 0.95 && settings.screen(2.0).text == 2.0 && !settings.take(m,"resume")
 }
+
+test "settings reach the sound and the picture" {
+    let w = World.new()
+    Settings { volume: 50, music: 20, quality: .Low }.apply(mut w)
+    assert w.audio.volume == 0.5 && w.audio.buses.music == 0.2 && w.audio.buses.voice == 1.0 && w.quality == .Low
+}
+
+priv fn presses_seen(fps: u64) -> (u64,u64) {
+    let t = MenuTicks.new()
+    let input = Input.new()
+    let (ticks,pressed) = (0u64,0u64)
+    for i in 0..=fps {
+        input.set(.Return,i*10/fps%2 == 1)
+        t.add(input,1000000000+i*1000000000/fps)
+        input.clear_edges()
+        while t.next() is .Some(keys) {
+            ticks += 1
+            if keys.just_pressed(.Return) { pressed += 1 }
+        }
+    }
+    (ticks,pressed)
+}
+
+test "a held game's menus get 60 ticks a second, and every press once" {
+    for fps in [24u64,60,144,240] {
+        let (ticks,pressed) = presses_seen(fps)
+        assert ticks >= 59 && ticks <= 60 && pressed == 5
+    }
+    let t = MenuTicks.new()
+    let input = Input.new()
+    input.set(.Return,true)
+    t.add(input,0)
+    t.skip()
+    t.add(Input.new(),40000000)
+    assert t.next() is .Some(keys) && !keys.just_pressed(.Return)
+}
+
+test "a capsule is as tall as its body and faces outward" {
+    let m = capsule(0.35,0.55)
+    assert m.valid()
+    for v in m.vertices {
+        assert v.position.y.abs() <= 0.9001 && v.normal.length() > 0.99
+        let core = v3(0.0,v.position.y.clamp(-0.55,0.55),0.0)
+        assert v.position.sub(core).sub(v.normal.mul(0.35)).length() < 0.001
+    }
+    assert m.bounds().radius > 0.899
+}

@@ -108,7 +108,7 @@ game.menu.show()
 },
 ```
 
-The game passes them on, since only it knows its own sounds and camera: `settings.volume` for everything, `settings.level(.Voice)` for a bus, `settings.subtitles` and `settings.captions` for `Subtitles.speech` and `captions`, `settings.quality`, and `settings.shake` as a percentage of its own camera shake. Pass `vena.SettingsWords` to `menu` and `rows` for another language, and push rows of your own.
+`settings.apply(mut world)` passes the volumes and the quality on. The game does the rest, since only it knows its own screens and camera: `settings.subtitles` and `settings.captions` for `Subtitles.speech` and `captions`, and `settings.shake` as a percentage of its own camera shake. Pass `vena.SettingsWords` to `menu` and `rows` for another language, and push rows of your own.
 
 `save` gives text and `load` reads it, like the bindings. Writing the file is up to the game.
 
@@ -138,7 +138,15 @@ A title, a pause or credits are not part of the simulation. `World.hold` stops t
 vena.run_game(mut app, rules, title: "Vigil") { a, input => screens(mut a, input, std.perf.now_ns()) }?
 ```
 
-`Menu.tick` counts in ticks, so give it 60 a second there as well. Without `level_keys`, `run_game` also keeps the engine's card about a broken level away, because a player cannot mend one.
+`Menu.tick` counts in ticks, and the fixed ones stand still. `vena.MenuTicks` makes 60 a second from the frames, and every press reaches one of them:
+
+```blood
+g.ticks.add(input,now)                       // once per frame
+while g.ticks.next() is .Some(keys) { .. }   // g.menu.tick(keys, ..)
+g.ticks.skip()                               // instead, while the game is played
+```
+
+Without `level_keys`, `run_game` also keeps the engine's card about a broken level away, because a player cannot mend one.
 
 [Vigil](../examples/vigil/src/flow.blood) has its screens in one place:
 

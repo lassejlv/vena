@@ -1,2 +1,4 @@
 # The level files are compared byte for byte, also on Windows.
 * text=auto eol=lf
+# Files of earlier versions, byte for byte
+tools/formats/files/** -text

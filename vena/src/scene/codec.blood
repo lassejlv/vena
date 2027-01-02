@@ -55,6 +55,11 @@ priv fn decode_problem(text: str, bad: std.json.Bad) -> EngineError {
     file_problem("scene",bad)
 }
 
+priv fn version_problem(id: str, version: u64, reads: u64) -> EngineError {
+    if version > reads { scene_error(id,"version","the file has format $version, and this version of the game reads up to $reads. Update the game to open it") }
+    else { scene_error(id,"version","there is no format $version") }
+}
+
 pub fn Scene.decode(text: str) -> Scene fails { EngineError } {
     let header = std.json.decode<FileVersion>(text) catch { e => fail decode_problem(text,e) }
     let doc = match header.version {
@@ -64,7 +69,7 @@ pub fn Scene.decode(text: str) -> Scene fails { EngineError } {
             Scene {id:move id,name:move name,meshes:move meshes,materials:move materials,prefabs:move prefabs,objects:move nodes}
         },
         2 => std.json.decode<Scene>(text) catch { e => fail decode_problem(text,e) },
-        _ => fail scene_error("scene","version","unsupported schema ${header.version}"),
+        _ => fail version_problem("scene",header.version,SCENE_VERSION),
     }
     doc.validate()?
     doc

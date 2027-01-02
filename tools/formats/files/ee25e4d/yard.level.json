@@ -1,0 +1,33 @@
+{
+  "version": 2,
+  "id": "yard",
+  "name": "The Yard",
+  "settings": [
+    {"key": "speed", "value": 5.2}
+  ],
+  "meshes": [
+    {"id": "floor", "primitive": "box", "size": {"x":12.0,"y":0.4,"z":30.0}, "bevel": 0.05},
+    {"id": "crate", "primitive": "box", "size": {"x":0.8,"y":0.8,"z":0.8}},
+    {"id": "post", "primitive": "cylinder", "bevel": 0.02, "radius": 0.15, "height": 2.4},
+    {"id": "door", "primitive": "box", "size": {"x":1.6,"y":2.0,"z":0.1}},
+    {"id": "ring", "primitive": "torus", "radius": 0.8, "minor": 0.1},
+    {"id": "ball", "primitive": "sphere", "radius": 0.3}
+  ],
+  "materials": [
+    {"id": "stone", "color": "#7f7a70", "roughness": 0.9},
+    {"id": "glow", "color": "#ffb45e", "emission": 2.0, "opacity": 0.8}
+  ],
+  "prefabs": [],
+  "areas": [
+    {"id": "vault", "center": {"x":0.0,"y":1.5,"z":-8.0}, "half": {"x":3.0,"y":1.5,"z":3.0}, "horizon": "#5a4632", "light": 0.6}
+  ],
+  "objects": [
+    {"id": "floor", "position": {"x":0.0,"y":-0.2,"z":-10.0}, "mesh": "floor", "material": "stone", "body": {"half": {"x":6.0,"y":0.2,"z":15.0}, "friction": 0.7}},
+    {"id": "crate", "position": {"x":0.4,"y":2.5,"z":-3.0}, "rotation": {"x":0.0,"y":0.38268343,"z":0.0,"w":0.9238795}, "mesh": "crate", "material": "stone", "body": {"motion": "dynamic", "half": {"x":0.4,"y":0.4,"z":0.4}, "mass": 6.0, "restitution": 0.2}},
+    {"id": "post", "position": {"x":2.0,"y":1.2,"z":-6.0}, "mesh": "post", "material": "stone", "body": {"shape": "capsule", "radius": 0.15, "half_length": 1.0}},
+    {"id": "door", "role": "door", "position": {"x":3.1,"y":1.2,"z":-6.0}, "mesh": "door", "material": "stone", "body": {"motion": "dynamic", "half": {"x":0.8,"y":1.0,"z":0.05}, "mass": 20.0}, "hinge": {"anchor":"post","anchor_a":{"x":0.0,"y":0.0,"z":0.0},"anchor_b":{"x":-1.1,"y":0.0,"z":0.0},"axis":{"x":0.0,"y":1.0,"z":0.0},"min":-1.2,"max":1.2,"speed":0.8,"force":60.0}},
+    {"id": "ferry", "position": {"x":-3.0,"y":0.15,"z":-5.0}, "mesh": "crate", "material": "stone", "body": {"motion": "kinematic", "half": {"x":0.4,"y":0.4,"z":0.4}}, "travel": {"delta":{"x":0.0,"y":0.0,"z":-3.0},"period":5.0,"phase":0.25}},
+    {"id": "lamp", "role": "light", "parent": "ring", "target": "door", "position": {"x":0.0,"y":0.5,"z":0.0}, "mesh": "ball", "material": "glow", "lamp": {"color":"#ff9a48","strength":6.0,"range":7.0,"shadows":true,"priority":2.0}},
+    {"id": "ring", "position": {"x":0.0,"y":2.0,"z":-9.0}, "scale": {"x":1.0,"y":1.5,"z":1.0}, "mesh": "ring", "material": "stone", "body": {"half": {"x":0.9,"y":0.9,"z":0.2}, "sensor": true}}
+  ]
+}

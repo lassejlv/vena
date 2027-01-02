@@ -1,5 +1,7 @@
 # Building games with Vena
 
+New here? [From nothing to a game of your own](start.md) installs everything and makes one in a folder of its own. [The public names](api.md) says which ones stay.
+
 ## Start with the smallest program
 
 The [Spin package](../examples/spin/src/spin.blood) is a complete example. A Blood program owns a typed `vena.App<Game>`, supplies the native service at its entry point, and registers systems. System functions can be tested without opening a window.

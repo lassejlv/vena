@@ -1,0 +1,61 @@
+namespace mygame
+
+priv const USAGE: str = "mygame [--level FILE] [--files FOLDER] [--mute] [--frames N] [--snapshot FILE]"
+
+priv struct Options { level: str = "", files: str = "", snapshot: str = "", frames: u64 = 0, mute: bool = false }
+
+priv fn parse(args: [str]) -> Options fails { vena.EngineError } {
+    let o = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let flag = args[i].clone()
+        i += 1
+        if flag == "--mute" { o.mute = true; continue }
+        if i == args.len() { fail vena.EngineError { message: USAGE } }
+        let value = args[i].clone()
+        i += 1
+        match flag {
+            "--level" => o.level = value,
+            "--files" => o.files = value,
+            "--snapshot" => o.snapshot = value,
+            "--frames" => o.frames = std.num.parse_u64(value) ?? 0,
+            _ => fail vena.EngineError { message: USAGE },
+        }
+    }
+    o
+}
+
+priv fn play(args: [str]) needs { vena.Platform, std.sys.Fs, std.sys.Env, std.sys.Threads } fails { vena.EngineError, std.sys.IoError } {
+    let o = parse(args)?
+    let level = if o.level.is_empty() { vena.level_path(LEVEL,name: "mygame",source: LEVELS)? } else { o.level.clone() }
+    let app = open_game(level)?
+    if !o.snapshot.is_empty() {
+        app.step(1.0/60.0,vena.Input.new())
+        std.sys.Fs.write_atomic(o.snapshot,vena.snapshot(mut app.world,1280,720)?)?
+        return
+    }
+    let files = if !o.files.is_empty() { Files { saves: "${o.files}/saves", settings: "${o.files}/settings.txt" } }
+        else { Files { saves: vena.save_folder("mygame") ?? "", settings: vena.player_path("settings.txt","mygame") ?? "" } }
+    open_title(mut app,files)
+    app.world.audio.muted = o.mute
+    // Finished games turn debug_keys and level_keys off.
+    vena.run_game(mut app,level_rules,title: "My game",show_stats: false,exit_on_escape: false,frame_limit: o.frames) { a, input =>
+        between_frames(mut a,files,input,std.perf.now_ns())
+    }?
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Threads } {
+    provide { vena.Platform } {
+        play(std.os.args()) catch {
+            vena.EngineError { message } => {
+                std.sys.Stdio.eprintln(message)
+                return 1
+            },
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("$path: $kind")
+                return 1
+            },
+        }
+    }
+    0
+}

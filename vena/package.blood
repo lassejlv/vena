@@ -1,8 +1,9 @@
 Package {
     name: "vena"
     version: "0.2.0"
-    caps: []
-    test_caps: [.Fs, .Env, .Clock, .Stdio, .Scheduler]
+    // No `caps` on purpose. With `caps: []` a game in another repository cannot use any function
+    // that reads a file, and with a list every game in a workspace has to repeat it.
+    // A game outside says what it allows in its own Dep { caps: [...] }.
     ffi: Ffi {
         symbols: [
             // Studio device changes. The AudioObject calls and the ones after them are for its test.

@@ -42,3 +42,6 @@ foreach ($path in @(
     .\build\vena-review.exe compare "$at.path" $at $out
     Check "$game against its stored frames"
 }
+
+# A game outside the repository, built and started from its package.
+.\scripts\outside.ps1 -SdlRoot $env:SDL3_WINDOWS_SDK
