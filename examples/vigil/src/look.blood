@@ -31,6 +31,9 @@ priv struct Look {
     /// How far it turns aside, and that a wall leaves it no room. See nook.blood.
     turn: f32 = 0.0,
     cramped: bool = false,
+    /// The place it found there, and seconds until it looks for a better one.
+    nook: Option<Nook> = .None,
+    search: f32 = 0.0,
     /// The two bodies after the last two ticks, to look at where they are drawn.
     mine_at: [vena.Vec3; 2] = [vena.Vec3 {},vena.Vec3 {}],
     his_at: [vena.Vec3; 2] = [vena.Vec3 {},vena.Vec3 {}],
@@ -790,9 +793,17 @@ priv fn frame_both(mut w: vena.World, mut g: Vigil, dt: f32, alpha: f32, aspect:
         let plain = nook_from(pivot.add(goal_arm),ahead,side,pair,seen,aspect,NOOK_STEEP)
         let down = 0.5*(below(pivot.add(goal_arm),ahead,head.sub(v(0.0,0.35,0.0)))+below(pivot.add(goal_arm),ahead,him.add(v(0.0,0.6,0.0))))
         let edge: f32 = if g.look.cramped { 0.12 } else { 0.0 }
+        let before = g.look.cramped
         g.look.cramped = if close { down > NOOK_STEEP-edge || plain.fov > NOOK_WIDE-edge } else { gap < 1.3+3.0*edge }
-        if g.look.cramped { nook = find_nook(w,pivot,ahead,side,pair,seen,t.wide,aspect,g.look.arm) }
+        g.look.search -= dt
+        // Sooner when the player turns or walks so that the place is no good any more.
+        let good = g.look.nook is .Some(n) && nook_holds(w,pivot,ahead,side,pair,seen,aspect,n)
+        if g.look.cramped && (!before || !good || g.look.search <= 0.0) {
+            g.look.nook = find_nook(w,pivot,ahead,side,pair,seen,t.wide,aspect,g.look.arm)
+            g.look.search = 0.06
+        }
     } else { g.look.cramped = false }
+    if g.look.cramped { nook = g.look.nook }
     if nook is .Some(n) { want = n.arm }
     let fresh = g.look.arm.length() == 0.0 || g.look.mine_at[0].sub(g.look.mine_at[1]).length() > 2.0
     g.look.arm = if fresh { want } else { g.look.arm.lerp(want,1.0-std.f32.exp(-8.0*dt)) }
@@ -833,7 +844,7 @@ priv fn frame_both(mut w: vena.World, mut g: Vigil, dt: f32, alpha: f32, aspect:
     g.look.open += (open-g.look.open)*(1.0-std.f32.exp(-(if open > g.look.open { 10.0f32 } else { 3.0 })*dt))
     w.camera.fov_y += g.look.open
     // Whatever else happens, the player's chest stays above the lower edge.
-    let least = if nook is .Some(_) { -1.5 } else { seen+ease(0.0,0.2,g.look.lift)*(mine-0.40*w.camera.fov_y-seen).max(0.0) }
+    let least = if nook is .Some(n) { (mine-0.43*w.camera.fov_y).min(n.pitch.max(NOOK_STEEP)) } else { seen+ease(0.0,0.2,g.look.lift)*(mine-0.40*w.camera.fov_y-seen).max(0.0) }
     let (sway,straight) = std.f32.sin_cos(g.look.turn)
     let (down,flatly) = std.f32.sin_cos((seen+g.look.tilt).max(least).min(1.5))
     w.camera.eye = stand

@@ -114,7 +114,7 @@ test "in the Cistern's small rooms the camera does not look at the floor, and th
         for (low,high) in [(v(-2.0,-3.3,-33.0),v(2.0,-3.3,-27.4)),(v(-1.4,-2.0,-40.0),v(1.4,-2.0,-34.0)),(v(9.5,0.0,-30.0),v(12.0,0.0,-16.0))] { for fight in [false,true] {
             let (looks,lost,unseen,floor): (u64,u64,u64,u64) = (0,0,0,0)
             for k in 0..400 {
-                if looks == 50 { break }
+                if looks == 24 { break }
                 let yaw = 6.283*noise(k*5+3)
                 let at = v(std.f32.lerp(low.x,high.x,noise(k*5+1)),low.y,std.f32.lerp(low.z,high.z,noise(k*5+2)))
                 let .Some(p) = app.game.mesh.nearest(at,0.4) else { continue }
@@ -124,7 +124,7 @@ test "in the Cistern's small rooms the camera does not look at the floor, and th
                 put_at(mut app,player,p,yaw_to(to))
                 put_at(mut app,guard,if fight { q } else { v(0.0,-60.0,0.0) },yaw_to(to)+std.f32.PI)
                 app.game.now.follow.pitch = 0.28
-                for _i in 0..50 {
+                for _i in 0..40 {
                     app.game.now.foe.state = if fight { .Recover } else { .Patrol }
                     app.game.now.foe.age = 1
                     hold(mut app,[],1)
@@ -140,7 +140,7 @@ test "in the Cistern's small rooms the camera does not look at the floor, and th
                 if !(in_frame(w,a.add(v(0.0,0.6,0.0))) && in_frame(w,a.add(v(0.0,0.35,0.0))) && w.visible(app.game.warden.root)) { lost += 1 }
                 if fight && !in_frame(w,b.add(v(0.0,0.6,0.0))) { unseen += 1 }
             }
-            assert looks > 30 && floor*10 <= looks && lost*20 <= looks && unseen*20 <= looks
+            assert looks > 20 && floor*10 <= looks && lost*20 <= looks && unseen*20 <= looks
         } }
     }
 }

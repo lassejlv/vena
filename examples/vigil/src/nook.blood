@@ -88,3 +88,11 @@ priv fn find_nook(w: vena.World, pivot: vena.Vec3, ahead: vena.Vec3, side: vena.
     }
     best
 }
+
+/// The place still has a clear way to it and holds both in the picture.
+priv fn nook_holds(w: vena.World, pivot: vena.Vec3, ahead: vena.Vec3, side: vena.Vec3, p: Pair, seen: f32, aspect: f32, n: Nook) -> bool {
+    let stand = pivot.add(side.mul(n.arm.x)).add(v(0.0,n.arm.y,0.0)).sub(ahead.mul(n.arm.z))
+    nook_from(stand,ahead,side,p,seen,aspect,if n.pitch > NOOK_STEEP { NOOK_LAST } else { NOOK_STEEP }).fov < n.fov.max(NOOK_WIDE)+0.05
+        && stand.sub(p.body.add(v(0.0,0.65,0.0))).length() > 0.75 && clear(w,pivot,stand)
+        && !hides(w,stand,p.body.add(v(0.0,0.35,0.0)))
+}
