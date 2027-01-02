@@ -1,0 +1,43 @@
+namespace mygame
+
+priv fn start() -> vena.App<Game> needs { std.sys.Fs } fails { vena.EngineError } { open_game("$LEVELS/$LEVEL")? }
+
+test "the player stands on the floor and walks" {
+    provide { std.sys.SystemFs } {
+        let app = start()?
+        let keys = vena.Input.new()
+        for _i in 0..60 { app.step(1.0/60.0,keys) }
+        assert app.game.walker.grounded
+        let before = place(app.world,.Some(app.game.player))
+        keys.set(.W,true)
+        for _i in 0..30 { app.step(1.0/60.0,keys) }
+        assert place(app.world,.Some(app.game.player)).z < before.z-1.5
+    }
+}
+
+test "a lamp lights once, and is saved" {
+    provide { std.sys.SystemFs } {
+        let app = start()?
+        app.step(1.0/60.0)
+        let lamp = place(app.world,app.world.scene_entity("lamp-1"))
+        stand_at(mut app.world,mut app.game,lamp.add(vena.v3(0.0,0.5,1.0)))
+        for _i in 0..30 { app.step(1.0/60.0) }
+        assert app.game.progress.lit == ["lamp-1"] && app.game.keep
+        let text = std.json.encode(app.game.progress)
+        assert std.json.decode<Progress>(text)? == app.game.progress
+    }
+}
+
+test "the title, a new game, and the way to the save" {
+    provide { std.sys.SystemFs } {
+        let app = start()?
+        open_title(mut app,Files {})
+        assert app.game.screens.page == .Title && app.world.hold
+        let keys = vena.Input.new()
+        keys.focused = true
+        between_frames(mut app,Files {},keys,0)
+        keys.set(.Return,true)
+        between_frames(mut app,Files {},keys,40000000)
+        assert app.game.screens.page == .Playing && !app.world.hold
+    }
+}

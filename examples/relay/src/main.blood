@@ -86,7 +86,7 @@ priv fn run(args: [str]) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env }
 // Load the levels in turn through one renderer. After the first round, live
 // buffers and textures must repeat exactly and memory must level off.
 priv fn cycle(mut app: vena.App<Race>, levels: [str], loads: u64) -> str needs { vena.Platform, std.sys.Fs } fails { vena.EngineError } {
-    let samples = vena.cycle_levels(mut app, relay_rules, levels, loads, width: 640, height: 360)?
+    let samples = vena.cycle_levels(mut app, relay_rules, levels, loads, width: 640, height: 360, memory: .Some(std.perf.rss_bytes))?
     let out = ""
     for i in 0..samples.len() {
         let s = samples[i]

@@ -50,12 +50,14 @@ if [ "${1:-}" = package ]; then
     # The package has to start on systems as old as glibc 2.31, so SDL is built on one.
     if [ ! -f "$CACHE/old-sdl/libSDL3.so.0" ]; then
         mkdir -p "$CACHE/old-sdl"
+        cp scripts/sdl-no-sink.patch "$CACHE/"
         docker run --rm -v "$CACHE:/cache" ubuntu@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214 sh -ec '
             apt-get update -qq
             DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential cmake ninja-build pkg-config \
                 libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
                 libxkbcommon-dev libpulse-dev libasound2-dev libdbus-1-dev libudev-dev > /dev/null 2>&1
             tar xzf "/cache/SDL3-$0.tar.gz" -C /tmp
+            patch -d "/tmp/SDL3-$0" -p1 < /cache/sdl-no-sink.patch
             cmake -S "/tmp/SDL3-$0" -B /tmp/b -G Ninja -DCMAKE_BUILD_TYPE=Release -DSDL_TESTS=OFF \
                 -DSDL_EXAMPLES=OFF -DSDL_STATIC=OFF -DSDL_WAYLAND=OFF > /dev/null
             ninja -C /tmp/b > /dev/null

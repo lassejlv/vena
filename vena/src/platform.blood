@@ -449,6 +449,16 @@ pub extern service Platform {
     @objc("activeProcessorCount") fn processors(process: Id) -> u64
     fn sdl_processors() -> i32 = "SDL_GetNumLogicalCPUCores"
 
+    // Crash reports: the stream that errors go to, and the version of Windows
+    fn copy_stream(fd: i32) -> i32 = "dup"
+    fn put_stream(from: i32, to: i32) -> i32 = "dup2"
+    fn windows_file(@ptr path: [u16], access: u32, share: u32, security: u64, create: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    fn windows_stream(which: u32) -> u64 = "GetStdHandle"
+    fn windows_set_stream(which: u32, handle: u64) -> i32 = "SetStdHandle"
+    fn write_stream(fd: i32, @ptr bytes: [u8], size: u64) -> i64 = "write"
+    fn windows_write(handle: u64, @ptr bytes: [u8], size: u32, mut written: u32, overlapped: u64) -> i32 = "WriteFile"
+    fn windows_version(@ptr mut info: [u8]) -> i32 = "RtlGetVersion"
+
     // Text from the keyboard, and the clipboard
     fn start_text(win: u64) -> bool = "SDL_StartTextInput"
     fn stop_text(win: u64) -> bool = "SDL_StopTextInput"

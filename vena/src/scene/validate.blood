@@ -166,7 +166,7 @@ priv fn validate_object(doc: Scene, names: SceneNames, o: SceneObject) fails { E
 // Build the complete ID index first. This also permits forward references,
 // validates links without spawning, and rejects cycles without recursion.
 priv fn index_scene(doc: Scene) -> SceneNames fails { EngineError } {
-    if doc.version != SCENE_VERSION { fail scene_error("scene","version","unsupported schema ${doc.version}") }
+    if doc.version != SCENE_VERSION { fail version_problem("scene",doc.version,SCENE_VERSION) }
     if !valid_scene_id(doc.id) { fail scene_error("scene","id","invalid scene ID") }
     if doc.name.is_empty() || doc.name.len()>128 { fail scene_error(doc.id,"name","expected a short nonempty name") }
     if doc.objects.len()>50000 || doc.meshes.len()+doc.prefabs.len()+doc.materials.len()>4096 {

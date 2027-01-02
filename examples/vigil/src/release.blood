@@ -1,0 +1,35 @@
+namespace vigil
+
+/// The version that players see. package.blood names the same one, and a test compares them.
+priv const VERSION: str = "0.9.0"
+
+/// The commit that a package was built from. Empty in a source checkout.
+priv fn built_from() -> str needs { vena.Platform, std.sys.Fs } {
+    let text = std.sys.Fs.read_text(vena.asset_path("assets/release.txt")) ?? ""
+    for line in text.split("\n") { if line.starts_with("commit ") { return line[7..line.len()].trim() } }
+    ""
+}
+
+/// Such as "Vigil 0.9.0 (1a2b3c4d5e6f)".
+priv fn version_line() -> str needs { vena.Platform, std.sys.Fs } {
+    let commit = built_from()
+    "Vigil $VERSION (${if commit.is_empty() { "built from source" } else { commit }})"
+}
+
+/// What a report says first. The engine adds the system and the graphics card.
+priv fn about_build() -> Vec<str> needs { vena.Platform, std.sys.Fs } {
+    let commit = built_from()
+    ["Version: $VERSION","Commit: ${if commit.is_empty() { "unknown, built from source" } else { commit }}"]
+}
+
+/// Where the player was, as lines in the log of this run.
+priv struct Whereabouts { said: str = "", start: u64 = 0 }
+
+priv fn say_where(mut at: Whereabouts, f: Flow, now: u64) needs { std.sys.Stdio } {
+    if at.start == 0 { at.start = now }
+    let place = if f.here < f.chapters.len() { f.chapters[f.here].id.clone() } else { "nowhere" }
+    let said = "${f.stage}, ${f.page}, $place"
+    if said == at.said { return }
+    at.said = said.clone()
+    std.sys.Stdio.eprintln("${std.text.fmt_f64_fixed((now-at.start).to_f64()*0.000000001,1)} s: $said")
+}

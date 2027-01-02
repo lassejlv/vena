@@ -1,0 +1,23 @@
+SDL 3.4.22 ends the program when PulseAudio has no output or no input left,
+because the names of the default ones are then NULL. Vena's own change, not SDL's.
+
+--- a/src/audio/pulseaudio/SDL_pulseaudio.c
++++ b/src/audio/pulseaudio/SDL_pulseaudio.c
+@@ -882,7 +882,7 @@
+ {
+     //SDL_Log("PULSEAUDIO ServerInfoCallback!");
+ 
+-    if (!default_sink_path || (SDL_strcmp(default_sink_path, i->default_sink_name) != 0)) {
++    if (i->default_sink_name && (!default_sink_path || (SDL_strcmp(default_sink_path, i->default_sink_name) != 0))) {
+         char *str = SDL_strdup(i->default_sink_name);
+         if (str) {
+             SDL_free(default_sink_path);
+@@ -891,7 +891,7 @@
+         }
+     }
+ 
+-    if (!default_source_path || (SDL_strcmp(default_source_path, i->default_source_name) != 0)) {
++    if (i->default_source_name && (!default_source_path || (SDL_strcmp(default_source_path, i->default_source_name) != 0))) {
+         char *str = SDL_strdup(i->default_source_name);
+         if (str) {
+             SDL_free(default_source_path);

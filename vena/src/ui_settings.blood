@@ -137,7 +137,7 @@ pub fn Settings.load(mut s: Settings, text: str) -> Vec<str> fails { EngineError
         let row = raw.trim()
         if row.is_empty() || row.starts_with("#") { continue }
         if !started {
-            if row != SETTINGS_HEADER { fail bad_setting(line,"expected $SETTINGS_HEADER") }
+            if row != SETTINGS_HEADER { fail bad_setting(line,header_problem(row,SETTINGS_HEADER)) }
             started = true
             continue
         }
@@ -168,4 +168,12 @@ pub fn Settings.load(mut s: Settings, text: str) -> Vec<str> fails { EngineError
     if !started { fail EngineError { message: "Settings are empty" } }
     s = next
     skipped
+}
+
+/// Pass the volumes and the quality on to a running game. Subtitles, text size and
+/// shake stay with the game, which knows its own.
+pub fn Settings.apply(s: Settings, mut w: World) {
+    w.audio.volume = s.volume.to_f32()/100.0
+    w.audio.buses = BusVolumes { effects: s.level(.Effects), voice: s.level(.Voice), music: s.level(.Music), interface: s.level(.Interface) }
+    w.quality = s.quality
 }

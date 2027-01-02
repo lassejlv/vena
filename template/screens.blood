@@ -1,0 +1,184 @@
+namespace mygame
+
+/// All that is saved: names and numbers, never an entity. Raise SAVE_VERSION when it
+/// changes, and teach older_save the way up from each version before it.
+@derive(Eq, std.Json)
+pub struct Progress { lit: Vec<str> = [], seconds: f64 = 0.0 }
+
+pub const SAVE_VERSION: u64 = 1
+priv fn older_save(_version: u64, _body: str) -> Option<str> { .None }
+
+/// Where the player's files are. Empty: nothing is read or written.
+pub struct Files { saves: str = "", settings: str = "" }
+
+@derive(Copy, Eq, Show)
+pub enum Page { Title, Playing, Paused, Settings }
+
+pub struct Screens {
+    page: Page = .Playing,
+    /// Where the settings lead back to.
+    from: Page = .Title,
+    menu: vena.Menu,
+    settings: vena.Settings = vena.Settings {},
+    ticks: vena.MenuTicks,
+    /// Something that went wrong, for the player.
+    note: str = "",
+}
+
+pub fn Screens.new() -> Screens { Screens { menu: vena.Menu.new("",[]), ticks: vena.MenuTicks.new() } }
+
+priv fn slot(files: Files) -> Option<vena.SaveSlot> {
+    if files.saves.is_empty() { return .None }
+    .Some(vena.SaveSlot.at(files.saves,"one") catch { vena.EngineError { .. } => return .None })
+}
+
+/// Read what the player left here, and show the title.
+pub fn open_title(mut app: vena.App<Game>, files: Files) needs { std.sys.Fs } {
+    let text = ""
+    if slot(files) is .Some(s) {
+        app.world.saves.folder = files.saves.clone()
+        match s.read(SAVE_VERSION,older_save) {
+            .Empty => {},
+            .Loaded(body) => text = body.clone(),
+            .Recovered { body, why } => {
+                text = body.clone()
+                app.game.screens.note = why.clone()
+            },
+            .Lost { why } => app.game.screens.note = why.clone(),
+        }
+    }
+    if !text.is_empty() {
+        app.game.progress = std.json.decode<Progress>(text) catch { std.json.Bad { .. } => {
+            app.game.screens.note = "The save is from a game that this version does not know."
+            Progress {}
+        } }
+    }
+    if !files.settings.is_empty() && (std.sys.Fs.exists(files.settings) ?? false) {
+        let kept = std.sys.Fs.read_text(files.settings) ?? ""
+        if (try app.game.screens.settings.load(kept)) is .Err(e) { app.game.screens.note = e.message.clone() }
+    }
+    app.game.screens.settings.apply(mut app.world)
+    turn_to(mut app,.Title)
+}
+
+priv fn row(id: str, label: str) -> vena.MenuRow { vena.MenuRow { id: id.clone(), label: label.clone() } }
+
+priv fn turn_to(mut app: vena.App<Game>, page: Page) {
+    app.game.screens.page = page
+    let menu = match page {
+        .Title => vena.Menu.new("My game",[row("go",if app.game.progress.lit.is_empty() { "Play" } else { "Continue" }),row("new","New game"),row("settings","Settings"),row("quit","Quit")]),
+        .Paused => vena.Menu.new("Pause",[row("go","Resume"),row("settings","Settings"),row("quit","Save and quit")]),
+        .Settings => app.game.screens.settings.menu(),
+        .Playing => vena.Menu.new("",[]),
+    }
+    if page != .Settings { menu.resets = false }
+    if page == .Title { menu.closes = false }
+    menu.body = app.game.screens.note.clone()
+    app.game.screens.menu = move menu
+    if page != .Playing { app.game.screens.menu.show() }
+    // The ticks stand still behind a menu, and the picture goes on.
+    app.world.hold = page != .Playing
+    app.world.capture_pointer = page == .Playing
+}
+
+/// The lamps of a saved game, or none of them.
+pub fn start_from(mut w: vena.World, mut g: Game, move progress: Progress) {
+    for lamp in g.lamps { let _ = w.lights.remove(lamp.entity) }
+    g.progress = move progress
+    g.revision = 0
+    let start = place(w,w.scene_entity("start"))
+    g.home = start
+    // Beside the lamp that was lit last.
+    if !g.progress.lit.is_empty() && w.scene_entity(g.progress.lit[g.progress.lit.len()-1]) is .Some(e) { g.home = place(w,.Some(e)).add(vena.v3(0.0,0.5,1.2)) }
+    stand_at(mut w,mut g,g.home)
+}
+
+/// Hand the progress to the thread that writes it. The last one is on the disk before the game ends.
+priv fn keep_progress(mut app: vena.App<Game>, files: Files) {
+    if !app.game.keep { return }
+    app.game.keep = false
+    if slot(files) is .Some(s) { app.world.saves.put(s,SAVE_VERSION,std.json.encode(app.game.progress),"${app.game.progress.lit.len()} lamps") }
+}
+
+/// Called between two frames. Files and clocks belong here, not in a system.
+pub fn between_frames(mut app: vena.App<Game>, files: Files, input: vena.Input, now: u64) needs { std.sys.Fs } {
+    keep_progress(mut app,files)
+    app.game.screens.ticks.add(input,now)
+    if app.game.screens.page == .Playing {
+        app.game.screens.ticks.skip()
+        if app.game.actions.pressed(input,"pause") || !input.focused { turn_to(mut app,.Paused) }
+        return
+    }
+    while app.game.screens.page != .Playing && app.game.screens.ticks.next() is .Some(keys) {
+        let screen = app.game.screens.settings.screen(input.aspect)
+        match app.game.screens.menu.tick(keys,mut app.game.actions,app.world.hud,screen) {
+            .Chosen(id) => choose(mut app,id),
+            .Changed(id) => {
+                let _ = app.game.screens.settings.take(app.game.screens.menu,id)
+                app.game.screens.settings.apply(mut app.world)
+            },
+            .Reset => {
+                app.game.screens.settings = vena.Settings {}
+                app.game.screens.menu.rows = app.game.screens.settings.rows()
+                app.game.screens.settings.apply(mut app.world)
+            },
+            .Closed => if app.game.screens.page == .Settings {
+                keep_settings(mut app,files)
+                let back = app.game.screens.from
+                turn_to(mut app,back)
+            } else { turn_to(mut app,.Playing) },
+            .None => {},
+        }
+    }
+    keep_progress(mut app,files)
+}
+
+priv fn choose(mut app: vena.App<Game>, id: str) {
+    match id {
+        "go" => {
+            if app.game.screens.page == .Title {
+                let kept = Progress { lit: app.game.progress.lit.clone(), seconds: app.game.progress.seconds }
+                start_from(mut app.world,mut app.game,move kept)
+            }
+            turn_to(mut app,.Playing)
+        },
+        "new" => {
+            start_from(mut app.world,mut app.game,Progress {})
+            app.game.keep = true
+            turn_to(mut app,.Playing)
+        },
+        "settings" => {
+            app.game.screens.from = app.game.screens.page
+            turn_to(mut app,.Settings)
+        },
+        "quit" => {
+            app.game.keep = app.game.screens.page == .Paused
+            app.world.exit_requested = true
+        },
+        _ => {},
+    }
+}
+
+priv fn keep_settings(mut app: vena.App<Game>, files: Files) needs { std.sys.Fs } {
+    if files.settings.is_empty() { return }
+    let folder = std.path.parent(files.settings) catch { std.NotFound {} => "." }
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic(files.settings,app.game.screens.settings.save())?
+    } catch { std.sys.IoError { kind, .. } => app.game.screens.note = "The settings are not saved: $kind" }
+}
+
+priv fn draw(mut w: vena.World, mut g: Game, f: vena.Frame) {
+    let screen = g.screens.settings.screen(f.input.aspect)
+    screen.begin(mut w.hud)
+    if g.screens.menu.open {
+        w.hud.rect(0.0,0.0,screen.width(),screen.height(),color: vena.srgb(0x0a0a0a),opacity: 0.45)
+        g.screens.menu.draw(mut w.hud,g.actions,screen,f.input.device)
+        return
+    }
+    let safe = screen.safe()
+    let size = screen.size(20.0)
+    let done = !g.lamps.is_empty() && g.progress.lit.len() >= g.lamps.len()
+    w.hud.text(safe.x,safe.y+size,if done { "Every lamp is lit" } else { "${g.progress.lit.len()} of ${g.lamps.len()} lamps" },size: size)
+    if !w.saves.problem.is_empty() { w.hud.text(safe.x,safe.y+safe.w,w.saves.problem,size: size*0.8) }
+}

@@ -15,6 +15,8 @@ pub struct Window {
     /// always close the window.
     command_keys: bool = false,
     frame_limit: u64 = 0,
+    /// Name the graphics card and its driver on the standard error stream, for a RunLog.
+    name_graphics: bool = false,
     graphics: Graphics = Graphics {},
 }
 
@@ -314,6 +316,7 @@ priv fn metal_run<G: std.Storable>(mut app: App<G>, options: Window, between: (m
     let session = pool()
     defer Platform.drain(session)
     let device = open_device()?
+    if options.name_graphics { say_graphics(metal_name(device)) }
     let r = open_renderer(device, options.graphics)?
     defer close_renderer(mut r)
     let desktop = open_window(device, options)?

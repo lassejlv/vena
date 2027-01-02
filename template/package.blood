@@ -1,0 +1,14 @@
+Package {
+    name: "mygame"
+    version: "0.1.0"
+    toolchain: "0.0.26"
+    entry: "mygame.main"
+    caps: [.Stdio, .Fs, .Env, .Scheduler]
+    deps: [Dep {
+        name: "vena"
+        source: .Git { url: "https://github.com/lassejlv/vena", branch: "main", path: "vena" }
+        // Files, the player's folders and threads. Vena refuses to build without them.
+        caps: [.Fs, .Env, .Scheduler]
+        allow_ffi: true
+    }]
+}

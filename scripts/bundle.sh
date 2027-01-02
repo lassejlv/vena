@@ -8,6 +8,7 @@ bundle() {
     name=$1
     entry=$2
     id=$3
+    version=$(sed -n 's/^ *version: *"\([^"]*\)".*/\1/p' "examples/$id/package.blood" 2>/dev/null || true)
     root="build/$name.app/Contents"
     mkdir -p "$root/MacOS" "$root/Resources"
     blood build "$entry" --release --opt 3 -o "$root/MacOS/$name"
@@ -21,8 +22,9 @@ bundle() {
   <key>CFBundleIdentifier</key><string>local.vena.$id</string>
   <key>CFBundleExecutable</key><string>$name</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.2.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>${version:-0.2.0}</string>
+  <key>CFBundleVersion</key><string>${version:-1}</string>
+  <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.games</string>

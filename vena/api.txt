@@ -1,0 +1,943 @@
+# Vena's public names. Made by scripts/api.py, what the words mean is in docs/api.md.
+#   stable        kept, and changed only with a note and a new version
+#   experimental  use it, and expect it to change
+#   internal      public by accident, leave it alone
+# "..." at the end of a type: it has private parts, so only Vena's own functions make one.
+stable struct ActionGroup { group: str = "" }
+stable struct Actions { left_stick: DeadZone = DeadZone {}, right_stick: DeadZone = DeadZone {}, triggers: DeadZone = DeadZone { inner: 0.1 }, ... }
+stable fn Actions.axis(mut a: Actions, name: str, c: AxisControls)
+stable fn Actions.axis_motion(a: Actions, input: Input, name: str) -> f32
+stable fn Actions.axis_value(a: Actions, input: Input, name: str) -> f32
+stable fn Actions.button(mut a: Actions, name: str, controls: [Control], opt: ActionGroup = ActionGroup {})
+stable fn Actions.clashes(a: Actions, slot: str, control: Control) -> Vec<str>
+stable fn Actions.controls(a: Actions, slot: str) -> Vec<Control>
+stable fn Actions.down(a: Actions, input: Input, slot: str) -> bool
+stable fn Actions.label(a: Actions, name: str, device: InputDevice) -> str
+stable fn Actions.load(mut a: Actions, text: str) -> Vec<str> fails { EngineError }
+stable fn Actions.new() -> Actions
+stable fn Actions.pressed(a: Actions, input: Input, slot: str) -> bool
+stable fn Actions.rebind(mut a: Actions, slot: str, control: Control, clash: Clash = .Refuse) -> Vec<str>
+stable fn Actions.released(a: Actions, input: Input, slot: str) -> bool
+stable fn Actions.save(a: Actions) -> str
+stable fn Actions.set_controls(mut a: Actions, slot: str, controls: [Control])
+stable fn Actions.slots(a: Actions) -> Vec<str>
+stable fn Actions.stick(mut a: Actions, name: str, c: StickControls)
+stable fn Actions.stick_motion(a: Actions, input: Input, name: str) -> Stick
+stable fn Actions.stick_value(a: Actions, input: Input, name: str) -> Stick
+experimental struct Adaptation { on: bool = false, least: f32 = 0.5, most: f32 = 4.0, to_light: f32 = 1.5, to_dark: f32 = 3.0 } derives Copy, Eq, Show
+experimental struct AimSettings { max_yaw: f32 = 1.3, max_pitch: f32 = 1.0, spine: f32 = 0.3, chest: f32 = 0.4, max_arm: f32 = 1.2, smoothing: f32 = 0.05, fade: f32 = 0.18 } derives Copy
+stable enum Align { Left, Center, Right } derives Copy, Eq
+experimental enum AnimCurve { Linear, Smooth, EaseOut } derives Copy, Eq
+experimental struct AnimGait { clip: str, pace: f32 }
+experimental struct AnimLayer { name: str, bones: Vec<str> = [], additive: bool = false }
+stable struct AnimMarker { name: str, at: f32 }
+experimental struct AnimPlay { layer: str = "", fade: Option<f32> = .None, restart: bool = false }
+experimental enum AnimRoot { None, Move, MoveAndTurn } derives Copy, Eq
+experimental struct AnimSet { states: Vec<AnimState>, layers: Vec<AnimLayer> = [], root: str = "hips" }
+experimental struct AnimSetId { ... } derives Copy, Eq, Show
+experimental struct AnimState { name: str, clip: str = "", gaits: Vec<AnimGait> = [], looping: bool = true, speed: f32 = 1.0, fade: f32 = 0.15, curve: AnimCurve = .Smooth, root: AnimRoot = .None, settle: f32 = 0.08 }
+experimental struct AnimTick { events: Vec<str> = [], root: Vec3 = Vec3 {}, turn: f32 = 0.0 }
+experimental struct Animator { speed: f32 = 0.0, rate: f32 = 1.0, ... }
+experimental fn Animator.finished(a: Animator, layer: str = "") -> bool
+experimental fn Animator.new(w: World, set: AnimSetId) -> Animator
+experimental fn Animator.play(mut a: Animator, w: World, state: str, how: AnimPlay = AnimPlay {})
+experimental fn Animator.state(a: Animator, layer: str = "") -> view str
+experimental fn Animator.stop(mut a: Animator, layer: str, fade: f32 = 0.15)
+experimental fn Animator.tick(mut a: Animator, mut w: World, targets: [Entity], dt: f32) -> AnimTick
+experimental fn Animator.weigh(mut a: Animator, layer: str, weight: f32)
+stable struct App<G> { world: World, game: G, trace: RunTrace = RunTrace {}, fixed_dt: f64 = 0.016666666666666666, max_steps: u64 = 8, dropped_ticks: u64 = 0, ... }
+experimental fn App.access_problems<G>(a: App<G>) -> Vec<str>
+stable fn App.add_plugin<G: std.Storable>(mut a: App<G>, plugin: (mut App<G>) -> () from {})
+stable fn App.add_system<G>(mut a: App<G>, stage: Stage, system: fn(mut World, mut G, Frame) -> (), name: str = "", access: Option<Touches> = .None)
+experimental fn App.check_access<G>(mut a: App<G>)
+stable fn App.new<G>(move game: G) -> App<G>
+stable fn App.play<G: std.Storable>(mut a: App<G>, move replay: Replay) fails { EngineError }
+stable fn App.playing<G>(a: App<G>) -> bool
+stable fn App.record<G: std.Storable>(mut a: App<G>) fails { EngineError }
+stable fn App.replay<G: std.Storable>(mut a: App<G>, replay: Replay, frames: [f64]) fails { EngineError }
+experimental fn App.replay_beside<G: std.Storable>(mut a: App<G>, replay: Replay, rules: fn(Scene) -> Option<EngineError>, frames: [f64], helpers: u64 = 3) needs { std.sys.Fs, std.sys.Threads } fails { EngineError }
+stable fn App.replay_levels<G: std.Storable>(mut a: App<G>, replay: Replay, rules: fn(Scene) -> Option<EngineError>, frames: [f64]) needs { std.sys.Fs } fails { EngineError }
+experimental fn App.side_by_side<G>(a: App<G>, stage: Stage) -> Vec<Vec<str>>
+stable fn App.start<G: std.Storable>(mut a: App<G>)
+stable fn App.step<G: std.Storable>(mut a: App<G>, delta: f64, input: Input = Input {})
+stable fn App.stop_playing<G: std.Storable>(mut a: App<G>) fails { EngineError }
+stable fn App.stop_recording<G: std.Storable>(mut a: App<G>) -> Replay fails { EngineError }
+stable fn App.watch<G>(mut a: App<G>, observer: fn(World, G, mut RunTrace) -> ())
+experimental struct Area { center: Vec3, half: Vec3, turn: f32 = 0.0, fade: Vec3 = Vec3 { x: 0.3, y: 0.3, z: 0.3 }, around: Surroundings = Surroundings {} } derives Copy, Eq, Show
+experimental fn Area.share(a: Area, place: Vec3) -> f32
+internal struct AssetMark { meshes: u64, materials: u64, textures: u64 } derives Copy
+stable struct Assets { ... }
+stable fn Assets.add_material(mut a: Assets, material: Material) -> MaterialId
+stable fn Assets.add_mesh(mut a: Assets, move mesh: Mesh) -> MeshId
+stable fn Assets.add_texture(mut a: Assets, move texture: Texture) -> TextureId
+experimental fn Assets.has_material(a: Assets, id: MaterialId) -> bool
+experimental fn Assets.has_mesh(a: Assets, id: MeshId) -> bool
+experimental fn Assets.has_texture(a: Assets, id: TextureId) -> bool
+internal fn Assets.mark(a: Assets) -> AssetMark
+stable fn Assets.material(a: Assets, id: MaterialId) -> Material
+stable fn Assets.material_count(a: Assets) -> u64
+stable fn Assets.mesh(a: Assets, id: MeshId) -> view Mesh
+stable fn Assets.mesh_count(a: Assets) -> u64
+stable fn Assets.new() -> Assets
+internal fn Assets.note_source(mut a: Assets, name: str, from: AssetMark)
+stable fn Assets.release_mesh(mut a: Assets, id: MeshId) -> bool
+internal fn Assets.scene_generation(a: Assets) -> u64
+stable fn Assets.set_material(mut a: Assets, id: MaterialId, value: Material)
+experimental fn Assets.set_simpler(mut a: Assets, mesh: MeshId, levels: [SimplerMesh])
+stable fn Assets.texture(a: Assets, id: TextureId) -> view Texture
+stable fn Assets.texture_count(a: Assets) -> u64
+stable struct Audio { volume: f32 = 1.0, muted: bool = false, buses: BusVolumes = BusVolumes {}, ducking: Ducking = Ducking {}, listener: Transform = Transform {}, limit: u64 = 64, ... }
+stable fn Audio.add(mut a: Audio, move data: Vec<u8>, voices: u64 = 1) -> SoundId
+stable fn Audio.adjust(mut a: Audio, v: Voice, options: Playback)
+stable fn Audio.new() -> Audio
+stable fn Audio.place(mut a: Audio, v: Voice, at: Vec3, blocked: f32 = 0.0)
+stable fn Audio.play(mut a: Audio, sound: SoundId, options: Playback = Playback {}) -> Voice
+stable fn Audio.seconds(a: Audio, sound: SoundId) -> f32
+stable fn Audio.stop(mut a: Audio, v: Voice)
+stable fn Audio.stream(mut a: Audio, path: str) -> SoundId needs { Platform } fails { EngineError }
+stable struct AxisControls { negative: Vec<Control> = [], positive: Vec<Control> = [], group: str = "" }
+experimental struct Benchmark { width: u64 = 1280, height: u64 = 720, warmup: u64 = 30, frames: u64 = 180, graphics: Graphics = Graphics {}, memory: Option<fn() -> Option<u64>> = .None } derives Copy
+stable enum Blend { Opaque, Alpha, Additive } derives Copy, Eq
+stable struct Body { shape: Shape = .Box, half: Vec3 = Vec3 { x: 0.5, y: 0.5, z: 0.5 }, offset: Vec3 = Vec3 {}, velocity: Vec3 = Vec3 {}, angular_velocity: Vec3 = Vec3 {}, force: Vec3 = Vec3 {}, torque: Vec3 = Vec3 {}, inverse_mass: f32 = 1.0, gravity_scale: f32 = 1.0, restitution: f32 = 0.0, friction: f32 = 0.5, linear_damping: f32 = 0.0, angular_damping: f32 = 0.04, layer: u32 = 1, mask: u32 = std.u32.MAX, motion: Motion = .Static, active: bool = true, sensor: bool = false, grounded: bool = false, lock_rotation: bool = false, ccd: bool = false, can_sleep: bool = true, sleeping: bool = false, quiet_time: f32 = 0.0 } derives Eq
+stable fn Body.apply_force(mut b: Body, force: Vec3)
+stable fn Body.apply_impulse(mut b: Body, impulse: Vec3)
+stable fn Body.apply_torque(mut b: Body, torque: Vec3)
+stable fn Body.center(b: Body, pose: Transform) -> Vec3
+stable fn Body.inverse_inertia(b: Body) -> Vec3
+stable fn Body.set_density(mut b: Body, density: f32)
+stable fn Body.velocity_at(b: Body, pose: Transform, point: Vec3) -> Vec3
+stable fn Body.volume(b: Body) -> f32
+stable fn Body.wake(mut b: Body)
+experimental struct Bolt { name: str = "bolt", speed: f32 = 22.0, radius: f32 = 0.08, life: u64 = 150, cooldown: u64 = 45, damage: f32 = 20.0, push: f32 = 2.5, stagger: u64 = 12, walls: u32 = std.u32.MAX }
+stable struct Bounds { center: Vec3, radius: f32 } derives Copy
+internal fn Bounds.transformed(b: Bounds, m: Mat4) -> Bounds
+experimental struct Budget { textures: u64 = 0, meshes: u64 = 0, stream: u64 = 8388608 } derives Copy, Eq, Show
+experimental struct BudgetUse { textures: u64 = 0, meshes: u64 = 0, stream: u64 = 0, problem: str = "" }
+stable struct Buffer { size: u64, ... } derives Copy
+stable fn Buffer.free(b: Buffer) needs { Platform }
+stable fn Buffer.write(b: Buffer, data: [f32], offset: u64 = 0) needs { Platform }
+stable enum Bus { Effects, Voice, Music, Interface } derives Copy, Eq, Show
+stable struct BusVolumes { effects: f32 = 1.0, voice: f32 = 1.0, music: f32 = 1.0, interface: f32 = 1.0 } derives Copy
+stable struct Camera { eye: Vec3 = Vec3 { x: 4.0, y: 3.0, z: 7.0 }, target: Vec3 = Vec3 {}, up: Vec3 = Vec3 { y: 1.0 }, fov_y: f32 = 0.88, near: f32 = 0.05, far: f32 = 300.0, ortho_height: f32 = 0.0 } derives Copy, Eq
+internal fn Camera.clip(c: Camera, aspect: f32) -> Mat4
+stable fn Camera.fov(c: Camera) -> f32
+stable fn Camera.listener(c: Camera) -> Transform
+stable fn Camera.project(camera: Camera, point: Vec3, aspect: f32) -> Option<Vec3>
+stable fn Camera.ray(camera: Camera, x: f32, y: f32, aspect: f32) -> Ray
+experimental struct CameraPath { width: u64 = 640, height: u64 = 360, settle: u64 = 8, hud: bool = false, tolerance: FrameTolerance = FrameTolerance {}, outline: OutlineLimit = OutlineLimit {}, keys: Vec<ViewKey> = [], frames: Vec<ReviewFrame> = [] }
+experimental fn CameraPath.decode(text: str) -> CameraPath fails { EngineError }
+experimental fn CameraPath.load(path: str) -> CameraPath needs { std.sys.Fs } fails { EngineError }
+experimental fn CameraPath.span(p: CameraPath) -> (f32,f32)
+experimental fn CameraPath.view(p: CameraPath, seconds: f32) -> Option<ViewKey>
+stable struct Canvas { gpu: Gpu, input: Input = Input {}, delta: f64 = 0.0, open: bool = true, width: u64 = 0, height: u64 = 0, scale: f64 = 1.0, slot: u64 = 0, captured: bool = false, ... }
+stable fn Canvas.capture(mut s: Canvas, on: bool) needs { Platform }
+stable fn Canvas.close(mut s: Canvas) needs { Platform }
+stable fn Canvas.idle(mut s: Canvas) needs { Platform }
+stable fn Canvas.pointer(s: Canvas, hand: bool) needs { Platform }
+stable fn Canvas.poll(mut s: Canvas) -> bool needs { Platform }
+stable fn Canvas.present(mut s: Canvas, w: Work) needs { Platform }
+stable fn Canvas.skip(mut s: Canvas) needs { Platform }
+stable fn Canvas.target(mut s: Canvas) -> Option<Image> needs { Platform } fails { EngineError }
+stable fn Canvas.title(s: Canvas, title: str) needs { Platform }
+stable enum Channel { Translation, Rotation, Scale } derives Copy, Eq
+stable struct Character { skin: f32 = 0.002, step_height: f32 = 0.32, ground_snap: f32 = 0.10, max_slope: f32 = 0.7853982, slides: u64 = 5, stick: bool = false } derives Copy
+stable enum Clash { Refuse, Swap, Take, Share } derives Copy, Eq, Show
+stable struct Clip { name: str, duration: f32, tracks: Vec<Track>, markers: Vec<AnimMarker> = [] }
+stable fn Clip.apply(clip: Clip, mut w: World, targets: [Entity], seconds: f32, looping: bool = true, weight: f32 = 1.0)
+experimental struct Collider { shape: Shape = .Box, half: Vec3 = Vec3 {x:0.5,y:0.5,z:0.5}, offset: Vec3 = Vec3 {}, rotation: Quat = Quat {}, density: f32 = 1.0 } derives Copy
+stable struct CollisionEvent { a: Entity, b: Entity, phase: CollisionPhase, sensor: bool } derives Copy
+stable enum CollisionPhase { Started, Stopped } derives Copy, Eq
+experimental struct Combat { events: Vec<CombatEvent>, bolts: Vec<LiveBolt>, ... }
+experimental fn Combat.add(mut c: Combat, w: World, entity: Entity, hurtboxes: [HitVolume], fighter: Fighter = Fighter {}) -> bool
+experimental fn Combat.can_act(c: Combat, entity: Entity) -> bool
+experimental fn Combat.cancel(mut c: Combat, attacker: Entity) -> bool
+experimental fn Combat.cooldown(c: Combat, entity: Entity, name: str) -> u64
+experimental fn Combat.new() -> Combat
+experimental fn Combat.protect(mut c: Combat, entity: Entity, ticks: u64, after: u64 = 0) -> bool
+experimental fn Combat.remove(mut c: Combat, entity: Entity) -> bool
+experimental fn Combat.shoot(mut c: Combat, owner: Entity, origin: Vec3, direction: Vec3, plan: Bolt = Bolt {}) -> Option<u64>
+experimental fn Combat.state(c: Combat, entity: Entity) -> Option<FighterState>
+experimental fn Combat.swing(mut c: Combat, attacker: Entity, plan: Swing = Swing {}) -> Option<u64>
+experimental fn Combat.tick(mut c: Combat, w: World, dt: f32) -> Vec<CombatHit>
+experimental enum CombatEvent { Swung { attacker: Entity, swing: u64 }, Opened { attacker: Entity, swing: u64 }, Finished { attacker: Entity, swing: u64, cancelled: bool }, Fired { attacker: Entity, bolt: u64 }, Stopped { bolt: u64, at: Vec3, normal: Vec3, entity: Option<Entity> }, Hit(CombatHit), Evaded { attacker: Entity, victim: Entity, swing: u64 }, Protected { entity: Entity, on: bool }, Staggered { entity: Entity, on: bool }, Ready { entity: Entity, name: str }, Defeated { entity: Entity, by: Entity } } derives Show
+experimental struct CombatHit { attacker: Entity, victim: Entity, swing: u64, damage: f32, at: Vec3, direction: Vec3, push: f32, stagger: u64, bolt: bool, defeated: bool } derives Copy, Show
+stable struct Commands { ... }
+stable fn Commands.despawn(mut c: Commands, e: Entity)
+stable fn Commands.detach(mut c: Commands, child: Entity)
+stable fn Commands.new() -> Commands
+stable fn Commands.set_parent(mut c: Commands, child: Entity, parent: Entity)
+stable fn Commands.set_visible(mut c: Commands, e: Entity, visible: bool)
+stable fn Commands.spawn(mut c: Commands, draw: Renderable, pose: Transform = Transform {})
+stable struct Components<T> { ... }
+stable fn Components.contains<T>(s: Components<T>, e: Entity) -> bool
+stable fn Components.each<T: std.Storable>(mut s: Components<T>, f: (Entity, mut T) -> () from {})
+stable fn Components.each_with<T: std.Storable, U: std.Storable>(mut s: Components<T>, mut context: U, f: (Entity, mut T, mut U) -> () from {})
+stable fn Components.edit<T: std.Storable>(mut s: Components<T>, e: Entity, f: (mut T) -> () from {}) -> bool
+stable fn Components.entity<T>(s: Components<T>, row: u64) -> Entity
+stable fn Components.get<T: std.Clone>(s: Components<T>, e: Entity) -> Option<T>
+stable fn Components.get_view<T>(s: Components<T>, e: Entity) -> Option<view T>
+stable fn Components.insert<T>(mut s: Components<T>, es: Entities, e: Entity, move value: T) -> bool
+stable fn Components.join<T: std.Storable, U: std.Storable>(mut s: Components<T>, other: Components<U>, f: (Entity, mut T, U) -> () from {})
+stable fn Components.len<T>(s: Components<T>) -> u64
+stable fn Components.new<T>() -> Components<T>
+stable fn Components.prune<T>(mut s: Components<T>, es: Entities)
+stable fn Components.remove<T>(mut s: Components<T>, e: Entity) -> bool
+stable fn Components.row<T>(s: Components<T>, e: Entity) -> Option<u64>
+stable fn Components.value<T>(s: Components<T>, row: u64) -> view T
+stable struct Contact { a: Entity, b: Entity, normal: Vec3, depth: f32, sensor: bool, point: Vec3 = Vec3 {}, points: u32 = 0, impulse: f32 = 0.0 } derives Copy
+stable fn Contact.other(c: Contact, e: Entity) -> Option<Entity>
+stable enum Control { Key(Key), Pad(PadButton), Motion(MouseMotion) } derives Copy, Eq, Show
+stable fn Control.down(c: Control, input: Input) -> bool
+stable fn Control.just_pressed(c: Control, input: Input) -> bool
+stable fn Control.just_released(c: Control, input: Input) -> bool
+stable fn Control.label(c: Control) -> str
+stable fn Control.name(c: Control) -> str
+stable fn Control.parse(name: str) -> Option<Control>
+experimental struct CpuTiming { stats: Stats, simulation_ms: f64, extraction_ms: f64, allocations: u64, copies: u64 } derives Show
+stable enum Cull { None, Front, Back } derives Copy, Eq
+experimental struct CycleSample { gpu: GpuUsage, entities: u64, memory: Option<u64> } derives Copy
+stable struct DeadZone { inner: f32 = 0.2, outer: f32 = 0.95 } derives Copy, Eq, Show
+stable fn DeadZone.shape(zone: DeadZone, x: f32, y: f32) -> Stick
+experimental struct Decal { size: f32 = 0.5, reach: f32 = 0.12, color: Vec3 = Vec3 { x: 0.02, y: 0.018, z: 0.016 }, opacity: f32 = 0.85, roughness: f32 = 0.95, glow: f32 = 0.0, life: f32 = 20.0, fade: f32 = 3.0, texture: Option<TextureId> = .None } derives Copy
+stable struct DepthState { ... } derives Copy
+experimental struct Detail { simpler: f32 = 0.0, smallest: f32 = 0.0 } derives Copy, Eq, Show
+stable struct Ducking { effects: f32 = 0.35, music: f32 = 0.25 } derives Copy
+experimental struct EditKit<H> { title: str = "Vena editor", roles: Vec<EditRole> = [], place: Option<fn(mut App<H>, Vec3, f32) -> ()> = .None, escape: bool = true }
+experimental struct EditRole { role: str, label: str = "", note: str = "" }
+experimental struct EditSession { doc: Scene, view: EditView = EditView {}, revision: u64 = 1, ... }
+internal fn EditSession.adopt(mut s: EditSession, label: str, move doc: Scene, move view: EditView) -> bool fails { EngineError }
+experimental fn EditSession.cancel(mut s: EditSession)
+experimental fn EditSession.change(mut s: EditSession, label: str, edit: (mut Scene, mut EditView) -> () from {}) -> bool fails { EngineError }
+experimental fn EditSession.dirty(s: EditSession) -> bool
+experimental fn EditSession.encode(s: EditSession) -> str fails { EngineError }
+experimental fn EditSession.grab(mut s: EditSession)
+experimental fn EditSession.hold(mut s: EditSession, edit: (mut Scene) -> () from {}) fails { EngineError }
+experimental fn EditSession.holding(s: EditSession) -> bool
+experimental fn EditSession.leader(s: EditSession) -> Option<u64>
+experimental fn EditSession.new(move doc: Scene, text: str) -> EditSession
+experimental fn EditSession.pick(mut s: EditSession, id: str, more: bool)
+experimental fn EditSession.rebase(mut s: EditSession, move doc: Scene, text: str, keep: bool)
+experimental fn EditSession.redo(mut s: EditSession) -> Option<str>
+experimental fn EditSession.redo_label(s: EditSession) -> Option<str>
+experimental fn EditSession.release(mut s: EditSession, label: str) -> bool
+experimental fn EditSession.saved(mut s: EditSession, text: str)
+experimental fn EditSession.undo(mut s: EditSession) -> Option<str>
+experimental fn EditSession.undo_label(s: EditSession) -> Option<str>
+experimental struct EditSnap { step: f32 = 0.25, grid: bool = true, surfaces: bool = true, objects: bool = true } derives Copy
+experimental enum EditTool { Move, Turn, Scale } derives Copy, Eq, Show
+experimental struct EditView { picked: Vec<str> = [], hidden: Vec<str> = [], locked: Vec<str> = [] } derives Eq
+experimental struct EditWalk { ... }
+experimental struct EditWindow { width: u64 = 1440, height: u64 = 900, quality: Quality = .High, frame_limit: u64 = 0 } derives Copy
+experimental struct Editor { session: EditSession, path: str, tool: EditTool = .Move, snap: EditSnap = EditSnap {}, own_axes: bool = false, tall: f32 = 900.0, roles: Vec<EditRole> = [], play: bool = false, play_here: bool = false, ... }
+experimental fn Editor.drop_play(ed: Editor) needs { std.sys.Fs }
+internal fn Editor.frame(mut ed: Editor, mut w: World, input: Input, dt: f32, rules: fn(Scene) -> Option<EngineError>) needs { std.sys.Fs }
+experimental fn Editor.open(file: str, recovery: str) -> Editor needs { std.sys.Fs } fails { EngineError }
+experimental fn Editor.play_path(ed: Editor) -> str
+experimental fn Editor.tell(mut ed: Editor, text: str, bad: bool)
+experimental fn Editor.write_play(ed: Editor) -> str needs { std.sys.Fs } fails { EngineError }
+experimental struct Effects { pace: f32 = 1.0, shown: bool = true, figures: Vec<Figure> = [], limit: u64 = 8192, mark_limit: u64 = 128, ... }
+experimental fn Effects.add_trail(mut e: Effects, look: Trail) -> TrailId
+internal fn Effects.advance(mut e: Effects, seconds: f64)
+experimental fn Effects.burst(mut e: Effects, look: Emitter, pose: Transform, ago: f32 = 0.0)
+experimental fn Effects.clear(mut e: Effects)
+experimental fn Effects.count(e: Effects) -> u64
+experimental fn Effects.emit(mut e: Effects, look: Emitter, pose: Transform) -> EmitterId
+experimental fn Effects.lead(mut e: Effects, id: TrailId, point: Vec3) -> bool
+experimental fn Effects.lift(mut e: Effects, id: TrailId) -> bool
+experimental fn Effects.mark_count(e: Effects) -> u64
+experimental fn Effects.place(mut e: Effects, id: EmitterId, pose: Transform, jump: bool = false) -> bool
+experimental fn Effects.remove_trail(mut e: Effects, id: TrailId) -> bool
+experimental fn Effects.set_rate(mut e: Effects, id: EmitterId, rate: f32) -> bool
+experimental fn Effects.stop(mut e: Effects, id: EmitterId) -> bool
+experimental fn Effects.sweep(mut e: Effects, id: TrailId, a: Vec3, b: Vec3) -> bool
+experimental struct Emitter { rate: f32 = 0.0, burst: u64 = 0, life: f32 = 1.0, vary: f32 = 0.3, size: f32 = 0.1, size_end: f32 = 0.1, color: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 }, color_end: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 }, opacity: f32 = 1.0, opacity_end: f32 = 0.0, fade_in: f32 = 0.0, velocity: Vec3 = Vec3 {}, spread: f32 = 0.0, area: Vec3 = Vec3 {}, gravity: f32 = 0.0, drag: f32 = 0.0, wind: Vec3 = Vec3 {}, turn: f32 = 0.0, stretch: f32 = 0.0, sprite: Sprite = .Dot, texture: Option<TextureId> = .None, cells: u64 = 1, glow: f32 = 0.0, soft: f32 = 0.25, warm: bool = false, seed: u64 = 0 } derives Copy
+experimental struct EmitterId { ... } derives Copy, Eq, Show
+stable struct EngineError { message: str } derives Show
+stable struct Entities { ... }
+stable fn Entities.contains(es: Entities, e: Entity) -> bool
+stable fn Entities.despawn(mut es: Entities, e: Entity) -> bool
+stable fn Entities.len(es: Entities) -> u64
+stable fn Entities.new() -> Entities
+stable fn Entities.spawn(mut es: Entities) -> Entity
+stable struct Entity { ... } derives Copy, Eq, Show
+internal fn Entity.index(e: Entity) -> u64
+stable struct Environment { horizon: Vec3 = Vec3 { x: 0.53, y: 0.64, z: 0.80 }, zenith: Vec3 = Vec3 { x: 0.10, y: 0.24, z: 0.42 }, ground: Vec3 = Vec3 { x: 0.15, y: 0.13, z: 0.12 }, ambient: f32 = 0.65, fog: f32 = 0.012, exposure: f32 = 1.0, bloom: f32 = 0.12, reflections: bool = false, panorama: Option<TextureId> = .None, turn: f32 = 0.0 } derives Copy, Eq
+stable struct Events<T> { ... }
+stable fn Events.advance<T: std.Storable>(mut events: Events<T>)
+stable fn Events.new<T>() -> Events<T>
+stable fn Events.read<T: std.Storable>(events: Events<T>, mut reader: Reader, f: T -> () from {})
+stable fn Events.send<T>(mut events: Events<T>, move event: T)
+stable struct Facts { ... } derives Eq, std.Json
+stable fn Facts.add(mut f: Facts, key: str, by: f64)
+stable fn Facts.get(f: Facts, key: str) -> Option<f64>
+stable fn Facts.has(f: Facts, key: str) -> bool
+stable fn Facts.keep_highest(mut f: Facts, key: str, value: f64) -> bool
+stable fn Facts.keep_lowest(mut f: Facts, key: str, value: f64) -> bool
+stable fn Facts.load(folder: str) -> (Facts, str) needs { std.sys.Fs }
+stable fn Facts.mark(mut f: Facts, key: str)
+stable fn Facts.new() -> Facts
+stable fn Facts.save(f: Facts, folder: str) needs { std.sys.Fs } fails { EngineError }
+stable fn Facts.set(mut f: Facts, key: str, value: f64)
+stable struct Fade { color: Vec3, start: f32, end: f32, vertical: bool = true } derives Copy
+experimental struct FeetSettings { mask: u32 = std.u32.MAX, reach_up: f32 = 0.6, reach_down: f32 = 0.36, max_drop: f32 = 0.36, max_tilt: f32 = 0.7, ball: f32 = 0.14, plant_height: f32 = 0.025, plant_speed: f32 = 0.9, max_slip: f32 = 0.22, max_twist: f32 = 0.6, plant_below: f32 = 3.5, full_speed: f32 = 5.0, zero_speed: f32 = 8.0, fade: f32 = 0.1, hip_smoothing: f32 = 0.08 } derives Copy
+experimental struct Fighter { health: f32 = 100.0, team: u32 = 0, grace: u64 = 0 } derives Copy
+experimental struct FighterState { health: f32, max_health: f32, team: u32, stagger: u64, protected: bool, defeated: bool, swing: Option<SwingState> } derives Copy, Show
+experimental struct Figure { entity: Entity, center: Vec3 = Vec3 {}, height: f32 = 1.8, radius: f32 = 0.45, keep: f32 = 0.06 } derives Copy
+stable struct Fill { color: Vec3, opacity: f32 = 1.0, radius: f32 = 0.0, slant: f32 = 0.0 } derives Copy
+experimental struct Film { width: u64 = 1280, height: u64 = 720, graphics: Graphics = Graphics {}, step: f64 = 0.016666666666666666 } derives Copy
+stable struct Follow { yaw: f32 = 0.0, pitch: f32 = 0.30, min_pitch: f32 = -0.60, max_pitch: f32 = 1.20, distance: f32 = 4.5, height: f32 = 1.1, sensitivity: f32 = 1.0, invert_x: bool = false, invert_y: bool = false, fov: f32 = 0.96, follow_rate: f32 = 14.0, climb_rate: f32 = 9.0, max_lag: f32 = 1.0, return_rate: f32 = 3.5, zoom_rate: f32 = 8.0, radius: f32 = 0.2, mask: u32 = std.u32.MAX, shake_strength: f32 = 1.0, shake_decay: f32 = 1.6, lock_range: f32 = 16.0, lock_rate: f32 = 9.0, lock_pitch: f32 = 0.24, state: FollowState = FollowState {} }
+stable fn Follow.gap(f: Follow) -> f32
+stable fn Follow.heading(f: Follow, x: f32, y: f32) -> Vec3
+stable fn Follow.lock(mut f: Follow, target: Entity)
+stable fn Follow.locked(f: Follow) -> Option<Entity>
+stable fn Follow.look(mut f: Follow, yaw: f32, pitch: f32)
+stable fn Follow.release(mut f: Follow)
+stable fn Follow.shake(mut f: Follow, amount: f32)
+stable fn Follow.snap(mut f: Follow)
+stable fn Follow.tick(mut f: Follow, w: World, target: Entity, dt: f32)
+stable fn Follow.update(mut f: Follow, mut w: World, target: Entity, dt: f32, alpha: f32 = 1.0)
+internal struct FollowState { ... }
+stable enum Font { Sans, Mono, Display } derives Copy, Eq
+stable enum Format { Bgra8, Rgba8, Srgb8, Half4, Half2, Red8, Depth } derives Copy, Eq
+stable struct Frame { time: Time = Time {}, input: Input = Input {} }
+experimental struct FrameTimes { frames: u64 = 0, sum: f64 = 0.0, most: f64 = 0.0, ... }
+experimental fn FrameTimes.add(mut t: FrameTimes, ms: f64)
+experimental fn FrameTimes.mean(t: FrameTimes) -> f64
+experimental fn FrameTimes.within(t: FrameTimes, percent: u64) -> f64
+experimental struct FrameTolerance { mean: f32 = 0.03, patch: f32 = 0.16 } derives Copy, Show
+internal struct Frustum { ... }
+internal fn Frustum.from_clip(m: Mat4) -> Frustum
+internal fn Frustum.intersects(f: Frustum, b: Bounds) -> bool
+experimental struct GameLevel { level: str, whole: FrameTimes = FrameTimes {}, work: FrameTimes = FrameTimes {}, gpu: FrameTimes = FrameTimes {}, systems: Vec<InspectSystem> = [], counts: Option<InspectLevel> = .None, budget: BudgetUse = BudgetUse {} }
+experimental struct GameMoment { frame: u64, level: str, change: bool = false, work: f64, driver: f64, parts: Vec<(str,f64)> = [], gpu: GpuUsage = GpuUsage { buffers: 0, textures: 0 }, entities: u64 = 0, meshes: u64 = 0, materials: u64 = 0, memory: u64 = 0 }
+experimental struct GameRun { gpu: str, driver: str, software: bool, in_turn: bool, seconds: f64 = 0.0, levels: Vec<GameLevel> = [], changes: Vec<GameMoment> = [], slow: Vec<GameMoment> = [], slow_count: u64 = 0, trace: Option<SpanTrace> = .None }
+experimental fn GameRun.text(r: GameRun) -> str
+stable struct Gamepad { connected: bool = false, left_x: f32 = 0.0, left_y: f32 = 0.0, right_x: f32 = 0.0, right_y: f32 = 0.0, left_trigger: f32 = 0.0, right_trigger: f32 = 0.0, ... } derives Copy
+stable fn Gamepad.down(pad: Gamepad, button: PadButton) -> bool
+stable fn Gamepad.just_pressed(pad: Gamepad, button: PadButton) -> bool
+stable fn Gamepad.just_released(pad: Gamepad, button: PadButton) -> bool
+stable fn Gamepad.move_axis(mut pad: Gamepad, axis: PadAxis, value: f32)
+stable fn Gamepad.release_all(mut pad: Gamepad)
+stable fn Gamepad.set(mut pad: Gamepad, button: PadButton, down: bool)
+stable struct Gpu { ... } derives Copy
+stable fn Gpu.buffer(g: Gpu, size: u64) -> Buffer needs { Platform } fails { EngineError }
+stable fn Gpu.depth_state(g: Gpu, compare: bool = true, write: bool = true) -> DepthState needs { Platform } fails { EngineError }
+stable fn Gpu.floats(g: Gpu, data: [f32]) -> Buffer needs { Platform } fails { EngineError }
+stable fn Gpu.image(g: Gpu, s: ImageSpec) -> Image needs { Platform } fails { EngineError }
+stable fn Gpu.indices(g: Gpu, data: [u32]) -> Buffer needs { Platform } fails { EngineError }
+stable fn Gpu.influences(g: Gpu, data: [Influence]) -> Buffer needs { Platform } fails { EngineError }
+stable fn Gpu.mipmaps(g: Gpu, t: Image) needs { Platform }
+stable fn Gpu.pipeline(g: Gpu, spec: PipelineSpec) -> Pipeline needs { Platform } fails { EngineError }
+stable fn Gpu.texture(g: Gpu, t: Texture, linear: bool = false, flip: bool = false) -> Image needs { Platform } fails { EngineError }
+stable fn Gpu.vertices(g: Gpu, data: [Vertex]) -> Buffer needs { Platform } fails { EngineError }
+stable fn Gpu.work(g: Gpu) -> Work needs { Platform }
+internal struct GpuName { gpu: str, driver: str }
+internal fn GpuName.software(n: GpuName) -> bool
+internal struct GpuUsage { buffers: u64, textures: u64 } derives Copy, Eq, Show
+stable struct Graphics { samples: u64 = 4, shadow_size: u64 = 2048, wireframe: bool = false, backface_culling: bool = true, lamp_cells: bool = true, keep_shadows: bool = true } derives Copy
+experimental struct Hearing { keenness: f32 = 1.0, muffled: f32 = 0.5, mask: u32 = std.u32.MAX, ignore: Option<Entity> = .None } derives Copy
+stable struct Hit { entity: Entity, distance: f32, position: Vec3, normal: Vec3, point: Vec3 } derives Copy
+experimental struct HitVolume { node: Entity, shape: Shape = .Capsule { radius: 0.3, half_length: 0.5 }, half: Vec3 = Vec3 { x: 0.5, y: 0.5, z: 0.5 }, offset: Vec3 = Vec3 {}, rotation: Quat = Quat {} } derives Copy
+stable struct Hud { height: f32 = 720.0, ... }
+stable fn Hud.clear(mut hud: Hud)
+stable fn Hud.fade(mut hud: Hud, x: f32, y: f32, width: f32, height: f32, fade: Fade)
+stable fn Hud.line(mut hud: Hud, ax: f32, ay: f32, bx: f32, by: f32, width: f32, color: Vec4)
+stable fn Hud.measure(hud: Hud, text: str, style: Label) -> f32
+stable fn Hud.new() -> Hud
+stable fn Hud.prompt(mut hud: Hud, screen: Screen, key: str, text: str, opacity: f32 = 1.0) -> f32
+stable fn Hud.rect(mut hud: Hud, x: f32, y: f32, width: f32, height: f32, fill: Fill)
+stable fn Hud.safe(hud: Hud, aspect: f32) -> Vec4
+stable fn Hud.text(mut hud: Hud, x: f32, baseline: f32, text: str, style: Label = Label {})
+stable fn Hud.use_font(mut hud: Hud, font: Font, move file: Vec<u8>) fails { EngineError }
+stable fn Hud.wrap(hud: Hud, text: str, width: f32, style: Label) -> Vec<str>
+internal const INSPECT_COUNTS: [str; 16] = [
+internal struct Id { ... } derives Copy
+stable struct Image { width: u64, height: u64, format: Format, ... } derives Copy
+stable fn Image.free(t: Image) needs { Platform }
+stable fn Image.png(t: Image) -> Vec<u8> needs { Platform }
+stable fn Image.read(t: Image) -> Vec<u8> needs { Platform }
+stable fn Image.same(a: Image, b: Image) -> bool
+stable fn Image.write(t: Image, pixels: [u8], layer: u64 = 0) needs { Platform }
+experimental struct ImageDifference { mean: f32, patch: f32, x: u64, y: u64 } derives Copy, Show
+experimental fn ImageDifference.within(d: ImageDifference, t: FrameTolerance) -> bool
+stable struct ImageSpec { width: u64, height: u64, format: Format = .Srgb8, layers: u64 = 1, samples: u64 = 1, mipmapped: bool = false, shared: bool = false } derives Copy
+stable struct Influence { a: u16, b: u16, c: u16, d: u16, padding: u64 = 0, weights: Vec4 } derives Copy
+stable struct Input { x: f32 = 0.5, y: f32 = 0.5, dx: f32 = 0.0, dy: f32 = 0.0, scroll: f32 = 0.0, aspect: f32 = 1.0, focused: bool = true, pad: Gamepad = Gamepad {}, device: InputDevice = .Keyboard, ... } derives Copy
+stable fn Input.accumulate(mut input: Input, next: Input)
+stable fn Input.capture(input: Input) -> Option<Control>
+stable fn Input.clear_edges(mut input: Input)
+stable fn Input.down(input: Input, key: Key) -> bool
+stable fn Input.just_pressed(input: Input, key: Key) -> bool
+stable fn Input.just_released(input: Input, key: Key) -> bool
+stable fn Input.new() -> Input
+stable fn Input.release_all(mut input: Input)
+stable fn Input.set(mut input: Input, key: Key, down: bool)
+stable enum InputDevice { Keyboard, Mouse, Gamepad } derives Copy, Eq, Show
+experimental struct Inspect { shown: bool = false, pane: InspectPane = .Frames, ... }
+experimental struct InspectAsset { kind: InspectKind, name: str, bytes: u64 = 0, gpu_bytes: u64 = 0, needs: Vec<u64> = [], users: u64 = 0, used: bool = false }
+experimental struct InspectAssets { items: Vec<InspectAsset> = [] }
+experimental fn InspectAssets.needed_by(a: InspectAssets, i: u64) -> Vec<u64>
+experimental fn InspectAssets.text(a: InspectAssets) -> str
+experimental fn InspectAssets.total(a: InspectAssets, i: u64) -> (u64,u64)
+experimental fn InspectAssets.unused(a: InspectAssets) -> Vec<u64>
+experimental enum InspectKind { Level, Prefab, Mesh, Material, Texture, Sound } derives Copy, Eq, Show
+experimental fn InspectKind.word(k: InspectKind) -> str
+experimental struct InspectLevel { level: str, frames: u64, mean: [u64; 16], most: [u64; 16], frame_ms: Percentiles, work_ms: Percentiles }
+experimental struct InspectLine { label: str, text: str }
+experimental enum InspectPane { Frames, Object, Assets } derives Copy, Eq, Show
+experimental struct InspectSource { name: str, meshes: (u64,u64), materials: (u64,u64), textures: (u64,u64) }
+experimental struct InspectSystem { name: str, mean_ms: f64, worst_ms: f64, calls: f64, allocations: f64 }
+experimental struct Interactions { items: Components<Usable>, prompt: Option<Prompt> = .None, angle: f32 = 1.2, walls: u32 = std.u32.MAX, ... }
+experimental fn Interactions.add(mut u: Interactions, w: World, entity: Entity, item: Usable = Usable {}) -> bool
+experimental fn Interactions.new() -> Interactions
+experimental fn Interactions.tick(mut u: Interactions, w: World, intent: UseIntent) -> Option<Entity>
+stable enum Interpolation { Step, Linear, CubicSpline } derives Copy, Eq
+stable struct Joint { kind: JointKind, anchor_a: Vec3 = Vec3 {}, anchor_b: Vec3 = Vec3 {}, axis: Vec3 = Vec3 { y: 1.0 }, limits: Option<Limits> = .None, motor: Motor = Motor {}, collide_connected: bool = false }
+stable struct JointId { ... } derives Copy, Eq, Show
+stable enum JointKind { Ball, Fixed, Hinge, Slider, Distance(f32), Spring { rest: f32, stiffness: f32, damping: f32 } } derives Copy, Eq
+internal struct KeptCheck { pictures: u64 = 0, different: u64 = 0, drawn: u64 = 0, kept: u64 = 0, ... }
+internal fn KeptCheck.close(mut c: KeptCheck) needs { Platform }
+internal fn KeptCheck.draw(mut c: KeptCheck, mut w: World, width: u64, height: u64) -> u64 needs { Platform } fails { EngineError }
+stable enum Key { A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z, Zero, One, Two, Three, Four, Five, Six, Seven, Eight, Nine, Left, Right, Down, Up, Space, Escape, Return, Shift, Tab, MouseLeft, MouseRight, MouseMiddle, Control, Alt, Backspace, Minus, Equals, LeftBracket, RightBracket, Backslash, Semicolon, Quote, Backquote, Comma, Period, Slash, Delete, Command } derives Copy, Eq, Show
+stable struct Label { size: f32 = 20.0, color: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 }, opacity: f32 = 1.0, tracking: f32 = 0.0, font: Font = .Sans, align: Align = .Left } derives Copy
+stable struct Lettering { size: f64, tracking: f64 = 0.0, tabular: bool = false, shadow: f64 = 0.0 } derives Copy
+stable struct LevelHome { name: str, source: str }
+experimental struct Limb { upper: Entity, lower: Entity, end: Entity } derives Copy
+experimental struct LimbGoal { grounded: bool = true, speed: f32 = 0.0, aim: Option<Vec3> = .None } derives Copy
+experimental struct LimbMap { hips: str = "hips", left_leg: [str; 3] = ["upper_leg.L","lower_leg.L","foot.L"], right_leg: [str; 3] = ["upper_leg.R","lower_leg.R","foot.R"], spine: str = "spine", chest: str = "chest", arm: str = "upper_arm.R", tip: str = "hand.R", forward: Vec3 = Vec3 { z: -1.0 } }
+experimental struct LimbRig { root: Entity, ... }
+experimental struct Limbs { rig: LimbRig, feet: FeetSettings = FeetSettings {}, aim: AimSettings = AimSettings {}, ... }
+experimental fn Limbs.new(move rig: LimbRig) -> Limbs
+experimental fn Limbs.restore(mut l: Limbs, mut w: World)
+experimental fn Limbs.snap(mut l: Limbs)
+experimental fn Limbs.tick(mut l: Limbs, mut w: World, goal: LimbGoal, dt: f32)
+stable struct Limits { min: f32, max: f32 } derives Copy
+experimental struct LiveBolt { id: u64, owner: Entity, position: Vec3, velocity: Vec3, ... }
+experimental struct LoadSample { frames: Vec<f64> = [], driver: Vec<f64> = [], sent: Vec<u64> = [], swap: u64 = 0, gpu: GpuUsage = GpuUsage { buffers: 0, textures: 0 }, entities: u64 = 0, memory: Option<u64> = .None }
+experimental fn LoadSample.longest(s: LoadSample) -> f64
+experimental fn LoadSample.most_sent(s: LoadSample) -> u64
+experimental const MAX_FIGURES: u64 = 4
+stable struct Mat4 { x: Vec4 = Vec4 { x: 1.0 }, y: Vec4 = Vec4 { y: 1.0 }, z: Vec4 = Vec4 { z: 1.0 }, w: Vec4 = Vec4 { w: 1.0 } } derives Copy, Show
+stable fn Mat4.mul(a: Mat4, b: Mat4) -> Mat4
+stable fn Mat4.point(m: Mat4, v: Vec3) -> Vec3
+stable fn Mat4.transform(m: Mat4, v: Vec4) -> Vec4
+stable struct Material { color: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 }, metallic: f32 = 0.0, roughness: f32 = 0.5, emission: Vec3 = Vec3 {}, texture: Option<TextureId> = .None, double_sided: bool = false, alpha_cutoff: f32 = 0.0, opacity: f32 = 1.0, normal_texture: Option<TextureId> = .None, normal_scale: f32 = 1.0, surface_texture: Option<TextureId> = .None, emission_texture: Option<TextureId> = .None, blend: Blend = .Opaque, clearcoat: f32 = 0.0, clearcoat_roughness: f32 = 0.0 } derives Copy, Eq
+stable struct MaterialId { ... } derives Copy, Eq, Show
+stable fn MaterialId.slot(id: MaterialId) -> u64
+experimental struct MeasureGame { spans: bool = false, trace: u64 = 0, slow: f64 = 8.0 } derives Copy
+experimental struct Memory { seen: bool = false, at: Option<Vec3> = .None, velocity: Vec3 = Vec3 {}, age: f32 = 0.0 } derives Copy, Eq, Show
+experimental fn Memory.guess(m: Memory, lead: f32) -> Option<Vec3>
+experimental fn Memory.hint(mut m: Memory, place: Vec3)
+experimental fn Memory.tick(mut m: Memory, sighting: Option<Vec3>, dt: f32)
+stable struct Menu { title: str = "", body: str = "", place: MenuPlace = .Middle, width: f32 = 720.0, closes: bool = true, rows: Vec<MenuRow> = [], open: bool = false, row: u64 = 0, listening: bool = false, changed: bool = false, note: str = "", toggle: str = "", reserved: Vec<Key> = [], resets: bool = true, words: MenuWords = MenuWords {}, ... }
+stable fn Menu.draw(m: Menu, mut hud: Hud, actions: Actions, screen: Screen, device: InputDevice)
+stable fn Menu.new(title: str, move rows: Vec<MenuRow>) -> Menu
+stable fn Menu.show(mut m: Menu)
+stable fn Menu.tick(mut m: Menu, input: Input, mut actions: Actions, hud: Hud, screen: Screen) -> MenuEvent
+stable fn Menu.value(m: Menu, id: str) -> u64
+stable enum MenuEvent { None, Chosen(str), Changed(str), Reset, Closed } derives Eq, Show
+stable enum MenuKind { Action, Choice { options: Vec<str>, at: u64 }, Slider { percent: u64, step: u64 }, Binding }
+stable enum MenuPlace { Middle, Left, Corner } derives Copy, Eq, Show
+stable struct MenuRow { id: str, label: str, kind: MenuKind = .Action, section: str = "", danger: bool = false }
+stable struct MenuTicks { ... }
+stable fn MenuTicks.add(mut t: MenuTicks, input: Input, now: u64)
+stable fn MenuTicks.new() -> MenuTicks
+stable fn MenuTicks.next(mut t: MenuTicks) -> Option<Input>
+stable fn MenuTicks.skip(mut t: MenuTicks)
+stable struct MenuWords { keyboard: str = "Keyboard", controller: str = "Controller", choose: str = "Choose", change: str = "Change", reset: str = "Reset", close: str = "Close", cancel: str = "Cancel", arrows: str = "Arrow keys", dpad: str = "D-pad", press: str = "Press a key or a button", in_use: str = "$$ is already in use. Choose another.", swapped: str = "Swapped with $$.", no_key: str = "$$ has no key now.", no_button: str = "$$ has no button now.", was_reset: str = "Back to the defaults." }
+stable struct Mesh { vertices: Vec<Vertex>, indices: Vec<u32>, influences: Vec<Influence> = [], uv1: Vec<f32> = [], tangents: Vec<Vec4> = [] }
+stable fn Mesh.bounds(m: Mesh) -> Bounds
+stable fn Mesh.generate_normals(mut m: Mesh)
+stable fn Mesh.generate_tangents(mut m: Mesh, split: bool = true)
+stable fn Mesh.new() -> Mesh
+stable fn Mesh.triangle(mut m: Mesh, a: u32, b: u32, c: u32)
+stable fn Mesh.valid(m: Mesh) -> bool
+stable struct MeshId { ... } derives Copy, Eq, Show
+stable fn MeshId.slot(id: MeshId) -> u64
+experimental struct Mixdown { ... }
+experimental fn Mixdown.close(mut m: Mixdown) needs { Platform }
+experimental fn Mixdown.loudness(m: Mixdown, bus: Bus) -> f32
+experimental fn Mixdown.new() -> Mixdown
+experimental fn Mixdown.next(mut m: Mixdown, a: Audio, frames: u64) -> Vec<f32> needs { Platform } fails { EngineError }
+stable struct ModelInstance { root: Entity, nodes: Vec<Entity>, primitives: Vec<Entity> }
+stable fn ModelInstance.despawn(move instance: ModelInstance, mut w: World)
+stable enum Motion { Static, Kinematic, Dynamic } derives Copy, Eq
+stable struct Motor { speed: f32 = 0.0, max_force: f32 = 0.0 } derives Copy
+stable enum MouseMotion { MouseMoveLeft, MouseMoveRight, MouseMoveDown, MouseMoveUp, WheelUp, WheelDown } derives Copy, Eq, Show
+stable struct Movement { translation: Vec3 = Vec3 {}, grounded: bool = false, ceiling: bool = false, wall: bool = false, stepped: bool = false, ground_normal: Vec3 = Vec3 {}, ground: Option<Entity> = .None, wall_normal: Vec3 = Vec3 {}, corner_normal: Vec3 = Vec3 {}, step: f32 = 0.0 } derives Copy
+experimental struct NavAgent { settings: NavSteer = NavSteer {}, state: NavState = .Idle, ... }
+experimental fn NavAgent.go(mut a: NavAgent, goal: Vec3)
+experimental fn NavAgent.halt(mut a: NavAgent)
+experimental fn NavAgent.new(settings: NavSteer = NavSteer {}) -> NavAgent
+experimental fn NavAgent.route(a: NavAgent) -> [Vec3]
+experimental fn NavAgent.steer(mut a: NavAgent, n: NavMesh, at: Vec3, others: [Vec3], dt: f32) -> Vec3
+experimental struct NavAhead { build: NavBuild = NavBuild {}, radii: Vec<f32> = [] }
+experimental struct NavBuild { radius: f32 = 0.4, height: f32 = 1.8, step_height: f32 = 0.32, max_slope: f32 = 0.80, reach: f32 = 0.5, mask: u32 = std.u32.MAX } derives Copy, Eq
+experimental struct NavDebug { floor: bool = true, room: bool = true, routes: bool = true, max_lines: u64 = 6000 } derives Copy
+experimental struct NavInfo { pieces: u64, islands: u64, obstacles: u64 } derives Copy, Eq, Show
+experimental struct NavMesh { settings: NavBuild, ... }
+experimental fn NavMesh.from_colliders(w: World, cfg: NavBuild = NavBuild {}) -> NavMesh fails { EngineError }
+experimental fn NavMesh.from_glb(bytes: [u8], node: str = "", cfg: NavBuild = NavBuild {}, place: Transform = Transform {}) -> NavMesh fails { EngineError }
+experimental fn NavMesh.info(n: NavMesh) -> NavInfo
+experimental fn NavMesh.nearest(n: NavMesh, point: Vec3, radius: f32) -> Option<Vec3>
+experimental fn NavMesh.path(n: NavMesh, from: Vec3, to: Vec3, radius: f32) -> Option<Vec<Vec3>>
+experimental fn NavMesh.prepare(mut n: NavMesh, radius: f32)
+experimental fn NavMesh.same(n: NavMesh, other: NavMesh) -> bool
+experimental fn NavMesh.track(mut n: NavMesh, w: World, obstacles: [Entity]) -> bool
+experimental enum NavState { Idle, Searching, Moving, Waiting, Arrived, NoWay, OffMesh } derives Copy, Eq, Show
+experimental struct NavSteer { radius: f32 = 0.4, speed: f32 = 5.5, stop: f32 = 0.2, look: f32 = 3.5, keep: f32 = 0.15, patience: f32 = 1.0, steps: u64 = 512 } derives Copy
+experimental struct Noise { at: Vec3, reach: f32, source: Option<Entity> = .None } derives Copy
+stable struct Orbit { center: Vec3 = Vec3 {}, yaw: f32 = 0.55, pitch: f32 = 0.32, distance: f32 = 8.0, min_distance: f32 = 0.5, max_distance: f32 = 120.0 } derives Copy
+stable fn Orbit.apply(o: Orbit, mut camera: Camera)
+stable fn Orbit.control(mut o: Orbit, frame: Frame)
+experimental struct OutlineLimit { visible: f32 = 0.6, side: f32 = 0.15 } derives Copy, Show
+experimental struct OutlineReport { visible: f32, side: f32, length: u64 } derives Copy, Show
+experimental fn OutlineReport.within(r: OutlineReport, limit: OutlineLimit) -> bool
+stable enum PadAxis { LeftX, LeftY, RightX, RightY, LeftTrigger, RightTrigger } derives Copy, Eq, Show
+stable enum PadButton { South, East, West, North, Back, Start, LeftShoulder, RightShoulder, LeftStickClick, RightStickClick, DpadUp, DpadDown, DpadLeft, DpadRight, LeftTrigger, RightTrigger, LeftStickUp, LeftStickDown, LeftStickLeft, LeftStickRight, RightStickUp, RightStickDown, RightStickLeft, RightStickRight } derives Copy, Eq, Show
+experimental enum Part { Places, Bodies, Drawn, Lights, Assets, View, Effects, Audio, Hud, Level, Host, Game } derives Copy, Eq, Show
+stable struct PartFile { version: u64, parts: Vec<ScenePart> } derives Eq, std.Json
+stable struct Pass { ... } derives Copy
+stable fn Pass.cull(p: Pass, mode: Cull) needs { Platform }
+stable fn Pass.depth(p: Pass, state: DepthState) needs { Platform }
+stable fn Pass.depth_bias(p: Pass, units: f32, slope: f32) needs { Platform }
+stable fn Pass.draw(p: Pass, vertices: u64, instances: u64 = 1) needs { Platform }
+stable fn Pass.draw_indexed(p: Pass, indices: Buffer, count: u64, instances: u64 = 1) needs { Platform }
+stable fn Pass.end(p: Pass) needs { Platform }
+stable fn Pass.fragment_buffer(p: Pass, slot: u64, b: Buffer, offset: u64 = 0) needs { Platform }
+stable fn Pass.fragment_floats(p: Pass, slot: u64, data: [f32]) needs { Platform }
+stable fn Pass.image(p: Pass, slot: u64, t: Image) needs { Platform }
+stable fn Pass.pipeline(p: Pass, pipe: Pipeline) needs { Platform }
+stable fn Pass.vertex_buffer(p: Pass, slot: u64, b: Buffer, offset: u64 = 0) needs { Platform }
+stable fn Pass.vertex_floats(p: Pass, slot: u64, data: [f32]) needs { Platform }
+stable fn Pass.viewport(p: Pass, x: f64, y: f64, width: f64, height: f64) needs { Platform }
+stable struct PassSpec { color: Option<Image> = .None, msaa: Option<Image> = .None, depth: Option<Image> = .None, clear: bool = true, keep_depth: bool = false } derives Copy
+experimental struct Percentiles { p50: f64, p95: f64, p99: f64 } derives Copy, Eq, Show
+experimental fn Percentiles.of(samples: [f64]) -> Option<Percentiles>
+stable struct Physics { bodies: Components<Body>, contacts: Vec<Contact>, events: Vec<CollisionEvent>, gravity: Vec3 = Vec3 { y: -9.81 }, paused: bool = false, substeps: u64 = 1, velocity_iterations: u64 = 10, position_iterations: u64 = 6, max_ccd_steps: u64 = 8, bounce_threshold: f32 = 0.65, slop: f32 = 0.00002, margin: f32 = 0.0001, sleep_after: f32 = 0.55, sleep_linear: f32 = 0.035, sleep_angular: f32 = 0.055, stats: PhysicsStats = PhysicsStats {}, spans: Spans = Spans {}, ... }
+experimental fn Physics.collider_count(p: Physics, entity: Entity) -> u64
+stable fn Physics.joint_coordinate(p: Physics, id: JointId) -> Option<f32>
+stable fn Physics.joint_count(p: Physics) -> u64
+stable fn Physics.new() -> Physics
+stable fn Physics.remove_body(mut p: Physics, entity: Entity) -> bool
+stable fn Physics.remove_joint(mut p: Physics, id: JointId) -> bool
+internal fn Physics.reserve(mut p: Physics, bodies: u64, pairs: u64, points: u64)
+stable fn Physics.set_motor(mut p: Physics, id: JointId, motor: Motor) -> bool
+experimental fn Physics.start_trace(mut p: Physics, limit: u64 = 16777216)
+internal fn Physics.step(mut p: Physics, mut poses: Components<Transform>, dt: f32)
+experimental fn Physics.stop_trace(mut p: Physics) -> str
+experimental fn Physics.trace_note(mut p: Physics, note: str)
+experimental fn Physics.tracing(p: Physics) -> bool
+experimental fn Physics.triangle_count(p: Physics, entity: Entity) -> u64
+stable fn Physics.wake_all(mut p: Physics)
+experimental struct PhysicsDebug { shapes: bool = true, contacts: bool = true, joints: bool = true, max_lines: u64 = 12000, normal_length: f32 = 0.34 } derives Copy
+stable struct PhysicsStats { dynamic_bodies: u64 = 0, sleeping: u64 = 0, islands: u64 = 0, candidates: u64 = 0, solver_contacts: u64 = 0, continuous_bodies: u64 = 0, sweeps: u64 = 0, ccd_clamps: u64 = 0 } derives Copy, Show
+experimental struct Picture { adapt: Adaptation = Adaptation {}, smooth: bool = false, contrast: f32 = 1.0, saturation: f32 = 1.0, warmth: f32 = 0.0, show: PictureView = .Final } derives Copy, Eq, Show
+experimental enum PictureView { Final, Motion, Depth } derives Copy, Eq, Show
+stable struct Pipeline { ... } derives Copy
+stable struct PipelineSpec { vertex: str, fragment: str = "", color: Option<Format> = .Some(.Bgra8), depth: bool = true, samples: u64 = 1, blend: Blend = .Opaque }
+stable service Platform
+stable struct Playback { volume: f32 = 1.0, pan: f32 = 0.0, rate: f32 = 1.0, looping: bool = false, bus: Bus = .Effects, at: Option<Vec3> = .None, near: f32 = 2.0, reach: f32 = 30.0, blocked: f32 = 0.0, priority: u8 = 128 } derives Copy
+stable struct PointLight { light: Vec3, range: f32 = 8.0, shadows: bool = false, priority: f32 = 1.0 } derives Copy, Eq
+stable struct Prefab { clips: Vec<Clip>, material_names: Vec<str> = [], ... }
+stable fn Prefab.find(p: Prefab, name: str) -> Option<u64>
+experimental fn Prefab.limb_rig(p: Prefab, w: World, model: ModelInstance, map: LimbMap = LimbMap {}) -> LimbRig fails { EngineError }
+experimental fn Prefab.mark(mut p: Prefab, clip: str, marker: str, at: f32) fails { EngineError }
+stable fn Prefab.node_count(p: Prefab) -> u64
+stable fn Prefab.node_name(p: Prefab, i: u64) -> view str
+stable fn Prefab.node_parent(p: Prefab, i: u64) -> Option<u64>
+stable fn Prefab.node_parts(p: Prefab, i: u64) -> Vec<Primitive>
+stable fn Prefab.node_skinned(p: Prefab, i: u64) -> bool
+stable fn Prefab.node_transform(p: Prefab, i: u64) -> Transform
+stable fn Prefab.skeleton(p: Prefab, i: u64) -> view Skeleton
+stable fn Prefab.skin_count(p: Prefab) -> u64
+stable fn Prefab.spawn(p: Prefab, mut w: World, transform: Transform = Transform {}) -> ModelInstance
+stable struct Primitive { mesh: MeshId, material: MaterialId } derives Copy
+stable struct Profile { r: f32, y: f32, dr: f32, dy: f32 } derives Copy
+experimental struct Prompt { entity: Entity, text: str, at: Vec3, hold: bool, progress: f32 }
+stable enum Quality { Low, Medium, High } derives Copy, Eq, Show
+internal fn Quality.level(q: Quality) -> QualityLevel
+internal struct QualityLevel { samples: u64, sun_shadow: u64, lamps: u64, cascades: u64, lamp_shadows: u64, lamp_shadow_size: u64, reflections: u64, temporal: bool, particles: f32, decals: u64, soft_particles: bool } derives Copy, Eq, Show
+stable struct Quat { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0, w: f32 = 1.0 } derives Copy, Eq, Show, std.Json
+stable fn Quat.axis(axis: Vec3, radians: f32) -> Quat
+stable fn Quat.conjugate(q: Quat) -> Quat
+stable fn Quat.inverse_rotate(q: Quat, v: Vec3) -> Vec3
+stable fn Quat.mul(a: Quat, b: Quat) -> Quat
+stable fn Quat.rotate(q: Quat, v: Vec3) -> Vec3
+stable fn Quat.slerp(a: Quat, b: Quat, t: f32) -> Quat
+stable fn Quat.unit(q: Quat) -> Quat
+stable fn Quat.x_rotation(angle: f32) -> Quat
+stable fn Quat.y_rotation(angle: f32) -> Quat
+stable fn Quat.z_rotation(angle: f32) -> Quat
+stable struct Query { distance: f32 = 10000.0, mask: u32 = std.u32.MAX, sensors: bool = false, ignore: Option<Entity> = .None, half: Vec3 = Vec3 {} } derives Copy
+stable const REPLAY_VERSION: u64 = 1
+stable struct Ray { origin: Vec3, direction: Vec3 } derives Copy
+stable struct Reader { ... } derives Copy
+stable fn Reader.new() -> Reader
+stable struct Recording { left: Vec<f32>, right: Vec<f32> = [], rate: f64 = 48000.0 }
+stable fn Recording.stereo(r: Recording) -> bool
+internal struct RenderPlan { stats: Stats = Stats {}, ... }
+internal fn RenderPlan.extract(mut plan: RenderPlan, w: World, aspect: f32)
+internal fn RenderPlan.new() -> RenderPlan
+stable struct Renderable { mesh: MeshId, material: MaterialId, tint: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 }, visible: bool = true, casts_shadow: bool = true } derives Copy, Eq
+stable struct Replay { fixed_dt: f64 = 0.0, level: str = "", level_hash: str = "", ticks: u64 = 0, ... }
+stable fn Replay.decode(text: str) -> Replay fails { EngineError }
+stable fn Replay.encode(r: Replay) -> str
+stable fn Replay.input(r: Replay, tick: u64) -> Input
+stable fn Replay.load(path: str) -> Replay needs { std.sys.Fs } fails { EngineError }
+stable fn Replay.save(r: Replay, path: str) needs { std.sys.Fs } fails { EngineError }
+stable fn Replay.with_input(r: Replay, tick: u64, input: Input) -> Replay
+experimental struct Review { path: str, out: str = "build/review", timing: bool = false, quality: str = "high", size: Option<(u64,u64)> = .None, fault: ReviewFault = .None, trace: str = "" }
+experimental enum ReviewFault { None, Edges, Shadows, Object, Texture, Color, Glare, Backlight } derives Copy, Eq, Show
+experimental struct ReviewFrame { name: str, at: f32, outlines: Vec<str> = [] }
+experimental struct ReviewSubject { name: str, body: Entity }
+stable struct RunDifference { tick: u64, entity: str, detail: str } derives Eq, Show
+experimental struct RunLog linear { ... }
+experimental fn RunLog.close(move log: RunLog, well: bool) needs { Platform, std.sys.Fs }
+experimental fn RunLog.open(folder: str, about: [str]) -> RunLog needs { Platform, std.sys.Fs }
+stable struct RunMark { name: str, tick: u64 } derives Eq, Show
+stable struct RunTrace { reached: Vec<RunMark> = [], ... }
+stable fn RunTrace.difference(a: RunTrace, b: RunTrace) -> Option<RunDifference>
+stable fn RunTrace.digest(t: RunTrace) -> u64
+stable fn RunTrace.pose(mut t: RunTrace, name: str, w: World, e: Entity)
+stable fn RunTrace.reach(mut t: RunTrace, name: str)
+stable fn RunTrace.reached_at(t: RunTrace, name: str) -> Option<u64>
+stable const SCENE_VERSION: u64 = 2
+internal const SPAN_NAMES: u64 = 128
+stable const STUDIO_RATE: f64 = 48000.0
+stable struct SaveDesk { problem: str = "", stored: u64 = 0, folder: str = "", ... }
+stable fn SaveDesk.busy(d: SaveDesk) -> bool
+stable fn SaveDesk.clear(mut d: SaveDesk, slot: SaveSlot)
+stable fn SaveDesk.put(mut d: SaveDesk, slot: SaveSlot, version: u64, body: str, note: str = "")
+stable fn SaveDesk.put_facts(mut d: SaveDesk, folder: str, f: Facts)
+stable fn SaveDesk.settle(mut d: SaveDesk) needs { std.sys.Fs }
+stable struct SaveInfo { name: str, version: u64 = 0, note: str = "", saves: u64 = 0, modified: std.time.Timestamp = std.time.Timestamp { ns: 0 }, damaged: bool = false } derives Eq, Show
+stable enum SaveResult { Empty, Loaded(str), Recovered { body: str, why: str }, Lost { why: str } } derives Eq, Show
+stable struct SaveSlot { ... }
+stable fn SaveSlot.at(folder: str, name: str) -> SaveSlot fails { EngineError }
+stable fn SaveSlot.clear(s: SaveSlot) needs { std.sys.Fs } fails { EngineError }
+stable fn SaveSlot.info(s: SaveSlot) -> Option<SaveInfo> needs { std.sys.Fs }
+stable fn SaveSlot.read(s: SaveSlot, version: u64, migrate: fn(u64, str) -> Option<str>) -> SaveResult needs { std.sys.Fs }
+stable fn SaveSlot.write(s: SaveSlot, version: u64, body: str, note: str = "") needs { std.sys.Fs } fails { EngineError }
+stable struct Scene { version: u64 = SCENE_VERSION, id: str, name: str, settings: Vec<SceneSetting> = [], meshes: Vec<SceneMesh> = [], materials: Vec<SceneMaterial> = [], prefabs: Vec<ScenePrefab> = [], areas: Vec<SceneArea> = [], objects: Vec<SceneObject> = [] } derives Eq, std.Json
+stable fn Scene.decode(text: str) -> Scene fails { EngineError }
+stable fn Scene.encode(doc: Scene) -> str fails { EngineError }
+internal fn Scene.encode_over(doc: Scene, text: str, was: Scene) -> str fails { EngineError }
+stable fn Scene.find(doc: Scene, id: str) -> Option<u64>
+stable fn Scene.load(path: str) -> Scene needs { std.sys.Fs } fails { EngineError }
+stable fn Scene.save(doc: Scene, path: str) needs { std.sys.Fs } fails { EngineError }
+stable fn Scene.setting(doc: Scene, key: str, fallback: f32) -> f32
+stable fn Scene.validate(doc: Scene) fails { EngineError }
+stable struct SceneArea { id: str, center: Vec3 = Vec3 {}, half: Vec3 = Vec3 {x:1.0,y:1.0,z:1.0}, turn: f32 = 0.0, fade: Vec3 = Vec3 {x:0.3,y:0.3,z:0.3}, horizon: str = "#595959", zenith: str = "#595959", ground: str = "#595959", light: f32 = 1.0, panorama: str = "", panorama_turn: f32 = 0.0 } derives Eq, std.Json
+stable struct SceneBody { shape: str = "box", motion: str = "static", half: Vec3 = Vec3 {x:0.5,y:0.5,z:0.5}, radius: f32 = 0.5, half_length: f32 = 0.5, offset: Vec3 = Vec3 {}, sensor: bool = false, layer: u32 = 1, mask: u32 = std.u32.MAX, mass: f32 = 1.0, friction: f32 = 0.5, restitution: f32 = 0.0, gravity_scale: f32 = 1.0, lock_rotation: bool = false, ccd: bool = false } derives Eq, std.Json
+stable struct SceneHinge { anchor: str, anchor_a: Vec3 = Vec3 {}, anchor_b: Vec3 = Vec3 {}, axis: Vec3 = Vec3 {y:1.0}, min: f32 = -1.57, max: f32 = 1.57, speed: f32 = 0.0, force: f32 = 35.0 } derives Eq, std.Json
+stable struct SceneLamp { color: str = "#ffffff", strength: f32 = 8.0, range: f32 = 8.0, shadows: bool = false, priority: f32 = 1.0 } derives Eq, std.Json
+stable struct SceneMaterial { id: str, color: str = "#ffffff", metallic: f32 = 0.0, roughness: f32 = 0.5, emission: f32 = 0.0, opacity: f32 = 1.0, texture: str = "", normal_texture: str = "", normal_scale: f32 = 1.0, surface_texture: str = "", emission_texture: str = "" } derives Eq, std.Json
+stable struct SceneMesh { id: str, primitive: str, size: Vec3 = Vec3 {x:1.0,y:1.0,z:1.0}, bevel: f32 = 0.0, radius: f32 = 0.5, minor: f32 = 0.08, height: f32 = 1.0, simpler: Vec<SceneSimpler> = [] } derives Eq, std.Json
+stable struct SceneObject { id: str, role: str = "", parent: str = "", target: str = "", position: Vec3 = Vec3 {}, rotation: Option<Quat> = .None, scale: Option<Vec3> = .None, mesh: str = "", material: str = "", prefab: str = "", lamp: Option<SceneLamp> = .None, body: Option<SceneBody> = .None, travel: Option<SceneTravel> = .None, hinge: Option<SceneHinge> = .None } derives Eq, std.Json
+stable fn SceneObject.pose(o: SceneObject) -> Transform
+stable fn SceneObject.set_pose(mut o: SceneObject, pose: Transform)
+stable struct ScenePart { mesh: str, material: str, position: Vec3 = Vec3 {}, rotation: Option<Quat> = .None, scale: Option<Vec3> = .None } derives Eq, std.Json
+stable struct ScenePrefab { id: str, path: str } derives Eq, std.Json
+stable struct SceneSetting { key: str, value: f32 } derives Eq, std.Json
+stable struct SceneSimpler { mesh: str, below: f32 } derives Eq, std.Json
+stable struct SceneTravel { delta: Vec3, period: f32, phase: f32 = 0.0 } derives Copy, Eq, std.Json
+stable struct Scope { ... } derives Copy
+stable fn Scope.close(s: Scope) needs { Platform }
+stable struct Screen { aspect: f32 = 1.7777778, text: f32 = 1.0 } derives Copy, Eq, Show
+stable fn Screen.begin(s: Screen, mut hud: Hud)
+stable fn Screen.height(s: Screen) -> f32
+stable fn Screen.safe(s: Screen) -> Vec4
+stable fn Screen.size(s: Screen, base: f32) -> f32
+stable fn Screen.width(s: Screen) -> f32
+stable struct Settings { volume: u64 = 100, effects: u64 = 100, voice: u64 = 100, music: u64 = 100, interface: u64 = 100, subtitles: bool = true, captions: bool = true, text: u64 = 100, quality: Quality = .High, shake: u64 = 100 } derives Copy, Eq, Show
+stable fn Settings.apply(s: Settings, mut w: World)
+stable fn Settings.level(s: Settings, bus: Bus) -> f32
+stable fn Settings.load(mut s: Settings, text: str) -> Vec<str> fails { EngineError }
+stable fn Settings.menu(s: Settings, words: SettingsWords = SettingsWords {}) -> Menu
+stable fn Settings.rows(s: Settings, words: SettingsWords = SettingsWords {}) -> Vec<MenuRow>
+stable fn Settings.save(s: Settings) -> str
+stable fn Settings.screen(s: Settings, aspect: f32) -> Screen
+stable fn Settings.take(mut s: Settings, menu: Menu, id: str) -> bool
+stable struct SettingsWords { title: str = "Settings", sound: str = "Sound", volume: str = "Overall", effects: str = "Effects", voice: str = "Voices", music: str = "Music", interface: str = "Interface", reading: str = "Reading", subtitles: str = "Subtitles", captions: str = "Sound captions", text: str = "Text size", picture: str = "Picture", quality: str = "Quality", low: str = "Low", medium: str = "Medium", high: str = "High", shake: str = "Camera shake", off: str = "Off", on: str = "On" }
+stable enum Shape { Box, Sphere(f32), Capsule { radius: f32, half_length: f32 }, Plane } derives Copy, Eq, Show
+experimental struct Shot { width: u64, height: u64, bgra: Vec<u8> }
+experimental fn Shot.png(s: Shot) -> Vec<u8>
+experimental struct Sight { range: f32 = 16.0, angle: f32 = 1.05, points: u64 = 3, mask: u32 = std.u32.MAX, ignore: Option<Entity> = .None } derives Copy
+experimental struct SimplerMesh { mesh: MeshId, below: f32 } derives Copy, Eq, Show
+stable struct Skeleton { joints: Vec<u64>, inverse: Vec<Mat4> }
+stable struct Skin { joints: Vec<Entity>, inverse_bind: Vec<Mat4> }
+stable struct SoundId { ... } derives Copy, Eq
+stable struct SoundPlaces { ahead: str = "ahead", right: str = "to the right", behind: str = "behind you", left: str = "to the left" }
+experimental struct Span { ... }
+experimental fn Span.end(s: Span)
+experimental struct SpanEvent { name: u32, thread: u32, start: u64, end: u64, allocations: u32 = 0 } derives Copy
+internal struct SpanSum { calls: u64 = 0, own: u64 = 0, whole: u64 = 0, allocations: u64 = 0 } derives Copy
+experimental struct SpanTrace { about: Vec<(str,str)> = [], ... }
+experimental fn SpanTrace.costs(t: SpanTrace) -> TraceCosts
+experimental fn SpanTrace.note(mut t: SpanTrace, key: str, value: str)
+experimental fn SpanTrace.read(text: str) -> SpanTrace fails { EngineError }
+experimental fn SpanTrace.text(t: SpanTrace) -> str
+experimental struct Spans { ... } derives Copy
+experimental fn Spans.on(s: Spans) -> bool
+experimental fn Spans.start() -> Spans
+experimental fn Spans.stop(mut s: Spans)
+experimental fn Spans.take(s: Spans, mut events: Vec<SpanEvent>, mut names: Vec<str>) -> u64
+experimental enum Sprite { Dot, Puff, Ring, Flat } derives Copy, Eq, Show
+stable enum Stage { Startup, FixedUpdate, AfterPhysics, Update, PostUpdate } derives Copy, Eq
+internal struct Stats { visible: u64 = 0, culled: u64 = 0, draws: u64 = 0, triangles: u64 = 0, shadow_instances: u64 = 0, shadow_draws: u64 = 0, shadow_triangles: u64 = 0, lamps: u64 = 0, lamp_shadows: u64 = 0, shadow_views: u64 = 0, glass: u64 = 0, quads: u64 = 0, mark_corners: u64 = 0, effect_draws: u64 = 0, shadow_kept: u64 = 0, simpler: u64 = 0, tiny: u64 = 0, passes: u64 = 0, bytes: u64 = 0 } derives Copy, Show
+stable struct Stick { x: f32 = 0.0, y: f32 = 0.0 } derives Copy, Eq, Show
+stable struct StickControls { left: Vec<Control> = [], right: Vec<Control> = [], down: Vec<Control> = [], up: Vec<Control> = [], group: str = "" }
+stable struct Studio { running: bool = false, ... }
+stable fn Studio.close(mut s: Studio) needs { Platform }
+stable fn Studio.follow(mut s: Studio, take: Take, left: [f32], right: [f32]) needs { Platform }
+stable fn Studio.live(mut s: Studio, take: Take) -> bool needs { Platform }
+stable fn Studio.pause(mut s: Studio) needs { Platform }
+stable fn Studio.play(mut s: Studio, left: [f32], right: [f32], looping: bool = false) -> Option<Take> needs { Platform }
+stable fn Studio.start(mut s: Studio) -> bool needs { Platform }
+stable fn Studio.stop(mut s: Studio, take: Take) needs { Platform }
+stable fn Studio.volume(s: Studio, value: f32) needs { Platform }
+stable struct Subtitles { speech: bool = true, captions: bool = true, places: SoundPlaces = SoundPlaces {}, ... }
+stable fn Subtitles.clear(mut s: Subtitles)
+stable fn Subtitles.draw(mut s: Subtitles, mut hud: Hud, screen: Screen, camera: Camera, above: f32 = std.f32.INFINITY)
+stable fn Subtitles.hear(mut s: Subtitles, what: str, from: Option<Vec3>, seconds: f32 = 3.0)
+stable fn Subtitles.hush(mut s: Subtitles)
+stable fn Subtitles.line(s: Subtitles) -> str
+stable fn Subtitles.new() -> Subtitles
+stable fn Subtitles.say(mut s: Subtitles, speaker: str, line: str, seconds: f32)
+stable fn Subtitles.sounds(s: Subtitles) -> Vec<str>
+stable fn Subtitles.tick(mut s: Subtitles, dt: f32, camera: Camera)
+stable fn Subtitles.wait(s: Subtitles) -> f32
+stable struct Sun { direction: Vec3 = Vec3 { x: -0.5, y: 0.8, z: 0.35 }, light: Vec3 = Vec3 { x: 3.6, y: 3.3, z: 3.0 }, shadow_center: Vec3 = Vec3 {}, shadow_extent: f32 = 12.0, shadows: bool = true, disk_radius: f32 = 0.0, shadow_distance: f32 = 0.0 } derives Copy, Eq
+internal fn Sun.clip(sun: Sun) -> Mat4
+internal struct Surroundings { horizon: Vec3 = Vec3 { x: 0.1, y: 0.1, z: 0.1 }, zenith: Vec3 = Vec3 { x: 0.1, y: 0.1, z: 0.1 }, ground: Vec3 = Vec3 { x: 0.1, y: 0.1, z: 0.1 }, panorama: Option<TextureId> = .None, turn: f32 = 0.0, light: f32 = 1.0 } derives Copy, Eq, Show
+experimental struct Swing { name: str = "swing", volumes: Vec<HitVolume> = [], windup: u64 = 14, active: u64 = 8, recovery: u64 = 16, cooldown: u64 = 0, damage: f32 = 25.0, push: f32 = 4.0, stagger: u64 = 18, walls: u32 = std.u32.MAX }
+experimental enum SwingPhase { Windup, Active, Recovery } derives Copy, Eq, Show
+experimental struct SwingState { id: u64, phase: SwingPhase, age: u64, total: u64 } derives Copy, Eq, Show
+stable struct Take { ... } derives Copy
+stable struct TextImage { texture: Texture, width: f64, left: f64, baseline: f64 }
+stable struct Texture { width: u64, height: u64, rgba: Vec<u8> }
+stable struct TextureId { ... } derives Copy, Eq, Show
+stable fn TextureId.slot(id: TextureId) -> u64
+stable struct Time { delta: f32 = 0.0, elapsed: f32 = 0.0, tick: u64 = 0, frame: u64 = 0, alpha: f32 = 0.0 } derives Copy
+experimental struct Timing { gpu: str, driver: str = "", software: bool = false, stats: Stats, throughput: f64, gpu_ms: Option<f64>, samples: u64, p50_ms: f64, p95_ms: f64, p99_ms: f64 = 0.0, cpu: Percentiles, gpu_times: Option<Percentiles>, work: Vec<Stats> = [], trace: Option<SpanTrace> = .None }
+experimental fn Timing.report(t: Timing, scene: str, cfg: Benchmark, quality: str) -> str
+experimental struct Touches { reads: Vec<Part> = [], writes: Vec<Part> = [] }
+experimental fn Touches.meets(a: Touches, b: Touches) -> bool
+experimental struct TraceChange { name: str, before: f64, after: f64, before_p95: f64, after_p95: f64, before_calls: f64, after_calls: f64 }
+experimental struct TraceCost { name: str, frames: Vec<f64>, calls: u64 = 0, allocations: u64 = 0 }
+experimental struct TraceCosts { about: Vec<(str,str)>, costs: Vec<TraceCost>, counts: Vec<(str,f64)> }
+experimental fn TraceCosts.text(c: TraceCosts) -> str
+experimental struct TraceDiff { slower: Vec<TraceChange> = [], faster: Vec<TraceChange> = [], work: TraceChange, counts: Vec<(str,f64,f64)> = [], doubts: Vec<str> = [] }
+experimental fn TraceDiff.text(d: TraceDiff) -> str
+experimental struct TraceSplit { tick: u64, line: u64, a: str, b: str } derives Eq, Show
+stable struct Track { node: u64, channel: Channel, interpolation: Interpolation, times: Vec<f32>, values: Vec<Vec4> }
+stable fn Track.sample(t: Track, seconds: f32) -> Vec4
+experimental struct Trail { life: f32 = 0.22, width: f32 = 0.08, color: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 }, color_end: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 }, opacity: f32 = 1.0, glow: f32 = 1.0, soft: f32 = 0.1, texture: Option<TextureId> = .None, pieces: u64 = 24 } derives Copy
+experimental struct TrailId { ... } derives Copy, Eq, Show
+stable struct Transform { translation: Vec3 = Vec3 {}, rotation: Quat = Quat {}, scale: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 } } derives Copy, Eq, Show
+stable fn Transform.matrix(t: Transform) -> Mat4
+stable struct Typeface { ... } derives Copy
+stable fn Typeface.line(face: Typeface, text: str, style: Lettering) -> TextImage needs { Platform } fails { EngineError }
+experimental struct Typing { wanted: bool = false, text: str = "", pasted: Option<str> = .None, ... }
+experimental struct Usable { text: str = "Use", hold: u64 = 0, reach: f32 = 2.2, offset: Vec3 = Vec3 {}, enabled: bool = true }
+experimental struct UseIntent { user: Entity, eye: Vec3, forward: Vec3, pressed: bool = false, held: bool = false } derives Copy
+stable struct Vec3 { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0 } derives Copy, Eq, Show, std.Json
+stable fn Vec3.abs(v: Vec3) -> Vec3
+stable fn Vec3.add(a: Vec3, b: Vec3) -> Vec3
+stable fn Vec3.component(v: Vec3, i: u64) -> f32
+stable fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3
+stable fn Vec3.dot(a: Vec3, b: Vec3) -> f32
+stable fn Vec3.extend(a: Vec3, w: f32) -> Vec4
+stable fn Vec3.hadamard(a: Vec3, b: Vec3) -> Vec3
+stable fn Vec3.length(a: Vec3) -> f32
+stable fn Vec3.lerp(a: Vec3, b: Vec3, t: f32) -> Vec3
+stable fn Vec3.max(v: Vec3, b: Vec3) -> Vec3
+stable fn Vec3.min(v: Vec3, b: Vec3) -> Vec3
+stable fn Vec3.mul(a: Vec3, s: f32) -> Vec3
+stable fn Vec3.negated(v: Vec3) -> Vec3
+stable fn Vec3.sub(a: Vec3, b: Vec3) -> Vec3
+stable fn Vec3.unit(a: Vec3) -> Vec3
+stable struct Vec4 { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0, w: f32 = 0.0 } derives Copy, Show
+stable fn Vec4.add(a: Vec4, b: Vec4) -> Vec4
+stable fn Vec4.mul(a: Vec4, s: f32) -> Vec4
+stable fn Vec4.xyz(a: Vec4) -> Vec3
+stable struct Vertex { position: Vec3, normal: Vec3, u: f32 = 0.0, v: f32 = 0.0, color: Vec4 = Vec4 { x: 1.0, y: 1.0, z: 1.0, w: 1.0 } } derives Copy
+experimental struct ViewKey { at: f32, eye: Vec3, target: Vec3, fov: f32 } derives Copy, Show
+stable struct Voice { ... } derives Copy, Eq
+stable struct WalkIntent { direction: Vec3 = Vec3 {}, jump_pressed: bool = false, jump_held: bool = false } derives Copy
+stable struct WalkSettings { speed: f32 = 5.5, acceleration: f32 = 45.0, braking: f32 = 60.0, air_acceleration: f32 = 20.0, air_braking: f32 = 6.0, jump_height: f32 = 1.3, tap_height: f32 = 0.45, gravity: f32 = 22.0, fall_gravity: f32 = 32.0, fall_speed: f32 = 30.0, jump_buffer: f32 = 0.12, coyote_time: f32 = 0.10, step_height: f32 = 0.32, max_slope: f32 = 0.80, step_smoothing: f32 = 0.05, carry_limit: f32 = 40.0 } derives Copy
+stable struct Walker { settings: WalkSettings = WalkSettings {}, velocity: Vec3 = Vec3 {}, carry: Vec3 = Vec3 {}, grounded: bool = false, ground: Option<Entity> = .None, ground_normal: Vec3 = Vec3 {}, jumping: bool = false, sliding: bool = false, crushed: bool = false, air_time: f32 = 0.0, step_offset: f32 = 0.0, ... }
+stable fn Walker.new(settings: WalkSettings = WalkSettings {}) -> Walker
+stable fn Walker.world_velocity(p: Walker) -> Vec3
+stable struct Window { title: str = "Vena", width: u64 = 1080, height: u64 = 680, vsync: bool = true, retina: bool = true, show_stats: bool = true, debug_keys: bool = true, exit_on_escape: bool = true, level_keys: bool = true, command_keys: bool = false, frame_limit: u64 = 0, name_graphics: bool = false, graphics: Graphics = Graphics {} }
+stable struct Work { ... } derives Copy
+stable fn Work.finish(w: Work) needs { Platform } fails { EngineError }
+stable fn Work.pass(w: Work, spec: PassSpec) -> Pass needs { Platform }
+stable struct World { transforms: Components<Transform>, renderables: Components<Renderable>, lights: Components<PointLight>, blend_motion: bool = false, exit_requested: bool = false, capture_pointer: bool = false, typing: Typing = Typing {}, hide_pointer: bool = false, hold: bool = false, commands: Commands, audio: Audio, hud: Hud, physics: Physics, assets: Assets, camera: Camera = Camera {}, sun: Sun = Sun {}, environment: Environment = Environment {}, areas: Vec<Area> = [], picture: Picture = Picture {}, quality: Quality = .High, detail: Detail = Detail {}, budget: Budget = Budget {}, effects: Effects = Effects {}, spans: Spans = Spans {}, inspect: Inspect = Inspect {}, saves: SaveDesk = SaveDesk {}, ... }
+experimental fn World.add_animations(mut w: World, model: Prefab, set: AnimSet) -> AnimSetId fails { EngineError }
+stable fn World.add_body(mut w: World, entity: Entity, body: Body = Body {}) -> bool
+experimental fn World.add_compound(mut w: World, entity: Entity, parts: [Collider], options: Body = Body {}) -> bool
+stable fn World.add_joint(mut w: World, a: Entity, b: Entity, joint: Joint) -> Option<JointId>
+experimental fn World.add_mesh_collider(mut w: World, entity: Entity, id: MeshId, options: Body = Body {}) -> bool
+internal fn World.advance_scene(mut w: World, seconds: f64)
+stable fn World.alive(w: World, e: Entity) -> bool
+experimental fn World.angular_momentum(w: World, entity: Entity) -> Option<Vec3>
+stable fn World.apply_angular_impulse(mut w: World, entity: Entity, impulse: Vec3) -> bool
+stable fn World.apply_force_at(mut w: World, entity: Entity, force: Vec3, point: Vec3) -> bool
+stable fn World.apply_impulse(mut w: World, entity: Entity, impulse: Vec3) -> bool
+stable fn World.apply_impulse_at(mut w: World, entity: Entity, impulse: Vec3, point: Vec3) -> bool
+stable fn World.begin_load(mut w: World, path: str, nav: Option<NavAhead> = .None)
+experimental fn World.bind_skin(mut w: World, entity: Entity, move skin: Skin) -> bool
+stable fn World.blocked(w: World, sound: Vec3, query: Query = Query {}) -> f32
+experimental fn World.budget_use(w: World) -> BudgetUse
+stable fn World.cancel_load(mut w: World)
+stable fn World.cast(w: World, ray: Ray, query: Query = Query {}) -> Option<Hit>
+stable fn World.close_scene(mut w: World)
+stable fn World.coming_scene(w: World) -> Option<view Scene>
+experimental fn World.copy_text(mut w: World, text: str)
+experimental fn World.cut(mut w: World)
+experimental fn World.debug_nav(mut w: World, aspect: f32, n: NavMesh, agents: [NavAgent] = [], cfg: NavDebug = NavDebug {})
+experimental fn World.debug_physics(mut w: World, aspect: f32, cfg: PhysicsDebug = PhysicsDebug {})
+stable fn World.despawn(mut w: World, e: Entity) -> bool
+stable fn World.detach(mut w: World, child: Entity) -> bool
+internal fn World.draw_inspector(mut w: World, aspect: f32)
+stable fn World.edit_scene(mut w: World, rules: fn(Scene) -> Option<EngineError>, edit: (mut Scene) -> () from {}) fails { EngineError }
+stable fn World.finish_load(mut w: World, wait: bool = false) -> bool
+stable fn World.flush(mut w: World)
+stable fn World.global(w: World, e: Entity) -> Option<Mat4>
+experimental fn World.hears(w: World, ear: Vec3, noise: Noise, hearing: Hearing = Hearing {}) -> f32
+experimental fn World.hit_volume(w: World, from: Entity, to: Entity, radius: f32) -> Option<HitVolume>
+stable fn World.ids(w: World) -> view Entities
+experimental fn World.inspect_assets(w: World) -> InspectAssets
+experimental fn World.inspect_at(mut w: World, ray: Ray) -> Option<Entity>
+experimental fn World.inspect_entity(w: World, e: Entity, part: Option<Entity> = .None) -> Vec<InspectLine>
+internal fn World.inspect_frame(mut w: World, stats: Stats = Stats {})
+experimental fn World.inspect_level_systems(w: World, level: str) -> Vec<InspectSystem>
+experimental fn World.inspect_levels(w: World) -> Vec<InspectLevel>
+experimental fn World.inspect_name(w: World, e: Entity) -> str
+experimental fn World.inspect_own_ms(w: World) -> f64
+experimental fn World.inspect_pick(mut w: World, e: Entity)
+internal fn World.inspect_ray(w: World, ray: Ray, distance: f32 = 1000.0) -> Option<Hit>
+experimental fn World.inspect_systems(w: World) -> Vec<InspectSystem>
+experimental fn World.inspected(w: World) -> Option<Entity>
+internal fn World.keep_poses(mut w: World)
+stable fn World.len(w: World) -> u64
+experimental fn World.limb_rig(w: World, root: Entity, nodes: [Entity], names: [str], map: LimbMap = LimbMap {}) -> LimbRig fails { EngineError }
+stable fn World.load_scene(mut w: World, file: str, rules: fn(Scene) -> Option<EngineError>) needs { std.sys.Fs } fails { EngineError }
+stable fn World.loading(w: World) -> Option<f32>
+experimental fn World.mark(mut w: World, look: Decal, at: Vec3, normal: Vec3, turn: f32 = 0.0, on: Option<Entity> = .None) -> bool
+stable fn World.move_character(mut w: World, entity: Entity, delta: Vec3, cfg: Character = Character {}) -> Movement
+stable fn World.new() -> World
+stable fn World.overlaps(w: World, body: Body, pose: Transform, mut results: Vec<Entity>, query: Query = Query {})
+stable fn World.parent(w: World, child: Entity) -> Option<Entity>
+experimental fn World.paste_text(mut w: World)
+stable fn World.poll_load(mut w: World, rules: fn(Scene) -> Option<EngineError>) needs { std.sys.Fs }
+stable fn World.poll_scene(mut w: World, rules: fn(Scene) -> Option<EngineError>) -> bool needs { std.sys.Fs }
+stable fn World.propagate(mut w: World)
+experimental fn World.reach(mut w: World, limb: Limb, target: Vec3, bend: Vec3, weight: f32 = 1.0)
+stable fn World.reload_scene(mut w: World, rules: fn(Scene) -> Option<EngineError>, discard: bool = false) needs { std.sys.Fs } fails { EngineError }
+experimental fn World.reset_inspector(mut w: World)
+stable fn World.restore_scene(mut w: World) fails { EngineError }
+stable fn World.save_scene(mut w: World, overwrite: bool = false) needs { std.sys.Fs } fails { EngineError }
+stable fn World.scene_conflict(w: World) -> bool
+stable fn World.scene_doc(w: World) -> Option<view Scene>
+stable fn World.scene_entity(w: World, id: str) -> Option<Entity>
+stable fn World.scene_joint(w: World, id: str) -> Option<JointId>
+stable fn World.scene_path(w: World) -> str
+stable fn World.scene_problem(w: World) -> str
+stable fn World.scene_revision(w: World) -> u64
+stable fn World.scene_unsaved(w: World) -> bool
+experimental fn World.sees(w: World, eye: Vec3, forward: Vec3, target: Entity, sight: Sight = Sight {}) -> bool
+stable fn World.set_kinematic_target(mut w: World, entity: Entity, target: Transform) -> bool
+stable fn World.set_levels(mut w: World, move paths: Vec<str>)
+stable fn World.set_light(mut w: World, e: Entity, light: PointLight)
+stable fn World.set_parent(mut w: World, child: Entity, parent: Entity) -> bool
+stable fn World.set_visible(mut w: World, e: Entity, visible: bool)
+experimental fn World.show_inspector(mut w: World, pane: InspectPane = .Frames, shown: bool = true)
+stable fn World.socket(w: World, node: Entity, offset: Transform = Transform {}) -> Option<Transform>
+experimental fn World.span(w: World, name: str) -> Span
+stable fn World.spawn(mut w: World, transform: Transform = Transform {}) -> Entity
+stable fn World.spawn_light(mut w: World, pos: Vec3, light: PointLight) -> Entity
+stable fn World.spawn_mesh(mut w: World, mesh: MeshId, material: MaterialId, transform: Transform = Transform {}) -> Entity
+experimental fn World.start_inspecting(mut w: World)
+experimental fn World.start_trace(mut w: World, frames: u64 = 3600)
+experimental fn World.stop_inspecting(mut w: World)
+experimental fn World.stop_trace(mut w: World) -> Option<SpanTrace>
+stable fn World.sweep(w: World, body: Body, from_pose: Transform, delta: Vec3, query: Query = Query {}) -> Option<Hit>
+experimental fn World.take_nav(mut w: World, build: NavBuild = NavBuild {}) -> Option<NavMesh>
+experimental fn World.tracing(w: World) -> bool
+stable fn World.visible(w: World, e: Entity) -> bool
+stable fn World.walk(mut w: World, entity: Entity, mut walker: Walker, intent: WalkIntent, dt: f32) -> Movement
+stable fn any_scene(_doc: Scene) -> Option<EngineError>
+stable fn asset_path(path: str) -> str needs { Platform, std.sys.Fs }
+stable fn at(x: f32, y: f32, z: f32) -> Transform
+experimental fn benchmark<G: std.Storable>(mut app: App<G>, cfg: Benchmark) -> Timing needs { Platform } fails { EngineError }
+experimental fn benchmark_cpu<G: std.Storable>(mut app: App<G>, cfg: Benchmark) -> CpuTiming
+stable fn capsule(radius: f32, half_length: f32, segments: u64 = 32) -> Mesh
+experimental fn check_outline(frame: Texture, mask: Texture) -> (OutlineReport,Vec<u8>) fails { EngineError }
+internal fn check_typing() -> str needs { Platform } fails { EngineError }
+experimental fn compare_frames(reference: Texture, frame: Texture) -> (ImageDifference,Vec<u8>) fails { EngineError }
+experimental fn compare_span_traces(before: TraceCosts, after: TraceCosts) -> TraceDiff
+experimental fn compare_traces(a: str, b: str, tolerance: f32 = 0.0) -> Option<TraceSplit>
+experimental fn crash_left(folder: str) -> bool needs { std.sys.Fs }
+experimental fn crash_text(folder: str, game: str) -> str needs { std.sys.Fs, std.sys.Env }
+stable fn cuboid(size: Vec3, corner: f32 = 0.0) -> Mesh
+experimental fn cycle_levels<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<EngineError>, paths: [str], loads: u64, cfg: Benchmark = Benchmark {}) -> Vec<CycleSample> needs { Platform, std.sys.Fs } fails { EngineError }
+stable fn cylinder(radius: f32, height: f32, segments: u64 = 48, bevel: f32 = 0.0) -> Mesh
+stable fn decode_image(bytes: [u8]) -> Texture needs { Platform } fails { EngineError }
+stable fn decode_jpeg(bytes: [u8]) -> Texture needs { Platform } fails { EngineError }
+stable fn decode_png(src: [u8]) -> Texture fails { EngineError }
+experimental fn edit_blank_level(id: str, name: str) -> Scene
+experimental fn edit_level<H: std.Storable>(move editor: Editor, kit: EditKit<H>, rules: fn(Scene) -> Option<EngineError>, size: EditWindow, open: (str) -> Result<App<H>,EngineError> from {}) -> str needs { Platform, std.sys.Fs } fails { EngineError }
+experimental fn edit_level_beside<H: std.Storable>(move editor: Editor, kit: EditKit<H>, rules: fn(Scene) -> Option<EngineError>, size: EditWindow, open: (str) -> Result<App<H>,EngineError> from {}, beside: (mut Editor) -> () from {}) -> str needs { Platform, std.sys.Fs } fails { EngineError }
+experimental fn edit_recovery_path(level: str) -> str needs { std.sys.Env }
+experimental fn edit_walk(path: str) -> App<EditWalk> needs { std.sys.Fs } fails { EngineError }
+experimental fn edit_walk_from(mut a: App<EditWalk>, at: Vec3, yaw: f32)
+experimental fn film<G: std.Storable>(mut app: App<G>, f: Film, frames: u64, every: u64, each: (mut App<G>, u64, Shot) -> () from {}) needs { Platform } fails { EngineError }
+stable fn flip_rows(t: Texture) -> Vec<u8>
+experimental fn forget_crash(folder: str) needs { std.sys.Fs }
+stable fn import_glb(mut assets: Assets, bytes: [u8]) -> Prefab fails { EngineError }
+stable fn lathe(points: [Profile], segments: u64, sweep: f32 = std.f32.TAU) -> Mesh
+stable fn level_path(file: str, home: LevelHome) -> str needs { Platform, std.sys.Fs, std.sys.Env } fails { EngineError }
+stable fn load_glb(mut assets: Assets, path: str) -> Prefab needs { std.sys.Fs, Platform } fails { EngineError }
+experimental fn load_navmesh(path: str, node: str = "", cfg: NavBuild = NavBuild {}, place: Transform = Transform {}) -> NavMesh needs { std.sys.Fs } fails { EngineError }
+stable fn load_recording(path: str) -> Recording needs { Platform } fails { EngineError }
+stable fn load_typeface(bytes: [u8]) -> Typeface needs { Platform } fails { EngineError }
+stable fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Mat4
+experimental fn measure_game<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<EngineError>, cfg: Benchmark, ask: MeasureGame, between: (mut App<G>, mut Input, u64) -> bool from {}) -> GameRun needs { Platform, std.sys.Fs, std.sys.Threads } fails { EngineError }
+stable fn open_canvas(move options: Window, source: str) -> Canvas needs { Platform } fails { EngineError }
+stable fn open_gpu(source: str) -> Gpu needs { Platform } fails { EngineError }
+internal fn open_kept_check(width: u64, height: u64) -> KeptCheck needs { Platform } fails { EngineError }
+stable fn open_scope() -> Scope needs { Platform }
+stable fn open_studio(voices: u64) -> Studio needs { Platform } fails { EngineError }
+stable fn orthographic(half_width: f32, half_height: f32, near: f32, far: f32) -> Mat4
+stable fn perspective(fov_y: f32, aspect: f32, near: f32, far: f32) -> Mat4
+stable fn player_path(file: str, name: str) -> Option<str> needs { std.sys.Env }
+stable fn png_bgra(width: u64, height: u64, bgra: [u8]) -> Vec<u8>
+stable fn profile(r: f32, y: f32, dr: f32, dy: f32) -> Profile
+experimental fn remove_level_copies(name: str) needs { std.sys.Fs, std.sys.Env }
+experimental fn review<G: std.Storable>(mut app: App<G>, r: Review, subjects: G -> Vec<ReviewSubject>) -> str needs { Platform, std.sys.Fs } fails { EngineError }
+experimental fn review_options(mut args: Vec<str>) -> Option<Review> fails { EngineError }
+stable fn run<G: std.Storable>(mut app: App<G>, options: Window) needs { Platform } fails { EngineError }
+stable fn run_game<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<EngineError>, options: Window, between: (mut App<G>, Input) -> () from {}) needs { Platform, std.sys.Fs, std.sys.Threads } fails { EngineError }
+stable fn run_live<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<EngineError>, options: Window) needs { Platform, std.sys.Fs } fails { EngineError }
+stable fn save_folder(game: str) -> Option<str> needs { std.sys.Env }
+stable fn saved_slots(folder: str) -> Vec<SaveInfo> needs { std.sys.Fs }
+experimental fn shortcut_key() -> Key
+stable fn snapshot(mut w: World, width: u64, height: u64, graphics: Graphics = Graphics {}) -> Vec<u8> needs { Platform } fails { EngineError }
+stable fn sound_falloff(distance: f32, near: f32, reach: f32) -> f32
+experimental fn span_begin(s: Spans, name: str) -> Span
+internal fn span_cost() -> f64
+stable fn sphere(radius: f32, segments: u64 = 32, rings: u64 = 16) -> Mesh
+stable fn splat(v: f32) -> Vec3
+stable fn srgb(rgb: u32) -> Vec3
+internal fn sum_spans(events: [SpanEvent], mut sums: Vec<SpanSum>)
+stable fn system_typeface(name: str) -> Typeface needs { Platform } fails { EngineError }
+experimental fn time_loads<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<EngineError>, paths: [str], loads: u64, beside: bool = true, cfg: Benchmark = Benchmark {}) -> Vec<LoadSample> needs { Platform, std.sys.Fs, std.sys.Threads } fails { EngineError }
+stable fn torus(major: f32, minor: f32, segments: u64 = 64, sides: u64 = 12, sweep: f32 = std.f32.TAU) -> Mesh
+experimental fn two_bone(root: Vec3, joint: Vec3, end: Vec3, target: Vec3, bend: Vec3) -> (Vec3,Vec3)
+stable fn v3(x: f32, y: f32, z: f32) -> Vec3
+stable fn v4(x: f32, y: f32, z: f32, w: f32) -> Vec4
+stable fn wav(samples: [f32], rate: u32 = 48000, channels: u16 = 1) -> Vec<u8>
+experimental fn write_crash_report(folder: str, game: str) -> str needs { std.sys.Fs, std.sys.Env } fails { EngineError }

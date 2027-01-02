@@ -1,0 +1,12 @@
+vena-bindings 1
+deadzone left_stick = 0.250 0.900
+deadzone right_stick = 0.200 0.950
+deadzone triggers = 0.100 0.950
+jump = PadSouth, J
+move.left = A, PadLeftStickLeft
+move.right = D, PadLeftStickRight
+move.down = S, PadLeftStickDown
+move.up = W, PadLeftStickUp
+zoom.negative = WheelDown
+zoom.positive = WheelUp
+menu = Escape, PadStart

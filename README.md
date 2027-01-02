@@ -2,7 +2,7 @@
 
 Vena is a code-first 3D game engine in **Blood 0.0.26**. It runs natively on macOS, Windows, and Linux. It includes a typed ECS, a pure Blood rigid-body solver, a walking character with a follow camera, blended animation with foot placement, melee and ranged combat, navigation, controller support, input replays, levels that load and saves that are written beside the game, a renderer with shadows, reflections and particles, a sound mixer with places and buses, a settings menu with subtitles, two GPU backends, three playable games, one of them with a beginning and an end, and a starter you can turn into your own game.
 
-[Roadmap](ROADMAP.md) · [Desktop setup](docs/desktop.md) · [Game programming](docs/guide.md) · [Levels](docs/levels.md) · [Saving](docs/saving.md) · [Input](docs/input.md) · [Characters](docs/character.md) · [Cameras](docs/camera.md) · [Animation](docs/animation.md) · [Limbs](docs/limbs.md) · [Combat](docs/combat.md) · [Navigation](docs/navigation.md) · [Physics](docs/physics.md) · [Replays](docs/replay.md) · [Rendering](docs/rendering.md) · [Effects](docs/effects.md) · [Sound](docs/sound.md) · [Text](docs/text.md) · [Interface](docs/interface.md) · [Benchmarks and review](docs/performance.md)(docs/performance.md)
+[Make a game](docs/start.md) · [Roadmap](ROADMAP.md) · [Desktop setup](docs/desktop.md) · [Release](docs/release.md) · [Compatibility](docs/compatibility.md) · [Game programming](docs/guide.md) · [Public names](docs/api.md) · [Levels](docs/levels.md) · [Saving](docs/saving.md) · [Input](docs/input.md) · [Characters](docs/character.md) · [Cameras](docs/camera.md) · [Animation](docs/animation.md) · [Limbs](docs/limbs.md) · [Combat](docs/combat.md) · [Navigation](docs/navigation.md) · [Physics](docs/physics.md) · [Replays](docs/replay.md) · [Rendering](docs/rendering.md) · [Effects](docs/effects.md) · [Sound](docs/sound.md) · [Text](docs/text.md) · [Interface](docs/interface.md) · [Benchmarks and review](docs/performance.md)
 
 ![A fast sphere knocks crates out of a wall in Vena Lab](docs/impact.png)
 
@@ -27,7 +27,13 @@ The solver supports rotating boxes, spheres, capsules, half-spaces, compounds an
 
 ## Make a game
 
-On macOS or Linux, create a workspace package from the working starter.
+**In a folder of its own**, with Vena as a dependency. [Make a game](docs/start.md) goes from an empty computer to a package for players.
+
+```sh
+./scripts/new-game.sh orbit ~/orbit      # .\scripts\new-game.ps1 -Name orbit -To C:\games\orbit
+```
+
+**Inside this workspace**, to change the engine along with the game. On macOS or Linux, start from the working starter.
 
 ```sh
 ./scripts/new-game.sh orbit
@@ -88,7 +94,9 @@ blood run vigil.main --release -- --pilot   # the autopilot plays, you watch
 
 A short game with a beginning and an end. The fires that kept the dark away have gone out, and you climb to light them again: out of the **Ruin**, through the flooded **Cistern**, up to the **Crown**, where someone keeps the great beacon dark. It is built for about 15 minutes the first time.
 
-Your place is kept at every lantern, so you can quit and continue later.
+Your place is kept at every lantern, so you can quit and continue later. The title shows the version. If the game ever closes by itself, the next start offers a report, a file on your computer that is never sent.
+
+`./scripts/release.sh` makes the packages for players. [How to release it](docs/release.md), take it back, and fix it without losing a save.
 
 | Action | Keyboard and mouse | Controller |
 |---|---|---|
@@ -150,6 +158,7 @@ On Windows, use [scripts/windows.ps1](scripts/windows.ps1). The [desktop guide](
 | [tools/review](tools/review) | Compares captured frames and checks outlines |
 | [tools/editor](tools/editor) | The level editor as a program of its own |
 | [tools/inspect](tools/inspect) | Ranks the systems of a trace and compares two |
+| [tools/formats](tools/formats) | Levels, recordings, controls, settings and saves of earlier versions, which every build has to open |
 | [src](src) | Model viewer, material demo and instancing benchmark |
 | [examples/lab](examples/lab) | Interactive physics stations and headless replays |
 | [examples/relay](examples/relay) | Complete arcade hover racer |
@@ -157,5 +166,6 @@ On Windows, use [scripts/windows.ps1](scripts/windows.ps1). The [desktop guide](
 | [examples/vigil](examples/vigil) | A whole short game: title, three chapters, a last encounter and credits, with a recorded run of each chapter |
 | [assets/rigs](assets/rigs) | Sources of the three characters |
 | [games/starter](games/starter) | Small platform level used by the generator |
+| [template](template) | What a game outside this repository starts from |
 
-Vena is early. Levels load beside the game, but its systems run one after the other, and the asset importer covers a glTF subset. The [roadmap](ROADMAP.md) lists what comes next.
+Vena is early, and has no [licence](docs/release.md#the-licence) yet. Levels load beside the game, but its systems run one after the other, and the asset importer covers a glTF subset. The [roadmap](ROADMAP.md) lists what comes next.

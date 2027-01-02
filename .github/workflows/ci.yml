@@ -34,6 +34,12 @@ jobs:
           make apps
           tar czf build/Vena-macos-arm64.tar.gz -C build "Vena Lab.app" Relay.app Trail.app Vigil.app Vena.app
           build=$PWD/build; cd / && "$build/Vigil.app/Contents/MacOS/Vigil" --snapshot "$build/review/packaged.png"
+      - name: Vigil as players get it, without the compiler and the network
+        run: |
+          ./scripts/release.sh macos
+          ./scripts/release-check.sh build/release/Vigil-*-macos-arm64-unsigned.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: vigil-macos, path: build/release, retention-days: 7 }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: macos-arm64, path: build/Vena-macos-arm64.tar.gz, retention-days: 7 }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -96,3 +102,17 @@ jobs:
       - run: ./scripts/ci-linux-package.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: linux-x64, path: build/Vena-linux-x64.tar.gz, retention-days: 7 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: vigil-windows-linux, path: build/release, retention-days: 7 }
+
+  windows-package:
+    needs: linux-package
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: vigil-windows-linux, path: build/release }
+      - run: .\scripts\ci-setup.ps1 -Driver
+      - name: Vigil as players get it, without developer tools
+        run: .\scripts\release-check.ps1 (Get-Item build\release\Vigil-*-windows-x64-unsigned.zip).FullName

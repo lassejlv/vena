@@ -5,6 +5,7 @@ For one person who has never seen the game, and one who watches. Plan 30 minutes
 ## Before
 
 1. Take the package for the player's computer, unpack all of it, and start **Vigil** once yourself. The builds are not signed, so a Mac refuses the first time. Then open System Settings, Privacy & Security, and choose Open Anyway. Windows asks too: More info, Run anyway.
+   If the game closes by itself, the next start offers a [report](release.md#crash-reports). Ask the player whether you may have it.
 2. Start fresh. Quit Vigil and rename its folder if there is one:
 
 | System | Folder |

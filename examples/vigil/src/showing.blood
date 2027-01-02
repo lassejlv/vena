@@ -2,7 +2,7 @@ namespace vigil
 
 /// Put one screen up as a player would see it, for pictures and for looking at a
 /// change. The names are in SCREENS.
-priv const SCREENS: [str; 20] = ["title","continue","first","settings","replace","paused","controller","marked","card","travel","loading",
+priv const SCREENS: [str; 22] = ["crashed","reported","title","continue","first","settings","replace","paused","controller","marked","card","travel","loading",
     "credits","notices","save-lost","save-older","choices","no-level","not-saved","play","halt"]
 
 priv fn show_screen(mut app: vena.App<Vigil>, name: str) fails { vena.EngineError } {
@@ -31,6 +31,8 @@ priv fn show_screen(mut app: vena.App<Vigil>, name: str) fails { vena.EngineErro
         "save-older" => { app.game.flow.saved = .Some(move some); app.game.flow.troubles = [.SaveOlder] },
         "choices" => app.game.flow.troubles = [.Choices],
         "no-level" => { app.game.flow.stage = .Travelling; app.game.flow.trip = .Continue; app.game.flow.veil = 1.0; app.game.flow.troubles = [.NoLevel] },
+        "crashed" => app.game.flow.troubles = [.Crashed],
+        "reported" => { app.game.flow.troubles = [.Reported]; app.game.flow.report = "/home/player/.local/share/Vena/vigil/reports/crash-1.txt" },
         "not-saved" => { app.game.flow.stage = .Paused; app.game.flow.marked = true; app.game.flow.saved = .Some(move some); app.game.flow.troubles = [.NotSaved] },
         _ => fail vena.EngineError { message: "No screen $name. Choose ${std.text.join([s.clone() for s in SCREENS],", ")}" },
     }

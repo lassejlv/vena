@@ -18,7 +18,7 @@ Vena is an early, code-first engine. The Blood workspace includes a reusable lib
 | Content | Level files with live reload and saving, a level editor, simpler meshes for far away, memory budgets, binary glTF meshes, skeletons, textures, animation clips and a Blender source asset | The loader implements a glTF subset. Textures that a game makes itself are never released |
 | Tools | An inspector in every game, traces and their comparison, a run of the whole game that measures every frame, and the editor with play in the same window | No GPU times on Windows and Linux. Nobody but its makers has used the editor |
 | Player experience | Keyboard, mouse and controllers through rebindable actions, a follow camera, mouse capture, input replays, a menu with settings, subtitles and sound captions, saves that survive a crash and a damaged file, a playable race, a traversal course and a whole short game | No physical controller tested. No rumble. Nobody new has played the game yet |
-| Distribution | Native desktop executables, offline tests and a local game generator | Signed public releases, installer upgrades and physical device coverage are future work |
+| Distribution | Versioned packages of Vigil for three systems from one command, tried by CI without developer tools, with crash reports that the player decides about, and upgrades in both directions. Games in repositories of their own, and a list of public names with what each promises | Nothing is signed or published. No licence. No physical Windows or Linux computer, and no Mac since Phase 3 |
 
 ## Start here — A level that survives an edit
 
@@ -120,12 +120,14 @@ Games on macOS can already [bring their own renderer](docs/rendering.md#bring-yo
 
 **Outcome** — A versioned engine and game that another developer can build and players can install. This depends on the integrated game and tools, but desktop build checks run from phase 1.
 
-- [ ] Add native CI runners and repeatable packaging, including signing and notarization for macOS, signing for Windows, Linux dependency checks and third-party notices.
-- [ ] Publish a compatibility matrix for OS, GPU, Vulkan driver and input devices. Test integrated and discrete GPUs, high DPI, resizing, display changes, sleep, audio device loss and clean uninstall.
-- [ ] Define public API stability, content migration, crash reports with player consent and a rollback process. Verify upgrades from the previous release.
-- [ ] Document how an independent game consumes Vena without copying the repository's examples.
+- [ ] Add native CI runners and repeatable packaging, including signing and notarization for macOS, signing for Windows, Linux dependency checks and third-party notices. All but the signing is done. Its [steps](docs/release.md#signing) wait for certificates.
+- [ ] Publish a compatibility matrix for OS, GPU, Vulkan driver and input devices. Test integrated and discrete GPUs, high DPI, resizing, display changes, sleep, audio device loss and clean uninstall. The [table](docs/compatibility.md) is there. Real GPUs, controllers, high DPI and real sleep are untested.
+- [x] Define [public API stability](docs/api.md), content migration, [crash reports](docs/release.md#crash-reports) with player consent and a [rollback process](docs/release.md#take-a-release-back). Verify upgrades from the previous release.
+- [x] Document how an [independent game](docs/start.md) consumes Vena without copying the repository's examples.
 
 **Exit test** — Build from a clean checkout, install on each physical target without developer tools, verify offline play and save upgrades, then release a patch that preserves the original save.
+
+**Status** — Vigil's packages build from a clean checkout and run without developer tools and network on hosted machines. A save from the version before opens in the new one, and the other way round. A game made outside this repository builds, passes its tests and starts from its package on all three systems. The exit test stays open: nobody has installed it on a physical computer of each kind, and nothing has been released. What is missing needs a person: the [certificates](docs/release.md#what-to-get), a [licence](docs/release.md#the-licence), and real machines.
 
 ## Priorities outside the phases
 
@@ -155,4 +157,4 @@ Games on macOS can already [bring their own renderer](docs/rendering.md#bring-yo
 - `games/starter/src/`, `examples/relay/src/level_tests.blood`, `examples/relay/src/race_tests.blood`, `examples/trail/src/route_tests.blood`, `examples/vigil/src/vigil_tests.blood` and `src/gallery_tests.blood` provide gameplay and asset regression cases.
 
 - `examples/lab/src`, `docs/physics.md` and `docs/desktop.md` show the verified physics stations and the native test environments.
-- `make test` and `blood test --asan --release --offline` pass 699 tests on Linux x64, and the tests pass on hosted macOS and Windows machines as well. On software Vulkan the autopilot played Vigil from the title to the credits through real loads and saves, and came back after quitting at every lantern. On an M4 Mac the 551 tests of Phase 4 passed, and no game has been started there since Phase 3. `Lab --verify` and the recorded runs of Trail and Vigil pass in the Windows binary under Wine and in the Linux binary inside Debian. The windowed checks of Phase 1, custom rendering and Phase 2 pass on an M4 Mac. Hardware-specific validation remains open.
+- `make test` and `blood test --asan --release --offline` pass 717 tests on Linux x64, and the tests pass on hosted macOS and Windows machines as well. On software Vulkan the autopilot played Vigil from the title to the credits through real loads and saves, and came back after quitting at every lantern. On an M4 Mac the 551 tests of Phase 4 passed, and no game has been started there since Phase 3. `Lab --verify` and the recorded runs of Trail and Vigil pass in the Windows binary under Wine and in the Linux binary inside Debian. The windowed checks of Phase 1, custom rendering and Phase 2 pass on an M4 Mac. Hardware-specific validation remains open.

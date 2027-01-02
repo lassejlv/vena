@@ -10,9 +10,11 @@ Vena has one Blood game API, `vena.run`. The host is selected in [desktop.blood]
 | Windows x64 | SDL3 GPU and Vulkan | Extract the whole ZIP. Run Lab.exe, Vena.exe, Relay.exe, Trail.exe, Vigil.exe, or Starter.exe |
 | Linux x86-64 with glibc | SDL3 GPU and Vulkan | Extract the tarball. Run `./Lab`, `./Vena`, `./Relay`, `./Trail`, `./Vigil`, or `./Starter` from its folder |
 
-The Windows and Linux packages include an SDL 3.4.22 runtime and its license. Keep it beside the executables. Install a working Vulkan driver for the GPU. The packaged Linux SDL build uses X11, including XWayland on Wayland desktops, and dynamically loads PulseAudio or ALSA. It targets glibc 2.31 or newer. The Mac app uses system frameworks only. Mac builds are locally ad-hoc signed. The packages are developer builds without public distribution signing or notarization.
+The Windows and Linux packages include an SDL 3.4.22 runtime and its license. Keep it beside the executables. Install a working Vulkan driver for the GPU. The packaged Linux SDL build uses X11, including XWayland on Wayland desktops, and dynamically loads PulseAudio or ALSA. It targets glibc 2.31 or newer. The Mac app uses system frameworks only. Mac builds are locally ad-hoc signed. These are developer builds without public distribution signing or notarization. The package of Vigil for players is made and signed [by other scripts](release.md).
 
-No runtime needs the Blood compiler, a web browser, Blender, Python, Zig, or internet access. Extract the entire package before launching. The viewer expects `assets/beacon.glb` in the bundle or next to its executable. Vigil also needs `assets/warden.glb`, `assets/sentry.glb` and `assets/keeper.glb`. Relay, Trail, Vigil and Starter expect `assets/levels` there and copy it to the player's folder on first start. See [levels](levels.md#where-levels-live).
+What has run on which system, GPU and screen is in the [compatibility table](compatibility.md).
+
+No runtime needs the Blood compiler, a web browser, Blender, Python, Zig, or internet access. Extract the entire package before launching. The viewer expects `assets/beacon.glb` in the bundle or next to its executable. Vigil also needs `assets/warden.glb`, `assets/sentry.glb` and `assets/keeper.glb`. Relay, Trail, Vigil and Starter expect `assets/levels` there. All but Vigil copy it to the player's folder on first start. See [levels](levels.md#where-levels-live).
 
 ### License notices
 
@@ -90,7 +92,7 @@ export SDL3_LINUX_LIBRARY=/absolute/path/to/libSDL3.so.0
 ./scripts/cross-desktop.sh
 ```
 
-Use matching SDL3 releases for both targets and an x86-64 Linux shared object. If you substitute an SDL runtime, include its actual license and dependencies. Build the Linux library against glibc 2.31 or older, for example in an Ubuntu 20.04 container. Linking fails with undefined `GLIBC_` references if it needs a newer one. Output goes into `build/windows-x64` and `build/linux-x64`. Intermediate IR lives in `build/ir`. Cross-builds explicitly select a generic x64 CPU. The normal Mac build does not depend on SDL3 or Zig.
+Use matching SDL3 releases for both targets and an x86-64 Linux shared object. If you substitute an SDL runtime, include its actual license and dependencies. Build the Linux library against glibc 2.31 or older, for example in an Ubuntu 20.04 container. Linking fails with undefined `GLIBC_` references if it needs a newer one. [ci-setup.sh](../scripts/ci-setup.sh) `package` does that, and puts in [one change of ours](../scripts/sdl-no-sink.patch): SDL 3.4.22 ended the program when PulseAudio had no device left. Output goes into `build/windows-x64` and `build/linux-x64`. Intermediate IR lives in `build/ir`. Cross-builds explicitly select a generic x64 CPU. The normal Mac build does not depend on SDL3 or Zig.
 
 ## Platform details
 

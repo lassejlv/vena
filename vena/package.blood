@@ -1,8 +1,9 @@
 Package {
     name: "vena"
     version: "0.2.0"
-    caps: []
-    test_caps: [.Fs, .Env, .Clock, .Stdio, .Scheduler]
+    // No `caps` on purpose. With `caps: []` a game in another repository cannot use any function
+    // that reads a file, and with a list every game in a workspace has to repeat it.
+    // A game outside says what it allows in its own Dep { caps: [...] }.
     ffi: Ffi {
         symbols: [
             // Studio device changes. The AudioObject calls and the ones after them are for its test.
@@ -22,6 +23,8 @@ Package {
             "NSProcessInfo", "SDL_GetGPUDeviceProperties", "SDL_GetStringProperty", "operatingSystemVersionString", "processInfo",
             // Levels beside the game: how many threads may decode
             "SDL_GetNumLogicalCPUCores", "activeProcessorCount",
+            // Crash reports
+            "CreateFileW", "GetStdHandle", "RtlGetVersion", "SetStdHandle", "WriteFile", "dup", "dup2", "write",
             // Text from the keyboard, and the clipboard
             "NSPasteboard", "clearContents", "generalPasteboard", "setString:forType:", "stringForType:",
             "NSArray", "NSTextView", "NSUserDefaults", "addSubview:", "arrayWithObject:", "hasMarkedText", "initWithFrame:", "interpretKeyEvents:",
@@ -115,7 +118,7 @@ Package {
             "updateWindows", "value", "waitUntilCompleted", "width", "xAxis", "yAxis",
         ]
         linux: Link { libs: ["SDL3"] }
-        windows: Link { libs: ["SDL3"] }
+        windows: Link { libs: ["SDL3", "ntdll"] }
         macos: Link { frameworks: ["AppKit", "Foundation", "QuartzCore", "Metal", "CoreText", "CoreGraphics", "AVFAudio", "AudioToolbox", "CoreAudio", "ImageIO", "GameController"] }
     }
 }

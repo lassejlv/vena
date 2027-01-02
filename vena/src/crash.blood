@@ -1,0 +1,262 @@
+namespace vena
+
+// What is left of a game that ended by itself, for a report that the player may
+// write. Nothing here sends anything, and a report has no names in it.
+//
+// While a game runs, everything it says goes into running.log in the player's
+// folder, also Blood's last words when it traps or the system stops it. A game
+// that ends as it should removes the file. One that is still there at the next
+// start, with nobody holding its lock, is a crash, and becomes crashed.log until
+// the player has decided about it.
+
+priv const RUNNING: str = "running.log"
+priv const CRASHED: str = "crashed.log"
+/// How much of the end of a log goes into a report.
+priv const LAST_LINES: u64 = 60
+priv const LONGEST_LINE: u64 = 400
+
+/// The log of a game that is running. Without a folder, or while another copy of
+/// the game has it, there is none.
+pub linear struct RunLog { priv lock: Option<std.sys.Fs.Lock>, priv folder: str, priv before: Option<u64> }
+
+/// Start the log. `about` goes first, one line for each, such as the version.
+/// From here on the standard error stream leads into the file, until close.
+pub fn RunLog.open(folder: str, about: [str]) -> RunLog needs { Platform, std.sys.Fs } {
+    if folder.is_empty() { return RunLog { lock: .None, folder: "", before: .None } }
+    let path = std.path.join(folder,RUNNING)
+    let held: Option<std.sys.Fs.Lock> = try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.try_lock_path(path)?
+    } catch { std.sys.IoError {..} => .None }
+    if held is .None { return RunLog { lock: move held, folder: "", before: .None } }
+    let text = "${std.text.join([line.clone() for line in about],"\n")}\nSystem: ${system_name()}\n"
+    let before: Option<u64> = try {
+        if std.sys.Fs.exists(path)? { std.sys.Fs.rename(path,std.path.join(folder,CRASHED))? }
+        std.sys.Fs.write_atomic(path,text)?
+        errors_into(path)?
+    } catch { std.sys.IoError {..} => .None }
+    RunLog { lock: move held, folder: folder.clone(), before }
+}
+
+/// The game is over. `well` says that it ended as it should, and then nothing is
+/// left of the log. Otherwise the next start finds it.
+pub fn RunLog.close(move log: RunLog, well: bool) needs { Platform, std.sys.Fs } {
+    let RunLog { lock, folder, before } = move log
+    if before is .Some(stream) { errors_back(stream) }
+    if well && !folder.is_empty() { let _ = try std.sys.Fs.remove(std.path.join(folder,RUNNING)) }
+    if move lock is .Some(held) {
+        std.sys.Fs.Lock.release(move held)
+        if well { let _ = try std.sys.Fs.remove(std.path.join(folder,".$RUNNING.lock")) }
+    }
+}
+
+/// The game ended by itself at some time, and the player has not decided about it yet.
+pub fn crash_left(folder: str) -> bool needs { std.sys.Fs } { !folder.is_empty() && (std.sys.Fs.exists(std.path.join(folder,CRASHED)) ?? false) }
+
+/// Throw away what is known about the crash.
+pub fn forget_crash(folder: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(std.path.join(folder,CRASHED)) }
+
+/// What a report about the last crash says, without names. Empty if there was none.
+pub fn crash_text(folder: str, game: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let path = std.path.join(folder,CRASHED)
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError {..} => return "" }
+    let (head,last) = crash_lines(bytes.into_str_lossy())
+    let when = try { std.time.format_rfc3339(std.sys.Fs.stat(path)?.modified) } catch { std.sys.IoError {..} => "unknown" }
+    let text = "$game crash report\n\nWritten on this computer because its player asked for it. Nothing was sent.\nRead it before you give it to anyone.\n\n$head\nLast written: $when\n\nLast messages\n$last\n"
+    without_names(text,own_names())
+}
+
+/// Write the report into the folder "reports" and forget the crash. Returns the file.
+pub fn write_crash_report(folder: str, game: str) -> str needs { std.sys.Fs, std.sys.Env } fails { EngineError } {
+    let text = crash_text(folder,game)
+    if text.is_empty() { fail EngineError { message: "There is nothing left to report." } }
+    let reports = std.path.join(folder,"reports")
+    let n: u64 = 1
+    try {
+        std.sys.Fs.make_dir_all(reports)?
+        while std.sys.Fs.exists(std.path.join(reports,"crash-$n.txt"))? { n += 1 }
+        let path = std.path.join(reports,"crash-$n.txt")
+        std.sys.Fs.write_atomic(path,text)?
+        forget_crash(folder)
+        path
+    } catch { std.sys.IoError {..} => fail EngineError { message: "The report could not be written. The disk may be full or write protected." } }
+}
+
+/// The lines that describe the game and the computer, and the last messages.
+priv fn crash_lines(log: str) -> (str,str) {
+    let head: Vec<str> = []
+    let rest: Vec<str> = []
+    for line in log.split("\n") {
+        let known = ["Version: ","Commit: ","System: ","Graphics: "].any { k => line.starts_with(k) }
+        if known { head.push(line.clone()) } else if !line.trim().is_empty() { rest.push(short_line(line)) }
+    }
+    let from = if rest.len() > LAST_LINES { rest.len()-LAST_LINES } else { 0 }
+    (std.text.join(head,"\n"),if rest.is_empty() { "  (none)" } else { std.text.join(["  $line" for line in rest[from..rest.len()]],"\n") })
+}
+
+priv fn short_line(line: str) -> str {
+    if line.len() <= LONGEST_LINE { return line.clone() }
+    let bytes: Vec<u8> = []
+    for i in 0..LONGEST_LINE { bytes.push(line.byte(i)) }
+    "${bytes.into_str_lossy()} .."
+}
+
+/// What this computer calls its player and itself.
+priv fn own_names() -> Vec<str> needs { std.sys.Env } {
+    let names: Vec<str> = []
+    for key in ["USER","LOGNAME","USERNAME","SUDO_USER","COMPUTERNAME","HOSTNAME"] {
+        if std.sys.Env.var_non_empty(key) is .Some(name) { names.push(name.clone()) }
+    }
+    if std.sys.home_dir() is .Some(home) && (try std.path.file_name_in(std.path.host_flavor(),home)) is .Ok(name) { names.push(name.clone()) }
+    names
+}
+
+/// Files of a game keep their name. A folder can be called after somebody, so of
+/// a path nothing else stays.
+priv const FILES: [str; 18] = [".level.json",".prefab.json",".json",".glb",".png",".jpg",".wav",".txt",".save",".replay",".blood",".log",".exe",".dll",".dylib",".metal",".so",".icd"]
+
+/// Takes every absolute path and every name on the list out of a text.
+priv fn without_names(text: str, names: [str]) -> str {
+    let lines: Vec<str> = []
+    for line in text.split("\n") {
+        let clean = without_paths(line)
+        for name in names { clean = without_name(clean,name) }
+        lines.push(clean)
+    }
+    std.text.join(lines,"\n")
+}
+
+priv fn letter(b: u8) -> bool { (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b >= 128 }
+
+priv fn slash(b: u8) -> bool { b == 47 || b == 92 }
+
+/// A path starts here: /a, C:\a, C:/a or \\server.
+priv fn path_starts(s: str, i: u64) -> bool {
+    let b = s.byte(i)
+    let before: u8 = if i == 0 { 32 } else { s.byte(i-1) }
+    if letter(b) { return !letter(before) && i+2 < s.len() && s.byte(i+1) == 58 && slash(s.byte(i+2)) }
+    if !slash(b) || i+1 == s.len() || s.byte(i+1) == 32 { return false }
+    if before == 58 { return i >= 5 && s[i-5..i] == "file:" }
+    // A slash inside a word, as in src/main.blood, belongs to the game's own source.
+    !letter(before) && !slash(before) && before != 46 && before != 45 && before != 95
+}
+
+priv fn without_paths(line: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    let from: u64 = 0
+    while i < line.len() {
+        if line.byte(i) >= 128 || !path_starts(line,i) { i += 1; continue }
+        out.push(line[from..i])
+        // To the end of the line, or to a colon that says more. A name may have spaces and quotes.
+        let to = i+2
+        while to < line.len() && !(line.byte(to) == 58 && (to+1 == line.len() || line.byte(to+1) == 32 || (line.byte(to+1) >= 48 && line.byte(to+1) <= 57))) { to += 1 }
+        to = std.num.min(to,line.len())
+        out.push(file_alone(line[i..to]))
+        i = to
+        from = to
+    }
+    out.push(line[from..line.len()])
+    out
+}
+
+priv fn file_alone(path: str) -> str {
+    let last: u64 = 0
+    for i in 0..path.len() { if slash(path.byte(i)) { last = i+1 } }
+    let name = path[last..path.len()].clone()
+    let lower = std.text.ascii_lower_str(name)
+    for ending in FILES { if lower.contains(ending) { return name } }
+    "(a folder)"
+}
+
+/// Short names only as whole words, or half the text would be gone.
+priv fn without_name(text: str, name: str) -> str {
+    if name.len() < 2 { return text.clone() }
+    let out = ""
+    let from: u64 = 0
+    loop {
+        let at = std.text.find_fold_from(text,name,from) catch { std.NotFound {} => break }
+        let end = at+name.len()
+        let whole = (at == 0 || !letter(text.byte(at-1))) && (end == text.len() || !letter(text.byte(end)))
+        out.push(text[from..at])
+        out.push(if whole || name.len() >= 4 { "(a name)" } else { text[at..end] })
+        from = end
+    }
+    out.push(text[from..text.len()])
+    out
+}
+
+/// Such as "Debian GNU/Linux 12 (bookworm), x86-64".
+priv fn system_name() -> str needs { Platform, std.sys.Fs } {
+    let arch = match std.os.host_arch_raw() { .Some(.X86_64) => "x86-64", .Some(.Aarch64) => "arm64", .None => "unknown processor" }
+    let name = match std.os.target() {
+        .MacOs => mac_system(),
+        .Windows => windows_system(),
+        .Linux | .Wasm => linux_system(),
+    }
+    "$name, $arch"
+}
+
+priv fn linux_system() -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/etc/os-release") ?? ""
+    for line in text.split("\n") { if line.starts_with("PRETTY_NAME=") { return std.text.replace(line[12..line.len()].clone(),"\"","") } }
+    "Linux"
+}
+
+priv fn mac_system() -> str needs { Platform } {
+    let p = pool()
+    defer Platform.drain(p)
+    "macOS ${text(Platform.system_version(Platform.process(Platform.process_class())))}"
+}
+
+priv fn windows_system() -> str needs { Platform } {
+    let info: [u8; 276] = [0; 276]
+    info[0] = 20
+    info[1] = 1
+    if Platform.windows_version(mut info) != 0 { return "Windows" }
+    "Windows ${std.bytes.load_u32_le(info,4)}.${std.bytes.load_u32_le(info,8)}, build ${std.bytes.load_u32_le(info,12)}"
+}
+
+/// Lead the standard error stream into a file. Returns where it led before.
+priv fn errors_into(path: str) -> Option<u64> needs { Platform, std.sys.Fs } fails { std.sys.IoError } {
+    if std.os.target() is .Windows {
+        let wide = wide_text(path)
+        // Only to append, shared with readers, and made if it is missing.
+        let file = Platform.windows_file(wide,4,7,0,4,128,0)
+        if file == std.u64.MAX { return .None }
+        let before = Platform.windows_stream(4294967284)
+        let _ = Platform.windows_set_stream(4294967284,file)
+        return .Some(before)
+    }
+    let fd = std.sys.Fs.open(path,.Append)?
+    let before = Platform.copy_stream(2)
+    let raw = std.os.into_raw(move fd)
+    let _ = Platform.put_stream(raw,2)
+    std.sys.Fs.close_quiet(std.os.from_raw(raw))
+    if before < 0 { .None } else { .Some(before.to_u64()) }
+}
+
+/// UTF-16 with a zero at the end, as Windows wants its paths.
+priv fn wide_text(text: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for c in text.chars() {
+        if c < 0x10000 { out.push(c.to_u16()) }
+        else { out.push((0xd800+((c-0x10000)>>10)).to_u16()); out.push((0xdc00+((c-0x10000)&0x3ff)).to_u16()) }
+    }
+    out.push(0)
+    out
+}
+
+priv fn errors_back(stream: u64) needs { Platform, std.sys.Fs } {
+    if std.os.target() is .Windows { let _ = Platform.windows_set_stream(4294967284,stream); return }
+    let _ = Platform.put_stream(stream.to_i32(),2)
+    std.sys.Fs.close_quiet(std.os.from_raw(stream.to_i32()))
+}
+
+/// The host says what draws the game as soon as it knows, because a driver can fail right after.
+priv fn say_graphics(name: GpuName) needs { Platform } {
+    let line = "Graphics: ${name.gpu}, ${name.driver}\n"
+    let written: u32 = 0
+    if std.os.target() is .Windows { let _ = Platform.windows_write(Platform.windows_stream(4294967284),line,line.len().to_u32(),mut written,0) }
+    else { let _ = Platform.write_stream(2,line,line.len()) }
+}

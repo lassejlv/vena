@@ -17,8 +17,9 @@ priv const SHIPPED: str = ".shipped.json"
 /// resources are signed and install folders may be read-only.
 pub fn level_path(file: str, home: LevelHome) -> str needs { Platform, std.sys.Fs, std.sys.Env } fails { EngineError } {
     let source = std.path.join(home.source,file)
-    if std.sys.Fs.exists(source) ?? false { return source }
-    let packaged = asset_path("assets/levels/${home.name}/$file")
+    let inner = "assets/levels/${home.name}/$file"
+    let packaged = asset_path(inner)
+    if (std.sys.Fs.exists(source) ?? false) && !(packaged != inner && same_file(source,packaged)) { return source }
     if !(std.sys.Fs.exists(packaged) ?? false) {
         fail EngineError {message:"No level $file in ${home.source} or beside the game"}
     }
@@ -28,6 +29,14 @@ pub fn level_path(file: str, home: LevelHome) -> str needs { Platform, std.sys.F
     let folder = std.path.join(data,"Vena/${home.name}/levels")
     install_levels(level_folder(packaged),folder)?
     std.path.join(folder,file)
+}
+
+/// A game with a repository of its own finds its source folder in the package too, if it is
+/// started from there. That copy is still the packaged one.
+priv fn same_file(source: str, packaged: str) -> bool needs { std.sys.Fs } {
+    let a = std.path.resolve(source) catch { std.sys.IoError { .. } => return false }
+    let b = std.path.resolve(packaged) catch { std.sys.IoError { .. } => return false }
+    a == b
 }
 
 /// Where a game keeps a file of its own for this player, such as bindings.
@@ -90,6 +99,34 @@ priv fn install_levels(from: str, to: str) needs { std.sys.Fs } fails { EngineEr
     } catch {
         std.sys.IoError {path,kind} => fail EngineError {message:"Cannot prepare levels at $path: $kind"},
     }
+}
+
+/// Takes back the copies that level_path made for an earlier version of a game
+/// that now reads its levels where they were installed. What the player edited stays.
+pub fn remove_level_copies(name: str) needs { std.sys.Fs, std.sys.Env } {
+    if player_path("levels",name) is .Some(folder) { remove_copies(folder) }
+}
+
+priv fn remove_copies(folder: str) needs { std.sys.Fs } {
+    let list = std.path.join(folder,SHIPPED)
+    if !(std.sys.Fs.exists(list) ?? false) { return }
+    for f in read_shipped(list).files {
+        // The list is a file of the player's too, so it may only name what is in here.
+        if f.file.contains("..") || f.file.contains(":") || f.file.starts_with("/") || f.file.starts_with("\\") { continue }
+        let path = std.path.join(folder,f.file)
+        if read_mark(path) == .Some(FileMark {size:f.size,crc:f.crc}) { let _ = try std.sys.Fs.remove(path) }
+    }
+    let _ = try std.sys.Fs.remove(list)
+    let _ = remove_empty(folder)
+}
+
+/// True when nothing was in the folder, and it is gone.
+priv fn remove_empty(folder: str) -> bool needs { std.sys.Fs } {
+    let empty = true
+    for entry in std.sys.Fs.list(folder) ?? [] {
+        if entry.kind is .Dir { if !remove_empty(std.path.join(folder,entry.name)) { empty = false } } else { empty = false }
+    }
+    empty && (try std.sys.Fs.remove_tree(folder)) is .Ok(_)
 }
 
 priv fn read_shipped(path: str) -> ShippedList needs { std.sys.Fs } {

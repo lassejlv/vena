@@ -55,7 +55,7 @@ Every object needs a unique `id`. The rest is optional: `role` and `target` are 
 
 - `lamp` has a `color`, a `strength`, a `range` in metres, `shadows` (off by default) and a `priority` for when more lamps ask for a shadow than the [quality](rendering.md#lamps-and-shadows) allows: `"lamp": {"color": "#ff9a48", "strength": 6.0, "range": 7.0, "shadows": true}`.
 - `travel` moves a kinematic body along `delta` and back, once per `period` seconds, on the fixed simulation clock.
-- `hinge` joins a dynamic body to the `anchor` object. `anchor_a` and `anchor_b` are the pivot measured from each body's center and must meet. `min` and `max` are radians, `speed` and `force` drive the motor.
+- `hinge` joins a dynamic body to the `anchor` object. `anchor_a` is the pivot measured from the center of the anchor and `anchor_b` from the center of the object itself. In the world the two must meet. `min` and `max` are radians, `speed` and `force` drive the motor.
 
 Asset paths are relative to the level file and cannot leave its folder. Unknown fields are refused, so a typo is reported and not ignored. Version 1 files, which called the object list `nodes`, still load. Saving writes version 2.
 
@@ -177,6 +177,8 @@ In a source checkout, the game reads and saves the file in the repository. A pac
 | Linux | `$XDG_DATA_HOME/Vena/<game>/levels`, or `~/.local/share` |
 
 A copy you never edited follows new versions of the game. One you edited is left alone. Delete it to get the shipped level back.
+
+A finished game can also read its levels where they are installed, with `vena.asset_path`, as [Vigil](../examples/vigil/src/evening.blood) does. Then a new version brings its own levels and an old one too. `vena.remove_level_copies("orbit")` takes back the copies that an earlier version made.
 
 For a file of your own, such as saved controls, `vena.player_path("controls.txt", "orbit")` returns a path in `Vena/orbit` in the same place. It creates nothing.
 

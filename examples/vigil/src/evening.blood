@@ -3,9 +3,11 @@ namespace vigil
 /// The player's own files. An empty path is never read or written.
 pub struct Desk { controls: str = "", settings: str = "",
     /// The folder of the saved game, as vena.save_folder names it.
-    saves: str = "" }
+    saves: str = "",
+    /// The folder around it all, where a crash leaves its log.
+    home: str = "" }
 
-priv fn desk_in(folder: str) -> Desk { Desk { controls: "$folder/controls.txt", settings: "$folder/settings.txt", saves: "$folder/saves" } }
+priv fn desk_in(folder: str) -> Desk { Desk { home: folder.clone(), controls: "$folder/controls.txt", settings: "$folder/settings.txt", saves: "$folder/saves" } }
 
 /// Raise this when Progress changes, and teach older_save the way up.
 priv const SAVE_VERSION: u64 = 1
@@ -35,6 +37,7 @@ priv fn open_flow(mut app: vena.App<Vigil>, desk: Desk, more: [str] = []) -> str
         let name = std.text.replace(std.path.file_name(path) catch { std.NotFound {} => path.clone() },".level.json","")
         app.game.flow.chapters.push(Chapter { id: path.clone(), file: path.clone(), name, line: "" })
     }
+    if vena.crash_left(desk.home) { app.game.flow.troubles.push(.Crashed) }
     let fresh = !desk.settings.is_empty() && !(std.sys.Fs.exists(desk.settings) ?? true)
     load_choices(mut app.game.actions,mut app.game.settings,desk.controls,desk.settings) catch { vena.EngineError { message } => {
         problem = message.clone()
@@ -58,7 +61,7 @@ priv fn open_flow(mut app: vena.App<Vigil>, desk: Desk, more: [str] = []) -> str
     if !found.is_empty() && app.game.flow.saved is .None {
         // Whole, but not a game of ours.
         app.game.flow.why = "The save makes no sense to this version of the game, so the game starts over."
-        app.game.flow.troubles = [t for t in app.game.flow.troubles if t == .Choices]
+        app.game.flow.troubles = [t for t in app.game.flow.troubles if t is .Choices | .Crashed]
         app.game.flow.troubles.push(.SaveLost)
     }
     app.world.saves.folder = desk.saves.clone()
@@ -233,19 +236,30 @@ priv fn tell(mut app: vena.App<Vigil>, desk: Desk, said: Said, input: vena.Input
             app.game.flow.marked = false
             if slot_in(app.world.saves.folder) is .Some(slot) { app.world.saves.clear(slot) }
         },
+        .Report => {
+            let (then,report) = try { (Trouble.Reported,vena.write_crash_report(desk.home,"Vigil")?) } catch { vena.EngineError { message } => (Trouble.NotReported,message.clone()) }
+            app.game.flow.troubles[0] = then
+            app.game.flow.report = report.clone()
+        },
+        .Copy => {
+            app.world.copy_text(std.sys.Fs.read_text(app.game.flow.report) ?? "")
+            app.game.flow.copied = true
+        },
+        .Discard => { let _ = try std.sys.Fs.remove(app.game.flow.report) },
+        .Forget => vena.forget_crash(desk.home),
         .Leave => if app.game.flow.marked { leave(mut app); app.game.flow.leaving = .Some(0.0) } else { app.world.exit_requested = true },
     }
     if next is .Some(more) { tell(mut app,desk,more,input); return }
     let f: view Flow = app.game.flow
     // Back in the title, or on the next page of it, the keys start over.
-    if f.stage != stage || f.page != page || !f.menu.open || said is .Close | .Retry {
+    if f.stage != stage || f.page != page || !f.menu.open || said is .Close | .Retry | .Report | .Copy | .Discard {
         app.game.flow.menu = screen_menu(app.game)
         app.game.flow.input.clear_edges()
     } else if f.stage == .Paused && f.page == .None { app.game.flow.menu.body = pause_body(app.game.flow) }
 }
 
 /// Decide where to, and start reading it. Says what came of it if that is known at once.
-priv fn set_out(mut app: vena.App<Vigil>) -> Option<Said> needs { std.sys.Fs, std.sys.Env, vena.Platform } {
+priv fn set_out(mut app: vena.App<Vigil>) -> Option<Said> needs { std.sys.Fs, vena.Platform } {
     let f: view Flow = app.game.flow
     let goal = match f.trip {
         .New | .Home => 0u64,
@@ -279,9 +293,16 @@ priv fn ask_level(mut app: vena.App<Vigil>, path: str) {
     app.game.flow.going = Going { path: path.clone(), seems: app.game.flow.going.seems }
 }
 
-priv fn chapter_path(file: str) -> str needs { std.sys.Fs, std.sys.Env, vena.Platform } {
+priv fn chapter_path(file: str) -> str needs { std.sys.Fs, vena.Platform } {
     if std.sys.Fs.exists(file) ?? false { return file.clone() }
-    vena.level_path(file,name: "vigil",source: LEVELS) catch { vena.EngineError { .. } => file.clone() }
+    shipped_level(file)
+}
+
+/// A level of the game, in the repository or in the package. It is only read there, so
+/// a new version brings its own, an old one too, and nothing is left when the game is removed.
+priv fn shipped_level(file: str) -> str needs { std.sys.Fs, vena.Platform } {
+    let source = std.path.join(LEVELS,file)
+    if std.sys.Fs.exists(source) ?? false { source } else { vena.asset_path("assets/levels/vigil/$file") }
 }
 
 /// Dark first, then the other level, then the game in it. Without a path there is
@@ -300,9 +321,6 @@ priv fn go_on(mut app: vena.App<Vigil>, desk: Desk, input: vena.Input, dt: f32) 
             // Its stones are laid before it opens, or the first picture would wait for them.
             if share < 1.0 || app.game.look.on is .Some(_) && !(app.game.look.laid && app.world.coming_scene() is .Some(_)) || !app.world.finish_load() { return }
         } else {
-            // The player's copy of a level can be damaged while the one in the package is fine.
-            let spare = vena.asset_path("assets/levels/vigil/${app.game.flow.chapters[app.game.flow.goal].file}")
-            if spare != path && (std.sys.Fs.exists(spare) ?? false) { ask_level(mut app,spare); return }
             app.game.flow.going.path = ""
             tell(mut app,desk,.Stuck,input)
             return
@@ -385,6 +403,10 @@ priv fn draw_flow(mut w: vena.World, mut g: Vigil, frame: vena.Frame, screen: ve
         .Title => {
             title_shade(mut w.hud,canvas,1.0)
             if g.flow.page != .None { w.hud.rect(0.0,0.0,canvas,w.hud.height,color: vena.splat(0.0),opacity: 0.4) }
+            else if !g.flow.version.is_empty() {
+                let safe = screen.safe()
+                w.hud.text(safe.x+safe.z,safe.y+safe.w,g.flow.version,size: screen.size(17.0),opacity: 0.7,align: .Right)
+            }
             draw_travel(mut w.hud,g,screen)
         },
         .Paused => {

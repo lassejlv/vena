@@ -1,6 +1,6 @@
 SHELL := /bin/sh
 
-.PHONY: all build run play trail vigil lab starter new apps check test bench smoke review shaders
+.PHONY: all build run play trail vigil lab starter new apps check test bench smoke outside review shaders
 
 all: build
 
@@ -44,6 +44,8 @@ shaders:
 check:
 	@if command -v glslc >/dev/null && command -v spirv-cross >/dev/null && command -v spirv-val >/dev/null; then ./scripts/shaders.sh --check; \
 	else echo 'Shaders NOT checked: install glslc, spirv-tools and spirv-cross, then run make shaders'; fi
+	python3 scripts/api.py
+	@if [ -e LICENSE ] || [ -e vena/LICENSE ]; then cmp LICENSE vena/LICENSE; fi
 	blood check --offline
 	blood lint vena
 	blood lint gallery
@@ -57,6 +59,7 @@ check:
 	blood lint review
 	blood lint inspect
 	blood lint editor
+	blood lint formats
 
 # Some tests play a whole game, and a busy machine may take its time.
 test: check
@@ -70,6 +73,11 @@ bench: build
 
 smoke: build
 	./scripts/smoke.sh
+	./scripts/outside.sh
+
+# A game of its own in a clean folder outside this one, made from template/.
+outside:
+	./scripts/outside.sh
 
 # Every camera path against its stored frames. See docs/performance.md.
 review: build

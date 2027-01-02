@@ -1,0 +1,134 @@
+namespace formats
+
+// Writes one file of each kind that outlives a version of Vena, and plays a small scene
+// that reads them again. The files of every version that people may still have are in
+// tools/formats/files, and the tests open all of them. See docs/api.md.
+
+pub const LEVEL: str = "yard.level.json"
+pub const RUN: str = "run.replay"
+
+pub struct Yard {
+    walker: vena.Walker,
+    hero: vena.Entity,
+    crate: vena.Entity,
+    door: vena.Entity,
+    actions: vena.Actions,
+}
+
+pub fn actions() -> vena.Actions {
+    let a = vena.Actions.new()
+    a.button("jump",[.Key(.Space),.Pad(.South)],group: "play")
+    a.stick("move",left: [.Key(.A),.Pad(.LeftStickLeft)],right: [.Key(.D),.Pad(.LeftStickRight)],
+        down: [.Key(.S),.Pad(.LeftStickDown)],up: [.Key(.W),.Pad(.LeftStickUp)],group: "play")
+    a.axis("zoom",negative: [.Motion(.WheelDown)],positive: [.Motion(.WheelUp)],group: "play")
+    a.button("menu",[.Key(.Escape),.Pad(.Start)])
+    a
+}
+
+/// What a player changed: a key for jump, and a dead zone.
+pub fn changed_actions() -> vena.Actions {
+    let a = actions()
+    let _ = a.rebind("jump",.Key(.J))
+    a.left_stick = vena.DeadZone { inner: 0.25, outer: 0.9 }
+    a
+}
+
+pub fn changed_settings() -> vena.Settings { vena.Settings { volume: 85, music: 35, captions: false, text: 125, quality: .Medium, shake: 50 } }
+
+priv fn walk(mut w: vena.World, mut g: Yard, f: vena.Frame) {
+    let stick = g.actions.stick_value(f.input,"move")
+    let intent = vena.WalkIntent { direction: vena.v3(stick.x,0.0,-stick.y), jump_pressed: g.actions.pressed(f.input,"jump"), jump_held: g.actions.down(f.input,"jump") }
+    let _ = w.walk(g.hero,mut g.walker,intent,f.time.delta)
+}
+
+priv fn watch(w: vena.World, g: Yard, mut t: vena.RunTrace) {
+    t.pose("hero",w,g.hero)
+    t.pose("crate",w,g.crate)
+    t.pose("door",w,g.door)
+}
+
+pub fn open_yard(level: str) -> vena.App<Yard> needs { std.sys.Fs } fails { vena.EngineError } {
+    let w = vena.World.new()
+    w.load_scene(level,vena.any_scene)?
+    let hero = w.spawn(vena.at(0.0,0.902,0.0))
+    assert w.add_body(hero,shape: .Capsule { radius: 0.35, half_length: 0.55 },motion: .Kinematic)
+    let (.Some(crate),.Some(door)) = (w.scene_entity("crate"),w.scene_entity("door")) else { fail vena.EngineError { message: "The yard has no crate or no door" } }
+    let app = vena.App.new(Yard { hero, crate, door, walker: vena.Walker.new(), actions: actions() })
+    app.world = move w
+    app.add_system(.AfterPhysics,walk)
+    app.watch(watch)
+    app
+}
+
+/// Keys, a mouse and a controller over six seconds. Takes the input of the tick before.
+pub fn press(mut input: vena.Input, tick: u64) {
+    input.clear_edges()
+    input.aspect = 1.5
+    input.focused = true
+    input.set(.W,tick%200 < 150)
+    input.set(.D,tick > 90 && tick < 200)
+    input.set(.Space,tick%70 > 60)
+    input.set(.E,tick == 42)
+    input.set(.MouseLeft,tick%45 == 20)
+    if tick%30 == 7 { input.dx = 3.25; input.dy = -1.5; input.x = tick.to_f32()/400.0 }
+    if tick == 50 { input.scroll = 1.0 }
+    input.pad.connected = tick > 220
+    if tick > 220 {
+        input.pad.move_axis(.LeftX,-0.625)
+        input.pad.move_axis(.RightTrigger,(tick%50).to_f32()/50.0)
+        input.pad.set(.South,tick%60 > 50)
+    }
+}
+
+/// The run that the recording holds, as one number.
+pub fn digest_of(level: str, run: vena.Replay) -> u64 needs { std.sys.Fs } fails { vena.EngineError } {
+    let app = open_yard(level)?
+    app.replay(run,[1.0/60.0])?
+    app.trace.digest()
+}
+
+priv fn write(folder: str, level: str) -> str needs { std.sys.Fs } fails { vena.EngineError, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder)?
+    vena.Scene.load(level)?.save("$folder/$LEVEL")?
+    let app = open_yard("$folder/$LEVEL")?
+    app.record()?
+    let input = vena.Input.new()
+    for tick in 0..360 {
+        press(mut input,tick)
+        app.step(1.0/60.0,input)
+    }
+    let run = app.stop_recording()?
+    run.save("$folder/$RUN")?
+    std.sys.Fs.write_atomic("$folder/controls.txt",changed_actions().save())?
+    std.sys.Fs.write_atomic("$folder/settings.txt",changed_settings().save())?
+    // Saves came with ee25e4d.
+    let slot = vena.SaveSlot.at("$folder/saves","one")?
+    slot.write(3,"{\"chapter\":\"yard\",\"note\":\"Blåbær\"}","The yard, 2 minutes")?
+    slot.write(3,"{\"chapter\":\"gate\",\"note\":\"Blåbær\"}","The gate, 3 minutes")?
+    let facts = vena.Facts.new()
+    facts.mark("finished")
+    facts.set("best time",81.25)
+    facts.save("$folder/saves")?
+    let digest = digest_of("$folder/$LEVEL",run)?
+    std.sys.Fs.write_atomic("$folder/digest.txt","$digest\n")?
+    "$digest"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() != 2 {
+        std.sys.Stdio.eprintln("formats FOLDER LEVEL\n  Writes a level, a recording, controls, settings and saves into FOLDER, in the formats of this\n  version. LEVEL is the level to start from, tools/formats/files/yard.level.json.")
+        return 2
+    }
+    write(args[0],args[1]) catch {
+        vena.EngineError { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 1
+        },
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("$path: $kind")
+            return 1
+        },
+    }
+    0
+}
