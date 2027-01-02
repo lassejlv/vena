@@ -157,8 +157,10 @@ priv fn choose(mut app: vena.App<Game>, id: str) {
 priv fn keep_settings(mut app: vena.App<Game>, files: Files) needs { std.sys.Fs } {
     if files.settings.is_empty() { return }
     let folder = std.path.parent(files.settings) catch { std.NotFound {} => "." }
-    std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => {} }
-    std.sys.Fs.write_atomic(files.settings,app.game.screens.settings.save()) catch { std.sys.IoError { kind, .. } => app.game.screens.note = "The settings are not saved: $kind" }
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic(files.settings,app.game.screens.settings.save())?
+    } catch { std.sys.IoError { kind, .. } => app.game.screens.note = "The settings are not saved: $kind" }
 }
 
 priv fn draw(mut w: vena.World, mut g: Game, f: vena.Frame) {
