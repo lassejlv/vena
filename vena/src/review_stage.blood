@@ -22,6 +22,8 @@ priv struct ReviewStage {
     /// it for each command buffer. SDL gets timestamps in 3.6, so with Vulkan this
     /// stays empty.
     gpu_ms: Vec<f64> = [],
+    /// How long the driver took to accept the last frame. Metal counts none.
+    driver_ns: u64 = 0,
 }
 
 /// Set `read` for pictures. Leave it off for measurements, because a texture
@@ -102,7 +104,9 @@ priv fn stage_draw(mut s: ReviewStage, mut w: World) needs { Platform } fails { 
             },
         }
         let submit = w.span("submit")
+        let handed = std.perf.now_ns()
         if !Platform.submit(cmd) { fail sdl_failure("Submit frame") }
+        s.driver_ns = std.perf.now_ns()-handed
         submit.end()
     }
 }

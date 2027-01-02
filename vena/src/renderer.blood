@@ -181,6 +181,7 @@ priv fn draw_frame(mut r: Renderer, mut w: World, mut plan: RenderPlan, output: 
     plan.view.samples = r.samples
     size_shadows(r,mut plan,w.quality)
     plan.lamps.split = r.graphics.lamp_cells
+    plan.shadows.forgets = !r.graphics.keep_shadows
     plan.extract(w,aspect)
     w.fresh_view = false
     resize_images(mut r,width,height)?

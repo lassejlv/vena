@@ -1,0 +1,52 @@
+namespace vigil
+
+// The autopilot plays the whole game, from the title to the credits and around
+// again, while every frame is measured. See docs/budget.md.
+
+pub struct Tour {
+    /// Stop after this many games, or at the first title after this many minutes.
+    games: u64 = 1, minutes: f64 = 0.0,
+    done: u64 = 0,
+    start: u64 = 0,
+    defeats: u64 = 0,
+    /// Frames that the stages have stood in the credits or the title.
+    still: u64 = 0,
+}
+
+/// What somebody at the keys would choose. False when it is time to stop.
+priv fn tour_step(mut app: vena.App<Vigil>, desk: Desk, mut t: Tour, mut input: vena.Input) -> bool needs { std.sys.Fs, std.sys.Env, vena.Platform } {
+    if t.start == 0 { t.start = std.perf.now_ns() }
+    flow_step(mut app,desk,input,MENU_TICK)
+    let f: view Flow = app.game.flow
+    t.still = if f.stage is .Title | .Credits { t.still+1 } else { 0 }
+    if f.stage == .Paused || (f.stage == .Travelling && f.page == .Trouble) { return false }
+    if t.still == 0 || t.still%120 != 0 { return true }
+    if f.stage == .Credits {
+        // Ten seconds of them.
+        if t.still >= 600 {
+            t.done += 1
+            tell(mut app,desk,.Home,input)
+        }
+        return true
+    }
+    if t.done >= t.games && (std.perf.now_ns()-t.start).to_f64()/60000000000.0 >= t.minutes { return false }
+    let said: Said = match f.page { .None => .NewGame, .Replace => .Replace, _ => .Close }
+    tell(mut app,desk,said,input)
+    true
+}
+
+priv fn take_tour(cfg: Options) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Threads } fails { vena.EngineError, std.sys.IoError } {
+    let desk = if cfg.files.is_empty() { Desk {} } else { desk_in(cfg.files) }
+    let app = first_level()?
+    let problem = open_flow(mut app,desk)
+    if !problem.is_empty() { std.sys.Stdio.eprintln("Vigil: $problem") }
+    app.game.demo = true
+    let t = Tour { games: std.num.max(cfg.games,1), minutes: cfg.minutes }
+    let size = vena.Benchmark { width: cfg.width, height: cfg.height, warmup: 120, graphics: vena.Graphics { keep_shadows: !cfg.all_shadows } }
+    let run = vena.measure_game(mut app,vigil_rules,size,vena.MeasureGame { spans: cfg.spans, trace: if cfg.trace.is_empty() { 0 } else { 3600 } }) { a, input, _n => tour_step(mut a,desk,mut t,mut input) }?
+    let head = "Vigil, the autopilot's whole game, ${cfg.width} x ${cfg.height}, high quality\nShadows  ${if cfg.all_shadows { "every square drawn again in every frame" } else { "only squares that changed drawn again" }}\nGames    ${t.done}, ended in the ${app.game.flow.stage}\n"
+    std.sys.Fs.write_atomic(cfg.tour,"$head${run.text()}")?
+    if move run.trace is .Some(tape) { std.sys.Fs.write_atomic(cfg.trace,tape.text())? }
+    if t.done < t.games { fail vena.EngineError { message: "The tour stopped in ${app.game.flow.stage}, ${app.game.flow.why} ${app.world.scene_problem()}" } }
+    "Vigil / ${t.done} games / ${cfg.tour}"
+}

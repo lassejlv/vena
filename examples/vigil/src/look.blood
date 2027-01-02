@@ -233,6 +233,8 @@ priv fn build(mut w: vena.World, g: Vigil) -> Scenery {
 
 /// After every change to the level: find its moving parts again, and furnish it.
 priv fn find_parts(mut w: vena.World, mut s: Scenery, mut g: Vigil) {
+    let span = w.span("game.furnish")
+    defer span.end()
     s.lamps.clear()
     s.lever = .None
     s.handle = .None
@@ -910,8 +912,8 @@ priv fn game(level: str, demo: bool, crew: u64 = 0) -> vena.App<Vigil> needs { s
     app.game.look.on = .Some(move scenery)
     app.world.blend_motion = true
     daylight(mut app.world)
-    app.add_system(.AfterPhysics,feel)
-    app.add_system(.Update,dress)
-    app.add_system(.PostUpdate,interface)
+    app.add_system(.AfterPhysics,feel,"feel")
+    app.add_system(.Update,dress,"dress")
+    app.add_system(.PostUpdate,interface,"interface")
     app
 }

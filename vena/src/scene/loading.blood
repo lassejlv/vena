@@ -348,6 +348,8 @@ priv fn load_land(mut w: World) -> bool {
     }
     let .Some(order) = std.mem.replace(mut w.scene.load.order,.None) else { return false }
     let .Some(level) = std.mem.replace(mut w.scene.load.level,.None) else { return false }
+    let span = w.span("level.swap")
+    defer span.end()
     let ReadyLevel {next,mark,conflict,watched,hash,..} = move level
     w.scene.load.hash = move hash
     if order.kind == .Refresh {

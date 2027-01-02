@@ -67,6 +67,10 @@ priv fn sort_views(mut plan: RenderPlan) {
     let (sun,lamp,count,used) = (plan.shadows.sun_tile,plan.shadows.lamp_tile,plan.shadows.count,plan.shadows.used)
     arrange_map(mut plan.shadows.kept_sun,sun,count,std.num.max(count,1))
     arrange_map(mut plan.shadows.kept_lamps,lamp,0,used-count)
+    if plan.shadows.forgets {
+        let _ = wipe_map(mut plan.shadows.kept_sun)
+        let _ = wipe_map(mut plan.shadows.kept_lamps)
+    }
     plan.casters.clear()
     plan.caster_objects.clear()
     plan.order.clear()

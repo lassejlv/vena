@@ -65,6 +65,8 @@ priv struct ShadowPlan {
     instances: u64 = 0,
     /// What the squares of both images hold.
     kept_sun: KeptMap = KeptMap {}, kept_lamps: KeptMap = KeptMap {},
+    /// They count for nothing, see Graphics.keep_shadows.
+    forgets: bool = false,
     /// Views that the caster in hand is drawn into.
     hits: Vec<u64> = [],
 }

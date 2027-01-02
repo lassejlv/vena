@@ -48,6 +48,8 @@ priv struct HeldFrame { number: u64 = 0, start: u64 = 0, whole: u64 = 0, work: u
 priv struct LevelTally {
     level: str, frames: u64 = 0, sums: [u64; 16] = [0; 16], most: [u64; 16] = [0; 16],
     whole: Vec<u32> = Vec.filled(2001,0), work: Vec<u32> = Vec.filled(2001,0),
+    /// By name, over all its frames, and the most in one of them.
+    systems: Vec<SpanSum> = [], worst: Vec<u64> = [],
 }
 
 /// The counters of one level since the inspector was switched on.
@@ -228,6 +230,17 @@ priv fn inspect_tally(mut i: Inspect, counts: [u64; 16], level: str) {
     }
     i.levels[at].whole[std.num.min(counts[COUNT_FRAME]/50,2000)] += 1
     i.levels[at].work[std.num.min(counts[COUNT_WORK]/50,2000)] += 1
+    while i.levels[at].systems.len() < i.sums.len() {
+        i.levels[at].systems.push(SpanSum {})
+        i.levels[at].worst.push(0)
+    }
+    for n in 0..i.sums.len() {
+        let s = i.sums[n]
+        if s.calls+s.own == 0 { continue }
+        let t = i.levels[at].systems[n]
+        i.levels[at].systems[n] = SpanSum { calls: t.calls+s.calls, own: t.own+s.own, whole: t.whole+s.whole, allocations: t.allocations+s.allocations }
+        i.levels[at].worst[n] = std.num.max(i.levels[at].worst[n],s.own)
+    }
 }
 
 /// The upper edge of the step that a share of all frames stays within.
@@ -279,6 +292,35 @@ pub fn World.inspect_systems(w: World) -> Vec<InspectSystem> {
         })
     }
     out.sort_by { a, b => if a.mean_ms > b.mean_ms { .Less } else if a.mean_ms < b.mean_ms { .Greater } else { a.name.cmp(b.name) } }
+    out
+}
+
+/// The same for every frame of one level since the inspector was switched on.
+pub fn World.inspect_level_systems(w: World, level: str) -> Vec<InspectSystem> {
+    let out: Vec<InspectSystem> = []
+    let i: view Inspect = w.inspect
+    let .Some(at) = i.levels.find_index({ l => l.level == level }) else { return out }
+    let t: view LevelTally = i.levels[at]
+    let share = 1.0/t.frames.to_f64().max(1.0)
+    for n in 0..t.systems.len() {
+        if inspect_waits(i.names[n]) || t.systems[n].own == 0 { continue }
+        out.push(InspectSystem {
+            name: if n == 0 { "between spans" } else { i.names[n].clone() }, mean_ms: t.systems[n].own.to_f64()*0.000001*share, worst_ms: t.worst[n].to_f64()*0.000001,
+            calls: t.systems[n].calls.to_f64()*share, allocations: t.systems[n].allocations.to_f64()*share,
+        })
+    }
+    out.sort_by { a, b => if a.mean_ms > b.mean_ms { .Less } else if a.mean_ms < b.mean_ms { .Greater } else { a.name.cmp(b.name) } }
+    out
+}
+
+/// Milliseconds of every span in the last frame, the longest first.
+priv fn inspect_last(w: World) -> Vec<(str,f64)> {
+    let out: Vec<(str,f64)> = []
+    for n in 0..w.inspect.sums.len() {
+        if inspect_waits(w.inspect.names[n]) || w.inspect.sums[n].own == 0 { continue }
+        out.push((if n == 0 { "between spans" } else { w.inspect.names[n].clone() },w.inspect.sums[n].own.to_f64()*0.000001))
+    }
+    out.sort_by { a, b => if a.1 > b.1 { .Less } else if a.1 < b.1 { .Greater } else { .Equal } }
     out
 }
 

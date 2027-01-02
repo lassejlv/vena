@@ -55,6 +55,8 @@ pub struct Vigil {
     /// Where the level files lie, for going on without the screens, and that the next one is on its way.
     folder: str = "",
     asked: bool = false,
+    /// There is no other level. The editor plays one at a time.
+    only: bool = false,
     /// How this chapter began, for starting it over.
     entry: Option<Progress> = .None,
 }
@@ -138,6 +140,8 @@ priv fn begin(mut w: vena.World, mut g: Vigil) {
 
 /// Begin the chapter with what the player brought into it.
 priv fn begin_chapter(mut w: vena.World, mut g: Vigil) {
+    let span = w.span("game.begin")
+    defer span.end()
     begin(mut w,mut g)
     if g.entry.clone() is .Some(p) {
         if !p.checkpoint.is_empty() { g.now.show = .None }
@@ -154,8 +158,10 @@ priv fn follow_level(mut w: vena.World, mut g: Vigil) {
     let next = read_course(doc) catch { vena.EngineError { .. } => return }
     g.revision = w.scene_revision()
     let changed = next.id != g.course.id
+    let span = w.span("game.survey")
     g.course = move next
     g.mesh = survey(w,g.course) catch { vena.EngineError { .. } => g.mesh.clone() }
+    span.end()
     if g.memory.clone() is .Some(m) {
         m.mesh = g.mesh.clone()
         g.memory = .Some(move m)
@@ -801,11 +807,11 @@ priv fn simulation(level: str, demo: bool = false, crew: u64 = 0) -> vena.App<Vi
     begin(mut w,mut g)
     let app = vena.App.new(move g)
     app.world = move w
-    app.add_system(.FixedUpdate,level_system)
-    app.add_system(.FixedUpdate,autopilot)
-    app.add_system(.FixedUpdate,screens)
-    app.add_system(.FixedUpdate,decide)
-    app.add_system(.AfterPhysics,play)
-    app.add_system(.Update,level_system)
+    app.add_system(.FixedUpdate,level_system,"level")
+    app.add_system(.FixedUpdate,autopilot,"autopilot")
+    app.add_system(.FixedUpdate,screens,"screens")
+    app.add_system(.FixedUpdate,decide,"decide")
+    app.add_system(.AfterPhysics,play,"play")
+    app.add_system(.Update,level_system,"level")
     app
 }

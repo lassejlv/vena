@@ -1,0 +1,48 @@
+namespace vigil
+
+// Vigil's own editor: its rules, names for its roles, and the game to play. See docs/editor.md.
+
+priv const ROLES: [(str,str,str); 28] = [
+    ("spawn","Start","where the player begins, one in each level"), ("exit","Way out","leads to the next chapter"),
+    ("checkpoint","Lantern","where a defeat resumes"), ("lamp","Lantern's glass","its target is the lantern"),
+    ("rest","Bench","heals without keeping the place"), ("hint","Advice","shown while the player stands in it"),
+    ("guard","Guard","one body for each"), ("patrol","Round","where a guard walks, in order"),
+    ("way","Autopilot's way","in order, for --pilot and recordings"), ("leap","Autopilot's jump",""),
+    ("gate","Gate","a kinematic box that a lever lifts"), ("door","Door","opens when its fires burn"), ("seal","Seal","shuts behind the player"), ("grille","Grille","goes up when the lamp is lit"),
+    ("lever","Lever",""), ("handle","Lever's handle","its parent is the lever"), ("arm","Lever's arm",""),
+    ("brazier","Brazier","the fire at the end"), ("fire","Flame of the brazier",""), ("bowl","Dead fire","the ember wakes it from afar"), ("wick","Lamp","lit by hand"),
+    ("ember","Ember","the item that changes the staff"), ("water","Water","a lever lets it out"), ("keeper","Keeper","the last guard"),
+    ("vault","Vault","its scale is its size"), ("rib","Rib of a vault",""), ("area","Area","its own fog, wind and echo"), ("sun","Sun",""),
+]
+
+/// On the floor under a place, looking along a heading.
+priv fn stand_at(mut app: vena.App<Vigil>, at: vena.Vec3, yaw: f32) {
+    let player = app.game.now.player.body
+    let feet = if app.world.cast(vena.Ray { origin: at, direction: v(0.0,-1.0,0.0) },distance: 60.0,mask: GROUND_LAYER | GATE_LAYER) is .Some(hit) { hit.point } else { at.sub(v(0.0,HIP,0.0)) }
+    let there = vena.Transform { translation: feet.add(v(0.0,HIP+0.01,0.0)), rotation: vena.Quat.y_rotation(yaw) }
+    let _ = app.world.transforms.edit(player) { t => t = there }
+    app.game.now.show = .None
+    app.game.now.player.facing = yaw
+    app.game.now.follow.yaw = yaw
+    app.game.now.follow.snap()
+    // Falling down leads back here.
+    app.game.now.dry = there.translation
+    app.game.remember(app.world)
+}
+
+/// The game for the editor to play: this level alone.
+priv fn open_to_play(path: str) -> vena.App<Vigil> needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let app = game(path,false,CREW)?
+    app.game.only = true
+    app
+}
+
+priv fn edit_vigil(cfg: Options) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env } fails { vena.EngineError } {
+    let chapter = CHAPTERS[chapter_named(cfg.chapter) ?? 0].file
+    let path = if cfg.level.is_empty() { vena.level_path(chapter,name: "vigil",source: LEVELS)? } else { cfg.level.clone() }
+    let kit: vena.EditKit<Vigil> = vena.EditKit {
+        title: "Vigil, editor", roles: [vena.EditRole { role: r.0.clone(), label: r.1.clone(), note: r.2.clone() } for r in ROLES],
+        place: .Some(stand_at), escape: false,
+    }
+    vena.edit_level(vena.Editor.open(path,vena.edit_recovery_path(path))?,kit,vigil_rules,vena.EditWindow { width: std.num.max(cfg.width,800), height: std.num.max(cfg.height,500), frame_limit: cfg.frames }) { path => try open_to_play(path) }?
+}

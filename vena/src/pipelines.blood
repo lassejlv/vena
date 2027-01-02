@@ -17,6 +17,8 @@ pub struct Graphics {
     backface_culling: bool = true,
     /// Off makes every pixel go through all the lamps. The picture stays the same.
     lamp_cells: bool = true,
+    /// Off draws every shadow map again in every frame. The picture stays the same.
+    keep_shadows: bool = true,
 }
 
 priv fn open_device() -> Id needs { Platform } fails { EngineError } {
