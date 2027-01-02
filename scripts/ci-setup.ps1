@@ -6,9 +6,10 @@
 #                                         because `blood test` hides PATH from the tests, and a
 #                                         Vulkan driver that draws on the processor.
 #                                         Only for a machine that is thrown away afterwards
+#   . .\scripts\ci-setup.ps1 -Driver      only that driver, to try a package without any developer tools
 #
 # CACHE is the folder that CI keeps between runs.
-param([switch]$System)
+param([switch]$System, [switch]$Driver)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $cache = if ($env:CACHE) { $env:CACHE } else { "$env:LOCALAPPDATA\vena-ci" }
@@ -20,6 +21,29 @@ function Fetch($file, $url, $hash) {
     if (!(Test-Path $to)) { Invoke-WebRequest $url -OutFile "$to.part" -MaximumRetryCount 3; Move-Item "$to.part" $to }
     if ((Get-FileHash $to -Algorithm SHA256).Hash -ne $hash) { Remove-Item $to; throw "Wrong hash for $file" }
     $to
+}
+
+function Add-Driver {
+    $loader = Fetch 'VulkanRT-1.4.370.0.zip' 'https://sdk.lunarg.com/sdk/download/1.4.370.0/windows/VulkanRT-X64-1.4.370.0-Components.zip' `
+        'c6da9e9a9cd77302e93fa4d1c5e1bbe7587abad80108d5dbebebe0d9ee9dd82f'
+    $mesa = Fetch 'lavapipe-26.2.4.zip' 'https://github.com/jakoch/rasterizers/releases/download/20261006/lavapipe-x64-26.2.4.zip' `
+        'dd6d69c0df698bacf6633711912e8eb1cf6e70b2796d46240c7ee3708e27a438'
+    Expand-Archive $loader "$cache\vulkan" -Force
+    Expand-Archive $mesa "$cache\lavapipe" -Force
+    $dll = Get-ChildItem "$cache\vulkan" -Recurse -Filter vulkan-1.dll | Where-Object FullName -Match 'x64' | Select-Object -First 1
+    $env:VULKAN_LOADER = $dll.DirectoryName
+    $env:PATH = "$env:VULKAN_LOADER;$env:PATH"
+    $icd = "$cache\lavapipe\lvp_icd.json"
+    @{ file_format_version = '1.0.1'; ICD = @{ library_path = "$cache\lavapipe\bin\vulkan_lvp.dll"; api_version = '1.4.0' } } |
+        ConvertTo-Json | Set-Content $icd
+    # The loader ignores VK_DRIVER_FILES for an administrator, which CI runs as.
+    New-Item 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -Force | Out-Null
+    New-ItemProperty 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' $icd -PropertyType DWord -Value 0 -Force | Out-Null
+}
+if ($Driver) {
+    Add-Driver
+    if ($env:GITHUB_ENV) { Add-Content $env:GITHUB_ENV "VULKAN_LOADER=$env:VULKAN_LOADER" }
+    return
 }
 
 $pin = [regex]::Match((Get-Content -Raw "$root\workspace.blood"), 'toolchain: *"([^"]*)"').Groups[1].Value
@@ -46,20 +70,7 @@ $env:LIB = "$env:SDL3_WINDOWS_SDK\lib\x64;$env:LIB"
 
 if ($System) {
     Copy-Item "$env:SDL3_WINDOWS_SDK\lib\x64\SDL3.dll" "$env:SystemRoot\System32"
-    $loader = Fetch 'VulkanRT-1.4.370.0.zip' 'https://sdk.lunarg.com/sdk/download/1.4.370.0/windows/VulkanRT-X64-1.4.370.0-Components.zip' `
-        'c6da9e9a9cd77302e93fa4d1c5e1bbe7587abad80108d5dbebebe0d9ee9dd82f'
-    $mesa = Fetch 'lavapipe-26.2.4.zip' 'https://github.com/jakoch/rasterizers/releases/download/20261006/lavapipe-x64-26.2.4.zip' `
-        'dd6d69c0df698bacf6633711912e8eb1cf6e70b2796d46240c7ee3708e27a438'
-    Expand-Archive $loader "$cache\vulkan" -Force
-    Expand-Archive $mesa "$cache\lavapipe" -Force
-    $dll = Get-ChildItem "$cache\vulkan" -Recurse -Filter vulkan-1.dll | Where-Object FullName -Match 'x64' | Select-Object -First 1
-    $env:PATH = "$($dll.DirectoryName);$env:PATH"
-    $driver = "$cache\lavapipe\lvp_icd.json"
-    @{ file_format_version = '1.0.1'; ICD = @{ library_path = "$cache\lavapipe\bin\vulkan_lvp.dll"; api_version = '1.4.0' } } |
-        ConvertTo-Json | Set-Content $driver
-    # The loader ignores VK_DRIVER_FILES for an administrator, which CI runs as.
-    New-Item 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -Force | Out-Null
-    New-ItemProperty 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' $driver -PropertyType DWord -Value 0 -Force | Out-Null
+    Add-Driver
 }
 if ($env:GITHUB_ENV) {
     foreach ($key in 'PATH', 'LIB', 'INCLUDE', 'SDL3_WINDOWS_SDK') { Add-Content $env:GITHUB_ENV "$key=$([Environment]::GetEnvironmentVariable($key))" }

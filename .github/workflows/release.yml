@@ -1,0 +1,135 @@
+# Makes the packages of Vigil, and signs them if asked. Only a person starts it,
+# from the Actions page. It publishes nothing: the packages are kept under the run.
+# docs/release.md says what to do with them and which credentials to add where.
+name: Release packages
+on:
+  workflow_dispatch:
+    inputs:
+      sign:
+        description: Sign and notarize with the credentials of the environment "release"
+        type: boolean
+        default: false
+permissions:
+  contents: read
+env:
+  CACHE: ${{ github.workspace }}/.ci-cache
+
+# The jobs that build and check have no secrets. Only the two that sign name the environment.
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: ./scripts/ci-setup.sh
+      - run: ./scripts/release.sh macos
+      - run: ./scripts/release-check.sh build/release/Vigil-*-macos-arm64-unsigned.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: unsigned-macos, path: build/release }
+
+  windows-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: ./scripts/ci-setup.sh package
+      - run: ./scripts/ci-linux-package.sh vigil
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: unsigned-windows-linux, path: build/release }
+
+  windows-check:
+    needs: windows-linux
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: unsigned-windows-linux, path: build/release }
+      - run: .\scripts\ci-setup.ps1 -Driver
+      - run: .\scripts\release-check.ps1 (Get-Item build\release\Vigil-*-windows-x64-unsigned.zip).FullName
+
+  sign-macos:
+    if: inputs.sign
+    needs: macos
+    runs-on: macos-15
+    timeout-minutes: 60
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: unsigned-macos, path: build/release }
+      - run: ./scripts/sign-macos.sh build/release/Vigil-*-macos-arm64-unsigned.zip
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_NOTARY_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+      - run: ./scripts/release-check.sh build/release/Vigil-*-macos-arm64*.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: signed-macos, path: build/release }
+
+  sign-windows:
+    if: inputs.sign
+    needs: windows-check
+    runs-on: windows-2025
+    timeout-minutes: 30
+    environment: release
+    env:
+      # Azure's log names whoever the certificate belongs to. As a secret it is blanked out there.
+      WINDOWS_CERTIFICATE_NAME: ${{ secrets.WINDOWS_CERTIFICATE_NAME }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+      AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+      AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+      AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: unsigned-windows-linux, path: build/release }
+      - id: ready
+        run: |
+          $package = (Get-Item build\release\Vigil-*-windows-x64-unsigned.zip).FullName
+          .\scripts\sign-windows.ps1 -Open $package
+          "package=$package" >> $env:GITHUB_OUTPUT
+      - if: steps.ready.outputs.sign == 'yes'
+        uses: azure/artifact-signing-action@c0ae2c1d0c1847ab81ac0ab8521bee597cfedd30 # v2.0.0
+        with:
+          azure-tenant-id: ${{ env.AZURE_TENANT_ID }}
+          azure-client-id: ${{ env.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ env.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ env.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ env.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ env.AZURE_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\build\sign\Vigil\Vigil.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - if: steps.ready.outputs.sign == 'yes'
+        run: .\scripts\sign-windows.ps1 -Close '${{ steps.ready.outputs.package }}'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: signed-windows, path: build/release }
+
+  # One download with every package, and one list of checksums.
+  collect:
+    if: always() && needs.macos.result == 'success' && needs.windows-check.result == 'success' && !failure() && !cancelled()
+    needs: [macos, windows-linux, windows-check, sign-macos, sign-windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { path: parts }
+      - run: |
+          mkdir release
+          for system in macos windows linux; do
+            from=$(ls -d parts/signed-*$system* 2>/dev/null || ls -d parts/unsigned-*$system*)
+            cp $from/Vigil-*-$system-* release/
+          done
+          cd release
+          cat *.sha256 > SHA256SUMS.txt && rm *.sha256
+          sha256sum -c SHA256SUMS.txt
+          ls | grep unsigned | sed 's/^/UNSIGNED: /' || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: vigil-release, path: release }

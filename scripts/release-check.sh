@@ -52,4 +52,20 @@ done
 run --status
 left=$(find "$work/home" -mindepth 1)
 test -z "$left" || { echo "Left behind: $left" >&2; exit 1; }
+if [ "$(uname -s)" = Darwin ]; then
+    # In a window, ended the hard way. The next start finds its log.
+    data="$work/home/Library/Application Support/Vena/vigil"
+    (cd / && HOME="$work/home" exec "$game" --mute --width 480 --height 270) &
+    window=$!
+    sleep 15
+    sed 's/^/  /' "$data/running.log"
+    kill -SEGV $window
+    wait $window 2> /dev/null || true
+    run --mute --width 480 --height 270 --frames 30
+    run --status | tee "$work/status"
+    for part in "Version: $version" 'System: macOS' 'Graphics: ' 'VigilStage.Title' 'blood crash'; do grep -qF "$part" "$work/status" || { echo "The report does not say $part" >&2; exit 1; }; done
+    if grep -E "/Users/|$(id -un)" "$work/status"; then echo "The report has a name in it" >&2; exit 1; fi
+    echo 'Left:'
+    find "$work/home" -type f | sed "s|$work/home/|  |"
+fi
 echo "$(basename "$package") passed."
