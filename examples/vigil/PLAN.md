@@ -51,6 +51,8 @@ The times for a new player are what the sections are built for. Nobody new has p
 
 At the way out the picture goes black, `Vigil.bound` names the next chapter and the game stands still. The screens around the game have asked for the next level by then, in `watch_play`, as soon as the way out is open. They see the end in `chapter_over`, swap the levels in the dark and call `land`, which starts the chapter with what the player carried. Without those screens, in a demo or with `--chapter`, `cross` asks for the level and no tick runs until it is there. The player, the guards and the Keeper are spawned once and stay through every swap.
 
+The stones of the next level are laid before it opens, sixteen meshes a frame in `prepare_land`, and the swap waits for them in the dark. On a cloud machine the swap costs the main thread 10 to 19 ms, half of it the navigation mesh. Software Vulkan then adds 200 to 380 ms while it lets go of the old textures.
+
 Saves are written at every lantern and at the start of a chapter, by `World.saves` beside the game. They are in the `saves` folder next to the settings, and `SAVE_VERSION` goes up when `Progress` changes. After the last scene `Vigil.ended` is set, and the credits run.
 
 R asks whether to go back to the last lantern. In a demo or with `--chapter` it starts the chapter over as it was entered.
