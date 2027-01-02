@@ -1,6 +1,6 @@
 SHELL := /bin/sh
 
-.PHONY: all build run play trail vigil lab starter new apps check test bench smoke review shaders
+.PHONY: all build run play trail vigil lab starter new apps check test bench smoke outside review shaders
 
 all: build
 
@@ -70,6 +70,11 @@ bench: build
 
 smoke: build
 	./scripts/smoke.sh
+	./scripts/outside.sh
+
+# A game of its own in a clean folder outside this one, made from template/.
+outside:
+	./scripts/outside.sh
 
 # Every camera path against its stored frames. See docs/performance.md.
 review: build

@@ -23,7 +23,9 @@ notices() { # folder. Blood's library, SDL, the fonts and Vena are part of every
     cp "$blood/UNICODE-LICENSE.txt" "$1/UNICODE-LICENSE.txt"
     cp "$vena/fonts/LICENSE.md" "$1/FONT-LICENSES.md"
     cp "$vena/licenses/SDL-LICENSE.txt" "$1/SDL-LICENSE.txt"
-    if [ -f "$vena/LICENSE" ]; then cp "$vena/LICENSE" "$1/VENA-LICENSE.txt"
+    # Blood's package cache lets only its owner read them.
+    chmod 644 "$1"/*LICENSE* "$1"/*NOTICES*
+    if [ -f "$vena/LICENSE" ]; then install -m 644 "$vena/LICENSE" "$1/VENA-LICENSE.txt"
     else echo "Vena has no licence yet. Ask its author before you give this package to anyone." >&2; fi
 }
 

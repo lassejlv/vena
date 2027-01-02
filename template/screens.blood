@@ -93,12 +93,16 @@ pub fn start_from(mut w: vena.World, mut g: Game, move progress: Progress) {
     stand_at(mut w,mut g,g.home)
 }
 
+/// Hand the progress to the thread that writes it. The last one is on the disk before the game ends.
+priv fn keep_progress(mut app: vena.App<Game>, files: Files) {
+    if !app.game.keep { return }
+    app.game.keep = false
+    if slot(files) is .Some(s) { app.world.saves.put(s,SAVE_VERSION,std.json.encode(app.game.progress),"${app.game.progress.lit.len()} lamps") }
+}
+
 /// Called between two frames. Files and clocks belong here, not in a system.
 pub fn between_frames(mut app: vena.App<Game>, files: Files, input: vena.Input, now: u64) needs { std.sys.Fs } {
-    if app.game.keep {
-        app.game.keep = false
-        if slot(files) is .Some(s) { app.world.saves.put(s,SAVE_VERSION,std.json.encode(app.game.progress),"${app.game.progress.lit.len()} lamps") }
-    }
+    keep_progress(mut app,files)
     app.game.screens.ticks.add(input,now)
     if app.game.screens.page == .Playing {
         app.game.screens.ticks.skip()
@@ -126,6 +130,7 @@ pub fn between_frames(mut app: vena.App<Game>, files: Files, input: vena.Input, 
             .None => {},
         }
     }
+    keep_progress(mut app,files)
 }
 
 priv fn choose(mut app: vena.App<Game>, id: str) {
