@@ -32,7 +32,10 @@ tar xzf SDL3-3.4.22.tar.gz
 cmake -S SDL3-3.4.22 -B sdl-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local
 sudo ninja -C sdl-build install
 sudo ldconfig
+export LIBRARY_PATH=/usr/local/lib
 ```
+
+The last line tells the linker where SDL is. Add it to `~/.profile` too.
 
 ## macOS
 
@@ -156,7 +159,7 @@ The licence will be `vena/LICENSE`, inside the package, so that every game gets 
 |---|---|
 | `114 definition(s) refused`, and `add .Fs to its Dep { caps: [...] }` | The `caps` line of the `Dep` is missing |
 | `privacy_violation: priv struct literal is sealed` | The type has private parts. Use its function: `vena.Menu.new(..)`, `vena.Input.new()` |
-| `cannot find -lSDL3`, or `SDL3.lib` | SDL's development files are not installed, or `LIB` is not set in this window |
+| `unable to find library -lSDL3`, or `SDL3.lib` | SDL's development files are not installed, or `LIBRARY_PATH` (Linux) or `LIB` (Windows) is not set in this window |
 | Tests end with exit 53 on Windows | They don't find `SDL3.dll`, see step 3 |
 | `Open Vulkan` or `Initialize SDL` | No Vulkan driver, or no screen. `vulkaninfo --summary` lists the drivers |
 | `No level first.level.json in ..` | Start the game from its own folder, or from a package |
