@@ -1,0 +1,541 @@
+namespace vigil
+
+// A plain yard to fight the Keeper in, with the real models, Combat and navigation,
+// and players that follow a script. It has the sizes of the top of the beacon and
+// none of its looks. keeper_tests.blood and keeper_film.blood use it.
+
+priv const KEEPER_DT: f32 = 1.0/60.0
+
+/// Reader sees a warning and answers it. The others each do one thing only.
+@derive(Copy, Eq, Show)
+priv enum KeeperPlay { Reader, Masher, Shooter, Runner, Still }
+
+@derive(Copy, Eq, Show)
+priv enum HeroAct { Free, Swing, Cast, Pull, Hurt, Down }
+
+/// What the player saw of the Keeper in one tick. It is used a moment later.
+@derive(Copy)
+priv struct KeeperGlimpse { state: KeeperState, plan: KeeperMove, age: u64, shrouded: bool, broken: bool }
+
+@derive(Copy)
+pub struct HeroWish { way: vena.Vec3 = vena.Vec3 {}, quiet: bool = false, jump: bool = false, swing: bool = false, pull: bool = false, cast: Option<vena.Vec3> = .None }
+
+/// What happened in one fight.
+priv struct KeeperTally {
+    hits: u64 = 0, hurts: u64 = 0, glanced: u64 = 0, pins: u64 = 0, broken: u64 = 0, lit: u64 = 0,
+    /// What the player was hit by: toll, snuff, ring, gale.
+    by: [u64; 4] = [0,0,0,0],
+    told: [u64; 4] = [0,0,0,0],
+    /// Ticks in each stage.
+    spent: [u64; 3] = [0,0,0],
+}
+
+pub struct KeeperYard {
+    keeper: KeeperBody,
+    combat: vena.Combat,
+    mesh: vena.NavMesh,
+    hero: vena.Entity,
+    warden: Puppet,
+    acting: Acting,
+    walker: vena.Walker,
+    facing: f32 = 0.0,
+    act: HeroAct = .Free,
+    target: vena.Vec3 = vena.Vec3 {},
+    wish: HeroWish = HeroWish {},
+    play: KeeperPlay,
+    /// Ticks until the player acts on what is seen, and how far off a jump can be, in metres.
+    delay: u64 = 15,
+    sloppy: f32 = 0.35,
+    seen: Vec<KeeperGlimpse> = [],
+    path: vena.NavAgent = vena.NavAgent.new(speed: 5.0,stop: 0.25),
+    seed: u64 = 1,
+    /// This player's answer to the warning that is up, chosen once.
+    answer: Option<vena.Vec3> = .None,
+    answered: u64 = 0,
+    bold: bool = true,
+    lead: f32 = 1.7,
+    tuning: Tuning = Tuning {},
+    lamps: Vec<KeeperLamp> = [],
+    lamp_bodies: Vec<vena.Entity> = [],
+    gates: Vec<vena.Entity> = [],
+    gate_at: [vena.Vec3; 2] = [v(-8.3,1.7,0.0),v(8.3,1.7,0.0)],
+    up: [f32; 2] = [1.0,0.0],
+    raised: u64 = 0,
+    ticks: u64 = 0,
+    tally: KeeperTally = KeeperTally {},
+    log: Vec<str> = [],
+}
+
+priv const YARD_GATE: vena.Vec3 = vena.Vec3 { x: 1.4,y: 1.7,z: 0.17 }
+priv const YARD_LEVER: vena.Vec3 = vena.Vec3 { x: 0.0,y: 0.875,z: 4.9 }
+priv const KEEPER_POSTS: [vena.Vec3; 4] = [vena.Vec3 { x: 0.0,y: 0.0,z: -9.5 },vena.Vec3 { x: -9.5,y: 0.0,z: -4.5 },vena.Vec3 { x: 9.5,y: 0.0,z: -4.5 },vena.Vec3 { x: 0.0,y: 0.0,z: 8.5 }]
+
+/// The solid parts of the yard: middle and half size.
+priv fn yard_blocks() -> Vec<(vena.Vec3,vena.Vec3)> {
+    [
+        (v(0.0,-0.5,0.0),v(14.0,0.5,14.0)),
+        (v(-13.25,1.8,0.0),v(0.25,1.8,13.5)), (v(13.25,1.8,0.0),v(0.25,1.8,13.5)), (v(0.0,1.8,-13.25),v(13.0,1.8,0.25)), (v(0.0,1.8,13.25),v(13.0,1.8,0.25)),
+        // The foot of the beacon, and the wall across the yard with its two gateways.
+        (v(0.0,0.8,0.0),v(3.5,0.8,3.5)),
+        (v(-5.2,1.8,0.0),v(1.7,1.8,0.25)), (v(5.2,1.8,0.0),v(1.7,1.8,0.25)), (v(-11.35,1.8,0.0),v(1.65,1.8,0.25)), (v(11.35,1.8,0.0),v(1.65,1.8,0.25)),
+        // Low walls to get behind.
+        (v(-6.0,0.625,7.0),v(1.3,0.625,0.3)), (v(6.0,0.625,7.0),v(1.3,0.625,0.3)), (v(-5.5,0.625,-7.5),v(1.3,0.625,0.3)), (v(5.5,0.625,-7.5),v(1.3,0.625,0.3)),
+    ]
+}
+
+priv fn keeper_yard(mut w: vena.World, seed: u64, play: KeeperPlay, stage: KeeperStage = .Watch, near: bool = false) -> KeeperYard needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    for (at,half) in yard_blocks() {
+        let e = w.spawn(vena.Transform { translation: at })
+        assert w.add_body(e,half: half,layer: GROUND_LAYER)
+    }
+    let gates: Vec<vena.Entity> = []
+    for k in 0..2 {
+        let e = w.spawn(vena.at(if k == 0 { -8.3 } else { 8.3 },if k == 0 { 4.98 } else { 1.7 },0.0))
+        assert w.add_body(e,half: YARD_GATE,motion: .Kinematic,layer: GATE_LAYER)
+        gates.push(e)
+    }
+    let lamps: Vec<KeeperLamp> = []
+    let bodies: Vec<vena.Entity> = []
+    for at in [v(0.0,3.3,-12.2),v(-12.2,3.3,2.6),v(12.2,3.3,2.6)] {
+        lamps.push(KeeperLamp { at, lit: false })
+        let e = w.spawn(vena.Transform { translation: at })
+        assert w.add_body(e,shape: .Sphere(0.4),layer: GROUND_LAYER)
+        bodies.push(e)
+    }
+    let mesh = vena.NavMesh.from_colliders(w,mask: GROUND_LAYER)?
+    mesh.prepare(KEEPER_RADIUS+0.05)
+    let _ = mesh.track(w,gates)
+    let hero = w.spawn(vena.at(0.0,0.875,10.5))
+    assert w.add_body(hero,shape: .Capsule { radius: RADIUS, half_length: HIP-RADIUS },motion: .Kinematic,layer: PEOPLE_LAYER)
+    let warden = load_puppet(mut w,hero,false)?
+    let combat = vena.Combat.new()
+    assert combat.add(w,hero,warden.hurt,health: 100.0,team: 1,grace: 45)
+    let keeper = load_keeper(mut w,mut combat,new_keeper(KEEPER_POSTS,seed,std.f32.PI,stage),if stage == .Dark && !near { v(-5.0,0.0,-5.0) } else { v(0.0,0.0,4.3) })?
+    let walker = vena.Walker.new(coyote_time: 0.12,jump_buffer: 0.14,step_smoothing: 0.08)
+    walker.settings.speed = 5.0
+    walker.settings.jump_height = 1.2
+    KeeperYard { keeper: move keeper, combat: move combat, mesh: move mesh, hero, acting: Acting.new(warden), warden: move warden, walker: move walker, play, seed: seed*7919+13, lamps: move lamps, lamp_bodies: move bodies, gates: move gates }
+}
+
+priv fn KeeperYard.roll(mut y: KeeperYard) -> f32 {
+    y.seed += 1
+    noise(y.seed)
+}
+
+priv fn bout_health(y: KeeperYard) -> f32 { if y.combat.state(y.hero) is .Some(s) { s.health } else { 0.0 } }
+priv fn bout_over(y: KeeperYard) -> bool { keeper_beaten(y.keeper.mind) || y.act == .Down }
+
+/// Nothing of the yard between two points, or up to a little short of the second.
+priv fn yard_clear(w: vena.World, from: vena.Vec3, to: vena.Vec3, short: f32 = 0.3) -> bool {
+    let way = to.sub(from)
+    !(w.cast(vena.Ray { origin: from, direction: way },distance: (way.length()-short).max(0.0),mask: GROUND_LAYER | GATE_LAYER) is .Some(_))
+}
+
+/// Run to a place along the floor.
+priv fn KeeperYard.head_for(mut y: KeeperYard, at: vena.Vec3, goal: vena.Vec3) -> vena.Vec3 {
+    if flat(goal.sub(at)).length() < 0.25 { y.path.halt(); return vena.Vec3 {} }
+    y.path.go(v(goal.x,0.0,goal.z))
+    let heading = y.path.steer(y.mesh,at,[],KEEPER_DT)
+    if y.path.state is .NoWay | .OffMesh { flat(goal.sub(at)).unit() } else { heading }
+}
+
+/// The best of eight directions to get out of somewhere, by how far each leads and what a player would rather do.
+priv fn yard_escape(w: vena.World, at: vena.Vec3, him: vena.Vec3, want: vena.Vec3) -> vena.Vec3 {
+    let best = want
+    let most: f32 = -100.0
+    for k in 0..8 {
+        let way = vena.Quat.y_rotation(k.to_f32()*0.7854).rotate(want)
+        let far: f32 = 3.0
+        if w.cast(vena.Ray { origin: at, direction: way },distance: 3.0,mask: GROUND_LAYER | GATE_LAYER) is .Some(hit) { far = hit.distance }
+        let score = way.dot(want)+0.9*far.min(2.4)+0.25*flat(at.add(way.mul(far.min(2.4))).sub(him)).length()
+        if score > most {
+            most = score
+            best = way
+        }
+    }
+    best
+}
+
+/// A place where stone stands between the player and the Keeper, not far away.
+priv fn yard_shelter(w: vena.World, mesh: vena.NavMesh, at: vena.Vec3, him: vena.Vec3) -> vena.Vec3 {
+    let best = at
+    let least: f32 = 1000.0
+    let eye = him.add(v(0.0,0.3,0.0))
+    for (middle_,half) in yard_blocks() {
+        if half.y > 3.0 || half.x > 12.0 || half.z > 12.0 { continue }
+        for k in 0..12 {
+            let way = vena.Quat.y_rotation(k.to_f32()*0.5236).rotate(v(0.0,0.0,1.0))
+            let edge = (half.x/way.x.abs().max(0.001)).min(half.z/way.z.abs().max(0.001))
+            let p = v(middle_.x,0.875,middle_.z).add(way.mul(edge+0.75))
+            if p.x.abs() > 12.4 || p.z.abs() > 12.4 || !(mesh.nearest(p,KEEPER_RADIUS+0.05) is .Some(free) && flat(free.sub(p)).length() < 0.3) { continue }
+            let side = flat(p.sub(eye)).unit().cross(v(0.0,1.0,0.0)).mul(0.35)
+            let hidden = w.cast(vena.Ray { origin: eye, direction: p.sub(eye) },distance: p.sub(eye).length(),mask: GROUND_LAYER | GATE_LAYER) is .Some(_)
+                && !yard_clear(w,eye,p.add(side)) && !yard_clear(w,eye,p.sub(side))
+            if !hidden { continue }
+            // The other half of the yard is a long way round.
+            let far = flat(p.sub(at)).length()+(if p.z*at.z < 0.0 { 9.0 } else if yard_clear(w,at,p) { 0.0 } else { 2.0 })
+            if far < least {
+                least = far
+                best = p
+            }
+        }
+    }
+    best
+}
+
+/// What the player wants in this tick.
+pub fn KeeperYard.decide(mut y: KeeperYard, w: vena.World) -> HeroWish {
+    let k: view Keeper = y.keeper.mind
+    y.seen.push(KeeperGlimpse { state: k.state, plan: k.plan, age: k.age, shrouded: k.shrouded, broken: k.why == .Broken })
+    let known = KeeperGlimpse { state: .Wait, plan: .Toll, age: 0, shrouded: false, broken: false }
+    if y.seen.len() > y.delay { known = y.seen.remove(0) catch { std.NotFound {} => known } }
+    let (at,him) = (middle(w,y.hero),middle(w,y.keeper.entity))
+    let way = flat(him.sub(at))
+    let gap = way.length()
+    let ready = y.combat.cooldown(y.hero,"bolt") == 0
+    match y.play {
+        .Still => HeroWish {},
+        .Masher => HeroWish { way: if gap > 1.3 { y.head_for(at,him) } else { vena.Vec3 {} }, swing: gap < 2.1 },
+        .Shooter => {
+            let cage = keeper_cage_at(y.keeper,w)
+            let back = if gap < 6.0 { yard_escape(w,at,him,way.mul(-1.0).unit()) } else if gap > 10.0 || !yard_clear(w,at.add(v(0.0,0.6,0.0)),cage) { y.head_for(at,him) } else { vena.Vec3 {} }
+            HeroWish { way: back, cast: if ready && yard_clear(w,at.add(v(0.0,0.6,0.0)),cage) { .Some(cage) } else { .None } }
+        },
+        .Runner => {
+            let posts = KEEPER_POSTS
+            let goal = posts[(y.ticks/240)%4]
+            if gap < 4.0 { HeroWish { way: yard_escape(w,at,him,way.mul(-1.0).unit()) } } else { HeroWish { way: y.head_for(at,goal) } }
+        },
+        .Reader => y.read(w,known,at,him),
+    }
+}
+
+priv fn KeeperYard.read(mut y: KeeperYard, w: vena.World, known: KeeperGlimpse, at: vena.Vec3, him: vena.Vec3) -> HeroWish {
+    let way = flat(him.sub(at))
+    let (gap,toward) = (way.length(),way.unit())
+    let stage = y.keeper.mind.stage
+    let front = keeper_forward(y.keeper.mind)
+    let wish = HeroWish {}
+    let ready = y.combat.cooldown(y.hero,"bolt") == 0
+    let eye = at.add(v(0.0,0.6,0.0))
+    // The ring is there to see all the way, so a jump is only a little early or late.
+    if y.keeper.ring is .Some(r) {
+        let left = flat(at.sub(r.at)).length()-r.radius
+        if left > 0.3 && left < y.lead {
+            wish.jump = y.walker.grounded
+            y.lead = 1.7+y.sloppy*(2.0*y.roll()-1.0)
+            return wish
+        }
+        if left > 0.0 && left < 4.0 { return wish }
+    }
+    if y.keeper.gale is .Some(_) { wish.way = y.head_for(at,yard_shelter(w,y.mesh,at,him)); return wish }
+    if known.state == .Tell || known.state == .Strike {
+        if y.answered != y.keeper.mind.tick-y.keeper.mind.age && y.keeper.mind.state == .Tell {
+            y.answered = y.keeper.mind.tick-y.keeper.mind.age
+            y.answer = .None
+            y.bold = y.roll() < 0.6
+        }
+        match known.plan {
+            .Toll => if gap < 4.9 {
+                if y.answer == .None { y.answer = .Some(yard_escape(w,at,him,toward.mul(-1.0))) }
+                wish.way = yard_escape(w,at,him,y.answer ?? toward.mul(-1.0))
+            },
+            // It strikes at a noise somewhere else. That is the time to get behind it.
+            .Snuff if stage == .Dark && toward.mul(-1.0).dot(front) < 0.6 => wish.way = y.head_for(at,him.sub(front.mul(1.3))),
+            .Snuff => if gap < 4.4 && toward.mul(-1.0).dot(front) > 0.5 {
+                let aside = toward.cross(v(0.0,1.0,0.0))
+                if toward.cross(front).y > 0.0 { aside = aside.mul(-1.0) }
+                if y.answer == .None { y.answer = .Some(yard_escape(w,at,him,aside)) }
+                wish.way = y.answer ?? aside
+            },
+            .Ring => {
+                let cage = keeper_cage_at(y.keeper,w)
+                if y.bold && ready && known.age > 20 && stage != .Dark && !known.shrouded && gap > 2.5 && yard_clear(w,eye,cage) { wish.cast = .Some(cage) }
+            },
+            .Gale => {
+                if y.answer == .None || y.ticks%20 == 0 { y.answer = .Some(yard_shelter(w,y.mesh,at,him)) }
+                wish.way = y.head_for(at,y.answer ?? at)
+            },
+        }
+        return wish
+    }
+    if stage == .Blaze && ready && known.state != .Change {
+        // Light the lamp next to it, or any one it will come to.
+        let lit = y.lamps.any({ l => l.lit && flat(l.at.sub(him)).length() < 6.0 })
+        for l in y.lamps { if !lit && !l.lit && flat(l.at.sub(him)).length() < 6.3 && yard_clear(w,eye,l.at,0.6) && l.at.sub(eye).length() > 1.5 { wish.cast = .Some(l.at); return wish } }
+    }
+    if known.state is .Open | .Pinned | .Stagger && y.keeper.mind.state is .Open | .Pinned | .Stagger && !(known.shrouded && y.keeper.mind.shrouded) {
+        let last: u64 = if known.state == .Pinned { y.keeper.mind.settings.pinned } else if known.state == .Stagger { 0 } else { keeper_attack(y.keeper.mind,known.plan).opening }
+        if known.broken { last += 40 }
+        if known.age+y.delay+24 < last {
+            let spot = him
+            if stage == .Dark && known.state != .Pinned {
+                // Its front is shut: round to its back.
+                let behind = front.mul(-1.0)
+                let side = front.cross(v(0.0,1.0,0.0))
+                if toward.mul(-1.0).dot(side) < 0.0 { side = side.mul(-1.0) }
+                let now = toward.mul(-1.0).dot(behind)
+                if now < 0.45 { wish.way = y.head_for(at,him.add(side.mul(1.5)).add(behind.mul(if now < -0.3 { 0.2f32 } else { 1.3 }))); return wish }
+            }
+            if gap > 1.35 { wish.way = y.head_for(at,spot) }
+            wish.swing = gap < 1.85
+            return wish
+        }
+    }
+    match stage {
+        .Watch => wish.way = y.keep_range(w,at,him,2.7,3.6),
+        .Dark => return y.sneak(w,at,him,ready),
+        .Blaze => {
+            // Bring it to a lamp.
+            let lamp = at
+            let near: f32 = 100.0
+            for l in y.lamps {
+                let d = flat(l.at.sub(at)).length()+(if l.at.z*at.z < 0.0 { 6.0 } else { 0.0 })
+                if d < near {
+                    near = d
+                    lamp = l.at
+                }
+            }
+            let stand = v(lamp.x,0.875,lamp.z).add(flat(v(0.0,0.0,0.0).sub(lamp)).unit().mul(3.2))
+            wish.way = if flat(stand.sub(at)).length() > 3.0 && gap > 2.6 { y.head_for(at,stand) } else { y.keep_range(w,at,him,2.7,3.6) }
+        },
+    }
+    wish
+}
+
+priv fn KeeperYard.keep_range(mut y: KeeperYard, w: vena.World, at: vena.Vec3, him: vena.Vec3, near: f32, far: f32) -> vena.Vec3 {
+    let way = flat(him.sub(at))
+    if way.length() > far || !yard_clear(w,at,him) { y.head_for(at,him) } else if way.length() < near { yard_escape(w,at,him,way.mul(-1.0).unit()) } else { vena.Vec3 {} }
+}
+
+/// The dark stage: quiet feet, a stone to throw, and the gates.
+priv fn KeeperYard.sneak(mut y: KeeperYard, w: vena.World, at: vena.Vec3, him: vena.Vec3, ready: bool) -> HeroWish {
+    let wish = HeroWish { quiet: true }
+    let way = flat(him.sub(at))
+    let gap = way.length()
+    if y.keeper.mind.state == .Change || (y.keeper.mind.why == .Showing && gap > 3.4) {
+        wish.way = y.head_for(at,YARD_LEVER)
+        return wish
+    }
+    if gap < 3.4 && y.keeper.mind.state is .Stalk | .Listen {
+        // A back that is close is worth a try. Anything else is worth a wide berth.
+        if keeper_forward(y.keeper.mind).dot(way.unit()) > 0.5 && y.keeper.mind.state == .Listen {
+            wish.way = way.unit()
+            wish.swing = gap < 1.8
+        } else { wish.way = yard_escape(w,at,him,way.mul(-1.0).unit()) }
+        return wish
+    }
+    let gate = y.gate_at[y.raised]
+    let caught_before = y.tally.pins > 0
+    if !caught_before && him.z < 0.6 {
+        // Call it with the lever, and drop the gate when it is under it.
+        if flat(YARD_LEVER.sub(at)).length() > 0.4 { wish.way = y.head_for(at,YARD_LEVER); return wish }
+        let under = (him.x-gate.x).abs() < 1.9 && him.z > -2.0
+        let idle = !(y.keeper.mind.state == .Stalk && y.keeper.mind.why is .Heard | .Felt)
+        if under || (idle && y.ticks%40 == 0) { wish.pull = true }
+        return wish
+    }
+    if ready && y.keeper.mind.state is .Listen | .Stalk && !(y.keeper.mind.why is .Heard | .Felt) {
+        // A bolt on stone, on its far side.
+        let past = him.add(way.unit().mul(2.5)).add(way.unit().cross(v(0.0,1.0,0.0)).mul(3.0*(2.0*y.roll()-1.0)))
+        wish.cast = .Some(v(past.x,0.1,past.z))
+        return wish
+    }
+    if gap > 6.0 { wish.way = y.head_for(at,him) }
+    wish
+}
+
+/// One fixed tick of the whole yard.
+priv fn bout_step(mut y: KeeperYard, mut w: vena.World) {
+    yard_before(mut w,mut y)
+    w.physics.step(mut w.transforms,KEEPER_DT)
+    yard_after(mut w,mut y)
+}
+
+priv fn yard_gates(y: KeeperYard) -> [KeeperGate; 2] {
+    [KeeperGate { at: y.gate_at[0], half: YARD_GATE, up: y.up[0], falls: y.raised != 0 && y.up[0] > 0.0 },KeeperGate { at: y.gate_at[1], half: YARD_GATE, up: y.up[1], falls: y.raised != 1 && y.up[1] > 0.0 }]
+}
+
+priv fn yard_before(mut w: vena.World, mut y: KeeperYard) {
+    y.ticks += 1
+    let (hero,at) = (y.hero,middle(w,y.hero))
+    y.wish = if y.act == .Down { HeroWish {} } else { y.decide(w) }
+    if y.walker.grounded && flat(y.walker.velocity).length() > RUNS { let reach = y.tuning.steps; keeper_hear(mut y.keeper,vena.Noise { at: at.sub(v(0.0,HIP,0.0)), reach, source: .Some(hero) }) }
+    let (stage,state) = (y.keeper.mind.stage,y.keeper.mind.state)
+    if !keeper_beaten(y.keeper.mind) { y.tally.spent[stage_index(stage)] += 1 }
+    let gates = yard_gates(y)
+    let lamps = y.lamps.clone()
+    let up = y.act != .Down
+    keeper_think(mut y.keeper,w,mut y.combat,hero,up,lamps,gates,KEEPER_DT)
+    if state != .Pinned && y.keeper.mind.state == .Pinned { y.tally.pins += 1 }
+    if y.keeper.mind.why == .Broken && y.keeper.mind.age == 0 { y.tally.broken += 1 }
+    for cue in y.keeper.cues.clone() {
+        match cue {
+            .Tells(m) => y.tally.told[move_index(m)] += 1,
+            .Snuffs(n) => y.lamps[n].lit = false,
+            .Gusts => for l in mut y.lamps { l.lit = false },
+            .Gives => {
+                let hurt = y.warden.hurt.clone()
+                assert y.combat.add(w,hero,hurt,health: 100.0,team: 1,grace: 45)
+                if y.act != .Down { y.act = .Free }
+            },
+            .Glanced { .. } => y.tally.glanced += 1,
+            _ => {},
+        }
+    }
+    for k in 0..2 {
+        let next = if k == y.raised { (y.up[k]+KEEPER_DT/y.tuning.lift).min(1.0) } else { (y.up[k]-KEEPER_DT/y.tuning.fall).max(0.0) }
+        if next < y.up[k] && keeper_holds_up(y.keeper,w,KeeperGate { up: next, ..gates[k] }) { continue }
+        let him = at.sub(y.gate_at[k])
+        if next < y.up[k] && him.x.abs() < 1.8 && him.z.abs() < 0.6 && next*3.28 < 1.9 { continue }
+        y.up[k] = next
+        let place = y.gate_at[k].add(v(0.0,3.28*next,0.0))
+        let _ = w.transforms.edit(y.gates[k]) { t => t.translation = place }
+    }
+}
+
+priv fn yard_after(mut w: vena.World, mut y: KeeperYard) {
+    let gates = y.gates.clone()
+    let _ = y.mesh.track(w,gates)
+    yard_hero(mut w,mut y)
+    let hero = y.hero
+    keeper_follow(mut y.keeper,mut w,y.mesh,hero,KEEPER_DT)
+    let hits = y.combat.tick(w,KEEPER_DT)
+    keeper_meet(mut y.keeper,w,mut y.combat,hits)
+    for hit in hits {
+        if hit.victim == hero {
+            y.tally.hurts += 1
+            let kind = if hit.attacker == y.keeper.entity { move_index(y.keeper.mind.plan) } else if y.keeper.gale is .Some(_) { 3 } else { 2 }
+            y.tally.by[kind] += 1
+            y.walker.velocity = y.walker.velocity.add(flat(hit.direction).mul(hit.push))
+        } else { y.tally.hits += 1 }
+    }
+    for event in y.combat.events {
+        match event {
+            .Finished { attacker, cancelled, .. } => if attacker == hero && !cancelled && y.act == .Swing { y.act = .Free },
+            .Staggered { entity, on } => if entity == hero && y.act != .Down {
+                y.act = if on { .Hurt } else { .Free }
+                if on { y.acting.start("hurt") }
+            },
+            .Defeated { entity, .. } => if entity == hero {
+                y.act = .Down
+                y.acting.start("defeat")
+            },
+            .Stopped { at, normal, entity, .. } => if entity is .Some(e) && e != hero && e != y.keeper.entity {
+                let reach = y.tuning.impact
+                // In front of the stone, so that it knows which side of a wall to go to.
+                keeper_hear(mut y.keeper,vena.Noise { at: at.add(normal.mul(0.6)), reach })
+                // The ember lights what it meets.
+                if y.lamp_bodies.find_index({ x => x == e }) is .Some(n) && !y.lamps[n].lit {
+                    y.lamps[n].lit = true
+                    y.tally.lit += 1
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+priv fn yard_hero(mut w: vena.World, mut y: KeeperYard) {
+    let wish = y.wish
+    let (hero,at) = (y.hero,middle(w,y.hero))
+    let him = middle(w,y.keeper.entity)
+    if y.act == .Free && y.walker.grounded && y.combat.can_act(hero) {
+        if wish.cast is .Some(p) {
+            y.act = .Cast
+            y.target = p
+            y.acting.start("cast")
+        } else if wish.pull {
+            y.act = .Pull
+            y.acting.start("interact")
+        } else if wish.swing {
+            let plan = y.tuning.swing.clone()
+            plan.volumes = y.warden.blade.clone()
+            if y.combat.swing(hero,plan) is .Some(_) {
+                y.act = .Swing
+                y.acting.start("swing")
+                y.facing = yaw_to(him.sub(at))
+            }
+        }
+    }
+    let speed = y.walker.settings.speed
+    let pace: f32 = if wish.quiet { y.tuning.walk/speed } else { 1.0 }
+    let way = match y.act {
+        .Free => wish.way.mul(pace),
+        .Cast => wish.way.mul(0.5*pace),
+        .Swing => forward_of(y.facing).mul(if y.acting.time > 0.06 && y.acting.time < 0.24 { 0.6 } else { 0.0 }),
+        .Pull | .Hurt | .Down => vena.Vec3 {},
+    }
+    let to = match y.act { .Cast => yaw_to(y.target.sub(at)), .Pull => 0.0, .Free => if way.length() > 0.05 { yaw_to(way) } else { yaw_to(him.sub(at)) }, .Swing | .Hurt | .Down => y.facing }
+    y.facing = wrap(y.facing+wrap(to-y.facing).clamp(-0.25,0.25))
+    let yaw = vena.Quat.y_rotation(y.facing)
+    let _ = w.transforms.edit(hero) { t => t.rotation = yaw }
+    let fell = -y.walker.velocity.y
+    let was = y.walker.grounded
+    let _ = w.walk(hero,mut y.walker,vena.WalkIntent { direction: way, jump_pressed: wish.jump && y.act == .Free, jump_held: y.act == .Free },KEEPER_DT)
+    if !was && y.walker.grounded && fell > 2.5 { let reach = y.tuning.landing; keeper_hear(mut y.keeper,vena.Noise { at, reach, source: .Some(hero) }) }
+    let moves = flat(y.walker.velocity).length()
+    if y.act == .Free { y.acting.hold(if !y.walker.grounded { if y.walker.velocity.y > 1.5 { "jump" } else { "fall" } } else if moves > RUNS { "run" } else if moves > 0.25 { "walk" } else { "idle" }) }
+    let aim: Option<vena.Vec3> = if y.act == .Cast { .Some(y.target) } else { .None }
+    for mark in y.acting.tick(mut w,Bearing { velocity: flat(y.walker.velocity), facing: y.facing, grounded: y.walker.grounded, lift: y.walker.step_offset, aim },KEEPER_DT) {
+        if mark == "release" {
+            let from = y.acting.tip(w)
+            let _ = y.combat.shoot(hero,from,y.target.sub(from),y.tuning.bolt)
+        }
+        if mark == "use" {
+            y.raised = 1-y.raised
+            let reach = y.tuning.lever
+            keeper_hear(mut y.keeper,vena.Noise { at, reach })
+        }
+    }
+    if y.act is .Cast | .Pull && y.acting.over() { y.act = .Free }
+}
+
+/// Fight until somebody has lost, or for six minutes.
+priv fn bout_fight(mut y: KeeperYard, mut w: vena.World, most: u64 = 21600) {
+    while !bout_over(y) && y.ticks < most { bout_step(mut y,mut w) }
+}
+
+priv fn bout_line(y: KeeperYard) -> str { keeper_line(y.keeper.mind,y.keeper.view_,y.keeper.intent) }
+
+priv fn yard_four(n: [u64; 4]) -> str { "${n[0]}/${n[1]}/${n[2]}/${n[3]}" }
+
+/// One set of fights as a row: who won, how long it took and what hit the player.
+pub fn keeper_trials(seeds: u64, only: str = "") -> Vec<str> needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
+    let rows: Vec<str> = []
+    let plays: [(str,KeeperPlay,u64,f32,KeeperStage); 11] = [
+        ("reader, 0.25 s",.Reader,15,0.35,.Watch), ("reader, 0.45 s",.Reader,27,0.8,.Watch), ("masher",.Masher,15,0.0,.Watch), ("masher, from dark",.Masher,15,0.0,.Dark), ("masher, from blaze",.Masher,15,0.0,.Blaze),
+        ("only shoots",.Shooter,15,0.0,.Watch), ("only shoots, from dark",.Shooter,15,0.0,.Dark), ("only shoots, from blaze",.Shooter,15,0.0,.Blaze), ("runs away",.Runner,15,0.0,.Watch), ("stands still",.Still,15,0.0,.Watch),
+        ("reader, from blaze",.Reader,15,0.35,.Blaze),
+    ]
+    for (name,play,delay,sloppy,stage) in plays {
+        if !name.contains(only) { continue }
+        let (won,lost,ticks): (u64,u64,Vec<u64>) = (0,0,[])
+        let all = KeeperTally {}
+        let furthest = [0u64,0,0]
+        let open = ""
+        for seed in 0..seeds {
+            let w = vena.World.new()
+            let y = keeper_yard(mut w,seed,play,stage)?
+            y.delay = delay
+            y.sloppy = sloppy
+            bout_fight(mut y,mut w)
+            if keeper_beaten(y.keeper.mind) { won += 1 } else if y.act == .Down { lost += 1 } else { open.push(" $seed") }
+            furthest[stage_index(y.keeper.mind.stage)] += 1
+            ticks.push(y.ticks)
+            all.hits += y.tally.hits
+            all.hurts += y.tally.hurts
+            all.pins += y.tally.pins
+            all.broken += y.tally.broken
+            all.lit += y.tally.lit
+            for k in 0..4 { all.by[k] += y.tally.by[k]; all.told[k] += y.tally.told[k] }
+            for k in 0..3 { all.spent[k] += y.tally.spent[k] }
+        }
+        ticks.sort()
+        let n = seeds.to_f64()
+        let middle_ = ticks[ticks.len()/2].to_f64()/60.0
+        let (short,long) = (ticks[0].to_f64()/60.0,ticks[ticks.len()-1].to_f64()/60.0)
+        rows.push("$name | won $won lost $lost of $seeds${if open.is_empty() { "" } else { ", open$open" }} | ${std.text.fmt_f64_fixed(short,0)} ${std.text.fmt_f64_fixed(middle_,0)} ${std.text.fmt_f64_fixed(long,0)} s | ended in ${furthest[0]}/${furthest[1]}/${furthest[2]} | hits ${std.text.fmt_f64_fixed(all.hits.to_f64()/n,1)} taken ${std.text.fmt_f64_fixed(all.hurts.to_f64()/n,1)} by ${yard_four(all.by)} of ${yard_four(all.told)} | pins ${all.pins} broken ${all.broken} lit ${all.lit} | stages ${std.text.fmt_f64_fixed(all.spent[0].to_f64()/n/60.0,0)} ${std.text.fmt_f64_fixed(all.spent[1].to_f64()/n/60.0,0)} ${std.text.fmt_f64_fixed(all.spent[2].to_f64()/n/60.0,0)} s")
+    }
+    rows
+}

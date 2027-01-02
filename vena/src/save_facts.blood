@@ -11,6 +11,9 @@ pub struct Facts { priv rows: Vec<Fact> = [] }
 
 priv const FACTS_VERSION: u64 = 1
 
+/// No facts yet, for a game without a folder and for replays.
+pub fn Facts.new() -> Facts { Facts {} }
+
 pub fn Facts.get(f: Facts, key: str) -> Option<f64> {
     for row in f.rows { if row.key == key { return .Some(row.value) } }
     .None

@@ -12,7 +12,7 @@ case "${1:-all}" in
     vigil)
         blood build vigil.main --release --opt 3 -o "$dest/Vigil"
         cp -R examples/vigil/assets/. "$dest/assets/"
-        cp assets/warden.glb assets/sentry.glb "$dest/assets/"
+        cp assets/warden.glb assets/sentry.glb assets/keeper.glb "$dest/assets/"
         ;;
     game)
         name=${2:-}

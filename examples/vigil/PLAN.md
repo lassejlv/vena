@@ -1,4 +1,92 @@
-# Vigil: light, sound and pictures
+# Vigil: the game, and its light, sound and pictures
+
+## The way through the game
+
+The fires that kept the dark away have gone out. The Warden climbs to light them again: out of the ground, through the flooded hall under the hill, up to the great beacon. Three levels, in the order of `CHAPTERS` in `chapters.blood`.
+
+| Chapter | Level | What it asks for | New player | Autopilot |
+|---|---|---|---:|---:|
+| The Ruin | `ruin.level.json` | One guard, and a fight that is won in its openings | 5 min | 65 s |
+| The Cistern | `cistern.level.json` | Three guards that are not worth fighting: dark, water, height, and fires as bait | 5 min | 35 s |
+| The Crown | `crown.level.json` | Everything so far, against the Keeper | 5 min | 85 s |
+
+The times for a new player are what the sections are built for. Nobody new has played it yet.
+
+### What each section teaches
+
+| Section | Teaches | How it says so | Time |
+|---|---|---|---:|
+| Opening | The goal: the tower with the great beacon, and the brazier on the way there | Four fires go out one after the other | 17 s |
+| Undercroft | Look, run, use. A light opens the way | The grille, and light behind it | 1 min |
+| Lane and ditch | Jump | The gap | 20 s |
+| South court | The lever, and which gate is up | The pointer | 40 s |
+| North court | Aim and cast, tell a sweep from a lunge, strike after a blow | The guard's lines and its weapon | 3 min |
+| The fire | Fires are the goal, and the way on opens behind them | The wall sinks, the tower stands behind it | 20 s |
+| Gallery | Look before walking. The door, the two dead fires and the three guards can all be seen from here | A scene of 8 s, then a parapet to look over | 30 s |
+| Stair and bridge, or the stones | Flames give you away, the dark hides you. Two ways: a lit one past a guard, and a dark one with jumps | Lamps against glowing caps, the staff sinks to a glimmer in the dark | 1 min |
+| The lever | A noise draws everyone. Pull and be gone | The two guards come across the bridge | 30 s |
+| The basin | Water is loud and slow | Splashes, a hint | 40 s |
+| The shrine | The ember: a bolt now lights what the hand cannot reach | One dead fire over a grille, with nobody around | 30 s |
+| The landing | Fires are bait. Each one that wakes brings the guard to it, and both open the door | The door from the first scene | 1 min |
+| The Crown, Watch | Read a blow and answer it, as with the guard. New: a ring over the floor | Each blow has its pose, its line and its time. The first ring does no harm | 1 min |
+| The Crown, Dark | Walk without a sound, throw a noise, come from behind, drop a gate on it | It goes dark. A stone cracks, and it strikes there | 1 to 2 min |
+| The Crown, Blaze | Stone against the gale, the ember for light to hurt it in | "You strike at the night. Bring light." | 1 to 2 min |
+| The gift | It was never about killing | It kneels and holds the fire out. Take it, then light the beacon | 30 s |
+| Ending | The great fire, and the others answer | Nine fires on the heights, morning | 21 s |
+
+### Rules that only some levels have
+
+| Rule | Where |
+|---|---|
+| **Dark.** In a level with the setting `dark.sight` a guard sees that far, 4.2 m. It sees 16 m if the player is close to a flame with a clear line to it, or aims. A guard that hunts sees 8 m | `in_light`, `fit_eyes` |
+| **Water.** Shallow: slower, and heard at 3.6 m walking and 13 m running. Deeper than 1.25 m: black for a moment, then back on the last dry floor, without harm. Guards keep out of it while it is deep | `wade`, `footing` |
+| **Dead fires.** Role `bowl`. A player who carries the ember lights them with a bolt. Who hears or sees one wake goes there | `kindle_afar`, `wake` |
+| **Doors.** Role `door` opens when all bowls that name it burn, or at the end of the chapter if none does. Role `seal` stands open and shuts behind the player. `NAME.lift` is how far it moves | `move_story` |
+| **The Keeper.** Role `keeper` instead of a guard, and `keeper-place` for where it walks when it knows of nobody. It may put bowls out, it holds up a gate that comes down on it, and it says how dark the place is | `summit.blood`, `keeper*.blood` |
+| **More guards than one.** `Encounter.guard`, `foe`, `way` and `intent` belong to the one that matters most right now, the rest wait in `Encounter.others`. Each of them is brought to the front for its own turn | `trade`, `attend` |
+
+### What carries over
+
+`Progress` is everything that gets saved: the chapter, its last lantern, what the player carries, what burns or stands open, health, time and defeats. `Vigil.kept` holds the one of the last lantern and `Vigil.keeps` counts them. `start_at` starts from one. Every lantern heals, so health is always full there.
+
+At the way out the picture goes black, `Vigil.bound` names the next chapter and the game stands still. The screens around the game have asked for the next level by then, in `watch_play`, as soon as the way out is open. They see the end in `chapter_over`, swap the levels in the dark and call `land`, which starts the chapter with what the player carried. Without those screens, in a demo or with `--chapter`, `cross` asks for the level and no tick runs until it is there. The player, the guards and the Keeper are spawned once and stay through every swap.
+
+The stones of the next level are laid before it opens, sixteen meshes a frame in `prepare_land`, and the swap waits for them in the dark. On a cloud machine the swap costs the main thread 10 to 19 ms, half of it the navigation mesh. Software Vulkan then adds 200 to 380 ms while it lets go of the old textures.
+
+Saves are written at every lantern and at the start of a chapter, by `World.saves` beside the game. They are in the `saves` folder next to the settings, and `SAVE_VERSION` goes up when `Progress` changes. After the last scene `Vigil.ended` is set, and the credits run.
+
+R asks whether to go back to the last lantern. In a demo or with `--chapter` it starts the chapter over as it was entered.
+
+### A quiet hand
+
+Nothing says so, and nothing is counted on screen.
+
+- From the second defeat since the last lantern, places with the role `rest` keep the encounter as a lantern does. There is one at the end of the bridge and one at the foot of the drowned stairs.
+- From then on blows do less harm, down to 60 percent after the fourth, and a guard takes longer to be sure of what it sees.
+- A lantern sets all of it back.
+- At each change of its stage the Keeper gives some of the fire back. That heals, and is a place to come back to, for everybody. A saved game names the stage as `keeper-dark` or `keeper-blaze` in `lit`.
+
+### Scenes
+
+`staging.blood` has them: where the camera stands, for how long, and the few lines. They run in fixed ticks in the level itself. Jump, use or attack ends them. Nobody hunts while one plays. Recordings and tests play without them, `--story` turns them on for the autopilot.
+
+### The camera in small rooms
+
+With room behind the player, `frame_both` in `look.blood` stands the camera back and a little aside, and goes up in a fight. Where a wall leaves no room, that used to end in a look straight down. `nook.blood` then looks for a better place: aside, turned toward the two, with a wider view, and no steeper than 37 degrees unless a corner leaves nothing else. The simulation does not know about it, so recordings stay as they are.
+
+### What the game writes down for a playtest
+
+`notes.blood` keeps how long each stretch between two lanterns took, how often the player fell there, and how long it took to move again after a fall. It goes into `facts.save` beside the saved game, stays on the player's machine and is only numbers. `docs/playtest.md` has the rest.
+
+### Recordings
+
+```sh
+./build/vigil --demo --chapter cistern --record examples/vigil/assets/replays/cistern.replay
+```
+
+The same for `crown`, and without `--chapter` for the Ruin. Then pin the new fingerprint in `chapters_tests.blood` or `route_tests.blood`. `art/levels.py` laid out the first version of both new levels. The files are edited by hand from here on.
+
+# Light, sound and pictures of the Ruin
 
 The two areas are where the engine's look and sound are judged. This is what belongs where, and which file says so.
 
@@ -89,6 +177,10 @@ Every sound that says something also shows:
 | The lamp catches | A flame, sparks, the room lights up, the grille rises |
 | A checkpoint | The lantern is lit, sparks, full health |
 | The brazier refuses | "The guard still stands" |
+| A door of the story moves | The caption "Stone grinds open" or "Stone shuts" and where |
+| The water goes | It sinks, and the caption "The water goes down" |
+| The player's own steps in water | Splashes, and the hint "Water carries every step" |
+| A dead fire wakes | A flame and its light |
 | Defeat, the guard's fall, the fire | The body falls and the picture goes black, dust, flames |
 
 Jumps, landings and the player's own steps repeat what the picture shows. Drips, flames, hum, draught, wind and room tone say nothing.

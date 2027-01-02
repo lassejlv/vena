@@ -129,6 +129,7 @@ priv fn sdl_pointer(win: u64, mut pointer: PointerHold, input: Input) needs { Pl
     let y: f32 = 0.0
     let buttons = pointer.returning && Platform.mouse_buttons(mut x,mut y) != 0
     if pointer_update(mut pointer,buttons,std.perf.now_ns()) { sdl_hold_pointer(win,pointer,pointer.held,input) }
+    if pointer_rests(mut pointer) { let _ = if pointer.hidden { Platform.hide_mouse() } else { Platform.show_mouse() } }
 }
 
 priv fn sdl_poll(win: u64, mut input: Input, mut pads: PadPorts, mut pointer: PointerHold, mut typing: HostText, options: Window) -> bool needs { Platform } {
@@ -204,6 +205,7 @@ priv fn vk_run<G: std.Storable>(mut app: App<G>, options: Window, between: (mut 
     let shown: u64 = 0
     while !app.world.exit_requested && (options.frame_limit == 0 || shown < options.frame_limit) {
         pointer.asked = wants_pointer(app)
+        pointer.unseen = hides_pointer(app)
         sdl_typing(win,mut typing,app.world.typing.wanted)
         let debugs = options.debug_keys && !typing.on
         let polling = app.world.span("window.events")

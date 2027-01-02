@@ -6,6 +6,8 @@ Set-Location (Split-Path $PSScriptRoot)
 function Check($what) { if ($LASTEXITCODE -ne 0) { throw "$what failed with $LASTEXITCODE" } }
 
 $env:BLOOD_NO_VERDICT_CACHE = '1'
+# Whole games are played in the tests, and this machine may take its time.
+$env:BLOOD_TEST_TIMEOUT_MS = '120000'
 blood test --release --offline
 Check 'Tests'
 
@@ -27,10 +29,16 @@ foreach ($path in @(
         @('Relay', 'examples/relay/review/solar-pass', @('--demo')),
         @('Relay', 'examples/relay/review/title', @()),
         @('Trail', 'examples/trail/review/quarry', @('--demo')),
-        @('Vigil', 'examples/vigil/review/ruin', @('--demo')))) {
+        @('Vigil', 'examples/vigil/review/ruin', @('--demo')),
+        @('Vigil', 'examples/vigil/review/cistern', @('--demo', '--chapter', 'cistern')),
+        @('Vigil', 'examples/vigil/review/crown', @('--demo', '--chapter', 'crown')),
+        @('Vigil', 'examples/vigil/review/title', @('--screen', 'title')),
+        @('Vigil', 'examples/vigil/review/paused', @('--screen', 'paused')),
+        @('Vigil', 'examples/vigil/review/credits', @('--screen', 'credits')))) {
     $game, $at, $options = $path
-    & "$games\$game.exe" @options --review "$at.path" --review-out "build/review/$game" --review-quality high | Out-Null
+    $out = "build/review/$game-$(Split-Path $at -Leaf)"
+    & "$games\$game.exe" @options --review "$at.path" --review-out $out --review-quality high | Out-Null
     Check $game
-    .\build\vena-review.exe compare "$at.path" $at "build/review/$game"
+    .\build\vena-review.exe compare "$at.path" $at $out
     Check "$game against its stored frames"
 }

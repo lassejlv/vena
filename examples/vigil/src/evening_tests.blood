@@ -5,13 +5,17 @@ priv struct Evening { app: vena.App<Vigil>, desk: Desk, input: vena.Input = vena
 priv fn evening(desk: Desk) -> Evening needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
     let app = game("$LEVELS/$LEVEL",false)?
     let _ = open_flow(mut app,desk)
+    // One chapter is enough for the screens. The others have tests of their own.
+    app.game.flow.chapters = [app.game.flow.chapters[0].clone()]
     Evening { app: move app, desk: desk.clone() }
 }
 
 priv fn kept(desk: Desk) -> Progress needs { std.sys.Fs } { if saves_read(desk) is .Loaded(body) { progress_from(body) ?? Progress {} } else { Progress {} } }
 
-/// What the window does in one frame.
+/// What the window does in one frame, without its threads.
 priv fn frame(mut e: Evening, dt: f64 = TICK) needs { std.sys.Fs, std.sys.Env, vena.Platform } {
+    e.app.world.poll_load(vigil_rules)
+    if e.app.world.saves.busy() { e.app.world.saves.settle() }
     flow_step(mut e.app,e.desk,e.input,dt.to_f32())
     e.app.step(dt,e.input)
     e.input.clear_edges()
@@ -163,6 +167,8 @@ test "a player comes back to the last lantern, and a damaged save still leads so
         choose(mut e,.Keys,"new")
         // Both lanterns, one after the other.
         for (k,id) in [(0u64,"checkpoint-1"),(1,"checkpoint-2")] {
+            // What a player has done by then.
+            if k == 0 { e.app.game.now.kindled = true } else { e.app.game.now.raised = .Some(0) }
             let c = e.app.game.course.checkpoints[k].clone()
             put_at(mut e.app,e.app.game.now.player.body,c.at.sub(v(0.0,c.half.y,0.0)),0.0)
             frames(mut e,10)
@@ -192,7 +198,9 @@ test "a player comes back to the last lantern, and a damaged save still leads so
         assert at(other,.Playing) && kept(desk).checkpoint == "checkpoint-2"
 
         // Cut short in the middle: the copy from before counts.
-        std.sys.Fs.write_atomic(desk.progress,"vigil 1\n{\"chapter\":\"ru")?
+        let save = "${desk.saves}/slot-one"
+        let whole = std.sys.Fs.read_text("$save.save")?
+        std.sys.Fs.write_atomic("$save.save",whole[..whole.len()-9])?
         let hurt = evening(desk)?
         assert at(hurt,.Title,.Trouble) && hurt.app.game.flow.troubles == [.SaveOlder]
         choose(mut hurt,.Pad,"close")
@@ -200,7 +208,7 @@ test "a player comes back to the last lantern, and a damaged save still leads so
         frames(mut hurt,60)
         assert at(hurt,.Playing) && !hurt.app.game.now.reached.is_empty()
         // Both gone: a new game is the way on.
-        for name in ["",".before"] { std.sys.Fs.write_atomic("${desk.progress}$name","\u{0}\u{1}")? }
+        for name in [".save",".backup.save"] { std.sys.Fs.write_atomic("$save$name","\u{0}\u{1}")? }
         std.sys.Fs.write_atomic(desk.settings,"loud please")?
         let lost = evening(desk)?
         assert at(lost,.Title,.Trouble) && lost.app.game.flow.troubles == [.Choices,.SaveLost]
@@ -211,7 +219,8 @@ test "a player comes back to the last lantern, and a damaged save still leads so
         // A file that nobody changed stays as it was.
         assert std.sys.Fs.read_text(desk.settings)? == "loud please"
         // A checkpoint that the level no longer has starts the chapter.
-        std.sys.Fs.write_atomic(desk.progress,"$SAVE_HEADER${std.json.encode(Progress { chapter: "ruin", checkpoint: "gone", lit: ["gone"] })}")?
+        let .Some(slot) = slot_in(desk.saves) else { assert false; return }
+        slot.write(SAVE_VERSION,std.json.encode(Progress { chapter: "ruin", checkpoint: "gone", lit: ["gone"] }))?
         let odd = evening(desk)?
         hit(mut odd,.Key(.Return))
         choose(mut odd,.Keys,"continue")
@@ -226,12 +235,12 @@ test "a save that cannot be written says so and leaves three ways on" {
         defer std.r#test.TempDir.close(move dir)?
         // A file where the folder should be.
         std.sys.Fs.write_atomic(dir.join("Vena")?,"in the way")?
-        let e = evening(Desk { progress: dir.join("Vena/vigil/progress.txt")? })?
+        let e = evening(Desk { saves: dir.join("Vena/vigil/saves")? })?
         choose(mut e,.Keys,"new")
         let c = e.app.game.course.checkpoints[0].clone()
         put_at(mut e.app,e.app.game.now.player.body,c.at.sub(v(0.0,c.half.y,0.0)),0.0)
         frames(mut e,10)
-        let problem = e.app.game.flow.saves.problem.clone()
+        let problem = e.app.world.saves.problem.clone()
         assert at(e,.Playing) && problem.contains("could not be saved") && e.app.game.flow.notice > 0.0
         hit(mut e,.Key(.Escape))
         assert e.app.game.flow.menu.body == problem
@@ -255,7 +264,7 @@ test "the next chapter comes out of the dark with the player in it, and a missin
         defer std.r#test.TempDir.close(move dir)?
         let path = dir.join("second.level.json")?
         copy_maps(path)?
-        let e = evening(Desk { progress: dir.join("progress.txt")? })?
+        let e = evening(Desk { saves: dir.join("saves")? })?
         e.app.game.flow.chapters.push(Chapter { id: "second", file: path.clone(), name: "The Second", line: "" })
         choose(mut e,.Keys,"new")
         let body = e.app.game.now.player.body
@@ -278,7 +287,7 @@ test "the next chapter comes out of the dark with the player in it, and a missin
         e.app.game.flow.going.seems = 2.0
         choose(mut e,.Mouse,"retry")
         frames(mut e,60)
-        assert at(e,.Travelling) && loading(e.app.game) is .Some(share) && share > 0.3 && share < 0.9
+        assert at(e,.Travelling) && e.app.game.flow.going.share > 0.3 && e.app.game.flow.going.share < 0.9
         // Somebody looks away while it is dark, and comes back to a pause in the new place.
         e.input.focused = false
         frames(mut e,120)

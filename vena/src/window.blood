@@ -240,6 +240,8 @@ priv fn mac_pointer_inside(mut d: Desktop, now: u64) needs { Platform } {
 priv fn mac_pointer(mut d: Desktop, focused: bool) needs { Platform } {
     let now = std.perf.now_ns()
     if focused != d.pointer.focused { pointer_focus(mut d.pointer, focused, now) }
+    // AppKit shows it again by itself when it moves.
+    if pointer_rests(mut d.pointer) { Platform.rest_cursor(Platform.cursor_class(), d.pointer.hidden) }
     let buttons = Platform.pressed_buttons(Platform.event_class()) != 0
     if !pointer_update(mut d.pointer, buttons, now) { return }
     if d.pointer.held { mac_pointer_inside(mut d, now) }
@@ -333,6 +335,7 @@ priv fn metal_run<G: std.Storable>(mut app: App<G>, options: Window, between: (m
         let frame_pool = pool()
         defer Platform.drain(frame_pool)
         desktop.pointer.asked = wants_pointer(app)
+        desktop.pointer.unseen = hides_pointer(app)
         mac_typing(mut desktop, mut typing, app.world.typing.wanted)
         let polling = app.world.span("window.events")
         if !poll_window(mut desktop, mut input, mut ports, mut typing, options) {

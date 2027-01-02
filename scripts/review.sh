@@ -31,7 +31,9 @@ paths() {
     case "$mode" in check|update)
         echo "vena assets/review/panels.path high --scene panels"
         echo "relay examples/relay/review/title.path high"
-        echo "relay examples/relay/review/finish.path high --demo" ;;
+        echo "relay examples/relay/review/finish.path high --demo"
+        for screen in title paused credits; do echo "vigil examples/vigil/review/$screen.path high --screen $screen"; done
+        for chapter in cistern crown; do echo "vigil examples/vigil/review/$chapter.path high --demo --chapter $chapter"; done ;;
     esac
 }
 draw() { # folder, game, path, options

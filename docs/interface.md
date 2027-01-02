@@ -132,13 +132,13 @@ What the text leaves out stays as it is. Names it does not know are skipped and 
 
 A title, a pause or credits are not part of the simulation. `World.hold` stops the fixed ticks and leaves `Update` and `PostUpdate` running, so a menu can be drawn over a living picture. Nothing that is pressed during a hold reaches a tick, and neither does the press that ends it. A recording has no trace of a hold, and plays back the same without one.
 
-`vena.run_between` is `run_live` with a part of the game's own between the frames. It is called after the input came in and before `App.step`, and may use files and clocks.
+`vena.run_game` takes a part of the game's own between the frames. It is called after the input came in and before `App.step`, and may use files and clocks.
 
 ```blood
-vena.run_between(mut app, rules, title: "Vigil") { a, input => screens(mut a, input, std.perf.now_ns()) }?
+vena.run_game(mut app, rules, title: "Vigil") { a, input => screens(mut a, input, std.perf.now_ns()) }?
 ```
 
-`Menu.tick` counts in ticks, so give it 60 a second there as well. Without `level_keys`, `run_between` also keeps the engine's card about a broken level away, because a player cannot mend one.
+`Menu.tick` counts in ticks, so give it 60 a second there as well. Without `level_keys`, `run_game` also keeps the engine's card about a broken level away, because a player cannot mend one.
 
 [Vigil](../examples/vigil/src/flow.blood) has its screens in one place:
 

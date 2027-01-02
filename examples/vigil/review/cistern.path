@@ -1,0 +1,20 @@
+vena-path 1
+# The Cistern along its recorded way: the gallery, the dark stones, the small room
+# with the ember, and the landing with its two dead fires. Take the times from a run
+# again after a change to the level.
+#   vigil --demo --chapter cistern --review examples/vigil/review/cistern.path --review-out build/frames
+size 480 270
+hud on
+tolerance mean=0.03 patch=0.12
+key 0.85 eye=-0.32,6.17,0.13 target=0.64,5.91,0.12 fov=0.98
+key 1 eye=-0.32,6.17,0.13 target=0.64,5.91,0.12 fov=0.98
+key 3.85 eye=8.36,4.68,-3.71 target=8.45,4.41,-4.67 fov=0.98
+key 4 eye=8.36,4.68,-3.71 target=8.45,4.41,-4.67 fov=0.98
+key 21.85 eye=0.05,-0.83,-27.91 target=0.05,-1.04,-28.89 fov=0.98
+key 22 eye=0.05,-0.83,-27.91 target=0.05,-1.04,-28.89 fov=0.98
+key 27.85 eye=-0.38,3.15,-34.59 target=-0.43,2.88,-35.55 fov=0.98
+key 28 eye=-0.38,3.15,-34.59 target=-0.43,2.88,-35.55 fov=0.98
+frame 1 gallery
+frame 4 stones
+frame 22 shrine
+frame 28 landing

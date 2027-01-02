@@ -11,7 +11,89 @@ priv fn tile_of(material: str) -> Option<f32> {
 
 /// Meshes made for level objects, kept through edits so that a reload only builds
 /// what changed.
-pub struct Workshop { made: Map<str,vena.MeshId> = Map.new(), extras: Vec<vena.Entity> = [] }
+pub struct Workshop { made: Map<str,vena.MeshId> = Map.new(), extras: Vec<vena.Entity> = [],
+    /// The level that is on its way, and how many of its objects have their meshes.
+    coming: Option<vena.Scene> = .None, cut: u64 = 0 }
+
+/// A mesh made for an object of a level.
+priv enum Piece { Vault(vena.Vec3), Rib(vena.Vec3), Patch(vena.Vec3), Water(vena.SceneMesh), Cloth(vena.Vec3),
+    Plain { spec: vena.SceneMesh, material: str }, Wall(vena.Vec3), Floor(vena.Vec3) }
+
+/// The mesh that takes the place of the object's own, and the stones in front of it.
+priv fn pieces(doc: vena.Scene, i: u64) -> (Option<Piece>,Option<Piece>) {
+    let o: view vena.SceneObject = doc.objects[i]
+    let size = o.scale ?? vena.splat(1.0)
+    if o.role == "vault" { return (.Some(Piece.Vault(size)),.None) }
+    if o.role == "rib" { return (.Some(Piece.Rib(size)),.None) }
+    if o.mesh.is_empty() { return (.None,.None) }
+    let .Some(k) = doc.meshes.find_index({ m => m.id == o.mesh }) else { return (.None,.None) }
+    let spec: view vena.SceneMesh = doc.meshes[k]
+    if o.material == "moss" || o.role == "pool" {
+        return (.Some(Piece.Patch(if spec.primitive == "box" { spec.size } else { v(2.0*spec.radius,spec.height,2.0*spec.radius) })),.None)
+    }
+    if o.role == "water" { return (.Some(Piece.Water(spec.to_owned())),.None) }
+    if tile_of(o.material) is .None { return (.None,.None) }
+    if o.role == "cloth" { return (.Some(Piece.Cloth(spec.size)),.None) }
+    let solid = o.body is .Some(b) && b.shape == "box" && o.rotation is .None && spec.primitive == "box"
+    let half = spec.size.mul(0.5)
+    let wall = solid && o.material == "stone" && half.y > 0.5 && half.x.max(half.z) > 0.5
+    let floor = solid && !wall && (o.material == "paving" || o.material == "wet") && half.x > 1.4 && half.z > 1.4
+    (.Some(Piece.Plain { spec: spec.to_owned(), material: o.material.clone() }),if wall { .Some(Piece.Wall(half)) } else if floor { .Some(Piece.Floor(half)) } else { .None })
+}
+
+/// The mesh of a piece, from the shelf or made now.
+priv fn Workshop.piece(mut shop: Workshop, mut w: vena.World, p: Piece, made_of: str, i: u64) -> vena.MeshId {
+    let stone = tile_of("stone") ?? 1.0
+    let tile = tile_of(made_of) ?? 1.0
+    match p {
+        .Vault(size) => shop.mesh(mut w,"vault $size $i",stone) { => mapped(vault_mesh(size,i)) },
+        .Rib(size) => shop.mesh(mut w,"rib $size $i",stone) { => mapped(rib_mesh(size,i)) },
+        .Patch(size) => shop.mesh(mut w,"patch $size $i",1.0) { => patch_mesh(size,i) },
+        // Ripples a few metres long.
+        .Water(spec) => shop.mesh(mut w,"water ${spec.size}",7.0) { => plain_mesh(spec,1) },
+        .Cloth(size) => shop.mesh(mut w,"cloth $size $i",tile) { => mapped(cloth_mesh(size,i)) },
+        .Plain { spec, material } => shop.mesh(mut w,"plain ${spec.id} $material ${i%5}",tile) { => mapped(plain_mesh(spec,i%5)) },
+        .Wall(half) => shop.mesh(mut w,"wall $half $i",tile) { => mapped(wall_mesh(half,i)) },
+        .Floor(half) => shop.mesh(mut w,"floor $half $i",tile) { => mapped(floor_mesh(half,i)) },
+    }
+}
+
+/// Ready for a normal map, so that the first picture does not have to work that out.
+priv fn mapped(move m: vena.Mesh) -> vena.Mesh {
+    m.generate_tangents(false)
+    m
+}
+
+/// New meshes in one frame while a level is on its way.
+priv const CUTS: u64 = 16
+
+/// Make the meshes of the next level a few at a time, before it opens. True when
+/// all of them are there, or none is on its way.
+priv fn prepare_land(mut w: vena.World, mut shop: Workshop) -> bool {
+    if w.coming_scene() is .Some(doc) {
+        if !(shop.coming is .Some(known) && known.id == doc.id) {
+            shop.coming = .Some(doc.to_owned())
+            shop.cut = 0
+        }
+    } else {
+        shop.coming = .None
+        return true
+    }
+    let .Some(doc) = std.mem.replace(mut shop.coming,.None) else { return true }
+    let before = shop.made.len()
+    // Not in the frames that bring the level's textures, which have enough to carry.
+    let quiet = w.loading() is .Some(part) && part >= 1.0
+    while quiet && shop.cut < doc.objects.len() && shop.made.len() < before+CUTS {
+        let i = shop.cut
+        let (own,stones) = pieces(doc,i)
+        if own is .Some(p) { let _ = shop.piece(mut w,p,doc.objects[i].material,i) }
+        if stones is .Some(p) { let _ = shop.piece(mut w,p,doc.objects[i].material,i) }
+        shop.cut += 1
+    }
+    let all = shop.cut == doc.objects.len()
+    shop.coming = .Some(move doc)
+    all
+}
 
 /// The mesh for a key, from the shelf or made now. Its coordinates are in metres
 /// and get divided by the size of a tile.
@@ -43,40 +125,26 @@ priv fn furnish(mut w: vena.World, mut shop: Workshop) {
     for i in 0..doc.objects.len() {
         let o: view vena.SceneObject = doc.objects[i]
         let .Some(e) = w.scene_entity(o.id) else { continue }
-        let size = o.scale ?? vena.splat(1.0)
+        let (own,stones) = pieces(doc,i)
+        let .Some(piece) = own else { continue }
+        // A vault has no mesh of its own in the level.
         if o.role == "vault" || o.role == "rib" {
-            let vault = o.role == "vault"
             let .Some(material) = stone else { continue }
-            let id = shop.mesh(mut w,"${o.role} $size $i",tile_of("stone") ?? 1.0) { => if vault { vault_mesh(size,i) } else { rib_mesh(size,i) } }
+            let id = shop.piece(mut w,piece,o.material,i)
             shop.extras.push(w.spawn_mesh(id,material,vena.Transform { translation: o.position }))
             continue
         }
-        if o.mesh.is_empty() { continue }
-        let .Some(k) = doc.meshes.find_index({ m => m.id == o.mesh }) else { continue }
-        let spec: view vena.SceneMesh = doc.meshes[k]
-        if o.material == "moss" || o.role == "pool" {
-            let flat_size = if spec.primitive == "box" { spec.size } else { v(2.0*spec.radius,spec.height,2.0*spec.radius) }
-            let id = shop.mesh(mut w,"patch $flat_size $i",1.0) { => patch_mesh(flat_size,i) }
-            let _ = w.renderables.edit(e) { r => r.mesh = id }
-            continue
-        }
-        let .Some(tile) = tile_of(o.material) else { continue }
-        let solid = o.body is .Some(b) && b.shape == "box" && o.rotation is .None && spec.primitive == "box"
-        let half = spec.size.mul(0.5)
-        let wall = solid && o.material == "stone" && half.y > 0.5 && half.x.max(half.z) > 0.5
-        let floor = solid && !wall && (o.material == "paving" || o.material == "wet") && half.x > 1.4 && half.z > 1.4
-        let id = if o.role == "cloth" { shop.mesh(mut w,"cloth ${spec.size} $i",tile) { => cloth_mesh(spec.size,i) } }
-            else { shop.mesh(mut w,"plain ${o.mesh} ${o.material} ${i%5}",tile) { => plain_mesh(spec,i%5) } }
+        let id = shop.piece(mut w,piece,o.material,i)
         // What is left of the box between the stones is their mortar.
-        let dim: f32 = if wall || floor { 0.52 } else { 1.0 }
+        let tint: Option<f32> = if stones is .Some(_) { .Some(0.52) } else if piece is .Plain { .. } | .Cloth(_) { .Some(1.0) } else { .None }
         let _ = w.renderables.edit(e) { r =>
             r.mesh = id
-            r.tint = vena.splat(dim)
+            if tint is .Some(dim) { r.tint = vena.splat(dim) }
         }
-        if !wall && !floor { continue }
-        let stones = shop.mesh(mut w,"${if wall { "wall" } else { "floor" }} $half $i",tile) { => if wall { wall_mesh(half,i) } else { floor_mesh(half,i) } }
+        let .Some(front) = stones else { continue }
+        let laid_mesh = shop.piece(mut w,front,o.material,i)
         let .Some(face) = w.renderables.get(e) else { continue }
-        let laid = w.spawn_mesh(stones,face.material,vena.Transform { translation: o.position })
+        let laid = w.spawn_mesh(laid_mesh,face.material,vena.Transform { translation: o.position })
         // The box behind them already casts their shadow.
         let _ = w.renderables.edit(laid) { r => r.casts_shadow = false }
         shop.extras.push(laid)

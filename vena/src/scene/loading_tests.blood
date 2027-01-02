@@ -261,7 +261,8 @@ test "what the worker does shows on tracks of its own" {
     provide { std.sys.Host, std.sys.Threads.Live } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close(move dir)?
-        let at = dir.path()
+        // As the engine writes it, also on Windows.
+        let at = forward_slashes(dir.path())
         write_loads(at)?
         let desk = open_desk(0)
         defer close_desk(move desk)

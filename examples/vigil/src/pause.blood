@@ -3,7 +3,7 @@ namespace vigil
 priv fn pause_body(f: Flow) -> str {
     if f.leaving is .Some(_) { return "Saving." }
     if f.gone { return "The controller is gone. Connect it again, or go on with the keyboard and mouse." }
-    if !f.saves.problem.is_empty() { return f.saves.problem.clone() }
+    if !f.told.is_empty() { return f.told.clone() }
     if f.marked && !lit_one(f) { return "Your place is kept at the start of this chapter." }
     if f.marked { "Your place is kept at the last lantern you lit." } else { "Nothing is kept yet. Your place is kept at each lantern you light." }
 }

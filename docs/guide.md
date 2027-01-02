@@ -125,6 +125,20 @@ Give characters a physics layer of their own and leave it out of `limbs.feet.mas
 
 All of this is plain data. A checkpoint is a copy of the game's state and of the transforms that it moves, bones included. [Vigil's](../examples/vigil/src/game.blood) is in `remember` and `resume`.
 
+## A whole game
+
+[Vigil](../examples/vigil/src) goes from a title to its credits. What it needed around the ticks:
+
+| Part | Where |
+|---|---|
+| One call that loads levels and writes saves beside the game, and has a place for the game's screens | [`vena.run_game`](levels.md#load-a-level-while-the-game-runs) |
+| Progress that survives a crash, a full disk and a damaged file | [`World.saves`, `vena.SaveSlot`](saving.md) |
+| A title, a pause and credits that leave no trace in a recording | [`World.hold`](interface.md), and `flow.blood` for the stages |
+| The next level, asked for before the player gets there | `begin_load` in `evening.blood` |
+| A pointer that is out of sight when nobody uses it | [`World.hide_pointer`](input.md#hold-the-pointer) |
+
+The player, the guards and the Keeper are spawned once. A level swap leaves them alone, and the game puts them where the new level wants them. `Progress` in `chapters.blood` is all that is saved: names and numbers, never an entity.
+
 ## Your own renderer
 
 On macOS a game can replace the built-in renderer, HUD and sound with its own shaders, passes, text and mixing. It then owns the frame loop through `vena.open_canvas` instead of calling `vena.run`. Start with `vena.run` unless you need that, since it also works on Windows and Linux. See [bring your own renderer](rendering.md#bring-your-own-renderer) and the [custom example](../examples/custom/src/main.blood).

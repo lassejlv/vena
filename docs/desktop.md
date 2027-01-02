@@ -12,7 +12,7 @@ Vena has one Blood game API, `vena.run`. The host is selected in [desktop.blood]
 
 The Windows and Linux packages include an SDL 3.4.22 runtime and its license. Keep it beside the executables. Install a working Vulkan driver for the GPU. The packaged Linux SDL build uses X11, including XWayland on Wayland desktops, and dynamically loads PulseAudio or ALSA. It targets glibc 2.31 or newer. The Mac app uses system frameworks only. Mac builds are locally ad-hoc signed. The packages are developer builds without public distribution signing or notarization.
 
-No runtime needs the Blood compiler, a web browser, Blender, Python, Zig, or internet access. Extract the entire package before launching. The viewer expects `assets/beacon.glb` in the bundle or next to its executable. Vigil also needs `assets/warden.glb` and `assets/sentry.glb`. Relay, Trail, Vigil and Starter expect `assets/levels` there and copy it to the player's folder on first start. See [levels](levels.md#where-levels-live).
+No runtime needs the Blood compiler, a web browser, Blender, Python, Zig, or internet access. Extract the entire package before launching. The viewer expects `assets/beacon.glb` in the bundle or next to its executable. Vigil also needs `assets/warden.glb`, `assets/sentry.glb` and `assets/keeper.glb`. Relay, Trail, Vigil and Starter expect `assets/levels` there and copy it to the player's folder on first start. See [levels](levels.md#where-levels-live).
 
 ### License notices
 
@@ -24,7 +24,7 @@ Every game contains parts of Blood's standard library. The package scripts copy 
 | `BLOOD-THIRD-PARTY-NOTICES.md` | Work the standard library derives from, including FDLIBM math, Zstandard and libdeflate compression, and number formatting | All |
 | `UNICODE-LICENSE.txt` | Unicode tables in the standard library | All |
 | `FONT-LICENSES.md` | The HUD fonts inside every program: Inter, Geist Mono and Noto, under the SIL Open Font License | All |
-| `SDL-LICENSE.txt` | The bundled SDL3 runtime | Windows, cross-built Linux |
+| `SDL-LICENSE.txt` | SDL3, which the Windows and Linux programs use and the cross-built packages bring along | All |
 | `MINGW-W64-LICENSE.txt`, `ZIG-LICENSE.txt` | The runtime code Zig links into the programs | Cross-built Windows |
 
 The Blood notices come from the installed toolchain that `workspace.blood` pins, so they follow it when the pin changes.

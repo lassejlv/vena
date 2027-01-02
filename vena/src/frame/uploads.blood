@@ -60,8 +60,11 @@ priv fn upload_mesh(mut r: Renderer, m: Mesh) -> MeshBuffers needs { Platform } 
     let indices = gfx_mesh_buffer(r.gfx,m,.Indices)?
     errdefer gfx_free_buffer(r.gfx,indices)
     let weights = gfx_mesh_buffer(r.gfx,m,.Weights)?
-    r.sent += m.vertices.len()*std.mem.size_of<Vertex>()+m.indices.len()*4+m.influences.len()*std.mem.size_of<Influence>()
-    MeshBuffers {vertices,indices,weights,count:m.indices.len()}
+    errdefer gfx_free_buffer(r.gfx,weights)
+    // Without them, the first picture with a normal map works them out.
+    let tangents: u64 = if m.tangents.is_empty() { 0 } else { gfx_rows(r.gfx,m.tangents)? }
+    r.sent += m.vertices.len()*std.mem.size_of<Vertex>()+m.indices.len()*4+m.influences.len()*std.mem.size_of<Influence>()+m.tangents.len()*16
+    MeshBuffers {vertices,indices,weights,tangents,count:m.indices.len()}
 }
 
 /// A game can add its own meshes while a level is open. They go in front of the

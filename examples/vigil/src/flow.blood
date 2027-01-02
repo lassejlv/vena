@@ -83,17 +83,21 @@ pub struct Flow {
     here: u64 = 0,
     goal: u64 = 0,
     going: Going = Going {},
+    /// The next chapter has been asked for while this one still plays.
+    ahead: bool = false,
     /// This run has something in the file.
     marked: bool = false,
-    saves: Saves = Saves {},
     /// What the trouble pages say, in the words of whoever had the trouble.
     why: str = "",
     /// Seconds since the player asked to leave. It ends once the save is written.
     leaving: Option<f32> = .None,
     /// Seconds left to say that a save failed.
     notice: f32 = 0.0,
+    /// Why the newest save is not on the disk, or empty. What the screens show.
     told: str = "",
     reached: u64 = 0,
+    /// What a playtest wants to know. See notes.blood.
+    notes: Notes = Notes {},
     /// Seconds and defeats of this game, over all its chapters and days.
     seconds: f64 = 0.0,
     defeats: u64 = 0,
@@ -112,6 +116,8 @@ pub struct Flow {
     carry: f32 = 0.0,
     last: u64 = 0,
     pad: bool = false,
+    /// Seconds since the mouse last moved.
+    idle: f32 = 0.0,
     /// The player has pressed something.
     used: bool = false,
 }
