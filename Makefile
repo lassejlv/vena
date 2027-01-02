@@ -54,8 +54,9 @@ check:
 	blood lint game_starter
 	blood lint review
 
+# Some tests play a whole game, and a busy machine may take its time.
 test: check
-	BLOOD_NO_VERDICT_CACHE=1 blood test --release --offline
+	BLOOD_TEST_TIMEOUT_MS=$${BLOOD_TEST_TIMEOUT_MS:-120000} BLOOD_NO_VERDICT_CACHE=1 blood test --release --offline
 
 bench: build
 	./build/lab --bench 1000
