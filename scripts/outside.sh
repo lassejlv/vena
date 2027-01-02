@@ -24,6 +24,8 @@ blood lint outside_game
 if [ "$(uname -s)" = Darwin ]; then game="build/package/outside_game.app/Contents/MacOS/outside_game"
 else game="build/package/outside_game/outside_game"; fi
 game=$PWD/$game
+# Without a screen a picture can still be drawn.
+if [ "$(uname -s)" = Linux ] && [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then export SDL_VIDEO_DRIVER=offscreen; fi
 picture=$PWD/build/picture.png
 cd /
 "$game" --snapshot "$picture"
