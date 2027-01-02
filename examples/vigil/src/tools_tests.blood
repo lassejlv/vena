@@ -1,0 +1,49 @@
+namespace vigil
+
+// The tools around the game, and that what they add changes nothing in it.
+
+test "the floor that comes with a chapter is the one that its walls give" {
+    provide { std.sys.SystemFs, vena.Platform } {
+        let w = vena.World.new()
+        w.load_scene("$LEVELS/$LEVEL",vigil_rules)?
+        for c in [1u64,2,0] {
+            let file = CHAPTERS[c].file.clone()
+            w.begin_load("$LEVELS/$file",floor_of(file))
+            w.poll_load(vigil_rules)
+            assert w.finish_load()
+            let .Some(doc) = w.scene_doc() else { assert false; return }
+            let course = read_course(doc)?
+            let brought = survey(mut w,course)?
+            assert w.take_nav(FLOOR) is .None
+            let built = survey(mut w,course)?
+            assert brought.same(built) && brought.info().pieces > 50
+        }
+    }
+}
+
+test "the autopilot goes from the title to the credits and back, without leaving anything behind" {
+    provide { std.sys.Host, vena.Platform } {
+        let desk = Desk {}
+        let app = game("$LEVELS/$LEVEL",false,CREW)?
+        app.game.story = true
+        let _ = open_flow(mut app,desk)
+        app.game.demo = true
+        let t = Tour { games: 2 }
+        let input = vena.Input.new()
+        input.focused = true
+        input.aspect = 1.6
+        let seen: Vec<(str,u64,u64,u64)> = []
+        let revision = app.world.scene_revision()
+        for _i in 0..120000 {
+            app.world.poll_load(vigil_rules)
+            if !tour_step(mut app,desk,mut t,mut input) { break }
+            app.step(1.0/60.0,input)
+            if app.world.scene_revision() == revision { continue }
+            revision = app.world.scene_revision()
+            seen.push((here(app),app.world.len(),app.world.assets.mesh_count(),app.world.assets.material_count()))
+        }
+        assert t.done == 2 && app.game.flow.stage == .Title && seen.len() == 6
+        // The second game finds everything as the first one left it.
+        assert seen[2] == seen[5] && seen[1].1 == seen[4].1 && seen[1].3 == seen[4].3
+    }
+}

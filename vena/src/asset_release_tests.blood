@@ -1,0 +1,134 @@
+namespace vena
+
+test "a released mesh is gone for good and its place is used again" {
+    let w = World.new()
+    let first = w.assets.add_mesh(cuboid(splat(1.0)))
+    let old = w.assets.add_mesh(cuboid(splat(2.0)))
+    let paint = w.assets.add_material(Material {})
+    let e = w.spawn_mesh(old,paint)
+    w.assets.set_simpler(first,[SimplerMesh { mesh: old, below: 0.1 }])
+    w.propagate()
+    let plan = RenderPlan.new()
+    plan.extract(w,1.0)
+    assert plan.known.list.len() == 1 && plan.known.list[0].owner == e
+    assert w.assets.release_mesh(old) && !w.assets.release_mesh(old) && !w.assets.has_mesh(old) && w.assets.has_mesh(first)
+    assert w.assets.simpler.is_empty() && w.assets.meshes[1].vertices.is_empty()
+    // What still names it is not drawn, and the next mesh in its place is another one.
+    plan.extract(w,1.0)
+    assert plan.stats.visible == 0 && plan.ahead.casts.is_empty()
+    let next = w.assets.add_mesh(sphere(0.5))
+    assert w.assets.mesh_count() == 2 && next != old && !w.assets.has_mesh(old) && w.assets.has_mesh(next)
+    plan.extract(w,1.0)
+    assert plan.stats.visible == 0
+    let _ = w.renderables.edit(e) { r => r.mesh = next }
+    let stamp = plan.known.list[0].stamp
+    plan.extract(w,1.0)
+    // Same place among the meshes, but another shape: shadow maps have to hear of it.
+    assert plan.known.list[0].stamp != stamp && plan.known.list[0].tris == w.assets.mesh(next).indices.len()/3
+    for _i in 0..100 { assert w.assets.release_mesh(w.assets.add_mesh(cuboid(splat(1.0)))) }
+    assert w.assets.mesh_count() == 3
+}
+
+test "a model that is refused does not disturb the places of released meshes" {
+    let a = Assets.new()
+    let gone = a.add_mesh(cuboid(splat(1.0)))
+    let kept = a.add_mesh(cuboid(splat(2.0)))
+    assert a.release_mesh(gone)
+    assert (try import_glb(mut a,triangle_file(3,false))) is .Err(_)
+    assert a.mesh_count() == 2 && a.turns.len() == 2
+    let model = import_glb(mut a,triangle_file(2,false))?
+    assert a.mesh_count() == 3 && a.has_mesh(model.node_parts(0)[0].mesh) && a.has_mesh(kept)
+    assert a.add_mesh(cuboid(splat(3.0))).slot() == 0
+}
+
+/// The file of glb_tests.blood with more nodes that share its mesh.
+priv fn lod_file(nodes: str, required: bool) -> Vec<u8> {
+    let plain = triangle_file(2,false)
+    let size = std.bytes.load_u32_le(plain,12).to_u64()
+    let text = std.text.from_utf8_lossy(plain.view_range(20,20+size)).trim().clone()
+    let at = text.find("\"meshes\"") catch { std.NotFound {} => 0 }
+    let head = std.text.replace(text[..at].clone(),"{\"asset\"","{${if required { "\"extensionsRequired\":[\"MSFT_lod\"]," } else { "" }}\"asset\"")
+    let part = "{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1,\"material\":0}]}"
+    let doc = "$head\"meshes\":[$part,$part,$part],\"materials\":[{}],\"nodes\":[$nodes]}"
+    while doc.len()%4 != 0 { doc.push(" ") }
+    let out: Vec<u8> = []
+    out.push_u32_le(0x46546c67)
+    out.push_u32_le(2)
+    out.push_u32_le((28+doc.len()+40).to_u32())
+    out.push_u32_le(doc.len().to_u32())
+    out.push_u32_le(0x4e4f534a)
+    out.push_str(doc)
+    out.push_bytes(plain.view_range(20+size,plain.len()))
+    out
+}
+
+test "a GLB brings simpler meshes with MSFT_lod, which are not in the world by themselves" {
+    let w = World.new()
+    let file = lod_file(r#"{"mesh":0,"extensions":{"MSFT_lod":{"ids":[1,2]}},"extras":{"MSFT_screencoverage":[0.5,0.125,0.01]}},{"mesh":1},{"mesh":2}"#,true)
+    let model = import_glb(mut w.assets,file)?
+    assert model.spawn(mut w).primitives.len() == 1
+    let own = model.node_parts(0)[0].mesh
+    assert simpler_set(w.assets,own) == 1
+    assert w.assets.simpler[0].levels == [SimplerMesh { mesh: model.node_parts(1)[0].mesh, below: 0.5 },SimplerMesh { mesh: model.node_parts(2)[0].mesh, below: 0.125 }]
+    let plain = import_glb(mut w.assets,lod_file(r#"{"mesh":0,"extensions":{"MSFT_lod":{"ids":[1,2]}}},{"mesh":1},{"mesh":2}"#,false))?
+    assert simpler_set(w.assets,plain.node_parts(0)[0].mesh) == 2 && w.assets.simpler[1].levels[0].below == 0.25 && w.assets.simpler[1].levels[1].below == 0.1
+    for bad in [r#"{"mesh":0,"extensions":{"MSFT_lod":{"ids":[7]}}}"#,r#"{"mesh":0,"extensions":{"MSFT_lod":{"ids":[0]}}}"#,r#"{"mesh":0,"extensions":{"MSFT_lod":{"ids":[1]}}},{}"#,
+        r#"{"mesh":0,"extensions":{"MSFT_lod":{"ids":[1,2]}},"extras":{"MSFT_screencoverage":[0.1,0.2]}},{"mesh":1},{"mesh":2}"#] {
+        assert (try import_glb(mut w.assets,lod_file(bad,false))) is .Err(_)
+    }
+    assert w.assets.simpler.len() == 2
+}
+
+priv fn lod_level(simpler: [SceneSimpler]) -> Scene {
+    Scene { id: "far", name: "Far", materials: [SceneMaterial { id: "stone" }],
+        meshes: [SceneMesh { id: "pillar", primitive: "cylinder", simpler: [s.clone() for s in simpler] },SceneMesh { id: "post", primitive: "box" }],
+        objects: [SceneObject { id: "a", mesh: "pillar", material: "stone" }] }
+}
+
+test "a level names simpler meshes, and they go when it goes" {
+    provide { std.sys.MemFs } {
+        let doc = lod_level([SceneSimpler { mesh: "post", below: 0.2 }])
+        doc.save("far.level.json")?
+        assert Scene.load("far.level.json")? == doc
+        let plain = lod_level([])
+        plain.id = "near"
+        plain.save("near.level.json")?
+        assert !plain.encode()?.contains("simpler")
+        let w = World.new()
+        let mine = w.assets.add_mesh(sphere(1.0))
+        let rough = w.assets.add_mesh(cuboid(splat(1.0)))
+        w.assets.set_simpler(mine,[SimplerMesh { mesh: rough, below: 0.3 }])
+        w.load_scene("far.level.json",any_scene)?
+        let .Some(e) = w.scene_entity("a") else { assert false; return }
+        let .Some(r) = w.renderables.get(e) else { assert false; return }
+        assert w.assets.simpler.len() == 2 && simpler_set(w.assets,r.mesh) == 2
+        w.camera = Camera { eye: v3(0.0,0.0,40.0), target: Vec3 {} }
+        w.detail.simpler = 1.0
+        w.propagate()
+        let plan = RenderPlan.new()
+        plan.extract(w,1.0)
+        assert plan.stats.simpler == 1 && plan.stats.triangles == 12
+        w.load_scene("near.level.json",any_scene)?
+        assert w.assets.simpler.len() == 1 && simpler_set(w.assets,mine) == 1
+        for (bad,why) in [(SceneSimpler { mesh: "nothing", below: 0.2 },"unknown mesh"),(SceneSimpler { mesh: "pillar", below: 0.2 },"itself"),(SceneSimpler { mesh: "post", below: 0.0 },"above zero")] {
+            assert (try lod_level([bad.clone()]).save("bad.level.json")) is .Err(x) && x.message.contains("pillar · simpler") && x.message.contains(why)
+        }
+    }
+}
+
+test "a level over its budget says what takes most, and one within it says nothing" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_atomic("big.png",png_bgra(64,64,Vec.filled(16384,90u8)))?
+        let doc = lod_level([])
+        doc.materials[0].texture = "big.png"
+        doc.save("far.level.json")?
+        let w = World.new()
+        w.load_scene("far.level.json",any_scene)?
+        assert w.budget_use().textures == 64*64*16/3 && w.budget_use().problem.is_empty()
+        w.budget.textures = 16384
+        let over = w.budget_use().problem
+        assert over.starts_with("far needs 21 KB of textures, 5 KB more than the budget of 16 KB.") && over.contains("big.png 21 KB")
+        w.budget.meshes = 1000
+        assert w.budget_use().problem.contains("of meshes") && w.budget_use().problem.contains("pillar")
+    }
+}

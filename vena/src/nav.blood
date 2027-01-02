@@ -47,6 +47,9 @@ pub fn NavMesh.info(n: NavMesh) -> NavInfo {
     NavInfo { pieces:n.base.polys.len(),islands:if n.sheets.is_empty() { 0 } else { n.sheets[0].islands },obstacles:n.blocks.len() }
 }
 
+/// Do both hold the same floor for the same radii, with the same obstacles on it?
+pub fn NavMesh.same(n: NavMesh, other: NavMesh) -> bool { n.settings == other.settings && n.stamp == other.stamp && n.base == other.base && n.sheets == other.sheets }
+
 priv fn nav_mesh(move base: NavSheet, cfg: NavBuild) -> NavMesh {
     base.step = cfg.step_height.to_f64()+0.001
     nav_finish(mut base)

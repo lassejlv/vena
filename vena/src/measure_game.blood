@@ -33,6 +33,8 @@ pub struct GameLevel {
     whole: FrameTimes = FrameTimes {}, work: FrameTimes = FrameTimes {}, gpu: FrameTimes = FrameTimes {},
     /// The systems of its frames, when spans were asked for.
     systems: Vec<InspectSystem> = [],
+    /// Its memory on the GPU when it opened, against World.budget.
+    budget: BudgetUse = BudgetUse {},
 }
 
 /// A change of level, or a frame whose work took long.
@@ -130,7 +132,7 @@ priv fn measure_frames<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Opt
             continue
         }
         let at = run.levels.find_index({ l => l.level == level }) ?? run.levels.len()
-        if at == run.levels.len() { run.levels.push(GameLevel { level: level.clone() }) }
+        if at == run.levels.len() { run.levels.push(GameLevel { level: level.clone(), budget: app.world.budget_use() }) }
         run.levels[at].whole.add((end-t0).to_f64()/1000000.0)
         run.levels[at].work.add(work)
         // The GPU is two frames behind, which only matters at a change of level.
@@ -180,6 +182,8 @@ pub fn GameRun.text(r: GameRun) -> str {
     for m in r.changes { out.push(moment_line(m)) }
     out.push("\n${r.slow_count} frames with slow work\n")
     for m in r.slow { out.push(moment_line(m)) }
+    out.push("\n")
+    for l in r.levels { out.push("${pad_end(l.level,10)} textures ${byte_text(l.budget.textures)}, meshes ${byte_text(l.budget.meshes)}, most sent in a frame ${byte_text(l.budget.stream)}${if l.budget.problem.is_empty() { "" } else { "\n  OVER BUDGET: ${l.budget.problem}" }}\n") }
     for l in r.levels {
         if l.systems.is_empty() { continue }
         out.push("\n${l.level}, own time in ms a frame            mean   worst    calls  allocations\n")

@@ -402,6 +402,7 @@ pub fn World.begin_load(mut w: World, path: str, nav: Option<NavAhead> = .None) 
     let file = forward_slashes(path)
     if w.scene.load.order is .Some(o) && o.kind == .Open && o.path == file { return }
     load_ask(mut w,.Open,file,"")
+    w.budget_note.most = 0
     set_nav(mut w,nav)
 }
 

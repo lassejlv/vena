@@ -1,0 +1,60 @@
+namespace vena
+
+priv fn ahead_box(id: str, at: Vec3, half: Vec3, motion: str) -> SceneObject {
+    SceneObject { id: id.clone(), position: at, mesh: "box", material: "stone", body: .Some(SceneBody { half, motion: motion.clone() }) }
+}
+
+priv fn ahead_level(holes: u64) -> Scene {
+    let doc = Scene { id: "floor$holes", name: "Floor", meshes: [SceneMesh { id: "box", primitive: "box" }], materials: [SceneMaterial { id: "stone" }] }
+    doc.objects.push(ahead_box("ground",v3(0.0,-0.5,0.0),v3(12.0,0.5,12.0),"static"))
+    for i in 0..holes { doc.objects.push(ahead_box("wall$i",v3((i%4).to_f32()*5.0-7.0,1.0,(i/4).to_f32()*5.0-7.0),v3(1.0+0.1*i.to_f32(),1.0,0.4),"static")) }
+    doc.objects.push(ahead_box("gate",v3(0.0,1.0,9.0),v3(1.0,1.0,0.2),"kinematic"))
+    doc.objects.push(SceneObject { id: "ramp", position: v3(9.0,0.3,0.0), rotation: .Some(Quat.axis(v3(0.0,0.0,1.0),0.3)), body: .Some(SceneBody { half: v3(2.0,0.1,1.0) }) })
+    doc
+}
+
+test "a mesh built on the way with a level is the one that its colliders give" {
+    provide { std.sys.MemFs } {
+        let cfg = NavBuild { radius: 0.45 }
+        for holes in [3u64,9,14] { ahead_level(holes).save("$holes.level.json")? }
+        let w = World.new()
+        w.load_scene("3.level.json",any_scene)?
+        for holes in [9u64,14,3] {
+            w.begin_load("$holes.level.json",.Some(NavAhead { build: cfg, radii: [0.8] }))
+            w.poll_load(any_scene)
+            assert w.take_nav(cfg) is .None && w.finish_load()
+            assert w.take_nav(NavBuild {}) is .None
+            let .Some(n) = w.take_nav(cfg) else { assert false; return }
+            assert w.take_nav(cfg) is .None
+            let same = NavMesh.from_colliders(w,cfg)?
+            same.prepare(0.8)
+            assert n.same(same) && n.sheets.len() == 2
+        }
+        // Without asking there is none, and an edit drops one that was not taken.
+        w.begin_load("9.level.json")
+        w.poll_load(any_scene)
+        assert w.finish_load() && w.take_nav(cfg) is .None
+        w.begin_load("14.level.json",.Some(NavAhead { build: cfg }))
+        w.poll_load(any_scene)
+        assert w.finish_load()
+        w.load_scene("3.level.json",any_scene)?
+        assert w.take_nav(cfg) is .None
+    }
+}
+
+test "track builds nothing while the obstacles stand still, and sees each that moves" {
+    let w = nav_yard()
+    let gate = nav_gate(mut w,v3(-1.0,0.0,-1.0),v3(1.0,2.0,1.0))
+    let n = NavMesh.from_colliders(w)?
+    assert n.track(w,[gate]) && !n.track(w,[gate])
+    let before = std.perf.heap_allocs()
+    for _i in 0..50 { let _ = n.track(w,[gate]) }
+    assert std.perf.heap_allocs()-before <= 50
+    for change in 0u64..4 {
+        if change == 0 { let _ = w.transforms.edit(gate) { t => t.translation.x += 0.01 } }
+        if change == 1 { let _ = w.physics.bodies.edit(gate) { b => b.half.x = 1.5 } }
+        if change == 2 { let _ = w.transforms.edit(gate) { t => t.rotation = Quat.y_rotation(0.2) } }
+        if change == 3 { let _ = w.physics.bodies.edit(gate) { b => b.active = false } }
+        assert n.track(w,[gate]) && !n.track(w,[gate])
+    }
+}

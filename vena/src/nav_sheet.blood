@@ -5,7 +5,7 @@ namespace vena
 // go everywhere an agent of that radius fits.
 priv const NAV_NONE: u32 = 0xffffffff
 
-@derive(Copy)
+@derive(Copy, Eq)
 priv struct NavPoly {
     start: u32, count: u32,
     /// The face it was cut from, which is a piece of the authored sheet.
@@ -18,11 +18,13 @@ priv struct NavPoly {
 }
 
 /// An opening along one edge of a piece, in the direction of that edge.
-@derive(Copy)
+@derive(Copy, Eq)
 priv struct NavLink { to: u32, next: u32, edge: u32, a: NavPoint, b: NavPoint, va: u32, vb: u32 }
 
+@derive(Eq)
 priv struct NavGrid { lo: NavPoint = NavPoint {}, cell: f64 = 1.0, nx: u64 = 0, nz: u64 = 0, heads: Vec<u32> = [], items: Vec<u32> = [] }
 
+@derive(Eq)
 priv struct NavSheet {
     radius: f64 = 0.0,
     step: f64 = 0.0,

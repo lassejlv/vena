@@ -55,6 +55,7 @@ priv fn draw_inspect(mut w: World, aspect: f32) {
     if w.inspect.text_for != .Some(w.inspect.pane) || now-w.inspect.text_at > PANE_TEXT_NS {
         let ops = std.mem.replace(mut w.inspect.text,[])
         ops.clear()
+        look_at_budget(mut w)
         match w.inspect.pane {
             .Frames => pane_frames_text(w,wide,mut ops),
             .Object => pane_object_text(w,wide,mut ops),
@@ -112,7 +113,7 @@ priv fn pane_frames_text(w: World, wide: f32, mut ops: Vec<HudOp>) {
         }
     }
     y = left.y+left.height-16.0
-    pane_note(mut ops,x,y,"Inspector ${std.text.fmt_f64_fixed(w.inspect_own_ms(),2)} ms, ${i.spans} spans${if i.lost > 0 { ", ${i.lost} LOST" } else { "" }}")
+    pane_note(mut ops,x,y,"Inspector ${std.text.fmt_f64_fixed(w.inspect_own_ms(),2)} ms, ${i.spans} spans${if i.lost > 0 { ", ${i.lost} LOST" } else { "" }}${if w.budget_note.use.problem.is_empty() { "" } else { ". OVER BUDGET, see Assets" }}")
     let width: f32 = 400.0
     let side = PaneBox { x: wide-PANE_EDGE-width, y: PANE_EDGE, width, height: 444.0 }
     pane_panel(mut ops,side)
@@ -309,6 +310,9 @@ priv fn pane_assets_text(w: World, wide: f32, mut ops: Vec<HudOp>) {
         pane_note(mut ops,x+300.0,y,pane_fit(if by.is_empty() { "the game" } else { std.text.join(by,", ") },200.0,13.0))
         pane_number(mut ops,right,y,byte_text(item.bytes))
     }
+    let b: view BudgetUse = w.budget_note.use
+    let all: Vec<str> = [budget_line("Textures",b.textures,w.budget.textures),budget_line("meshes",b.meshes,w.budget.meshes),"most sent in a frame ${byte_text(w.budget_note.most)}, a level streams ${byte_text(w.budget.stream)}"]
+    pane_note(mut ops,x,left.y+left.height-12.0,std.text.join(all,"   "))
     let side = PaneBox { x: wide-PANE_EDGE-432.0, y: PANE_EDGE, width: 432.0, height: 672.0 }
     pane_panel(mut ops,side)
     let unused = a.unused()
@@ -317,7 +321,11 @@ priv fn pane_assets_text(w: World, wide: f32, mut ops: Vec<HudOp>) {
     pane_title(mut ops,side.x+16.0,side.y+26.0,"Loaded, but nothing shows it")
     pane_note(mut ops,side.x+16.0,side.y+48.0,"${unused.len()} assets, ${byte_text(waste)} and ${byte_text(gpu)} on the GPU")
     let row = side.y+54.0
-    for k in 0..std.num.min(unused.len(),28) {
+    let over = if b.problem.is_empty() { [] } else { wrap_text(b.problem,56) }
+    let low = side.y+side.height-14.0-over.len().to_f32()*18.0
+    if !over.is_empty() { ops.push(.Text { x: side.x+16.0, y: low, text: "Over budget", style: Label { size: 15.0, color: srgb(0xffb45e) } }) }
+    for k in 0..over.len() { pane_text(mut ops,side.x+16.0,low+(k+1).to_f32()*18.0,over[k],Label { size: 13.0 }) }
+    for k in 0..std.num.min(unused.len(),if over.is_empty() { 28 } else { 26-over.len() }) {
         row += 21.0
         let item: view InspectAsset = a.items[unused[k]]
         pane_note(mut ops,side.x+16.0,row,item.kind.word())

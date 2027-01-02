@@ -31,6 +31,15 @@ pub fn Assets.set_simpler(mut a: Assets, mesh: MeshId, levels: [SimplerMesh]) {
     a.simpler_edits += 1
 }
 
+/// Those of the level that has just opened, in place of the ones that went with the last.
+priv fn adopt_simpler(mut a: Assets) {
+    if a.simpler.is_empty() && a.bank.simpler.is_empty() { return }
+    let sets = [s.clone() for s in a.simpler if a.has_mesh(s.mesh) && s.levels.all({ l => a.has_mesh(l.mesh) })]
+    for s in a.bank.simpler { sets.push(s.clone()) }
+    a.simpler = move sets
+    a.simpler_edits += 1
+}
+
 /// Its place in the list plus one, or 0.
 priv fn simpler_set(a: Assets, mesh: MeshId) -> u64 {
     for i in 0..a.simpler.len() { if a.simpler[i].mesh == mesh { return i+1 } }

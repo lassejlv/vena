@@ -190,6 +190,7 @@ priv fn draw_frame(mut r: Renderer, mut w: World, mut plan: RenderPlan, output: 
     let assets = w.span("uploads.assets")
     upload_assets(mut r,w.assets)?
     send_level(mut r,mut w)
+    w.budget_note.most = std.num.max(w.budget_note.most,r.sent)
     assets.end()
     let ready = w.span("prepare")
     ready_shadows(mut r,w.assets,mut plan)?

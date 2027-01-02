@@ -11,19 +11,25 @@ priv struct SceneBank {
     textures: Vec<Texture> = [],
     /// Meshes that the level draws with a normal map, so they need tangents.
     mapped: Vec<bool> = [],
+    /// Meshes for far away, see detail.blood.
+    simpler: Vec<SimplerSet> = [],
     /// Panoramas of the level's areas, by file.
     panoramas: Map<str,TextureId> = Map.new(),
 }
 
 priv fn adopt_bank(move staging: Assets) -> SceneBank {
-    let Assets {identity,meshes,bounds,materials,textures,..} = move staging
+    let Assets {identity,meshes,bounds,materials,textures,simpler,..} = move staging
+    for s in mut simpler {
+        s.mesh.generation = identity
+        for l in mut s.levels { l.mesh.generation = identity }
+    }
     for m in mut materials {
         if m.texture is .Some(t) { m.texture = .Some(TextureId {index:t.index, generation:identity}) }
         if m.normal_texture is .Some(t) { m.normal_texture = .Some(TextureId {index:t.index, generation:identity}) }
         if m.emission_texture is .Some(t) { m.emission_texture = .Some(TextureId {index:t.index, generation:identity}) }
         if m.surface_texture is .Some(t) { m.surface_texture = .Some(TextureId {index:t.index, generation:identity}) }
     }
-    SceneBank {generation:identity, meshes:move meshes,bounds:move bounds,materials:move materials,textures:move textures}
+    SceneBank {generation:identity, meshes:move meshes,bounds:move bounds,materials:move materials,textures:move textures,simpler:move simpler}
 }
 
 pub fn Assets.has_mesh(a: Assets, id: MeshId) -> bool {

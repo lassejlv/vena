@@ -1,0 +1,62 @@
+namespace vena
+
+// What a game's assets may take. Nothing is refused or left out because of it:
+// a level that goes over says so, with what takes most.
+
+@derive(Copy, Eq, Show)
+pub struct Budget {
+    /// Bytes on the GPU, worked out from sizes and formats with every smaller copy
+    /// of a texture. They cover the open level and what the game added. 0 for no limit.
+    textures: u64 = 0,
+    meshes: u64 = 0,
+    /// Bytes of a level on its way in that one frame copies to the GPU. At 60 frames
+    /// a second 8 MB is 480 MB a second. Less loads slower and holds up no frame.
+    stream: u64 = 8388608,
+}
+
+/// What it comes to now.
+pub struct BudgetUse {
+    textures: u64 = 0, meshes: u64 = 0,
+    /// The most asset bytes that one frame has sent since the last level began to load.
+    stream: u64 = 0,
+    /// What is over, in words, or empty.
+    problem: str = "",
+}
+
+/// The last answer, and what it was worked out for.
+priv struct BudgetNote { most: u64 = 0, asked: Budget = Budget {}, serial: u64 = 0, counts: [u64; 3] = [0; 3], use: BudgetUse = BudgetUse {} }
+
+/// Memory of everything loaded against World.budget. It looks at every asset, so ask
+/// when something changed and not in every frame.
+pub fn World.budget_use(w: World) -> BudgetUse { budget_of(w,w.inspect_assets()) }
+
+priv fn budget_of(w: World, a: InspectAssets) -> BudgetUse {
+    let out = BudgetUse { stream: w.budget_note.most }
+    for x in a.items {
+        if x.kind == .Texture { out.textures += x.gpu_bytes } else if x.kind == .Mesh { out.meshes += x.gpu_bytes }
+    }
+    let level = inspect_level_name(w)
+    for (kind,name,is,limit) in [(InspectKind.Texture,"textures",out.textures,w.budget.textures),(InspectKind.Mesh,"meshes",out.meshes,w.budget.meshes)] {
+        if limit == 0 || is <= limit { continue }
+        let order = [i for i in 0..a.items.len() if a.items[i].kind == kind && a.items[i].gpu_bytes > 0]
+        order.sort_by { p, q => a.items[q].gpu_bytes.cmp(a.items[p].gpu_bytes).then(p.cmp(q)) }
+        let largest = ["${a.items[i].name} ${byte_text(a.items[i].gpu_bytes)}" for i in order[..std.num.min(order.len(),3)]]
+        if !out.problem.is_empty() { out.problem.push(" ") }
+        out.problem.push("$level needs ${byte_text(is)} of $name, ${byte_text(is-limit)} more than the budget of ${byte_text(limit)}. Largest: ${std.text.join(largest,", ")}.")
+    }
+    out
+}
+
+/// The inspector's: worked out again when a level or the number of assets changes.
+priv fn look_at_budget(mut w: World) {
+    let counts = [w.assets.mesh_count(),w.assets.texture_count(),w.assets.releases]
+    let n: view BudgetNote = w.budget_note
+    if n.serial == w.scene.serial+1 && n.counts == counts && n.asked == w.budget { return }
+    let use = w.budget_use()
+    w.budget_note.use = move use
+    w.budget_note.serial = w.scene.serial+1
+    w.budget_note.counts = counts
+    w.budget_note.asked = w.budget
+}
+
+priv fn budget_line(word: str, is: u64, limit: u64) -> str { if limit == 0 { "$word ${byte_text(is)}" } else { "$word ${byte_text(is)} of ${byte_text(limit)}" } }

@@ -3,8 +3,6 @@ namespace vena
 // A level that loads beside the game moves to the GPU in portions, while the old
 // one is still drawn. When the levels swap, its handles only change hands.
 
-/// Bytes that one frame may copy. At 60 frames a second this is 480 MB a second.
-priv const UPLOAD_BUDGET: u64 = 8388608
 /// Making a buffer or a texture costs time too, however small it is. Each counts
 /// as this many bytes.
 priv const UPLOAD_OBJECT: u64 = 32768
@@ -185,7 +183,7 @@ priv fn vk_send_portions(mut r: Renderer, bank: SceneBank, portions: [Portion]) 
         free_staging(r)
         r.incoming.staging = 0
         r.incoming.staging_size = 0
-        let wanted = std.num.max(size,std.num.min(UPLOAD_BUDGET,r.incoming.size))
+        let wanted = size
         r.incoming.staging = vk_need(Platform.transfer_buffer(device,BufferInfo {usage:0,size:wanted.to_u32()}),"Allocate level upload")?
         r.incoming.staging_size = wanted
     }
@@ -225,7 +223,7 @@ priv fn send_level(mut r: Renderer, mut w: World) needs { Platform } {
     let problem = ""
     if w.scene.load.level is .Some(level) && level.next.published is .Some(p) {
         if r.incoming.generation == 0 { r.incoming = plan_incoming(p.bank) }
-        send_portions(mut r,p.bank,UPLOAD_BUDGET) catch { EngineError {message} => problem = message.clone() }
+        send_portions(mut r,p.bank,std.num.max(w.budget.stream,65536)) catch { EngineError {message} => problem = message.clone() }
     }
     if !problem.is_empty() {
         // The open level has all it needs, so it plays on.

@@ -130,7 +130,11 @@ priv fn edit_rename(mut doc: Scene, mut view: EditView, old: str, new: str) {
 
 /// The same for a mesh, a material or a prefab, by the name of its list.
 priv fn edit_rename_asset(mut doc: Scene, section: str, old: str, new: str) {
-    for m in mut doc.meshes { if section == "meshes" && m.id == old { m.id = new.clone() } }
+    for m in mut doc.meshes {
+        if section != "meshes" { break }
+        if m.id == old { m.id = new.clone() }
+        for s in mut m.simpler { if s.mesh == old { s.mesh = new.clone() } }
+    }
     for m in mut doc.materials { if section == "materials" && m.id == old { m.id = new.clone() } }
     for m in mut doc.prefabs { if section == "prefabs" && m.id == old { m.id = new.clone() } }
     for m in mut doc.areas { if section == "areas" && m.id == old { m.id = new.clone() } }
@@ -204,7 +208,7 @@ priv fn edit_clip(doc: Scene, ids: [str]) -> EditClip {
     for k in 0..rows.len() { if !parents[k].is_empty() { edit_set_parent(mut free,names[k],"") } }
     let objects = [free.objects[i].clone() for i in rows]
     EditClip {
-        meshes:[m.clone() for m in doc.meshes if objects.any({ o => o.mesh == m.id })],
+        meshes:[m.clone() for m in doc.meshes if objects.any({ o => o.mesh == m.id }) || doc.meshes.any({ x => x.simpler.any({ s => s.mesh == m.id }) && objects.any({ o => o.mesh == x.id }) })],
         materials:[m.clone() for m in doc.materials if objects.any({ o => o.material == m.id })],
         prefabs:[p.clone() for p in doc.prefabs if objects.any({ o => o.prefab == p.id })],
         objects,parents,

@@ -191,6 +191,15 @@ priv fn index_scene(doc: Scene) -> SceneNames fails { EngineError } {
             _ => fail scene_error(m.id,"primitive","choose box, sphere, cylinder or torus"),
         }
     }
+    for m in doc.meshes {
+        let last = std.f32.MAX
+        for s in m.simpler {
+            if !names.meshes.contains(s.mesh) { fail scene_error(m.id,"simpler","unknown mesh '${s.mesh}'") }
+            if s.mesh == m.id { fail scene_error(m.id,"simpler","a mesh cannot stand in for itself") }
+            if !positive(s.below) || s.below >= last { fail scene_error(m.id,"simpler","each size must be above zero and smaller than the one before") }
+            last = s.below
+        }
+    }
     for i in 0..doc.materials.len() {
         let m: view SceneMaterial = doc.materials[i]
         register_name(mut names.materials,m.id,"materials",i)?

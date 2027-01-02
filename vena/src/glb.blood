@@ -182,17 +182,55 @@ priv fn install_model(mut assets: Assets, doc: Glb, data: [u8], move images: Vec
     let meshes = assets.meshes.len()
     let materials = assets.materials.len()
     let textures = assets.textures.len()
+    // A model stays in one piece, so it doesn't take the places of released meshes.
+    let vacant = std.mem.replace(mut assets.vacant,[])
+    defer assets.vacant = vacant.clone()
     errdefer {
         assets.meshes.truncate(meshes)
+        assets.turns.truncate(meshes)
         assets.bounds.truncate(meshes)
         assets.materials.truncate(materials)
         assets.textures.truncate(textures)
     }
     let groups = load_primitives(mut assets,doc,data,move images)?
     validate_bindings(nodes,groups,skeletons,assets)?
+    simpler_nodes(mut assets,doc,mut nodes,groups)?
     let names: Vec<str> = []
     for m in doc.materials { names.push(m.name.clone()) }
     Prefab { nodes: move nodes, skeletons: move skeletons, clips: move clips, groups: move groups, material_names: move names }
+}
+
+/// MSFT_lod: a node names others that stand in for it, the most detailed first, and
+/// MSFT_screencoverage in its extras the share of the picture's height below which
+/// each does. Only their meshes count, in the same order of primitives.
+priv fn simpler_nodes(mut assets: Assets, doc: Glb, mut nodes: Vec<ModelNode>, groups: [Vec<Primitive>]) fails { EngineError } {
+    let sets: Vec<SimplerSet> = []
+    for i in 0..doc.nodes.len() {
+        let .Some(lod) = doc.nodes[i].extensions.lod else { continue }
+        let sizes: Vec<f32> = []
+        if doc.nodes[i].extras is .Some(extras) && extras.get_view("MSFT_screencoverage") is .Some(list) {
+            for k in 0..list.len() { if list.at_view(k) is .Some(x) && x.as_f64() is .Some(size) { sizes.push(size.to_f32()) } }
+        }
+        for id in lod.ids {
+            if id >= nodes.len() || id == i { fail invalid("MSFT_lod names a node that does not exist") }
+            nodes[id].active = false
+        }
+        // Bones carry a mesh as it is.
+        let .Some(own) = nodes[i].mesh else { continue }
+        if nodes[i].skin is .Some(_) { continue }
+        for p in 0..groups[own].len() {
+            let levels: Vec<SimplerMesh> = []
+            for k in 0..lod.ids.len() {
+                let .Some(other) = nodes[lod.ids[k]].mesh else { fail invalid("MSFT_lod names a node without a mesh") }
+                if groups[other].len() != groups[own].len() { fail invalid("the meshes of MSFT_lod need the same number of primitives") }
+                let below = if k < sizes.len() { sizes[k] } else { 0.25*std.f32.pow(0.4,k.to_f32()) }
+                if !positive(below) || (k > 0 && below >= levels[k-1].below) { fail invalid("MSFT_screencoverage needs sizes above zero, each smaller than the one before") }
+                levels.push(SimplerMesh { mesh: groups[other][p].mesh, below })
+            }
+            if !levels.is_empty() { sets.push(SimplerSet { mesh: groups[own][p].mesh, levels: move levels }) }
+        }
+    }
+    for s in sets { assets.set_simpler(s.mesh,s.levels) }
 }
 
 /// PNGs are decoded by Vena. For embedded JPEGs the macOS loader calls ImageIO.

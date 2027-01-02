@@ -225,6 +225,7 @@ priv fn commit_scene(mut w: World, move next: StagedScene, mode: CommitMode) {
     if move published is .Some(assets) {
         let Published {bank,models} = move assets
         retire_bank(mut w,std.mem.replace(mut w.assets.bank,move bank))
+        adopt_simpler(mut w.assets)
         mount.prefabs = move models
     } else { mount.prefabs = std.mem.replace(mut old.prefabs,SceneModels {}) }
 

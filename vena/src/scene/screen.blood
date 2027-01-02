@@ -211,6 +211,11 @@ priv fn draw_scene_notices(mut w: World, aspect: f32) {
             if files.dirty { "Your unsaved edits are still here." } else { "The running level is older than the file." },
             "Shift K writes the running level. Shift J loads the file")
     }
+    if (w.spans.on() && !w.inspect.shown) || w.scene.screen.panel {
+        look_at_budget(mut w)
+        let over = w.budget_note.use.problem.clone()
+        if !over.is_empty() { at.y += message_card(mut w.hud,at,"Over budget",srgb(0xffb45e),over,"Everything is drawn all the same") }
+    }
     let screen: view SceneScreen = w.scene.screen
     if screen.panel { at.y += level_card(mut w.hud,at,m.doc,files) }
     if screen.note_opacity > 0.0 && !screen.note.is_empty() {
