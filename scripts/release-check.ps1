@@ -19,6 +19,7 @@ New-Item -ItemType Directory -Force $place, $data | Out-Null
 Expand-Archive -LiteralPath $Package $place
 $game = Join-Path $place 'Vigil\Vigil.exe'
 $system = $env:SystemRoot
+$drivers = if ($env:CACHE) { [IO.Path]::GetFullPath($env:CACHE) } else { $place }
 $oldPath = $env:PATH
 $env:PATH = "$system\System32;$system"
 if ($env:VULKAN_LOADER) { $env:PATH = "$env:VULKAN_LOADER;$env:PATH" }
@@ -45,7 +46,7 @@ try {
         Start-Sleep 25
         if ($run.HasExited) { throw "The window closed with $($run.ExitCode)" }
         $outside = $run.Modules | ForEach-Object FileName | Where-Object {
-            !$_.StartsWith($system, 'OrdinalIgnoreCase') -and !$_.StartsWith($place, 'OrdinalIgnoreCase') -and !$_.StartsWith($env:CACHE, 'OrdinalIgnoreCase') }
+            !$_.StartsWith($system, 'OrdinalIgnoreCase') -and !$_.StartsWith($place, 'OrdinalIgnoreCase') -and !$_.StartsWith($drivers, 'OrdinalIgnoreCase') }
         Write-Host "Loaded $($run.Modules.Count) libraries. From outside Windows, the package and the software driver: $(@($outside).Count)"
         if ($outside) { throw "Needs a library from outside: $outside" }
         Get-Content "$data\Vena\vigil\running.log" -Raw | Write-Host
@@ -62,5 +63,6 @@ try {
     Write-Output "$name passed."
 } finally {
     $env:PATH = $oldPath
+    if ($run -is [Diagnostics.Process] -and !$run.HasExited) { Stop-Process $run -Force }
     Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 }
