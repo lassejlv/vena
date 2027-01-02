@@ -65,6 +65,8 @@ priv struct Renderer {
     // Assets, in the order of the store that `identity` names.
     identity: u64 = 0, generation: u64 = 0, base_meshes: u64 = 0, base_images: u64 = 0,
     meshes: Vec<MeshBuffers> = [],
+    /// Assets.turns and Assets.releases when the store's own meshes were sent.
+    turns: Vec<u64> = [], releases: u64 = 0,
     color_maps: Vec<u64> = [], data_maps: Vec<u64> = [],
     // A level on its way in, see frame/level_uploads.blood, and the asset bytes of this frame.
     incoming: Incoming = Incoming {}, sent: u64 = 0,

@@ -50,7 +50,7 @@ priv struct KnownObjects {
     /// First kind of each mesh plus one, or 0.
     heads: Vec<u64> = [],
     /// The store's own meshes and textures. A level's come after them, so their slots shift with these.
-    meshes: u64 = 0, textures: u64 = 0, simpler_edits: u64 = 0,
+    meshes: u64 = 0, textures: u64 = 0, simpler_edits: u64 = 0, releases: u64 = 0,
     stamps: u64 = 0,
 }
 
@@ -74,11 +74,12 @@ priv fn paint_slot(a: Assets, id: MaterialId) -> u64 { if id.generation == 0 { i
 /// Look at every material once, before the objects that use them.
 priv fn meet_paints(mut k: KnownObjects, a: Assets) {
     let n = a.material_count()
-    if k.meshes != a.meshes.len() || k.textures != a.textures.len() || k.simpler_edits != a.simpler_edits {
+    if k.meshes != a.meshes.len() || k.textures != a.textures.len() || k.simpler_edits != a.simpler_edits || k.releases != a.releases {
         forget_objects(mut k)
         k.meshes = a.meshes.len()
         k.textures = a.textures.len()
         k.simpler_edits = a.simpler_edits
+        k.releases = a.releases
     }
     if k.paints.len() > n { k.paints.truncate(n) }
     for i in 0..n {

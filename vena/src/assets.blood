@@ -37,7 +37,9 @@ pub fn Mesh.valid(m: Mesh) -> bool {
 }
 
 @derive(Copy, Eq, Show)
-pub struct MeshId { priv index: u64, priv generation: u64 = 0 }
+pub struct MeshId { priv index: u64, priv generation: u64 = 0,
+    /// Which of the meshes that have had this place, see Assets.release_mesh.
+    priv turn: u64 = 0 }
 @derive(Copy, Eq, Show)
 pub struct MaterialId { priv index: u64, priv generation: u64 = 0 }
 @derive(Copy, Eq, Show)
@@ -101,7 +103,8 @@ pub fn Mesh.bounds(m: Mesh) -> Bounds {
     Bounds { center, radius: r2.sqrt() }
 }
 
-/// Append-only handles. New mesh and texture data upload on the next rendered frame.
+/// Handles stay good until release_mesh or the end of their level. New mesh and
+/// texture data upload on the next rendered frame.
 pub struct Assets {
     priv identity: u64,
     priv bank: SceneBank = SceneBank {},
@@ -114,15 +117,46 @@ pub struct Assets {
     /// Meshes for far away, see detail.blood, and how often that list changed.
     priv simpler: Vec<SimplerSet> = [],
     priv simpler_edits: u64 = 0,
+    /// By mesh: odd once it is released, and even again with the next one in its place.
+    priv turns: Vec<u64> = [],
+    priv vacant: Vec<u64> = [],
+    priv releases: u64 = 0,
 }
 
 pub fn Assets.new() -> Assets { Assets { identity: std.sync.next_unique_id(), meshes: [], bounds: [], materials: [], textures: [] } }
 pub fn Assets.add_mesh(mut a: Assets, move mesh: Mesh) -> MeshId {
     assert mesh.valid()
+    if !a.vacant.is_empty() {
+        let i = a.vacant[a.vacant.len()-1]
+        a.vacant.truncate(a.vacant.len()-1)
+        a.bounds[i] = mesh.bounds()
+        a.meshes[i] = move mesh
+        a.turns[i] += 1
+        a.releases += 1
+        return MeshId { index: i, turn: a.turns[i] }
+    }
     let h = MeshId { index: a.meshes.len() }
     a.bounds.push(mesh.bounds())
     a.meshes.push(move mesh)
+    a.turns.push(0)
     h
+}
+/// Let go of a mesh that add_mesh took, here and on the GPU. Its id is then good for
+/// nothing, and what still draws it is not drawn. False when it was gone already or
+/// belongs to a level, which releases its own.
+pub fn Assets.release_mesh(mut a: Assets, id: MeshId) -> bool {
+    if id.generation != 0 || !a.has_mesh(id) { return false }
+    a.meshes[id.index] = Mesh.new()
+    a.bounds[id.index] = Bounds { center: Vec3 {}, radius: 0.0 }
+    a.turns[id.index] += 1
+    a.vacant.push(id.index)
+    a.releases += 1
+    if a.simpler.any({ s => s.mesh == id || s.levels.any({ l => l.mesh == id }) }) {
+        for s in mut a.simpler { s.levels.retain { l => l.mesh != id } }
+        a.simpler.retain { s => s.mesh != id && !s.levels.is_empty() }
+        a.simpler_edits += 1
+    }
+    true
 }
 pub fn Assets.add_texture(mut a: Assets, move texture: Texture) -> TextureId {
     assert texture.width > 0 && texture.height > 0 && texture.width <= 16384 && texture.height <= 16384

@@ -25,6 +25,8 @@ priv struct PackPage {
     points: u64 = 0, indices: u64 = 0,
     /// Room for points and indices, and how much of it is taken.
     point_room: u64 = 0, index_room: u64 = 0, points_taken: u64 = 0, indices_taken: u64 = 0,
+    /// Indices of meshes that the game has released.
+    lost: u64 = 0,
     /// Its meshes belong to the open level and go with it.
     level: bool = false,
 }
@@ -39,6 +41,8 @@ priv struct Packs {
     own: Vec<PackPlace> = [], level: Vec<PackPlace> = [],
     // The store and level that the places are for, and how many meshes come before the level's.
     identity: u64 = 0, generation: u64 = 0, base: u64 = 0,
+    /// Assets.turns and Assets.releases when the places were last looked at.
+    turns: Vec<u64> = [], releases: u64 = 0,
     wanted: Vec<u64> = [],
     /// Some mesh of this frame has to use its own buffers.
     loose: bool = false,
@@ -51,10 +55,10 @@ priv struct Packs {
     wipe: Pipe = Pipe {},
 }
 
-priv fn free_pages(mut r: Renderer, all: bool) needs { Platform } {
+priv fn free_pages(mut r: Renderer, level: bool, own: bool) needs { Platform } {
     for i in 0..r.packs.pages.len() {
         let p = r.packs.pages[i]
-        if p.points == 0 || !(all || p.level) { continue }
+        if p.points == 0 || !(if p.level { level } else { own }) { continue }
         gfx_free_buffer(r.gfx,p.points)
         gfx_free_buffer(r.gfx,p.indices)
         r.packs.pages[i] = PackPage {}
@@ -62,7 +66,7 @@ priv fn free_pages(mut r: Renderer, all: bool) needs { Platform } {
 }
 
 priv fn close_packs(mut r: Renderer) needs { Platform } {
-    free_pages(mut r,true)
+    free_pages(mut r,true,true)
     gfx_free_stream(r.gfx,r.packs.casters)
     gfx_free_stream(r.gfx,r.packs.order)
     for i in 0..3 {
@@ -77,18 +81,43 @@ priv fn follow_store(mut r: Renderer, assets: Assets) needs { Platform } {
     r.packs.wanted.clear()
     r.packs.loose = false
     if r.packs.identity != assets.identity {
-        free_pages(mut r,true)
+        free_pages(mut r,true,true)
         r.packs.own.clear()
+        r.packs.turns.clear()
         r.packs.level.clear()
     } else if r.packs.generation != assets.bank.generation {
-        free_pages(mut r,false)
+        free_pages(mut r,true,false)
         r.packs.level.clear()
     }
+    if r.packs.releases != assets.releases { leave_places(mut r,assets) }
     r.packs.identity = assets.identity
     r.packs.generation = assets.bank.generation
     r.packs.base = assets.meshes.len()
-    while r.packs.own.len() < assets.meshes.len() { r.packs.own.push(PackPlace {}) }
+    while r.packs.own.len() < assets.meshes.len() {
+        r.packs.turns.push(assets.turns[r.packs.own.len()])
+        r.packs.own.push(PackPlace {})
+    }
     while r.packs.level.len() < assets.bank.meshes.len() { r.packs.level.push(PackPlace {}) }
+}
+
+/// A page does not fill the holes that released meshes leave. Once half of one is
+/// holes, all of the store's own meshes come in anew.
+priv fn leave_places(mut r: Renderer, assets: Assets) needs { Platform } {
+    let worn = false
+    for i in 0..r.packs.own.len() {
+        if r.packs.turns[i] == assets.turns[i] { continue }
+        let at = r.packs.own[i]
+        r.packs.turns[i] = assets.turns[i]
+        r.packs.own[i] = PackPlace {}
+        if at.state != .Placed { continue }
+        r.packs.pages[at.page].lost += at.count
+        let p = r.packs.pages[at.page]
+        worn = worn || p.lost*2 > p.indices_taken
+    }
+    r.packs.releases = assets.releases
+    if !worn { return }
+    free_pages(mut r,false,true)
+    for p in mut r.packs.own { p = PackPlace {} }
 }
 
 @inline(always)

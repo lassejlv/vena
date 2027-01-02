@@ -24,6 +24,8 @@ priv struct SceneState {
     /// The level's own, see look.blood.
     areas: Vec<Area> = [],
     load: SceneLoad = SceneLoad {},
+    /// What came with the open level, until the game takes it. See nav_ahead.blood.
+    nav: Option<NavMesh> = .None,
 }
 
 /// Everything that can fail has already happened. Committing one cannot fail.
@@ -190,6 +192,7 @@ priv fn commit_scene(mut w: World, move next: StagedScene, mode: CommitMode) {
     let StagedScene {doc,names,bodies,dependencies,published} = move next
     let old = std.mem.replace(mut w.scene.mounted,.None) ?? empty_mount()
     let count = doc.objects.len()
+    w.scene.nav = .None
     if mode != .Reload { w.scene.clock = 0.0 }
 
     // Pair records by ID. An entity the game removed stays removed until its

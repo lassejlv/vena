@@ -32,6 +32,7 @@ priv fn upload_assets(mut r: Renderer, assets: Assets) needs { Platform } fails 
         free_level(mut r,0,0)
         r.base_meshes = 0
         r.base_images = 0
+        r.turns.clear()
         r.identity = assets.identity
         r.generation = 0
     }
@@ -41,6 +42,7 @@ priv fn upload_assets(mut r: Renderer, assets: Assets) needs { Platform } fails 
         r.generation = assets.bank.generation
         adopt_level(mut r,assets.bank)?
     }
+    if r.releases != assets.releases { renew_meshes(mut r,assets)? }
     if r.base_meshes < assets.meshes.len() || r.base_images < assets.textures.len() { widen_base(mut r,assets)? }
     for i in r.meshes.len()..assets.mesh_count() {
         let made = upload_mesh(mut r,mesh_at(assets,i))?
@@ -54,7 +56,23 @@ priv fn upload_assets(mut r: Renderer, assets: Assets) needs { Platform } fails 
     for m in assets.bank.materials { upload_maps(mut r,assets,m)? }
 }
 
+/// Free what the game released, and send what took its place.
+priv fn renew_meshes(mut r: Renderer, assets: Assets) needs { Platform } fails { EngineError } {
+    for i in 0..r.base_meshes {
+        if r.turns[i] == assets.turns[i] { continue }
+        let old = r.meshes[i]
+        r.meshes[i] = MeshBuffers {vertices:0,indices:0,weights:0,count:0}
+        free_mesh(r.gfx,old)
+        let made = upload_mesh(mut r,assets.meshes[i])?
+        r.meshes[i] = made
+        r.turns[i] = assets.turns[i]
+    }
+    r.releases = assets.releases
+}
+
 priv fn upload_mesh(mut r: Renderer, m: Mesh) -> MeshBuffers needs { Platform } fails { EngineError } {
+    // Released before it was ever drawn.
+    if m.indices.is_empty() { return MeshBuffers {vertices:0,indices:0,weights:0,count:0} }
     let vertices = gfx_mesh_buffer(r.gfx,m,.Vertices)?
     errdefer gfx_free_buffer(r.gfx,vertices)
     let indices = gfx_mesh_buffer(r.gfx,m,.Indices)?
@@ -82,6 +100,7 @@ priv fn widen_base(mut r: Renderer, assets: Assets) needs { Platform } fails { E
             },
         }
         r.meshes.push(made)
+        r.turns.push(assets.turns[r.base_meshes])
         r.base_meshes += 1
     }
     for m in level { r.meshes.push(m) }

@@ -160,7 +160,7 @@ priv fn follow_level(mut w: vena.World, mut g: Vigil) {
     let changed = next.id != g.course.id
     let span = w.span("game.survey")
     g.course = move next
-    g.mesh = survey(w,g.course) catch { vena.EngineError { .. } => g.mesh.clone() }
+    g.mesh = survey(mut w,g.course) catch { vena.EngineError { .. } => g.mesh.clone() }
     span.end()
     if g.memory.clone() is .Some(m) {
         m.mesh = g.mesh.clone()
@@ -178,9 +178,16 @@ priv fn follow_level(mut w: vena.World, mut g: Vigil) {
     g.now.foe.settings.run = guard
 }
 
+priv const FLOOR: vena.NavBuild = vena.NavBuild { mask: GROUND_LAYER }
+
+/// What survey needs of a level, to build while it loads. The Keeper only walks in the last one.
+priv fn floor_of(file: str) -> Option<vena.NavAhead> {
+    .Some(vena.NavAhead { build: FLOOR, radii: if file.ends_with(CHAPTERS[2].file) { [KEEPER_RADIUS+0.05] } else { [] } })
+}
+
 /// The floor of the level, with the gates where they are now.
-priv fn survey(w: vena.World, c: Course) -> vena.NavMesh fails { vena.EngineError } {
-    let mesh = vena.NavMesh.from_colliders(w,mask: GROUND_LAYER)?
+priv fn survey(mut w: vena.World, c: Course) -> vena.NavMesh fails { vena.EngineError } {
+    let mesh = w.take_nav(FLOOR) ?? vena.NavMesh.from_colliders(w,FLOOR)?
     if c.keeper is .Some(_) { mesh.prepare(KEEPER_RADIUS+0.05) }
     let _ = mesh.track(w,gates(w,c))
     mesh
@@ -789,7 +796,7 @@ priv fn simulation(level: str, demo: bool = false, crew: u64 = 0) -> vena.App<Vi
     let guard = w.spawn(vena.Transform { translation: course.post })
     assert w.add_body(player,person)
     assert w.add_body(guard,person)
-    let mesh = survey(w,course)?
+    let mesh = survey(mut w,course)?
     let (warden,sentry) = (load_puppet(mut w,player,false)?,load_puppet(mut w,guard,true)?)
     let now = new_encounter(w,course,Tuning {},(player,warden.clone()),(guard,sentry.clone()))
     let more: Vec<(vena.Entity,Puppet)> = []

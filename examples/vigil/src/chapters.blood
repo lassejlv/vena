@@ -54,7 +54,7 @@ priv fn cross(mut w: vena.World, mut g: Vigil) {
     let .Some(i) = chapter_named(g.bound) else { w.exit_requested = true; return }
     if g.only { w.exit_requested = true; return }
     if !g.asked {
-        w.begin_load(std.path.join(g.folder,CHAPTERS[i].file))
+        w.begin_load(std.path.join(g.folder,CHAPTERS[i].file),floor_of(CHAPTERS[i].file))
         g.asked = true
     }
     if w.finish_load(true) { g.asked = false }

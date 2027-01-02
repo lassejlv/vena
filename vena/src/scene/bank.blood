@@ -27,7 +27,7 @@ priv fn adopt_bank(move staging: Assets) -> SceneBank {
 }
 
 pub fn Assets.has_mesh(a: Assets, id: MeshId) -> bool {
-    if id.generation == 0 { id.index < a.meshes.len() }
+    if id.generation == 0 { id.index < a.meshes.len() && a.turns[id.index] == id.turn }
     else { id.generation == a.bank.generation && id.index < a.bank.meshes.len() }
 }
 pub fn Assets.has_material(a: Assets, id: MaterialId) -> bool {

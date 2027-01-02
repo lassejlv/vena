@@ -79,8 +79,7 @@ priv struct Scenery {
     guards: Vec<Skin>,
     keeper: Option<KeeperShow> = .None,
     bodies: Vec<vena.Entity>,
-    /// What lies around the level, made for this chapter.
-    outside: Vec<vena.Entity> = [],
+    outside: Land = Land {},
     bowls: Vec<Option<vena.Entity>> = [],
     fars: Vec<vena.Entity> = [],
     ember: Option<vena.Entity> = .None,
@@ -118,70 +117,87 @@ priv fn any_turn(mut look: Look) -> f32 {
     noise(look.seed)*std.f32.TAU
 }
 
-priv fn country(mut w: vena.World, mut all: Vec<vena.Entity>) {
-    let grass = paint(mut w,0x6d7850,0.97)
+/// What lies around the level, made for this chapter. The colors stay for the next time.
+priv struct Land { all: Vec<vena.Entity> = [], meshes: Vec<vena.MeshId> = [], paints: Map<u32,vena.MaterialId> = Map.new() }
+
+priv fn Land.mesh(mut l: Land, mut w: vena.World, move m: vena.Mesh) -> vena.MeshId {
+    let id = w.assets.add_mesh(move m)
+    l.meshes.push(id)
+    id
+}
+priv fn Land.paint(mut l: Land, mut w: vena.World, rgb: u32, rough: f32) -> vena.MaterialId {
+    if l.paints.get_view(rgb) is .Some(id) { return id.to_owned() }
+    let id = paint(mut w,rgb,rough)
+    l.paints.insert(rgb,id)
+    id
+}
+
+priv fn country(mut w: vena.World, mut land: Land) {
+    let grass = land.paint(mut w,0x6d7850,0.97)
     // Around the undercroft and its stairs, which lie below it.
     for (x0,x1,z0,z1) in [(-450.0f32,450.0f32,-450.0f32,43.0f32),(-450.0,-2.0,43.0,47.7),(2.0,450.0,43.0,47.7),(-450.0,-5.0,47.7,78.5),(5.0,450.0,47.7,78.5),(-450.0,450.0,78.5,450.0)] {
-        let ground = w.assets.add_mesh(vena.cuboid(v(x1-x0,2.0,z1-z0)))
-        all.push(w.spawn_mesh(ground,grass,vena.at(0.5*(x0+x1),-3.44,0.5*(z0+z1))))
+        let ground = land.mesh(mut w,vena.cuboid(v(x1-x0,2.0,z1-z0)))
+        land.all.push(w.spawn_mesh(ground,grass,vena.at(0.5*(x0+x1),-3.44,0.5*(z0+z1))))
     }
-    let pine = w.assets.add_mesh(vena.lathe([
+    let pine = land.mesh(mut w,vena.lathe([
         vena.profile(0.1,0.0,1.0,0.0), vena.profile(0.1,0.2,1.0,0.0),
         vena.profile(0.1,0.2,0.0,-1.0), vena.profile(1.0,0.16,0.0,-1.0),
         vena.profile(1.0,0.16,1.0,0.5), vena.profile(0.42,0.56,1.0,0.5),
         vena.profile(0.42,0.56,0.0,-1.0), vena.profile(0.74,0.5,0.0,-1.0),
         vena.profile(0.74,0.5,1.0,0.55), vena.profile(0.0,1.0,1.0,0.55),
     ],9))
-    let greens = [paint(mut w,0x5a6440,0.95),paint(mut w,0x67703f,0.95),paint(mut w,0x4c5a3e,0.95)]
+    let greens = [land.paint(mut w,0x5a6440,0.95),land.paint(mut w,0x67703f,0.95),land.paint(mut w,0x4c5a3e,0.95)]
     for i in 0..260 {
         let a = noise(i*7+1)*std.f32.TAU
         let r = 34.0+90.0*std.f32.sqrt(noise(i*7+2))
         let (x,z) = (r*std.f32.cos(a),r*std.f32.sin(a))
         if x.abs() < 20.0 && z > -34.0 && z < 84.0 { continue }
         let h = 6.0+noise(i*7+3)*6.5
-        all.push(w.spawn_mesh(pine,greens[i%3],vena.Transform { translation: v(x,-2.5,z), scale: v(h*0.23,h,h*0.23) }))
+        land.all.push(w.spawn_mesh(pine,greens[i%3],vena.Transform { translation: v(x,-2.5,z), scale: v(h*0.23,h,h*0.23) }))
     }
-    let hill = w.assets.add_mesh(vena.lathe([
+    let hill = land.mesh(mut w,vena.lathe([
         vena.profile(1.0,0.0,0.7,0.7), vena.profile(0.74,0.3,0.7,0.7), vena.profile(0.5,0.52,0.75,0.65),
         vena.profile(0.24,0.82,0.75,0.65), vena.profile(0.08,0.98,0.4,0.9), vena.profile(0.0,1.0,0.0,1.0),
     ],9))
-    let far = paint(mut w,0x8d8874,0.95)
+    let far = land.paint(mut w,0x8d8874,0.95)
     for i in 0..26 {
         let a = std.f32.TAU*(i.to_f32()+0.7*noise(i+900))/26.0
         let r = 170.0+70.0*noise(i+940)
         let h = 22.0+44.0*noise(i+980)*noise(i+981)+0.10*r
         let size = v(36.0+30.0*noise(i+1020),h,36.0+30.0*noise(i+1060))
-        all.push(w.spawn_mesh(hill,far,vena.Transform { translation: v(r*std.f32.cos(a),-4.0,r*std.f32.sin(a)), scale: size }))
+        land.all.push(w.spawn_mesh(hill,far,vena.Transform { translation: v(r*std.f32.cos(a),-4.0,r*std.f32.sin(a)), scale: size }))
     }
 }
 
 /// The land from above: the top of the tower stands over everything.
-priv fn heights(mut w: vena.World, mut all: Vec<vena.Entity>) {
-    let grass = paint(mut w,0x59624a,0.97)
-    let ground = w.assets.add_mesh(vena.cuboid(v(900.0,2.0,900.0)))
-    all.push(w.spawn_mesh(ground,grass,vena.at(0.0,-39.0,0.0)))
-    let hill = w.assets.add_mesh(vena.lathe([
+priv fn heights(mut w: vena.World, mut land: Land) {
+    let grass = land.paint(mut w,0x59624a,0.97)
+    let ground = land.mesh(mut w,vena.cuboid(v(900.0,2.0,900.0)))
+    land.all.push(w.spawn_mesh(ground,grass,vena.at(0.0,-39.0,0.0)))
+    let hill = land.mesh(mut w,vena.lathe([
         vena.profile(1.0,0.0,0.7,0.7), vena.profile(0.74,0.3,0.7,0.7), vena.profile(0.5,0.52,0.75,0.65),
         vena.profile(0.24,0.82,0.75,0.65), vena.profile(0.08,0.98,0.4,0.9), vena.profile(0.0,1.0,0.0,1.0),
     ],9))
-    let far = paint(mut w,0x6f7062,0.95)
+    let far = land.paint(mut w,0x6f7062,0.95)
     for i in 0..34 {
         let a = std.f32.TAU*(i.to_f32()+0.7*noise(i+300))/34.0
         let r = 95.0+150.0*noise(i+340)
         let h = 14.0+26.0*noise(i+380)+0.05*r
         let size = v(34.0+34.0*noise(i+420),h,34.0+34.0*noise(i+460))
-        all.push(w.spawn_mesh(hill,far,vena.Transform { translation: v(r*std.f32.cos(a),-38.5,r*std.f32.sin(a)), scale: size }))
+        land.all.push(w.spawn_mesh(hill,far,vena.Transform { translation: v(r*std.f32.cos(a),-38.5,r*std.f32.sin(a)), scale: size }))
     }
     // The tower itself, under the floor of the level.
-    let stone = paint(mut w,0x77746a,0.94)
-    let shaft = w.assets.add_mesh(vena.cylinder(13.4,38.0,24))
-    all.push(w.spawn_mesh(shaft,stone,vena.at(0.0,-20.2,0.0)))
+    let stone = land.paint(mut w,0x77746a,0.94)
+    let shaft = land.mesh(mut w,vena.cylinder(13.4,38.0,24))
+    land.all.push(w.spawn_mesh(shaft,stone,vena.at(0.0,-20.2,0.0)))
 }
 
 /// The land around this chapter. Under the ground there is none.
 priv fn settle_land(mut w: vena.World, mut s: Scenery, level: str) {
-    for e in s.outside { let _ = w.despawn(e) }
-    s.outside.clear()
+    for e in s.outside.all { let _ = w.despawn(e) }
+    for m in s.outside.meshes { let _ = w.assets.release_mesh(m) }
+    s.outside.all.clear()
+    s.outside.meshes.clear()
     match level {
         "cistern" => {},
         "crown" => heights(mut w,mut s.outside),
