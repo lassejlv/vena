@@ -6,7 +6,7 @@ The goal for Vigil: 95 of 100 frames within **16.67 ms** and 99 of 100 within **
 ./scripts/budget.sh          # everything into build/budget/result.txt
 ```
 
-It needs nothing but the checkout and Blood, and on Linux [SDL and a Vulkan driver](desktop.md). The autopilot plays the whole game, title to credits, without a window and as fast as the machine allows. Each frame still counts as a 60th of a second for the game.
+Five runs of about 24,500 frames each: ten minutes at 5 ms a frame, half an hour at 16. `budget.sh quick` makes three. It needs nothing but the checkout and Blood, and on Linux [SDL and a Vulkan driver](desktop.md). The autopilot plays the whole game, title to credits, without a window and as fast as the machine allows. Each frame still counts as a 60th of a second for the game.
 
 ## Before you start
 
