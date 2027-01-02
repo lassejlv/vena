@@ -60,7 +60,7 @@ priv fn Workshop.piece(mut shop: Workshop, mut w: vena.World, p: Piece, made_of:
 
 /// Ready for a normal map, so that the first picture does not have to work that out.
 priv fn mapped(move m: vena.Mesh) -> vena.Mesh {
-    m.generate_tangents()
+    m.generate_tangents(false)
     m
 }
 

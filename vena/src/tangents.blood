@@ -60,8 +60,10 @@ priv fn mesh_tangents(m: Mesh) -> Vec<Vec4> {
 /// Work out `tangents` from the normals and UVs. Vertices that mirrored and
 /// unmirrored triangles share are doubled first, so the mesh can grow. The
 /// importer calls this for models with a normal map and no tangents. Other
-/// meshes get theirs when they are first drawn, without the doubling.
-pub fn Mesh.generate_tangents(mut m: Mesh) {
+/// meshes get theirs when they are first drawn, without the doubling. A game that
+/// wants to do that earlier passes split: false and gets the same picture.
+pub fn Mesh.generate_tangents(mut m: Mesh, split: bool = true) {
+    if !split { m.tangents = mesh_tangents(m); return }
     let count = m.vertices.len()
     // 0 unused, 1 plain, 2 mirrored, else the number of the mirrored copy plus 3.
     let state: Vec<u64> = Vec.filled(count,0)
