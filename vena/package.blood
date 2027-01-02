@@ -22,6 +22,8 @@ Package {
             "NSProcessInfo", "SDL_GetGPUDeviceProperties", "SDL_GetStringProperty", "operatingSystemVersionString", "processInfo",
             // Levels beside the game: how many threads may decode
             "SDL_GetNumLogicalCPUCores", "activeProcessorCount",
+            // Crash reports
+            "CreateFileW", "GetStdHandle", "RtlGetVersion", "SetStdHandle", "WriteFile", "dup", "dup2", "write",
             // Text from the keyboard, and the clipboard
             "NSPasteboard", "clearContents", "generalPasteboard", "setString:forType:", "stringForType:",
             "NSArray", "NSTextView", "NSUserDefaults", "addSubview:", "arrayWithObject:", "hasMarkedText", "initWithFrame:", "interpretKeyEvents:",
@@ -115,7 +117,7 @@ Package {
             "updateWindows", "value", "waitUntilCompleted", "width", "xAxis", "yAxis",
         ]
         linux: Link { libs: ["SDL3"] }
-        windows: Link { libs: ["SDL3"] }
+        windows: Link { libs: ["SDL3", "ntdll"] }
         macos: Link { frameworks: ["AppKit", "Foundation", "QuartzCore", "Metal", "CoreText", "CoreGraphics", "AVFAudio", "AudioToolbox", "CoreAudio", "ImageIO", "GameController"] }
     }
 }

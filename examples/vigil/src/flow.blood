@@ -32,6 +32,11 @@ pub enum Trouble {
     NoLevel,
     /// The game could not be written.
     NotSaved,
+    /// The last run ended by itself, and there is a report to write.
+    Crashed,
+    /// It is written, or it could not be.
+    Reported,
+    NotReported,
 }
 
 /// Everything that can happen to the stages: what the player chose, and what came about.
@@ -39,6 +44,7 @@ pub enum Trouble {
 pub enum Said {
     Continue, NewGame, Replace, Settings, Quit, Resume, Back, Leave, Retry, Home, Close,
     Pause, Away, Here, PadLost, PadFound, Arrived, Stuck, Unsaved, Onward, Ended,
+    Report, Copy, Discard,
 }
 
 /// What has to be done about it. Files and the world are only touched there.
@@ -58,6 +64,12 @@ pub enum Deed {
     /// Write where the player is, then quit. Unsaved follows if that fails.
     Leave,
     Quit,
+    /// Write the report about a crash, copy it, or delete it.
+    Report,
+    Copy,
+    Discard,
+    /// The player wants no report.
+    Forget,
 }
 
 /// The stages and everything that the screens show. The simulation never reads
@@ -89,6 +101,11 @@ pub struct Flow {
     marked: bool = false,
     /// What the trouble pages say, in the words of whoever had the trouble.
     why: str = "",
+    /// Where the report about the last crash is, or why it could not be written, and that its text was copied.
+    report: str = "",
+    copied: bool = false,
+    /// What the title shows in its corner. Empty in pictures for the tests.
+    version: str = "",
     /// Seconds since the player asked to leave. It ends once the save is written.
     leaving: Option<f32> = .None,
     /// Seconds left to say that a save failed.
@@ -193,12 +210,24 @@ priv fn Flow.on_title(mut f: Flow, said: Said) -> Deed {
         (.Settings,.Close) => { f.page = .None; .KeepChoices },
         (.Replace,.Replace) => travel(mut f,.New),
         (.Replace,.Close) => { f.page = .None; .None },
+        (.Trouble,.Report) if f.first_is(.Crashed) => .Report,
+        (.Trouble,.Copy) if f.first_is(.Reported) => .Copy,
+        (.Trouble,.Discard) if f.first_is(.Reported) => { f.drop_trouble(); .Discard },
         (.Trouble,.Close) => {
-            if !f.troubles.is_empty() { let _ = f.troubles.remove(0) catch { std.NotFound {} => return .None } }
-            next_page(mut f)
+            let crash = f.first_is(.Crashed)
+            f.drop_trouble()
+            if crash { .Forget } else { .None }
         },
         _ => .None,
     }
+}
+
+priv fn Flow.first_is(f: Flow, t: Trouble) -> bool { !f.troubles.is_empty() && f.troubles[0] == t }
+
+/// On to the next one, or back to the title.
+priv fn Flow.drop_trouble(mut f: Flow) {
+    if !f.troubles.is_empty() { let _ = f.troubles.remove(0) catch { std.NotFound {} => return } }
+    let _ = next_page(mut f)
 }
 
 priv fn Flow.on_pause(mut f: Flow, said: Said) -> Deed {

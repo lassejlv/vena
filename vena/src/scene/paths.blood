@@ -92,6 +92,34 @@ priv fn install_levels(from: str, to: str) needs { std.sys.Fs } fails { EngineEr
     }
 }
 
+/// Takes back the copies that level_path made for an earlier version of a game
+/// that now reads its levels where they were installed. What the player edited stays.
+pub fn remove_level_copies(name: str) needs { std.sys.Fs, std.sys.Env } {
+    if player_path("levels",name) is .Some(folder) { remove_copies(folder) }
+}
+
+priv fn remove_copies(folder: str) needs { std.sys.Fs } {
+    let list = std.path.join(folder,SHIPPED)
+    if !(std.sys.Fs.exists(list) ?? false) { return }
+    for f in read_shipped(list).files {
+        // The list is a file of the player's too, so it may only name what is in here.
+        if f.file.contains("..") || f.file.contains(":") || f.file.starts_with("/") || f.file.starts_with("\\") { continue }
+        let path = std.path.join(folder,f.file)
+        if read_mark(path) == .Some(FileMark {size:f.size,crc:f.crc}) { let _ = try std.sys.Fs.remove(path) }
+    }
+    let _ = try std.sys.Fs.remove(list)
+    let _ = remove_empty(folder)
+}
+
+/// True when nothing was in the folder, and it is gone.
+priv fn remove_empty(folder: str) -> bool needs { std.sys.Fs } {
+    let empty = true
+    for entry in std.sys.Fs.list(folder) ?? [] {
+        if entry.kind is .Dir { if !remove_empty(std.path.join(folder,entry.name)) { empty = false } } else { empty = false }
+    }
+    empty && (try std.sys.Fs.remove_tree(folder)) is .Ok(_)
+}
+
 priv fn read_shipped(path: str) -> ShippedList needs { std.sys.Fs } {
     let none = ShippedList {}
     let bytes = scene_bytes(path,4194304) catch { EngineError {..} => return none }

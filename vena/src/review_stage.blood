@@ -148,13 +148,17 @@ priv fn vk_property(props: u32, name: std.ffi.CStr) -> str needs { Platform } {
 }
 
 priv fn stage_name(s: ReviewStage) -> GpuName needs { Platform } {
-    if std.os.target() is .MacOs {
-        let p = pool()
-        defer Platform.drain(p)
-        let system = text(Platform.system_version(Platform.process(Platform.process_class())))
-        return GpuName { gpu: text(Platform.name(s.metal[0].device)), driver: "Metal, macOS $system" }
-    }
-    let device = s.vk[0].device
+    if std.os.target() is .MacOs { metal_name(s.metal[0].device) } else { vk_name(s.vk[0].device) }
+}
+
+priv fn metal_name(device: Id) -> GpuName needs { Platform } {
+    let p = pool()
+    defer Platform.drain(p)
+    let system = text(Platform.system_version(Platform.process(Platform.process_class())))
+    GpuName { gpu: text(Platform.name(device)), driver: "Metal, macOS $system" }
+}
+
+priv fn vk_name(device: u64) -> GpuName needs { Platform } {
     let props = Platform.gpu_properties(device)
     let driver = vk_property(props,c"SDL.gpu.device.driver_name")
     let info = vk_property(props,c"SDL.gpu.device.driver_info")

@@ -1,0 +1,71 @@
+namespace vena
+
+test "a report has no names, and of a path only the file" {
+    let names: Vec<str> = ["Anna","Bo"]
+    let same: Vec<str> = ["blood trap: bounds_check in vena:vena.ready_casters at src/frame/casters.blood:88: index 5 out of bounds for len 3","Vigil / Playing / 2 checkpoints","https://github.com/rsms/inter","Graphics: llvmpipe (LLVM 20.1.2, 256 bits), vulkan, a/b"]
+    for line in same { assert without_names(line,names) == line }
+    for (said,want) in [
+        ("Cannot read /home/anna/Games/Bo's disk/assets/keeper.glb: NotFound","Cannot read keeper.glb: NotFound"),
+        ("Cannot read C:\\Users\\Anna Berg\\Vigil\\assets\\keeper.glb: NotFound","Cannot read keeper.glb: NotFound"),
+        ("Cannot read C:/Users/Anna Berg/Vigil/levels: Denied","Cannot read (a folder): Denied"),
+        ("Cannot open '/Volumes/Karen Holm': NotFound","Cannot open '(a folder): NotFound"),
+        ("file:///Users/karen/x.png:12 is odd","file:x.png:12 is odd"),
+        ("\\\\anna-pc\\share\\thing","(a folder)"),
+        ("~/Karen","~(a folder)"),
+        ("annas-macbook said hello to Bo, not Bob","(a name)s-macbook said hello to (a name), not Bob"),
+        ("/","/"),
+        ("","") ] { assert without_names(said,names) == want }
+}
+
+test "a game that ends by itself leaves its last messages, and one that ends well leaves nothing" {
+    let vars = std.sys.EnvMap.from([("USER","anna"),("HOME","/home/anna")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move vars) } {
+        let folder = "/home/anna/Vena/orbit"
+        std.sys.Fs.make_dir_all(folder)?
+        assert !crash_left(folder) && crash_text(folder,"Orbit").is_empty() && !crash_left("")
+        std.sys.Fs.write_atomic("$folder/crashed.log","Version: 1.2.0\nCommit: abc\nSystem: Linux, x86-64\nGraphics: A card, a driver\nCannot read /home/anna/x.glb: NotFound\nblood trap: bounds_check in orbit:orbit.turn at src/orbit.blood:2\n")?
+        assert crash_left(folder)
+        let path = write_crash_report(folder,"Orbit")?
+        let text = std.sys.Fs.read_text(path)?
+        assert path == "$folder/reports/crash-1.txt" && !crash_left(folder)
+        for part in ["Orbit crash report","Version: 1.2.0","Commit: abc","System: Linux, x86-64","Graphics: A card, a driver","  Cannot read x.glb: NotFound","  blood trap: bounds_check in orbit:orbit.turn at src/orbit.blood:2"] { assert text.contains(part) }
+        assert !std.text.ascii_lower_str(text).contains("anna")
+        // The next one does not replace it.
+        std.sys.Fs.write_atomic("$folder/crashed.log","Version: 1.2.0\n")?
+        assert write_crash_report(folder,"Orbit")? == "$folder/reports/crash-2.txt"
+        std.sys.Fs.write_atomic("$folder/crashed.log","Version: 1.2.0\n")?
+        forget_crash(folder)
+        assert !crash_left(folder)
+    }
+}
+
+test "only the end of a long log is in a report" {
+    let log = "Version: 1\n"
+    for i in 0..500 { log.push("line $i\n") }
+    for _i in 0..1000 { log.push("x") }
+    let (head,last) = crash_lines(log)
+    assert head == "Version: 1" && !last.contains("line 440\n") && last.contains("line 499\n") && last.len() < 2000
+}
+
+test "the log catches what goes to the error stream, and says which system this is" {
+    provide { std.sys.Host, Platform } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        // A name in another script, because Windows takes paths in UTF-16.
+        let folder = dir.join("B\u{e5}l \u{1f525}/orbit")?
+        let log = RunLog.open(folder,["Version: 1.2.0"])
+        std.sys.Stdio.eprintln("the last word")
+        // A second copy of the game keeps away from the log of the first.
+        let other = RunLog.open(folder,["Version: 9"])
+        other.close(true)
+        assert !crash_left(folder)
+        log.close(false)
+        let again = RunLog.open(folder,["Version: 1.2.0"])
+        assert crash_left(folder)
+        let text = crash_text(folder,"Orbit")
+        again.close(true)
+        assert text.contains("Version: 1.2.0\nSystem: ") && text.contains("  the last word") && !text.contains("unknown")
+        forget_crash(folder)
+        assert std.sys.Fs.list(folder)?.len() == 0
+    }
+}

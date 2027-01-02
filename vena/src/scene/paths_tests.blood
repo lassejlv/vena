@@ -28,6 +28,23 @@ test "packaged levels are copied once, follow new versions and never overwrite a
     }
 }
 
+test "the copies of an earlier version go, and an edited one stays" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/levels/art")?
+        for name in ["a.level.json","b.level.json","art/tile.png"] { std.sys.Fs.write_atomic("/app/levels/$name",name)? }
+        install_levels("/app/levels","/home/levels")?
+        std.sys.Fs.write_atomic("/home/levels/b.level.json","mine")?
+        remove_copies("/home/levels")
+        assert text_at("/home/levels/b.level.json") == "mine" && std.sys.Fs.list("/home/levels")?.len() == 1
+        // A second time there is no list, and nothing happens.
+        remove_copies("/home/levels")
+        assert text_at("/home/levels/b.level.json") == "mine"
+        install_levels("/app/levels","/home/other")?
+        remove_copies("/home/other")
+        assert !std.sys.Fs.exists("/home/other")? && text_at("/app/levels/a.level.json") == "a.level.json"
+    }
+}
+
 test "player folders follow each system's convention" {
     let vars = std.sys.EnvMap.from([("HOME","/home/ada"),("LOCALAPPDATA","C:/Users/ada/AppData/Local")])?
     provide { std.sys.Env.Fixed(move vars) } {

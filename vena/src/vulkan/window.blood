@@ -177,6 +177,7 @@ priv fn vk_run<G: std.Storable>(mut app: App<G>, options: Window, between: (mut 
     let _ = Platform.init_sdl_part(8192)
     let device = vk_need(Platform.create_gpu(2,false,c"vulkan"),"Open Vulkan")?
     defer Platform.destroy_gpu(device)
+    if options.name_graphics { say_graphics(vk_name(device)) }
     let flags: u64 = 0x10000020
     if options.retina { flags = flags | 8192 }
     let win = vk_need(Platform.sdl_window(c"Vena",options.width.to_i32(),options.height.to_i32(),flags),"Open window")?

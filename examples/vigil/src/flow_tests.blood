@@ -1,7 +1,7 @@
 namespace vigil
 
-priv const ALL_SAID: [Said; 21] = [.Continue,.NewGame,.Replace,.Settings,.Quit,.Resume,.Back,.Leave,.Retry,.Home,.Close,
-    .Pause,.Away,.Here,.PadLost,.PadFound,.Arrived,.Stuck,.Unsaved,.Onward,.Ended]
+priv const ALL_SAID: [Said; 24] = [.Continue,.NewGame,.Replace,.Settings,.Quit,.Resume,.Back,.Leave,.Retry,.Home,.Close,
+    .Pause,.Away,.Here,.PadLost,.PadFound,.Arrived,.Stuck,.Unsaved,.Onward,.Ended,.Report,.Copy,.Discard]
 
 /// Where the player can be. Nothing else can be reached.
 priv const PLACES: [(VigilStage,Page); 12] = [

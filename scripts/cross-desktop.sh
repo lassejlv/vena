@@ -1,6 +1,9 @@
 #!/bin/bash
 # Optional distribution build from a Mac or Linux host. The game itself has
 # no Zig dependency. Zig supplies the two sysroots and target linkers.
+#   cross-desktop.sh         every program into build/windows-x64 and build/linux-x64
+#   cross-desktop.sh vigil   only Vigil, as players get it, into build/vigil-windows-x64 and build/vigil-linux-x64
+# VENA_PLATFORMS is "windows linux" unless set.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${SDL3_WINDOWS_SDK:?Set SDL3_WINDOWS_SDK to an absolute path to the extracted SDL3 VC SDK}"
@@ -9,15 +12,24 @@ export BLOOD_CPU=generic
 export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-$PWD/build/zig-cache}"
 export ZIG_LOCAL_CACHE_DIR="${ZIG_LOCAL_CACHE_DIR:-$PWD/build/zig-local}"
 zig="${ZIG:-zig}"
-windows=build/windows-x64
-linux=build/linux-x64
+only=${1:-}
+case "$only" in
+    '') windows=build/windows-x64 linux=build/linux-x64 window_flags= ;;
+    # Without this a second, black window for text opens beside the game.
+    vigil) windows=build/vigil-windows-x64 linux=build/vigil-linux-x64 window_flags=-Wl,--subsystem,windows; rm -rf "$windows" "$linux" ;;
+    *) echo 'Use scripts/cross-desktop.sh [vigil]' >&2; exit 2 ;;
+esac
 mkdir -p "$windows/assets" "$linux/assets" build/ir
 cp "$SDL3_WINDOWS_SDK/lib/x64/SDL3.dll" "$windows/SDL3.dll"
 cp -L "$SDL3_LINUX_LIBRARY" "$linux/libSDL3.so.0"
 for dir in "$windows" "$linux"; do
     cp "$SDL3_WINDOWS_SDK/LICENSE.txt" "$dir/SDL-LICENSE.txt"
-    cp assets/beacon.glb assets/warden.glb assets/sentry.glb assets/keeper.glb "$dir/assets/"
-    cp -R examples/relay/assets/. examples/trail/assets/. examples/vigil/assets/. games/starter/assets/. "$dir/assets/"
+    cp assets/warden.glb assets/sentry.glb assets/keeper.glb "$dir/assets/"
+    cp -R examples/vigil/assets/. "$dir/assets/"
+    if [ -z "$only" ]; then
+        cp assets/beacon.glb "$dir/assets/"
+        cp -R examples/relay/assets/. examples/trail/assets/. games/starter/assets/. "$dir/assets/"
+    fi
 done
 
 build_target() {
@@ -36,7 +48,7 @@ build_target() {
         clang -c $VENA_FLAGS "$0" -o "$VENA_OBJECTS/$(basename "$0").o"'
     if [ "$system" = windows ]; then
         "$zig" cc -target x86_64-windows-gnu -s -o "$windows/$name.exe" "$ir"/obj/*.o \
-            -Wl,--gc-sections -lws2_32 -lbcrypt -luserenv -lkernel32 -lntdll -ladvapi32 \
+            -Wl,--gc-sections $window_flags -lws2_32 -lbcrypt -luserenv -lkernel32 -lntdll -ladvapi32 \
             -lshell32 -lole32 -luser32 -liphlpapi -lapi-ms-win-core-synch-l1-2-0 \
             "$SDL3_WINDOWS_SDK/lib/x64/SDL3.lib"
     else
@@ -46,6 +58,7 @@ build_target() {
 }
 
 for platform in ${VENA_PLATFORMS:-windows linux}; do
+    if [ -n "$only" ]; then build_target vigil.main Vigil "$platform"; continue; fi
     build_target lab.main Lab "$platform"
     build_target relay.main Relay "$platform"
     build_target trail.main Trail "$platform"
