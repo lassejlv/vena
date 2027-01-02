@@ -19,12 +19,7 @@ if [ "${3:-}" != inside ]; then
         mkdir "$stage/$side"
         if [ -d "$from" ]; then cp -R "$from/." "$stage/$side/"; else tar xzf "$from" -C "$stage/$side" --strip-components=1; fi
     done
-    docker build -q -t vigil-player - <<'IMAGE' > /dev/null
-FROM debian@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
-RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers \
-    libvulkan1 libx11-6 libxext6 libxcursor1 libxi6 libxfixes3 libxrandr2 libxss1 libxkbcommon0 xvfb xdotool imagemagick x11-xserver-utils procps
-RUN useradd -m player
-IMAGE
+    docker build -q -t vigil-player - < scripts/player.dockerfile > /dev/null
     exec docker run --rm --network none --user player -v "$PWD/scripts/upgrade-check.sh:/scripts/check.sh:ro" \
         -v "$PWD/$stage/old:/old:ro" -v "$PWD/$stage/new:/new:ro" -v "$PWD/$stage/out:/out" vigil-player bash /scripts/check.sh /old /new inside
 fi

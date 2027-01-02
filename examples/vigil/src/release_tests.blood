@@ -4,6 +4,30 @@ test "the version in the title is the one that the packages are named after" {
     provide { std.sys.SystemFs } { assert std.sys.Fs.read_text("examples/vigil/package.blood")?.contains("version: \"$VERSION\"") }
 }
 
+/// slot-one.save as the game at ee25e4d wrote it. Add one of every release, and
+/// never change them: they are what players have on their disks.
+priv const OLD_SAVES: [str; 1] = [
+    "vena-save 1 046cc50e\n{\"version\":1,\"saves\":3,\"size\":137,\"crc\":352347951,\"note\":\"The Ruin, under a minute\"}\n{\"chapter\":\"ruin\",\"checkpoint\":\"checkpoint-1\",\"items\":[],\"lit\":[\"lamp-stand-flame\"],\"health\":1.0,\"seconds\":48.99513500928879,\"defeats\":0}",
+]
+
+test "every saved game that a release wrote still opens" {
+    provide { std.sys.Host, vena.Platform } {
+        for old in OLD_SAVES {
+            let dir = std.r#test.TempDir.new()?
+            defer std.r#test.TempDir.close(move dir)?
+            let desk = desk_in(dir.join("Vena/vigil")?)
+            std.sys.Fs.make_dir_all(desk.saves)?
+            std.sys.Fs.write_atomic(desk.settings,vena.Settings {}.save())?
+            std.sys.Fs.write_atomic("${desk.saves}/slot-one.save",old)?
+            let e = evening(desk)?
+            assert at(e,.Title) && e.app.game.flow.menu.rows[0].id == "continue"
+            choose(mut e,.Keys,"continue")
+            frames(mut e,60)
+            assert at(e,.Playing) && e.app.game.now.reached == ["checkpoint-1"] && e.app.game.flow.seconds > 48.0
+        }
+    }
+}
+
 test "after a crash the title asks once, and the player decides about the report" {
     provide { std.sys.Host, vena.Platform } {
         let dir = std.r#test.TempDir.new()?

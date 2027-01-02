@@ -107,7 +107,7 @@ priv fn own_names() -> Vec<str> needs { std.sys.Env } {
     for key in ["USER","LOGNAME","USERNAME","SUDO_USER","COMPUTERNAME","HOSTNAME"] {
         if std.sys.Env.var_non_empty(key) is .Some(name) { names.push(name.clone()) }
     }
-    if std.sys.home_dir() is .Some(home) { names.push(std.path.file_name_in(std.path.host_flavor(),home) catch { std.NotFound {} => "" }) }
+    if std.sys.home_dir() is .Some(home) && (try std.path.file_name_in(std.path.host_flavor(),home)) is .Ok(name) { names.push(name.clone()) }
     names
 }
 
