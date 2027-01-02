@@ -47,7 +47,7 @@ pub struct TextureId { priv index: u64, priv generation: u64 = 0 }
 
 /// Linear RGB. Emission may exceed one. Textures are RGBA8. How a material uses
 /// one decides whether its bytes are sRGB colors or data.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Material {
     color: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 },
     metallic: f32 = 0.0,

@@ -278,6 +278,25 @@ priv fn play_host<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<E
     }?
 }
 
+/// App.replay_levels with the threads of run_game: levels are read, decoded and
+/// worked out on others while the frames go on. `helpers` more of them decode
+/// images. However many there are and however long they take, the run ends the same.
+pub fn App.replay_beside<G: std.Storable>(mut a: App<G>, replay: Replay, rules: fn(Scene) -> Option<EngineError>, frames: [f64], helpers: u64 = 3)
+    needs { std.sys.Fs, std.sys.Threads } fails { EngineError } {
+    if !(frames.any { dt => dt.is_finite() && dt > 0.0 }) { fail EngineError {message:"replay: expected at least one frame time above zero"} }
+    a.play(replay.clone())?
+    let desk = open_desk(helpers)
+    let i: u64 = 0
+    while a.playing() {
+        if desk.worker is .Some(_) { load_exchange(mut a.world,rules,desk) } else { a.world.poll_load(rules) }
+        a.step(frames[i%frames.len()])
+        i += 1
+    }
+    close_desk(move desk)
+    leave_desk(mut a.world)
+    a.stop_playing()?
+}
+
 /// What was still under way is gone with the worker.
 priv fn leave_desk(mut w: World) {
     drop_load(mut w)

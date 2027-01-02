@@ -47,3 +47,44 @@ test "the autopilot goes from the title to the credits and back, without leaving
         assert seen[2] == seen[5] && seen[1].1 == seen[4].1 && seen[1].3 == seen[4].3
     }
 }
+
+test "every system of the game says what it writes, and none could run beside another" {
+    provide { std.sys.Host, vena.Platform } {
+        let app = game("$LEVELS/$LEVEL",false,CREW)?
+        app.game.story = true
+        let _ = open_flow(mut app,Desk {})
+        app.game.demo = true
+        app.check_access()
+        let t = Tour {}
+        let input = vena.Input.new()
+        input.focused = true
+        input.aspect = 1.6
+        for i in 0..6000 {
+            app.world.poll_load(vigil_rules)
+            if !tour_step(mut app,Desk {},mut t,mut input) { break }
+            app.step(1.0/60.0,input)
+            // From the title through a chapter, then straight to the next ones and a defeat.
+            if i == 1500 || i == 3500 { start_at(mut app,skip_to("ruin","checkpoint-2")); app.game.now.phase = .Won; app.game.bound = if i == 1500 { "cistern" } else { "crown" } }
+            if i == 5200 { app.game.now.phase = .Defeated; app.game.now.since = 0.0 }
+        }
+        assert app.access_problems().is_empty()
+        for stage in [vena.Stage.FixedUpdate,.AfterPhysics,.Update,.PostUpdate] { for group in app.side_by_side(stage) { assert group.len() == 1 } }
+    }
+}
+
+test "a recording that opens the next level ends the same with one thread and with many" {
+    provide { std.sys.Host, std.sys.Threads.Live, vena.Platform } {
+        let first = on_the_way_out()?
+        first.record()?
+        play_keys(mut first,900)
+        let run = first.stop_recording()?
+        assert here(first) == "cistern"
+        for helpers in [0u64,1,3] {
+            for rate in [30.0f64,60.0,144.0] {
+                let again = on_the_way_out()?
+                again.replay_beside(run,vigil_rules,[1.0/rate],helpers)?
+                assert here(again) == "cistern" && state_of(again) == state_of(first) && again.game.mesh.same(first.game.mesh)
+            }
+        }
+    }
+}

@@ -107,7 +107,7 @@ pub struct Mat4 {
     w: Vec4 = Vec4 { w: 1.0 },
 }
 
-@derive(Copy, Show)
+@derive(Copy, Show, Eq)
 pub struct Transform {
     translation: Vec3 = Vec3 {},
     rotation: Quat = Quat {},

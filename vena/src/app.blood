@@ -32,6 +32,8 @@ pub struct App<G> {
     priv systems: Vec<System<G>>,
     /// What the inspector calls each system.
     priv system_names: Vec<str> = [],
+    /// What each says it touches, see access.blood.
+    priv system_access: Vec<Option<Touches>> = [], priv checks: bool = false, priv undeclared: Vec<str> = [],
     priv started: bool = false,
     priv clock: f64 = 0.0,
     priv fixed_clock: f64 = 0.0,
@@ -56,10 +58,12 @@ pub fn App.new<G>(move game: G) -> App<G> {
 }
 
 /// The name is what the inspector calls it. Without one it is the stage and a number.
-pub fn App.add_system<G>(mut a: App<G>, stage: Stage, system: fn(mut World, mut G, Frame) -> (), name: str = "") {
+/// With `access` the system says what it reads and writes, see App.side_by_side and App.check_access.
+pub fn App.add_system<G>(mut a: App<G>, stage: Stage, system: fn(mut World, mut G, Frame) -> (), name: str = "", access: Option<Touches> = .None) {
     let count: u64 = 1
     for s in a.systems { if s.stage == stage { count += 1 } }
     a.system_names.push(if name.is_empty() { "${stage_word(stage)} $count" } else { "game.$name" })
+    a.system_access.push(access.clone())
     a.systems.push(System { stage, run: system })
 }
 
@@ -75,9 +79,11 @@ priv fn dispatch<G: std.Storable>(mut a: App<G>, stage: Stage, frame: Frame) {
     for i in 0..a.systems.len() {
         if a.systems[i].stage == stage {
             let run = a.systems[i].run
+            let before: Option<PartsBefore> = if a.checks { .Some(parts_before(a.world)) } else { .None }
             let span = span_begin(a.world.spans,a.system_names[i])
             run(mut a.world, mut a.game, frame)
             span.end()
+            if before is .Some(b) { note_access(mut a,i,b) }
         }
     }
     a.world.flush()

@@ -927,9 +927,11 @@ priv fn game(level: str, demo: bool, crew: u64 = 0) -> vena.App<Vigil> needs { s
     let scenery = build(mut app.world,app.game)
     app.game.look.on = .Some(move scenery)
     app.world.blend_motion = true
+    // The largest chapter needs 15 and 46 MB, with the stones of all three.
+    app.world.budget = vena.Budget { textures: 32*1048576, meshes: 64*1048576 }
     daylight(mut app.world)
-    app.add_system(.AfterPhysics,feel,"feel")
-    app.add_system(.Update,dress,"dress")
-    app.add_system(.PostUpdate,interface,"interface")
+    app.add_system(.AfterPhysics,feel,"feel",touches([.Places],[.Game,.Audio,.Effects]))
+    app.add_system(.Update,dress,"dress",touches([.Bodies,.Level],[.Game,.Places,.Drawn,.Lights,.Assets,.View,.Effects,.Audio]))
+    app.add_system(.PostUpdate,interface,"interface",touches([.Places,.Level],[.Game,.Hud,.Effects,.View]))
     app
 }

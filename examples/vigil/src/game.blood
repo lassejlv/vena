@@ -785,6 +785,8 @@ priv fn keep(w: vena.World, mut g: Vigil) {
     }
 }
 
+priv fn touches(reads: [vena.Part], writes: [vena.Part]) -> Option<vena.Touches> { .Some(vena.Touches { reads: [p for p in reads], writes: [p for p in writes] }) }
+
 /// The game without a look. Tests and replays run this.
 priv fn simulation(level: str, demo: bool = false, crew: u64 = 0) -> vena.App<Vigil> needs { std.sys.Fs, vena.Platform } fails { vena.EngineError } {
     let w = vena.World.new()
@@ -814,11 +816,11 @@ priv fn simulation(level: str, demo: bool = false, crew: u64 = 0) -> vena.App<Vi
     begin(mut w,mut g)
     let app = vena.App.new(move g)
     app.world = move w
-    app.add_system(.FixedUpdate,level_system,"level")
-    app.add_system(.FixedUpdate,autopilot,"autopilot")
-    app.add_system(.FixedUpdate,screens,"screens")
-    app.add_system(.FixedUpdate,decide,"decide")
-    app.add_system(.AfterPhysics,play,"play")
-    app.add_system(.Update,level_system,"level")
+    app.add_system(.FixedUpdate,level_system,"level",touches([.Level,.Bodies],[.Game,.Places,.Bodies,.Drawn]))
+    app.add_system(.FixedUpdate,autopilot,"autopilot",touches([.Places,.Bodies,.Level],[.Game]))
+    app.add_system(.FixedUpdate,screens,"screens",touches([.Hud],[.Game,.Host,.Level]))
+    app.add_system(.FixedUpdate,decide,"decide",touches([.Bodies,.Level],[.Game,.Places]))
+    app.add_system(.AfterPhysics,play,"play",touches([.Level],[.Game,.Places,.Bodies]))
+    app.add_system(.Update,level_system,"level",touches([.Level,.Bodies],[.Game,.Places,.Bodies,.Drawn]))
     app
 }
