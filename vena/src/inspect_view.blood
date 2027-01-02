@@ -301,7 +301,7 @@ priv fn pane_assets_text(w: World, wide: f32, mut ops: Vec<HudOp>) {
     let order = [i for i in 0..a.items.len() if a.items[i].bytes > 0]
     order.sort_by { p, q => a.items[q].bytes.cmp(a.items[p].bytes).then(p.cmp(q)) }
     for i in order {
-        if y > left.y+left.height-32.0 { break }
+        if y > left.y+left.height-54.0 { break }
         y += 21.0
         let item: view InspectAsset = a.items[i]
         pane_note(mut ops,x,y,item.kind.word())

@@ -15,7 +15,9 @@ Press **backquote** (the key left of 1) in any Vena window with `debug_keys` on.
 
 **Object** lets go of the pointer. Click something to see its place in the level file, its components, body, meshes, materials, textures and the clips it plays. The game does not see the click.
 
-**Assets** shows what the level and its prefabs need, the largest files and who needs them, and what is loaded although nothing in the world shows it. Memory on the GPU is worked out from sizes and formats, so a driver may use more.
+**Assets** shows what the level and its prefabs need, the largest files and who needs them, what is loaded although nothing in the world shows it, and how all of it compares with the [budget](levels.md#load-a-level-while-the-game-runs), in orange when it is over. Memory on the GPU is worked out from sizes and formats, so a driver may use more.
+
+Vigil keeps the keys to itself. `vigil --debug` opens the inspector there.
 
 The inspector only reads. [Vigil's recorded run](../examples/vigil/src/inspect_tests.blood) ends the same in every bone and every tick with all of it switched on.
 
@@ -66,7 +68,44 @@ That is the lab with 13 rounds in the contact solver instead of 10.
 - Spans add their own cost, so compare a trace with a trace and take absolute times from `--review-timing`.
 - SDL 3.4 has no GPU timestamps. Render passes show what the processor needs to record them, not what the GPU needs to draw them.
 
-## What costs most today
+## Measure a whole game
+
+```sh
+./build/vigil --tour tour.txt --spans --trace trace.json     # [--games N] [--minutes N] [--width W] [--height H]
+```
+
+The autopilot plays Vigil from the title to the credits without a window, with real loading and saving, as fast as the machine goes. The file has the frame times of every chapter, the own time of every system, what each change of level cost and what was alive after it. `vena.measure_game` does it for your own game. To measure the [frame budget on a real machine](budget.md), run `scripts/budget.sh`.
+
+Three runs of each build in turn with the driver that [draws nothing](#without-a-gpu), on the cloud machine with 4 cores. Medians, in ms of work a frame:
+
+| | Ruin | Cistern | Crown |
+|---|---:|---:|---:|
+| p50 / p95 / p99 | 0.37 / 0.75 / 1.18 | 0.61 / 1.15 / 2.26 | 0.39 / 0.92 / 1.08 |
+| The frame that opens it, before | 8.6 | 12.0 | 7.5 |
+| The same with the floor built beside the game | 3.0 | 5.2 | 2.7 |
+| Visibility and draw lists | 0.10 | 0.19 | 0.08 |
+| Recording the scene pass | 0.09 | 0.05 | 0.03 |
+| Particles, trails and marks | 0.03 | 0.06 | 0.02 |
+| Sound | 0.03 | 0.04 | 0.03 |
+| Interface | 0.03 | 0.01 | 0.07 |
+| Sweeps and rays | 0.03 | 0.06 | 0.04 |
+| Floor around gates and water that move | 0.01 | 0.06 | 0.00 |
+
+The slowest frames of the Cistern are those in which the water sinks: the floor is cut anew in every tick, 1.8 ms each.
+
+## What runs on other threads
+
+| Work | Where | Why |
+|---|---|---|
+| Reading, decoding and building a level, and its [navigation mesh](navigation.md#where-the-mesh-comes-from) | `run_game`'s worker, and up to three more for images | With everything on one core, the worst frame of Vigil took 16 to 18 ms, because loading got in the way. With four it took 3 to 5 |
+| Saving | A thread of its own | A disk can take any time |
+| Systems | One after the other | They [say what they touch](guide.md#schedule). All of Vigil's write the game's own state, so no two could run at once. Without the parts of the engine that they call, they take about 0.1 ms together |
+| Islands of bodies in the physics | One thread | Tried on four, with the same result bit for bit. Up to 5,000 moving bodies it was no faster than runs differ, and with 10,000 it saved 8 to 15 percent of 7 ms. Copying the islands cost what the threads won. Vigil moves a handful of bodies |
+| Visibility | One thread | 0.08 to 0.19 ms in Vigil, and 0.57 ms with 30,000 objects out of view. Waking threads and putting their lists in order again would cost a large part of that |
+
+A recording ends the same with one thread and with many, which [Vigil's tests](../examples/vigil/src/tools_tests.blood) check across a change of level at 30, 60 and 144 fps.
+
+## What costs most in the recorded runs
 
 Own time of the processor in ms per frame at 60 fps, in the recorded runs at high quality and 480 x 270. Median of five runs on one cloud machine with 4 cores of an AMD EPYC. The Vulkan driver was one that [draws nothing](#without-a-gpu), so these are Vena and SDL alone. A real driver adds its own share to every pass.
 
@@ -105,7 +144,9 @@ w.assets.set_simpler(tree,[
 w.detail = vena.Detail { simpler: 1.0, smallest: 0.004 }
 ```
 
-`simpler` multiplies the sizes, so 2.0 changes to the simpler meshes at half the distance. `smallest` leaves out objects below that size together with their shadows. Simpler meshes can come from anywhere: a level, a prefab through `Prefab.node_parts`, or the game itself. A mesh that bones carry is never replaced. The change is at once, without a blend, so choose sizes at which it does not show. Reports count both as `simpler` and `tiny` in `Stats`.
+`simpler` multiplies the sizes, so 2.0 changes to the simpler meshes at half the distance. `smallest` leaves out objects below that size together with their shadows. Simpler meshes can come from a [level file](levels.md#simpler-meshes-for-far-away), a `.glb` with `MSFT_lod`, or the game itself. A mesh that bones carry is never replaced. The change is at once, without a blend, so choose sizes at which it does not show. Reports count both as `simpler` and `tiny` in `Stats`.
+
+Vigil does not use it. It draws 80,000 to 120,000 triangles a frame and 290,000 at most, which is little for a GPU, and each simpler mesh would add a draw.
 
 ## Without a GPU
 

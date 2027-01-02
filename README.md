@@ -103,7 +103,7 @@ Your place is kept at every lantern, so you can quit and continue later.
 
 The guards stop hits from the front while they hunt. Wait for the blow and strike after it. When one says "Get back!", step back. When it says "Step aside!", step aside. In the Cistern it is better not to be seen at all. Everything that is said, and every sound that matters, is also on the screen.
 
-Want to see how somebody new gets on? There is a [playtest kit](docs/playtest.md). How the game is built is in its [plan](examples/vigil/PLAN.md). To edit a level while you play, start with `-- --level FILE`.
+Want to see how somebody new gets on? There is a [playtest kit](docs/playtest.md). How the game is built is in its [plan](examples/vigil/PLAN.md). To change its levels, open the [editor](docs/editor.md#vigil) with `-- --edit`. `-- --debug` shows the [inspector](docs/performance.md#look-inside-a-running-game), and where every millisecond goes.
 
 ## Explore the renderer
 
@@ -125,11 +125,12 @@ The [Blender scene](assets/Beacon.blend) and [runtime GLB](assets/beacon.glb) ar
 | Command | Result |
 |---|---|
 | `make test` | Check and lint all supplied packages and run uncached release tests |
-| `make build` | Build the viewer, Relay, Trail, Vigil and the lab |
+| `make build` | Build the viewer, Relay, Trail, Vigil, the lab, the [level editor](docs/editor.md) and the tool that compares [traces](docs/performance.md#traces) |
 | `make apps` | Package macOS apps or Linux executables |
 | `make smoke` | Capture 28 frames, play the recorded runs of Trail and Vigil, measure lights and motion against known answers, verify the game and physics runs and cycle levels 100 times |
 | `make review` | Draw the camera paths of four programs, Vigil's Ruin at each quality, and Vigil's screens, and compare them with the stored frames |
 | `make shaders` | Check every shader for Vulkan and Metal. `make test` does it too where the [shader tools](docs/rendering.md#shaders) are installed |
+| `./scripts/budget.sh` | Play the whole of Vigil on this machine and say whether it keeps its [frame budget](docs/budget.md) |
 | `make bench` | Measure CPU physics, render extraction and offscreen graphics |
 | `blood run lab.main --release -- --verify` | Exercise four physics scenes without a GPU or a window |
 | `blood run lab.main --release -- --bench 1000` | Profile 1,000 awake dynamic bodies |
@@ -147,6 +148,8 @@ On Windows, use [scripts/windows.ps1](scripts/windows.ps1). The [desktop guide](
 | [vena/src/frame](vena/src/frame) | The passes of a frame, written once for Metal and Vulkan |
 | [vena/shaders](vena/shaders) | GLSL, the source of the shaders for Vulkan and Metal |
 | [tools/review](tools/review) | Compares captured frames and checks outlines |
+| [tools/editor](tools/editor) | The level editor as a program of its own |
+| [tools/inspect](tools/inspect) | Ranks the systems of a trace and compares two |
 | [src](src) | Model viewer, material demo and instancing benchmark |
 | [examples/lab](examples/lab) | Interactive physics stations and headless replays |
 | [examples/relay](examples/relay) | Complete arcade hover racer |
@@ -155,4 +158,4 @@ On Windows, use [scripts/windows.ps1](scripts/windows.ps1). The [desktop guide](
 | [assets/rigs](assets/rigs) | Sources of the three characters |
 | [games/starter](games/starter) | Small platform level used by the generator |
 
-Vena is early. Systems run serially, and the asset importer covers a glTF subset. The [roadmap](ROADMAP.md) lists what comes next.
+Vena is early. Levels load beside the game, but its systems run one after the other, and the asset importer covers a glTF subset. The [roadmap](ROADMAP.md) lists what comes next.

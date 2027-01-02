@@ -128,7 +128,7 @@ priv fn travel(mut w: vena.World, mut g: Game, _f: vena.Frame) {     // a .Fixed
 | Call | Use |
 |---|---|
 | `begin_load(path)` | Start. Another path replaces the load, the same path changes nothing |
-| `begin_load(path, nav)`, `take_nav(build)` | Build the [navigation mesh](navigation.md#the-floor) on the way, and take it once the level is open |
+| `begin_load(path, nav)`, `take_nav(build)` | Build the [navigation mesh](navigation.md#where-the-mesh-comes-from) on the way, and take it once the level is open |
 | `loading()` | How much is done, 0 to 1, or `None`. Show it, but don't let a system decide by it, because it depends on the machine |
 | `coming_scene()` | The new level once it is ready. Build meshes of your own from it here, a few per frame, before the swap |
 | `finish_load()` | Swap now if the level is ready. True when it did |
