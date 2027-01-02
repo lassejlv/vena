@@ -145,7 +145,7 @@ priv fn measure_frames<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Opt
         if !changed && (work-driver <= ask.slow || run.slow.len() >= 200) { continue }
         let m = GameMoment {
             frame: number, level, change: changed, work, driver, gpu: stage_usage(stage), entities: app.world.len(),
-            meshes: app.world.assets.mesh_count(), materials: app.world.assets.material_count(), memory: std.perf.rss_bytes() ?? 0,
+            meshes: app.world.assets.mesh_count(), materials: app.world.assets.material_count(), memory: memory_now(cfg) ?? 0,
         }
         if app.world.spans.on() {
             app.world.inspect_frame(stage.plan.stats)

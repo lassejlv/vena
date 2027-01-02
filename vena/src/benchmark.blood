@@ -7,6 +7,14 @@ pub struct Benchmark {
     warmup: u64 = 30,
     frames: u64 = 180,
     graphics: Graphics = Graphics {},
+    /// How much memory the process holds. Pass `.Some(std.perf.rss_bytes)`: a package that is
+    /// fetched from another repository may not ask that itself.
+    memory: Option<fn() -> Option<u64>> = .None,
+}
+
+priv fn memory_now(cfg: Benchmark) -> Option<u64> {
+    let .Some(ask) = cfg.memory else { return .None }
+    ask()
 }
 
 /// Milliseconds that 50, 95 and 99 of 100 frames stay within.

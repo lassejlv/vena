@@ -42,7 +42,7 @@ priv fn take_tour(cfg: Options) -> str needs { vena.Platform, std.sys.Fs, std.sy
     if !problem.is_empty() { std.sys.Stdio.eprintln("Vigil: $problem") }
     app.game.demo = true
     let t = Tour { games: std.num.max(cfg.games,1), minutes: cfg.minutes }
-    let size = vena.Benchmark { width: cfg.width, height: cfg.height, warmup: 120, graphics: vena.Graphics { keep_shadows: !cfg.all_shadows } }
+    let size = vena.Benchmark { width: cfg.width, height: cfg.height, warmup: 120, memory: .Some(std.perf.rss_bytes), graphics: vena.Graphics { keep_shadows: !cfg.all_shadows } }
     let run = vena.measure_game(mut app,vigil_rules,size,vena.MeasureGame { spans: cfg.spans, trace: if cfg.trace.is_empty() { 0 } else { 3600 } }) { a, input, n => (cfg.frames == 0 || n < cfg.frames) && tour_step(mut a,desk,mut t,mut input) }?
     let head = "Vigil, the autopilot's whole game, ${cfg.width} x ${cfg.height}, high quality\nShadows  ${if cfg.all_shadows { "every square drawn again in every frame" } else { "only squares that changed drawn again" }}\nGames    ${t.done}, ended in the ${app.game.flow.stage}\n"
     std.sys.Fs.write_atomic(cfg.tour,"$head${run.text()}")?

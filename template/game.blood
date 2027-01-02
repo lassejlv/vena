@@ -1,0 +1,134 @@
+namespace mygame
+
+// The level is a file. Edit it while the game runs and it reloads.
+pub const LEVEL: str = "first.level.json"
+pub const LEVELS: str = "assets/levels/mygame"
+
+pub struct Game {
+    player: vena.Entity,
+    /// What the player sees. It turns, and the body does not.
+    figure: vena.Entity,
+    walker: vena.Walker,
+    follow: vena.Follow = vena.Follow { distance: 6.0 },
+    actions: vena.Actions,
+    chime: vena.SoundId,
+    lamps: Vec<Lamp> = [],
+    /// Where a fall leads back to.
+    home: vena.Vec3,
+    progress: Progress = Progress {},
+    /// True in a tick that has something to save.
+    keep: bool = false,
+    revision: u64 = 0,
+    screens: Screens,
+}
+
+pub struct Lamp { id: str, entity: vena.Entity, lit: bool = false }
+
+/// Every version of the level has to pass this before it opens.
+pub fn level_rules(doc: vena.Scene) -> Option<vena.EngineError> {
+    if doc.find("start") is .None { return .Some(vena.EngineError { message: "start · id: the level needs an object named start" }) }
+    if !(doc.objects.any { o => o.role == "lamp" }) { return .Some(vena.EngineError { message: "lamp · role: expected at least one" }) }
+    .None
+}
+
+priv fn controls() -> vena.Actions {
+    let a = vena.Actions.new()
+    a.stick("move",left: [.Key(.A),.Key(.Left),.Pad(.LeftStickLeft)],right: [.Key(.D),.Key(.Right),.Pad(.LeftStickRight)],
+        down: [.Key(.S),.Key(.Down),.Pad(.LeftStickDown)],up: [.Key(.W),.Key(.Up),.Pad(.LeftStickUp)],group: "play")
+    a.stick("look",left: [.Motion(.MouseMoveLeft),.Pad(.RightStickLeft)],right: [.Motion(.MouseMoveRight),.Pad(.RightStickRight)],
+        down: [.Motion(.MouseMoveDown),.Pad(.RightStickDown)],up: [.Motion(.MouseMoveUp),.Pad(.RightStickUp)],group: "play")
+    a.button("jump",[.Key(.Space),.Pad(.South)],group: "play")
+    a.button("pause",[.Key(.Escape),.Pad(.Start)])
+    a
+}
+
+/// A sound made here: a struck bar that fades within a second.
+priv fn chime_sound() -> Vec<u8> {
+    vena.wav([std.f32.sin(i.to_f32()/48000.0*660.0*std.f32.TAU)*std.f32.exp(-i.to_f32()/9000.0)*0.5 for i in 0u64..48000])
+}
+
+pub fn open_game(path: str) -> vena.App<Game> needs { std.sys.Fs } fails { vena.EngineError } {
+    let w = vena.World.new()
+    w.load_scene(path,level_rules)?
+    let home = place(w,w.scene_entity("start"))
+    let player = w.spawn(vena.Transform { translation: home })
+    assert w.add_body(player,shape: .Capsule { radius: 0.35, half_length: 0.55 },motion: .Kinematic)
+    let paint = w.assets.add_material(vena.Material { color: vena.srgb(0xe8e4da), roughness: 0.6 })
+    let body = w.assets.add_mesh(vena.capsule(0.35,0.55))
+    let nose = w.assets.add_mesh(vena.sphere(0.1))
+    let figure = w.spawn_mesh(body,paint)
+    let _ = w.set_parent(figure,player)
+    let face = w.spawn_mesh(nose,paint,vena.at(0.0,0.6,-0.35))
+    let _ = w.set_parent(face,figure)
+    w.sun.shadow_distance = 40.0
+    w.blend_motion = true
+    let chime = w.audio.add(chime_sound(),3)
+    let app = vena.App.new(Game { player, figure, home, chime, walker: vena.Walker.new(), actions: controls(), screens: Screens.new() })
+    app.world = move w
+    app.add_system(.FixedUpdate,follow_level,"level")
+    app.add_system(.AfterPhysics,walk,"walk")
+    app.add_system(.AfterPhysics,light_lamps,"lamps")
+    app.add_system(.Update,view,"view")
+    app.add_system(.PostUpdate,draw,"draw")
+    app
+}
+
+pub fn place(w: vena.World, e: Option<vena.Entity>) -> vena.Vec3 {
+    if e is .Some(id) && w.transforms.get(id) is .Some(t) { t.translation } else { vena.Vec3 {} }
+}
+
+/// Look things up again after the level changed. A lamp that is lit stays lit.
+priv fn follow_level(mut w: vena.World, mut g: Game, _f: vena.Frame) {
+    if g.revision == w.scene_revision() { return }
+    g.revision = w.scene_revision()
+    g.lamps.clear()
+    let .Some(doc) = w.scene_doc() else { return }
+    for o in doc.objects {
+        if o.role == "lamp" && w.scene_entity(o.id) is .Some(entity) { g.lamps.push(Lamp { id: o.id.clone(), entity, lit: g.progress.lit.contains(o.id) }) }
+    }
+    for lamp in g.lamps { if lamp.lit { shine(mut w,lamp.entity) } }
+}
+
+priv fn shine(mut w: vena.World, lamp: vena.Entity) { w.set_light(lamp,vena.PointLight { light: vena.srgb(0xffb45e).mul(12.0), range: 9.0 }) }
+
+priv fn walk(mut w: vena.World, mut g: Game, f: vena.Frame) {
+    let dt = f.time.delta
+    let (held,moved) = (g.actions.stick_value(f.input,"look"),g.actions.stick_motion(f.input,"look"))
+    g.follow.look(-held.x*2.8*dt-moved.x*0.003,-held.y*2.0*dt-moved.y*0.003)
+    let stick = g.actions.stick_value(f.input,"move")
+    let direction = g.follow.heading(stick.x,stick.y)
+    let _ = w.walk(g.player,mut g.walker,vena.WalkIntent { direction, jump_pressed: g.actions.pressed(f.input,"jump"), jump_held: g.actions.down(f.input,"jump") },dt)
+    if place(w,.Some(g.player)).y < -6.0 { stand_at(mut w,mut g,g.home) }
+    let _ = w.transforms.edit(g.figure) { t =>
+        t.translation.y = g.walker.step_offset
+        if direction.length() > 0.1 { t.rotation = t.rotation.slerp(vena.Quat.y_rotation(std.f32.atan2(-direction.x,-direction.z)),(14.0*dt).min(1.0)) }
+    }
+    g.follow.tick(w,g.player,dt)
+    g.progress.seconds += dt.to_f64()
+}
+
+pub fn stand_at(mut w: vena.World, mut g: Game, at: vena.Vec3) {
+    let _ = w.transforms.edit(g.player) { t => t.translation = at }
+    g.walker = vena.Walker.new(g.walker.settings)
+    g.follow.snap()
+}
+
+priv fn light_lamps(mut w: vena.World, mut g: Game, _f: vena.Frame) {
+    let me = place(w,.Some(g.player))
+    for i in 0..g.lamps.len() {
+        let at = place(w,.Some(g.lamps[i].entity))
+        if g.lamps[i].lit || at.sub(me).length() > 1.8 { continue }
+        g.lamps[i].lit = true
+        g.home = me
+        g.progress.lit.push(g.lamps[i].id.clone())
+        g.keep = true
+        shine(mut w,g.lamps[i].entity)
+        let _ = w.audio.play(g.chime,at: .Some(at),near: 6.0,rate: 1.0+0.12*i.to_f32())
+    }
+}
+
+priv fn view(mut w: vena.World, mut g: Game, f: vena.Frame) {
+    let player = g.player
+    g.follow.update(mut w,player,f.time.delta,f.time.alpha)
+    w.audio.listener = w.camera.listener()
+}

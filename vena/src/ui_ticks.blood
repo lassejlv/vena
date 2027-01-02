@@ -1,0 +1,35 @@
+namespace vena
+
+/// Ticks for menus while World.hold keeps the fixed ones still: 60 a second at any
+/// frame rate, and a press reaches exactly one. Keep it in the game, call add once per
+/// frame between two frames, and then next until it has no more:
+///
+///     g.ticks.add(input,std.perf.now_ns())
+///     while g.ticks.next() is .Some(keys) { .. g.menu.tick(keys, ..) .. }
+pub struct MenuTicks { priv last: Option<u64> = .None, priv carry: u64 = 0, priv input: Input = Input {} }
+
+pub fn MenuTicks.new() -> MenuTicks { MenuTicks {} }
+
+priv const MENU_TICK_NS: u64 = 16666667
+
+pub fn MenuTicks.add(mut t: MenuTicks, input: Input, now: u64) {
+    let passed = if t.last is .Some(last) && now > last { now-last } else { 0 }
+    // After a pause of the whole program it goes on from here.
+    t.carry = std.num.min(t.carry+passed,6*MENU_TICK_NS)
+    t.last = .Some(now)
+    t.input.accumulate(input)
+}
+
+pub fn MenuTicks.next(mut t: MenuTicks) -> Option<Input> {
+    if t.carry < MENU_TICK_NS { return .None }
+    t.carry -= MENU_TICK_NS
+    let input = t.input
+    t.input.clear_edges()
+    .Some(input)
+}
+
+/// Forget what was pressed. Call it instead of next while the game is played.
+pub fn MenuTicks.skip(mut t: MenuTicks) {
+    t.carry = 0
+    t.input.clear_edges()
+}

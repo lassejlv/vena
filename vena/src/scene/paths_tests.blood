@@ -42,3 +42,13 @@ test "a level's maps and models are looked for beside it, behind any slash the s
     assert level_folder("levels/yard.level.json") == "levels" && level_folder("yard.level.json") == ""
     if std.os.target() is .Windows { assert level_folder("C:\\levels\\yard.level.json") == "C:\\levels" }
 }
+
+test "a package that is started from its own folder is still a package" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/assets")?
+        std.sys.Fs.write_atomic("/app/assets/a.level.json","one")?
+        std.sys.Fs.write_atomic("/app/assets/b.level.json","one")?
+        assert same_file("/app/assets/a.level.json","/app/./assets/../assets/a.level.json")
+        assert !same_file("/app/assets/a.level.json","/app/assets/b.level.json")
+    }
+}

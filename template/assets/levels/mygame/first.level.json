@@ -1,0 +1,27 @@
+{
+  "version": 2, "id": "first", "name": "First level",
+  "meshes": [
+    {"id": "floor", "primitive": "box", "size": {"x": 10, "y": 0.5, "z": 10}, "bevel": 0.06},
+    {"id": "step", "primitive": "box", "size": {"x": 3, "y": 0.5, "z": 3}, "bevel": 0.06},
+    {"id": "ledge", "primitive": "box", "size": {"x": 4, "y": 0.5, "z": 4}, "bevel": 0.06},
+    {"id": "bridge", "primitive": "box", "size": {"x": 7, "y": 0.4, "z": 2}, "bevel": 0.06},
+    {"id": "tower", "primitive": "box", "size": {"x": 4, "y": 1.0, "z": 4}, "bevel": 0.06},
+    {"id": "post", "primitive": "cylinder", "radius": 0.18, "height": 1.2, "bevel": 0.04}
+  ],
+  "materials": [
+    {"id": "stone", "color": "#7d7f86", "roughness": 0.85},
+    {"id": "wood", "color": "#8a6240", "roughness": 0.7},
+    {"id": "brass", "color": "#b98a3c", "metallic": 0.9, "roughness": 0.35}
+  ],
+  "objects": [
+    {"id": "start", "position": {"x": 0, "y": 0.95, "z": 1.5}},
+    {"id": "floor", "position": {"x": 0, "y": -0.25, "z": -2}, "mesh": "floor", "material": "stone", "body": {"half": {"x": 5.0, "y": 0.25, "z": 5.0}}},
+    {"id": "step", "position": {"x": 0, "y": 0.35, "z": -8.2}, "mesh": "step", "material": "stone", "body": {"half": {"x": 1.5, "y": 0.25, "z": 1.5}}},
+    {"id": "ledge", "position": {"x": 4, "y": 0.9, "z": -12}, "mesh": "ledge", "material": "stone", "body": {"half": {"x": 2.0, "y": 0.25, "z": 2.0}}},
+    {"id": "bridge", "position": {"x": -1, "y": 0.9, "z": -16.5}, "mesh": "bridge", "material": "wood", "body": {"half": {"x": 3.5, "y": 0.2, "z": 1.0}}},
+    {"id": "tower", "position": {"x": -7, "y": 0.75, "z": -16.5}, "mesh": "tower", "material": "stone", "body": {"half": {"x": 2.0, "y": 0.5, "z": 2.0}}},
+    {"id": "lamp-1", "role": "lamp", "position": {"x": -3.2, "y": 0.6, "z": -4}, "mesh": "post", "material": "brass", "body": {"half": {"x": 0.18, "y": 0.6, "z": 0.18}}},
+    {"id": "lamp-2", "role": "lamp", "position": {"x": 5.2, "y": 1.75, "z": -13.2}, "mesh": "post", "material": "brass", "body": {"half": {"x": 0.18, "y": 0.6, "z": 0.18}}},
+    {"id": "lamp-3", "role": "lamp", "position": {"x": -8, "y": 1.85, "z": -17.5}, "mesh": "post", "material": "brass", "body": {"half": {"x": 0.18, "y": 0.6, "z": 0.18}}}
+  ]
+}

@@ -169,3 +169,11 @@ pub fn Settings.load(mut s: Settings, text: str) -> Vec<str> fails { EngineError
     s = next
     skipped
 }
+
+/// Pass the volumes and the quality on to a running game. Subtitles, text size and
+/// shake stay with the game, which knows its own.
+pub fn Settings.apply(s: Settings, mut w: World) {
+    w.audio.volume = s.volume.to_f32()/100.0
+    w.audio.buses = BusVolumes { effects: s.level(.Effects), voice: s.level(.Voice), music: s.level(.Music), interface: s.level(.Interface) }
+    w.quality = s.quality
+}
