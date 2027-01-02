@@ -4,10 +4,10 @@ Every push runs the tests, draws the games and builds the packages on all three 
 
 | Job | Runs | Drawn by |
 |---|---|---|
-| macos | Apple's compiler on every Metal shader, tests, `make smoke`, `make review`, app bundles, one start from a bundle, and [Vigil's package](../../docs/release.md) as a player gets it, in a window | Metal on a virtual Apple GPU |
-| windows | Tests, `scripts/windows.ps1`, the camera paths at high quality | Mesa's software Vulkan |
+| macos | Apple's compiler on every Metal shader, tests, `make smoke` with a game outside the repository, `make review`, app bundles, one start from a bundle, and [Vigil's package](../../docs/release.md) as a player gets it, in a window | Metal on a virtual Apple GPU |
+| windows | Tests, `scripts/windows.ps1`, the camera paths at high quality, and a game outside the repository, made from `template/`, packed and started | Mesa's software Vulkan |
 | linux | Shader check, tests, tests with address checks | nothing |
-| linux-frames | `make smoke`, `make review` | Mesa's software Vulkan |
+| linux-frames | `make smoke` with a game outside the repository, `make review` | Mesa's software Vulkan |
 | linux-package | The programs for glibc 2.31, and Vigil's packages for Windows and Linux. Started in a clean Debian 12 container without network. Then Vigil in a window that changes size and screen, sleeps and loses its sound | Mesa's software Vulkan |
 | windows-package | Vigil's package from the job before, without developer tools, in a window | Mesa's software Vulkan |
 

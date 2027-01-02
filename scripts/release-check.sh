@@ -47,7 +47,7 @@ if grep -F 'built from source' "$work/version"; then echo "The package does not 
 for chapter in ruin cistern crown; do
     run --chapter "$chapter" --demo --record "$(if [ "$(uname -s)" = Linux ]; then echo /home/player; else echo "$work/home"; fi)/$chapter.replay" | tee "$work/run"
     grep -Eq 'Phase\.(Won|Playing) / [1-9][0-9]* checkpoints' "$work/run"
-    rm "$work/home/$chapter.replay"
+    rm -f "$work/home/$chapter.replay"
 done
 run --status
 left=$(find "$work/home" -mindepth 1)
