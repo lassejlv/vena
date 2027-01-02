@@ -44,6 +44,7 @@ shaders:
 check:
 	@if command -v glslc >/dev/null && command -v spirv-cross >/dev/null && command -v spirv-val >/dev/null; then ./scripts/shaders.sh --check; \
 	else echo 'Shaders NOT checked: install glslc, spirv-tools and spirv-cross, then run make shaders'; fi
+	python3 scripts/api.py
 	blood check --offline
 	blood lint vena
 	blood lint gallery
@@ -57,6 +58,7 @@ check:
 	blood lint review
 	blood lint inspect
 	blood lint editor
+	blood lint formats
 
 # Some tests play a whole game, and a busy machine may take its time.
 test: check

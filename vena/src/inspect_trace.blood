@@ -161,7 +161,7 @@ pub fn SpanTrace.read(text: str) -> SpanTrace fails { EngineError } {
     let file = std.json.decode<TraceFile>(text) catch { e => fail EngineError { message: "Not a trace: $e" } }
     let t = SpanTrace {}
     let .Some(format) = file.otherData.get_view("format") else { fail EngineError { message: "Not a trace of Vena" } }
-    if format != "vena-trace 1" { fail EngineError { message: "This trace was written by another version" } }
+    if format != "vena-trace 1" { fail EngineError { message: "The trace has the format $format, and this version reads vena-trace 1" } }
     file.otherData.for_each { key, value => if key != "format" { t.about.push((key.clone(),value.clone())) } }
     let ids: Map<str,u32> = Map.new()
     for l in file.traceEvents {

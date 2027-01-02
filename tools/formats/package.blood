@@ -1,0 +1,7 @@
+Package {
+    name: "formats"
+    version: "0.1.0"
+    entry: "formats.main"
+    caps: [.Stdio, .Fs, .Env]
+    deps: [Dep { name: "vena", allow_ffi: true }]
+}

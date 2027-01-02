@@ -1,0 +1,11 @@
+vena-settings 1
+volume = 85
+volume.effects = 100
+volume.voice = 100
+volume.music = 35
+volume.interface = 100
+subtitles = on
+captions = off
+text = 125
+quality = medium
+shake = 50

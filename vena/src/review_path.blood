@@ -82,7 +82,7 @@ priv fn path_name(line: u64, text: str) -> str fails { EngineError } {
 pub fn CameraPath.decode(text: str) -> CameraPath fails { EngineError } {
     let p = CameraPath {}
     let lines = [line.trim() for line in std.text.lines(text)]
-    if lines.is_empty() || lines[0] != "vena-path 1" { fail EngineError { message: "camera path: the first line has to be \"vena-path 1\"" } }
+    if lines.is_empty() || lines[0] != "vena-path 1" { fail EngineError { message: "camera path: the first line has to be \"vena-path 1\", the format this version reads" } }
     for i in 1..lines.len() {
         let line = i+1
         let words = std.text.split_whitespace(lines[i])

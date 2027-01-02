@@ -64,10 +64,10 @@ priv fn make_scene_mesh(m: SceneMesh) -> Mesh {
 
 priv fn make_parts(bytes: [u8], id: str, names: SceneNames) -> Prefab fails { EngineError } {
     let text = std.text.from_utf8_slice(bytes) catch { std.Malformed {..} => fail scene_error(id,"path","expected UTF-8 prefab") }
+    let header = std.json.decode<FileVersion>(text) catch { e => fail file_problem(id,e) }
+    if header.version != 1 { fail version_problem(id,header.version,1) }
     let parts = std.json.decode<PartFile>(text) catch { e => fail file_problem(id,e) }
-    if parts.version != 1 || parts.parts.is_empty() || parts.parts.len()>4096 {
-        fail scene_error(id,"parts","expected version 1 and 1 to 4096 mesh parts")
-    }
+    if parts.parts.is_empty() || parts.parts.len()>4096 { fail scene_error(id,"parts","expected 1 to 4096 mesh parts") }
     let model = Prefab {nodes:[],groups:[],skeletons:[],clips:[]}
     for i in 0..parts.parts.len() {
         let part: view ScenePart = parts.parts[i]

@@ -137,7 +137,7 @@ pub fn Settings.load(mut s: Settings, text: str) -> Vec<str> fails { EngineError
         let row = raw.trim()
         if row.is_empty() || row.starts_with("#") { continue }
         if !started {
-            if row != SETTINGS_HEADER { fail bad_setting(line,"expected $SETTINGS_HEADER") }
+            if row != SETTINGS_HEADER { fail bad_setting(line,header_problem(row,SETTINGS_HEADER)) }
             started = true
             continue
         }
