@@ -99,6 +99,28 @@ Set it from a system on any tick. It works in `vena.run` and `vena.run_live` and
 
 A game with its own renderer uses `Canvas.capture` on macOS and lets go itself when `input.focused` turns false. See [Trail](../examples/trail/src/game.blood) for free look with a setting that goes back to dragging.
 
+## Text
+
+A `Key` is a place on the keyboard, the same on every layout, and that is what a game is played with. Names and other words need the letters that the person's own keyboard writes, with æ, ø and å and the accents that take two keys. Ask for them while a field is open:
+
+```blood
+world.typing.wanted = game.naming
+if game.naming {
+    game.name.push(world.typing.text)                  // since the last frame, without line breaks
+    let command = input.down(vena.shortcut_key())      // Command on a Mac, Control elsewhere
+    if command && input.just_pressed(.C) { world.copy_text(game.name) }
+    if command && input.just_pressed(.V) { world.paste_text() }
+    if world.typing.pasted is .Some(text) { game.name.push(text) }   // one frame after paste_text
+}
+```
+
+- Do this in `.Update` or between two frames, not in a fixed tick. Text is not part of `Input`, so a recording does not hold it.
+- Keys arrive as well. A game leaves its controls alone while a field is open, and reads Return, Backspace, Delete and the arrows from `Input`. The inspector's keys, F, Tab and the level keys wait by themselves.
+- On a Mac, keys pressed with Command reach the game only while it asks for text, or always with `command_keys: true` in `vena.Window`. Command Q and W close the window.
+- The list of words that some languages write with stands in a corner of the window, because the window does not know where the field is.
+
+`vena --check-typing` tries all of it in a small window. Only `vena.run` and the other `run` functions have text, not `vena.open_canvas`.
+
 ## Rebind
 
 Wait for the next control with `input.capture()`, then bind it. The capture reports keys, mouse buttons and controller buttons, never mouse movement.

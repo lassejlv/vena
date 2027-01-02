@@ -22,6 +22,13 @@ Package {
             "NSProcessInfo", "SDL_GetGPUDeviceProperties", "SDL_GetStringProperty", "operatingSystemVersionString", "processInfo",
             // Levels beside the game: how many threads may decode
             "SDL_GetNumLogicalCPUCores", "activeProcessorCount",
+            // Text from the keyboard, and the clipboard
+            "NSPasteboard", "clearContents", "generalPasteboard", "setString:forType:", "stringForType:",
+            "NSArray", "NSTextView", "NSUserDefaults", "addSubview:", "arrayWithObject:", "hasMarkedText", "initWithFrame:", "interpretKeyEvents:",
+            "makeFirstResponder:", "registerDefaults:", "setAutomaticDashSubstitutionEnabled:", "setAutomaticQuoteSubstitutionEnabled:",
+            "setAutomaticSpellingCorrectionEnabled:", "setAutomaticTextReplacementEnabled:", "setString:", "standardUserDefaults", "string",
+            "CGEventCreateKeyboardEvent", "CGEventSetFlags", "eventWithCGEvent:",
+            "SDL_GetClipboardText", "SDL_SetClipboardText", "SDL_StartTextInput", "SDL_StopTextInput",
             // Quit from the Dock
             "NSAppleEventManager", "setEventHandler:andSelector:forEventClass:andEventID:", "sharedAppleEventManager",
             // Sound: the Mac's output and streamed files
@@ -68,7 +75,7 @@ Package {
             "contentView", "contents", "controllers", "count", "dataUsingEncoding:",
             "dataWithBytes:length:", "dateWithTimeIntervalSinceNow:", "deltaX", "deltaY",
             "depthAttachment", "distantPast", "down", "dpad", "drain",
-            "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:",
+            "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:", "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:",
             "drawPrimitives:vertexStart:vertexCount:",
             "drawPrimitives:vertexStart:vertexCount:instanceCount:", "endEncoding", "error",
             "extendedGamepad", "finishLaunching", "generateMipmapsForTexture:",

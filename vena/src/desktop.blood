@@ -14,7 +14,7 @@ priv fn run_host<G: std.Storable>(mut app: App<G>, options: Window, between: (mu
 }
 
 /// A playback reads the recording, so whoever watches it keeps their pointer.
-priv fn wants_pointer<G>(app: App<G>) -> bool { app.world.capture_pointer && !app.tape.playing }
+priv fn wants_pointer<G>(app: App<G>) -> bool { app.world.capture_pointer && !app.tape.playing && !inspect_points(app.world) }
 
 priv fn hides_pointer<G>(app: App<G>) -> bool { app.world.hide_pointer && !app.tape.playing }
 
@@ -25,7 +25,7 @@ pub fn snapshot(mut w: World, width: u64, height: u64, graphics: Graphics = Grap
 }
 
 pub fn benchmark<G: std.Storable>(mut app: App<G>, cfg: Benchmark) -> Timing needs { Platform } fails { EngineError } {
-    measure(mut app,cfg,false) { _w, _i, _done => () }?
+    measure(mut app,cfg,false,false) { _w, _i, _done => () }?
 }
 
 pub fn asset_path(path: str) -> str needs { Platform, std.sys.Fs } {

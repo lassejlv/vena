@@ -40,7 +40,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
 }
 ```
 
-See [desktop setup](desktop.md) for the platform libraries and build tools. The workspace package needs `Dep { name: "vena", allow_ffi: true }`. The generated game already includes it. Only the application entry point supplies `vena.Platform`. Game systems themselves have no host service requirement. Load files before calling `vena.run` if startup code needs filesystem access. For a level that reloads while you play, use `vena.run_live` and see [levels](levels.md).
+See [desktop setup](desktop.md) for the platform libraries and build tools. The workspace package needs `Dep { name: "vena", allow_ffi: true }`. The generated game already includes it. Only the application entry point supplies `vena.Platform`. Game systems themselves have no host service requirement. Load files before calling `vena.run` if startup code needs filesystem access. For a level that reloads while you play, use `vena.run_live` and see [levels](levels.md). For one that loads without a pause, and for saves, use `vena.run_game`.
+
+Build the level itself in the [editor](editor.md), by hand and with the game beside it. To see where a frame's time goes and what an object is made of, press the key left of 1 in the running game. See [performance](performance.md#look-inside-a-running-game).
 
 ## Schedule
 
@@ -57,6 +59,14 @@ Register systems individually or group them in a plugin, a function taking `mut 
 | `.PostUpdate` | Once per frame | Draw HUD and finalize presentation |
 
 The default tick is 1/60 s. Set `app.fixed_dt = 1.0/120.0` for a faster simulation. The scheduler clamps large wall-clock deltas to 250 ms, runs up to `app.max_steps` ticks and counts remaining discarded whole ticks in `dropped_ticks`. Between ticks, bodies are drawn where the last tick left them. Set `world.blend_motion = true` to draw every moving body, and what is attached to it, between its last two ticks instead. It only changes the picture: transforms and physics stay on the tick. Pass `frame.time.alpha` to the follow camera at the same time, as [Trail](../examples/trail/src/look.blood) does. Relay blends its ship by hand in its [chase camera](../examples/relay/src/view.blood), so it leaves this off.
+
+A system can say what it touches. `App.side_by_side` then lists which systems could run at the same time, and after `App.check_access` every write that nobody declared is in `App.access_problems`, which a test can look at:
+
+```blood
+app.add_system(.Update, sway, "sway", .Some(vena.Touches { reads: [.Places], writes: [.View, .Game] }))
+```
+
+Systems still run one after the other. What runs beside them is [loading, saving](levels.md#load-a-level-while-the-game-runs) and the sound. [Why](performance.md#what-runs-on-other-threads).
 
 For tests, call `app.step(seconds, input)`. To record a run and play it back at any frame rate, see [replays](replay.md). The renderer is independent. A call to `world.propagate()` refreshes world matrices outside the renderer. A system can request a clean exit by setting `world.exit_requested = true`. To reserve F and Tab for gameplay or handle Escape yourself, set `debug_keys: false` or `exit_on_escape: false` in `vena.Window`.
 
@@ -89,7 +99,7 @@ For typed notifications put `vena.Events<T>` and one `vena.Reader` per consumer 
 
 ## Input and physics
 
-`frame.input.down`, `just_pressed` and `just_released` support letters, numbers, arrows, punctuation, Space, Shift, Control, Alt, Return, Tab, Backspace and mouse buttons. `frame.input.pad` is the controller. Name your actions with `vena.Actions` to give each one keys, mouse and controller buttons that a player can rebind. See [input](input.md). The fixed loop carries edges across frames with zero ticks and consumes them once on catch-up. `x` and `y` are normalized with a top-left origin. `dx`, `dy`, `scroll`, `focused` and `aspect` support camera and UI behavior. In tests, construct `vena.Input.new()`, call `set`, then `clear_edges` between frames.
+`frame.input.down`, `just_pressed` and `just_released` support letters, numbers, arrows, punctuation, Space, Shift, Control, Alt, Command, Return, Tab, Backspace, Delete and mouse buttons. `frame.input.pad` is the controller. Name your actions with `vena.Actions` to give each one keys, mouse and controller buttons that a player can rebind. See [input](input.md), also for [text](input.md#text) that a person types. The fixed loop carries edges across frames with zero ticks and consumes them once on catch-up. `x` and `y` are normalized with a top-left origin. `dx`, `dy`, `scroll`, `focused` and `aspect` support camera and UI behavior. In tests, construct `vena.Input.new()`, call `set`, then `clear_edges` between frames.
 
 ```blood
 let player = world.spawn(vena.at(0.0, 2.0, 0.0))
@@ -154,6 +164,7 @@ Nothing here is on until a game asks for it. [Vigil](../examples/vigil/src) uses
 | Want | Set | Guide |
 |---|---|---|
 | What a frame may cost | `world.quality` | [Quality](rendering.md#quality) |
+| Simpler meshes far away, and nothing for the smallest objects | `world.detail` | [Small in the picture](performance.md#save-on-what-is-small-in-the-picture) |
 | Sun shadows that follow the camera | `world.sun.shadow_distance` | [Lamps and shadows](rendering.md#lamps-and-shadows) |
 | A lamp that casts shadows | `PointLight.shadows`, and `priority` when lamps compete | [Lamps and shadows](rendering.md#lamps-and-shadows) |
 | Reflections, and rooms with light of their own | `environment.reflections`, `areas` in the level | [Light from all sides](rendering.md#light-from-all-sides) |

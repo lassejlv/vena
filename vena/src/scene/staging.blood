@@ -164,6 +164,10 @@ priv fn prepare_bank(doc: Scene, names: SceneNames, files: SourceSet, mut ready:
     let slots: Map<str,u64> = Map.new()
     let models = SceneModels {}
     for m in doc.meshes { let _ = store.add_mesh(make_scene_mesh(m)) }
+    for i in 0..doc.meshes.len() {
+        if doc.meshes[i].simpler.is_empty() { continue }
+        store.set_simpler(MeshId {index:i},[SimplerMesh {mesh:MeshId {index:names.meshes.get(s.mesh) ?? 0},below:s.below} for s in doc.meshes[i].simpler])
+    }
     for m in doc.materials {
         let color = scene_color(m)?
         let material = Material {color,roughness:m.roughness,metallic:m.metallic,emission:color.mul(m.emission)}
@@ -244,6 +248,8 @@ priv fn mapped_meshes(doc: Scene, names: SceneNames, store: Assets, models: Scen
             for part in group { if store.materials[part.material.index].normal_texture is .Some(_) { mapped[part.mesh.index] = true } }
         }
     }
+    // A simpler mesh is drawn with the material of the one it stands in for.
+    for s in store.simpler { if mapped[s.mesh.index] { for l in s.levels { mapped[l.mesh.index] = true } } }
     mapped
 }
 

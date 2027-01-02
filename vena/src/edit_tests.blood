@@ -1,0 +1,665 @@
+namespace vena
+
+priv const RUIN: str = "examples/vigil/assets/levels/vigil/ruin.level.json"
+priv fn repo_file(path: str) -> str needs { std.sys.Fs } { if std.sys.Fs.exists(path) ?? false { path.clone() } else { "../$path" } }
+
+/// The editor without a window. Frames are a sixtieth of a second.
+priv struct Bench { ed: Editor, w: World, input: Input, clipboard: str = "", host: HostText = HostText {} }
+priv fn bench(path: str, recovery: str = "") -> Bench needs { std.sys.Fs } fails { EngineError } {
+    let b = Bench {ed:Editor.open(path,recovery)?,w:World.new(),input:Input {aspect:1.6}}
+    // The same keys on every system. Command has a test of its own.
+    b.ed.ui.command = .Control
+    b.turn(1)
+    b
+}
+priv fn Bench.turn(mut b: Bench, frames: u64) needs { std.sys.Fs } {
+    for _i in 0..frames {
+        b.host.on = b.w.typing.wanted
+        give_text(mut b.w,mut b.host)
+        b.ed.frame(mut b.w,b.input,1.0/60.0,any_scene)
+        if std.mem.replace(mut b.w.typing.copied,.None) is .Some(text) { b.clipboard = text }
+        if std.mem.replace(mut b.w.typing.asked,false) { b.host.arrived = .Some(b.clipboard.clone()) }
+        b.w.propagate()
+        b.input.clear_edges()
+    }
+}
+priv fn Bench.at(mut b: Bench, x: f32, y: f32) {
+    b.input.dx += x-b.input.x*1440.0
+    b.input.dy += y-b.input.y*900.0
+    b.input.x = x/1440.0
+    b.input.y = y/900.0
+}
+priv fn Bench.press(mut b: Bench) needs { std.sys.Fs } {
+    b.turn(1)
+    b.input.set(.MouseLeft,true)
+    b.turn(1)
+    b.input.set(.MouseLeft,false)
+    b.turn(2)
+}
+/// Where something was drawn, by its name.
+priv fn ui_spot(ui: EditUi, name: str) -> Option<Vec4> {
+    for (n,r) in ui.spots { if n == name { return .Some(r) } }
+    .None
+}
+
+/// Click something by its name.
+priv fn Bench.click(mut b: Bench, name: str) -> bool needs { std.sys.Fs } {
+    b.turn(1)
+    let .Some(r) = ui_spot(b.ed.ui,name) else { return false }
+    b.at(r.x+r.z*0.5,r.y+r.w*0.5)
+    b.press()
+    true
+}
+priv fn Bench.key(mut b: Bench, k: Key, with: [Key] = []) needs { std.sys.Fs } {
+    for m in with { b.input.set(m,true) }
+    b.input.set(k,true)
+    b.turn(1)
+    b.input.set(k,false)
+    for m in with { b.input.set(m,false) }
+    b.turn(1)
+}
+/// Type into a field by its name and press Enter.
+priv fn Bench.fill(mut b: Bench, name: str, text: str) -> bool needs { std.sys.Fs } {
+    if !b.click(name) { return false }
+    b.types(text)
+    b.key(.Return)
+    true
+}
+/// Type letters the way a window passes them on, one in each frame.
+priv fn Bench.types(mut b: Bench, text: str) needs { std.sys.Fs } {
+    b.turn(1)
+    for c in text.chars() {
+        let one = ""
+        std.text.push_char(mut one,std.text.Char(c))
+        host_typed(mut b.host,one)
+        b.turn(1)
+    }
+}
+/// Where a point of the level is on the canvas.
+priv fn Bench.spot(b: Bench, p: Vec3) -> Vec3 { screen_point(edit_gizmos(b.ed,b.w,1.6),p) ?? Vec3 {} }
+priv fn Bench.drag(mut b: Bench, from: Vec3, to: Vec3, steps: u64 = 12) needs { std.sys.Fs } {
+    b.at(from.x,from.y)
+    b.turn(1)
+    b.input.set(.MouseLeft,true)
+    b.turn(1)
+    for i in 1..=steps {
+        let p = from.lerp(to,i.to_f32()/steps.to_f32())
+        b.at(p.x,p.y)
+        b.turn(1)
+    }
+    b.input.set(.MouseLeft,false)
+    b.turn(2)
+}
+priv fn Bench.object(b: Bench, id: str) -> SceneObject { if b.ed.session.doc.find(id) is .Some(i) { b.ed.session.doc.objects[i].clone() } else { SceneObject {id:""} } }
+/// Every pose in the world, to compare it with the level it should show.
+priv fn poses(w: World) -> Vec<(str,Vec3,Vec3)> {
+    let out: Vec<(str,Vec3,Vec3)> = []
+    let .Some(doc) = w.scene_doc() else { return out }
+    for o in doc.objects {
+        if w.scene_entity(o.id) is .Some(e) && w.global(e) is .Some(m) { out.push((o.id.clone(),m.w.xyz(),m.point(v3(1.0,2.0,3.0)))) }
+    }
+    out
+}
+
+priv fn random_edit(mut b: Bench, mut r: std.Tape, n: u64) needs { std.sys.Fs } {
+    let doc: view Scene = b.ed.session.doc
+    let count = doc.objects.len()
+    let id = doc.objects[r.pick(count)].id.clone()
+    let other = doc.objects[r.pick(count)].id.clone()
+    let mesh = doc.meshes[r.pick(doc.meshes.len())].id.clone()
+    let paint = doc.materials[r.pick(doc.materials.len())].id.clone()
+    let picked = [id.clone(),other.clone()]
+    b.ed.asset = .None
+    b.ed.session.view.picked = if r.pick(3) == 0 { [id.clone()] } else { picked.to_vec() }
+    let any = (r.pick(2001).to_f32()-1000.0)*0.0037
+    match r.pick(20) {
+        0 | 1 => edit_set(mut b.ed,mut b.w,EditRef {section:"objects",id,path:"position.x"},"$any",1.6),
+        2 => edit_set(mut b.ed,mut b.w,EditRef {section:"objects",id,path:"degrees.y"},"${any*40.0}",1.6),
+        3 => edit_set(mut b.ed,mut b.w,EditRef {section:"objects",id,path:"scale.z"},"$any",1.6),
+        4 => edit_set(mut b.ed,mut b.w,EditRef {section:"objects",id,path:"id"},"renamed-$n",1.6),
+        5 => edit_set(mut b.ed,mut b.w,EditRef {section:"objects",id,path:"parent"},other,1.6),
+        6 => edit_set(mut b.ed,mut b.w,EditRef {section:"objects",id,path:"mesh"},mesh,1.6),
+        7 => edit_set(mut b.ed,mut b.w,EditRef {section:"objects",id,path:"material"},paint,1.6),
+        8 => edit_set(mut b.ed,mut b.w,EditRef {section:"objects",id,path:"body.friction"},"$any",1.6),
+        9 => edit_do(mut b.ed,mut b.w,"copy"),
+        10 => edit_do(mut b.ed,mut b.w,"remove"),
+        11 => edit_do(mut b.ed,mut b.w,"hide"),
+        12 => edit_do(mut b.ed,mut b.w,if r.pick(4) == 0 { "lock" } else { "part.add.lamp" }),
+        13 => edit_do(mut b.ed,mut b.w,if r.pick(2) == 0 { "part.add.travel" } else { "part.add.hinge" }),
+        14 => edit_do(mut b.ed,mut b.w,if r.pick(2) == 0 { "part.del.body" } else { "part.add.body" }),
+        15 => edit_add(mut b.ed,mut b.w,"mesh/$mesh",1.6),
+        16 => edit_set(mut b.ed,mut b.w,EditRef {section:"settings",id:doc.settings[r.pick(doc.settings.len())].key.clone(),path:"value"},"$any",1.6),
+        17 => if r.pick(4) == 0 { edit_set(mut b.ed,mut b.w,EditRef {section:"materials",id:paint,path:if r.pick(2) == 0 { "roughness" } else { "id" }},"0.3$n",1.6) }
+            else { edit_set(mut b.ed,mut b.w,EditRef {section:"objects",id,path:"role"},"role-$n",1.6) },
+        _ => {
+            // A long drag, which is one step however often it moves.
+            b.ed.session.grab()
+            for i in 1u64..6 {
+                let m = EditMotion {by:v3(any*i.to_f32(),0.1,any),pivot:v3(1.0,0.0,any),turn:Quat.y_rotation(any*i.to_f32()),scale:splat(1.0+0.1*i.to_f32())}
+                let ids = edit_picked(b.ed)
+                let _ = try b.ed.session.hold() { level => edit_move(mut level,ids,m) }
+                let _ = edit_show(mut b.ed,mut b.w,false)
+            }
+            let _ = b.ed.session.release("Drag")
+        },
+    }
+}
+
+test "500 random edits of Vigil's ruin are undone to the exact file, and done again" {
+    provide { std.sys.SystemFs } {
+        let path = repo_file(RUIN)
+        let text = std.sys.Fs.read_text(path)?
+        let b = bench(path)?
+        let before = poses(b.w)
+        // What is picked and snapped to is the box that is drawn, also after the editor added things of its own.
+        b.ed.shown = 0
+        b.turn(1)
+        let row = b.ed.session.doc.find("column-1") ?? 0
+        assert b.ed.stage.boxes[row].hi.sub(b.ed.stage.boxes[row].lo).sub(v3(1.1,2.7,1.1)).length() < 0.02
+        let boxes = [(a.lo,a.hi) for a in b.ed.stage.boxes]
+        let r = std.tape.fresh(20270101)
+        let tries: u64 = 0
+        while b.ed.session.done < 500 && tries < 3000 {
+            tries += 1
+            let done = b.ed.session.done
+            let was = b.ed.session.doc.clone()
+            random_edit(mut b,mut r,tries)
+            // One edit is one step or none. None means nothing at all happened.
+            assert b.ed.session.done == done || b.ed.session.done == done+1
+            if b.ed.session.done == done { assert b.ed.session.doc == was }
+            if tries%50 == 0 { assert (try b.ed.session.doc.validate()) is .Ok(_) }
+        }
+        assert b.ed.session.done == 500
+        assert tries > 510
+        let last = b.ed.session.doc.clone()
+        let changed = b.ed.session.encode()?
+        assert changed != text && Scene.decode(changed)? == last
+        assert b.w.scene_doc() is .Some(shown) && shown == last
+        let after = poses(b.w)
+
+        while b.ed.session.undo() is .Some(_) { let _ = edit_show(mut b.ed,mut b.w,false) }
+        assert b.ed.session.encode()? == text && !b.ed.session.dirty()
+        assert poses(b.w) == before
+        assert [(a.lo,a.hi) for a in b.ed.stage.boxes] == boxes
+
+        while b.ed.session.redo() is .Some(_) { let _ = edit_show(mut b.ed,mut b.w,false) }
+        assert b.ed.session.doc == last && b.ed.session.encode()? == changed
+        assert poses(b.w) == after
+        for _i in 0..500 { let _ = b.ed.session.undo() }
+        assert b.ed.session.encode()? == text
+    }
+}
+// The editor as a person uses it: with a pointer and keys, on things by their place on screen.
+
+test "a level is built from nothing with the pointer and the keys, saved and opened again" {
+    provide { std.sys.MemFs } {
+        let b = bench("levels/isle.level.json")?
+        assert b.ed.session.doc.objects.is_empty() && !std.sys.Fs.exists("levels/isle.level.json")?
+        // A floor: a box with a typed size.
+        assert b.click("add") && b.click("option/shape/box")
+        assert b.ed.session.view.picked == ["box"]
+        assert b.fill("objects/box/id","floor") && b.fill("objects/floor/scale.x","8") && b.fill("objects/floor/scale.z","8")
+        let floor = b.object("floor")
+        assert floor.scale == .Some(v3(8.0,1.0,8.0))
+        // The collider goes along, whether the size is typed or pulled.
+        assert b.object("floor").body is .Some(body) && body.half == v3(4.0,0.5,4.0)
+        // A ball with a role, on top of what the middle of the view shows.
+        b.key(.A)
+        assert b.click("option/shape/sphere")
+        assert b.object("sphere").position.y == 1.5
+        assert b.click("objects/sphere/role")
+        b.types("spawn")
+        b.key(.Return)
+        assert b.object("sphere").role == "spawn"
+        b.key(.S,[.Control])
+        assert !b.ed.session.dirty() && std.sys.Fs.exists("levels/isle.level.json")?
+        let saved = Scene.load("levels/isle.level.json")?
+        assert saved == b.ed.session.doc && saved.objects.len() == 2 && saved.meshes.len() == 2 && saved.materials.len() == 1
+        let again = bench("levels/isle.level.json")?
+        assert again.ed.session.doc == saved
+    }
+}
+
+priv fn two_boxes() -> Scene {
+    let doc = edit_blank_level("two","Two")
+    doc.meshes = [SceneMesh {id:"box",primitive:"box"}]
+    doc.materials = [SceneMaterial {id:"paint"}]
+    for (id,x) in [("a",0.0f32),("b",3.0)] { doc.objects.push(SceneObject {id:id.clone(),mesh:"box",material:"paint",position:v3(x,0.5,0.0),body:.Some(SceneBody {})}) }
+    doc
+}
+
+test "handles move in steps, line up with other objects, turn, scale and go back as one step each" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_atomic("two.level.json",two_boxes().encode()?)?
+        let b = bench("two.level.json")?
+        let text = std.sys.Fs.read_text("two.level.json")?
+        let at = b.spot(v3(0.0,0.5,0.0))
+        // A click picks what is under the pointer.
+        b.at(at.x,at.y)
+        b.press()
+        assert b.ed.session.view.picked == ["a"]
+
+        // Pull the handle along X by a little over one and a quarter metres.
+        b.ed.snap.objects = false
+        let h = edit_own_handles(b.ed,b.w) ?? edit_handles(b.w.camera,Vec3 {},Quat {},.Move,900.0)
+        let reach = h.size*0.8
+        b.drag(b.spot(v3(reach,0.5,0.0)),b.spot(v3(reach+1.3,0.5,0.0)),40)
+        assert b.object("a").position == v3(1.25,0.5,0.0)
+        assert b.ed.session.done == 1
+
+        // Near the other box its face is nearer than a step, so the two touch.
+        b.ed.snap.objects = true
+        b.drag(b.spot(v3(1.25+reach,0.5,0.0)),b.spot(v3(1.25+reach+0.71,0.5,0.0)))
+        assert b.object("a").position == v3(2.0,0.5,0.0)
+        assert b.ed.session.done == 2
+
+        // Escape in the middle of a drag leaves everything as it was.
+        b.at(b.spot(v3(2.0+reach,0.5,0.0)).x,b.spot(v3(2.0+reach,0.5,0.0)).y)
+        b.turn(1)
+        b.input.set(.MouseLeft,true)
+        b.turn(1)
+        b.at(900.0,500.0)
+        b.turn(2)
+        assert b.object("a").position != v3(2.0,0.5,0.0)
+        b.key(.Escape)
+        b.input.set(.MouseLeft,false)
+        b.turn(2)
+        assert b.object("a").position == v3(2.0,0.5,0.0) && b.ed.session.done == 2
+        assert b.ed.session.view.picked == ["a"]
+
+        // Scale by the middle handle, and the collider goes along.
+        b.key(.R)
+        let c = b.spot(v3(2.0,0.5,0.0))
+        b.drag(c,v3(c.x+EDIT_REACH,c.y,0.0))
+        assert b.object("a").scale == .Some(splat(2.0))
+        assert b.object("a").body is .Some(body) && body.half == splat(1.0)
+
+        // Turn about the vertical axis in steps of 15 degrees.
+        b.key(.E)
+        let ring = edit_own_handles(b.ed,b.w) ?? h
+        let from = b.spot(edit_ring_point(ring,1,2))
+        b.drag(from,b.spot(edit_ring_point(ring,1,6)))
+        assert edit_degrees(b.object("a").pose().rotation).y.abs() == 30.0
+        assert b.ed.session.done == 4
+
+        for _i in 0..4 { b.key(.Z,[.Control]) }
+        assert b.ed.session.encode()? == text && !b.ed.session.dirty()
+        b.key(.Z,[.Control,.Shift])
+        assert b.object("a").position == v3(1.25,0.5,0.0)
+    }
+}
+
+test "the middle handle puts things on what is under the pointer" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_atomic("two.level.json",two_boxes().encode()?)?
+        let b = bench("two.level.json")?
+        let _ = b.click("row/a")
+        b.drag(b.spot(v3(0.0,0.5,0.0)),b.spot(v3(3.0,1.0,0.0)))
+        // On top of the other box, in line with it.
+        assert b.object("a").position == v3(3.0,1.5,0.0)
+        assert b.w.scene_entity("a") is .Some(e) && b.w.transforms.get(e) is .Some(t) && t.translation == v3(3.0,1.5,0.0)
+    }
+}
+
+test "a box around several picks them, and keys copy, hide, lock and remove them" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_atomic("two.level.json",two_boxes().encode()?)?
+        let b = bench("two.level.json")?
+        b.drag(v3(300.0,80.0,0.0),v3(1090.0,840.0,0.0))
+        assert b.ed.session.view.picked == ["a","b"]
+        b.key(.D,[.Control])
+        assert b.ed.session.view.picked == ["a-2","b-2"] && b.ed.session.doc.objects.len() == 4
+        b.key(.H)
+        assert b.w.scene_entity("a-2") is .Some(e) && !b.w.visible(e)
+        // Hidden things are not picked by accident, and undoing shows them again.
+        b.at(b.spot(v3(0.0,0.5,0.0)).x,b.spot(v3(0.0,0.5,0.0)).y)
+        b.press()
+        assert b.ed.session.view.picked == ["a"]
+        b.key(.Z,[.Control])
+        assert b.ed.session.view.hidden.is_empty() && b.w.scene_entity("a-2") is .Some(e) && b.w.visible(e)
+        let _ = b.click("row/a")
+        b.key(.L)
+        b.key(.Backspace)
+        assert b.object("a").id == "a"
+        assert !b.fill("nowhere","1") && b.click("row/b")
+        b.key(.Backspace)
+        assert b.object("b").id == "" && b.ed.session.doc.objects.len() == 3
+    }
+}
+
+test "fields refuse what the engine refuses, and nothing changes" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_atomic("two.level.json",two_boxes().encode()?)?
+        let b = bench("two.level.json")?
+        let _ = b.click("row/a")
+        let before = b.ed.session.encode()?
+        for (field,text,why) in [("objects/a/scale.x","0","scale"),("objects/a/body.friction","-1","friction"),("objects/a/id","b","called"),("objects/a/position.y","1-2","number")] {
+            b.ed.note = ""
+            assert b.fill(field,text)
+            assert b.ed.note_bad && b.ed.note.contains(why)
+            assert b.ed.session.encode()? == before && b.ed.session.done == 0
+        }
+        // Tab goes on to the next field of the same object, also when it was its name that changed.
+        let _ = b.click("row/b")
+        let _ = b.click("objects/b/id")
+        b.types("c")
+        b.key(.Tab)
+        b.types("7")
+        b.key(.Return)
+        assert b.object("c").position.x == 7.0
+        b.key(.Z,[.Control])
+        b.key(.Z,[.Control])
+        let _ = b.click("row/a")
+        // A name that changes changes where it is used.
+        let _ = edit_act(mut b.ed,mut b.w,"Aim",{ doc, _view => doc.objects[1].target = "a" })
+        assert b.fill("objects/a/id","first")
+        assert b.object("b").target == "first" && b.ed.session.view.picked == ["first"]
+    }
+}
+
+test "a door and its post stay joined however they are moved" {
+    let doc = two_boxes()
+    doc.objects[1].hinge = .Some(SceneHinge {anchor:"a",anchor_a:v3(2.5,0.0,0.0),anchor_b:v3(-0.5,0.0,0.0)})
+    doc.objects[1].body = .Some(SceneBody {motion:"dynamic"})
+    doc.validate()?
+    for ids in [["a"],["b"]] {
+        let next = doc.clone()
+        edit_move(mut next,ids,EditMotion {by:v3(0.3,0.0,-2.0),turn:Quat.y_rotation(0.7)})
+        next.validate()?
+    }
+    // Together they keep the joint as it was.
+    let both = doc.clone()
+    edit_move(mut both,["a","b"],EditMotion {by:v3(0.3,0.0,-2.0)})
+    assert both.objects[1].hinge == doc.objects[1].hinge
+    both.validate()?
+}
+
+test "what hangs on another object keeps its place in the world" {
+    let doc = two_boxes()
+    for o in mut doc.objects { o.body = .None }
+    doc.objects[0].rotation = .Some(Quat.y_rotation(0.8))
+    doc.objects[0].scale = .Some(splat(2.0))
+    let before = edit_matrix(doc,1)
+    edit_set_parent(mut doc,"b","a")
+    doc.validate()?
+    let p = v3(0.3,-0.2,0.9)
+    assert doc.objects[1].parent == "a" && doc.objects[1].position.x.abs() < 2.0
+    assert edit_matrix(doc,1).point(p).sub(before.point(p)).length() < 0.001
+    // Moving the parent moves only the parent's own record.
+    let child = doc.objects[1].clone()
+    edit_move(mut doc,["a","b"],EditMotion {by:v3(1.0,0.0,0.0)})
+    assert doc.objects[1] == child
+    edit_set_parent(mut doc,"b","")
+    assert edit_matrix(doc,1).point(p).sub(before.point(p).add(v3(1.0,0.0,0.0))).length() < 0.001
+    // A copy of both hangs on the copy.
+    edit_set_parent(mut doc,"b","a")
+    let copies = edit_duplicate(mut doc,["a"])
+    assert copies == ["a-2"] && doc.objects.len() == 4 && doc.objects[3].parent == "a-2"
+    edit_delete(mut doc,["a"])
+    assert [o.id.clone() for o in doc.objects] == ["a-2","b-2"]
+    doc.validate()?
+}
+
+test "degrees read back as they were typed" {
+    for d in [v3(0.0,90.0,0.0),v3(30.0,-45.0,10.0),v3(-80.0,170.0,0.0),v3(0.0,0.0,179.0)] {
+        assert edit_degrees(edit_turn(d)).sub(d).length() < 0.02
+    }
+}
+
+test "the file changes on disk: taken in when nothing is unsaved, and asked about otherwise" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = dir.join("two.level.json")?
+        let recovery = dir.join("kept/work.json")?
+        let doc = two_boxes()
+        doc.save(path)?
+        let b = bench(path,recovery)?
+        doc.objects[0].position.x = -2.0
+        doc.save(path)?
+        b.turn(150)
+        assert b.object("a").position.x == -2.0 && !b.ed.session.dirty()
+        b.key(.Z,[.Control])
+        assert b.object("a").position.x == 0.0 && b.ed.session.dirty()
+
+        // Now both sides have changed.
+        doc.objects[1].position.x = 9.0
+        doc.save(path)?
+        b.turn(150)
+        assert b.ed.question is .Changed {..} && b.object("b").position.x == 3.0
+        b.key(.S,[.Control])
+        assert Scene.load(path)?.objects[1].position.x == 9.0
+        assert b.click("changed.mine")
+        b.key(.S,[.Control])
+        assert Scene.load(path)?.objects[1].position.x == 3.0 && Scene.load(path)?.objects[0].position.x == 0.0
+        assert !b.ed.session.dirty() && !std.sys.Fs.exists(recovery)?
+
+        // A broken file changes nothing.
+        std.sys.Fs.write_atomic(path,"{")?
+        b.turn(150)
+        assert b.ed.note_bad && b.object("b").position.x == 3.0
+    }
+}
+
+test "work that was never saved comes back after a crash" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = dir.join("two.level.json")?
+        let recovery = dir.join("kept/work.json")?
+        two_boxes().save(path)?
+        let file = std.sys.Fs.read_text(path)?
+        let b = bench(path,recovery)?
+        let _ = b.click("row/a")
+        assert b.fill("objects/a/position.x","4.5")
+        b.turn(150)
+        assert std.sys.Fs.exists(recovery)? && std.sys.Fs.read_text(path)? == file
+
+        // The process is gone. The next one offers the work and does not take it by itself.
+        let c = bench(path,recovery)?
+        c.turn(150)
+        assert c.ed.question is .Recovered {..} && c.object("a").position.x == 0.0 && std.sys.Fs.exists(recovery)?
+        assert c.click("recover.take")
+        assert c.object("a").position.x == 4.5 && c.ed.session.dirty()
+        c.key(.Z,[.Control])
+        assert c.ed.session.encode()? == file
+        c.turn(150)
+        assert !std.sys.Fs.exists(recovery)?
+        assert !(bench(path,recovery)?.ed.question is .Recovered {..})
+    }
+}
+
+priv fn needs_goal(doc: Scene) -> Option<EngineError> {
+    if doc.objects.any({ o => o.role == "goal" }) { .None } else { .Some(EngineError {message:"goal · role: expected exactly one, found 0"}) }
+}
+
+test "play the level as it is now, and come back to the edit as it was" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = dir.join("two.level.json")?
+        let doc = two_boxes()
+        doc.objects[0].scale = .Some(v3(20.0,1.0,20.0))
+        doc.objects[0].body = .Some(SceneBody {half:v3(10.0,0.5,10.0)})
+        doc.objects[1].body = .Some(SceneBody {motion:"dynamic"})
+        doc.objects[1].position.y = 6.0
+        doc.objects.push(SceneObject {id:"start",role:"spawn",position:v3(-3.0,2.5,0.0)})
+        doc.save(path)?
+        let app = edit_desk(Editor.open(path,"")?,[])
+        let games: Vec<App<EditWalk>> = []
+        let kit: EditKit<EditWalk> = EditKit {place:.Some(edit_walk_from)}
+        let input = Input {aspect:1.6}
+        // A game's own rules are shown while the level is built, and it does not play before they are met.
+        let strict = edit_desk(Editor.open(path,"")?,[EditRole {role:"goal",label:"Way out"}])
+        strict.game.editor.play = true
+        edit_between(mut strict,mut games,input,1.0/60.0,kit,needs_goal,{ p => try edit_walk(p) },{ _ed => () })
+        assert games.is_empty() && strict.game.editor.problem.contains("goal") && strict.game.editor.note_bad
+        assert edit_options(strict.game.editor,EditRef {section:"objects",id:"b",path:"role"}).any({ o => o.value == "goal" && o.label == "Way out" })
+        edit_between(mut app,mut games,input,1.0/60.0,kit,any_scene,{ p => try edit_walk(p) },{ _ed => () })
+        app.game.editor.session.pick("b",false)
+        let _ = edit_set(mut app.game.editor,mut app.world,EditRef {section:"objects",id:"b",path:"position.x"},"5",1.6)
+        let camera = app.world.camera
+        let edit = app.game.editor.session.doc.clone()
+        let count = app.world.len()
+
+        input.set(.P,true)
+        edit_between(mut app,mut games,input,1.0/60.0,kit,any_scene,{ p => try edit_walk(p) },{ _ed => () })
+        input.set(.P,false)
+        input.clear_edges()
+        assert games.len() == 1 && !std.sys.Fs.exists(app.game.editor.play_path())?
+        assert app.world.scene_doc() is .Some(shown) && shown == edit
+        input.set(.W,true)
+        for _i in 0..90 { edit_between(mut app,mut games,input,1.0/60.0,kit,any_scene,{ p => try edit_walk(p) },{ _ed => () }); app.step(1.0/60.0,input) }
+        // The crate fell in the unsaved place, and the person walked.
+        assert app.world.scene_entity("b") is .Some(e) && app.world.transforms.get(e) is .Some(t) && t.translation.y < 2.0 && (t.translation.x-5.0).abs() < 0.1
+        assert app.world.transforms.get(games[0].game.body) is .Some(p) && p.translation.z < -2.0 && p.translation.y > 1.5
+
+        input.release_all()
+        input.clear_edges()
+        input.set(.Escape,true)
+        edit_between(mut app,mut games,input,1.0/60.0,kit,any_scene,{ p => try edit_walk(p) },{ _ed => () })
+        assert games.is_empty() && app.game.editor.session.doc == edit
+        assert app.game.editor.session.view.picked == ["b"]
+        assert app.world.len() == count && app.world.camera.eye == camera.eye && !app.world.capture_pointer
+        assert app.world.scene_entity("b") is .Some(e) && app.world.transforms.get(e) is .Some(t) && t.translation == v3(5.0,6.0,0.0)
+        assert app.game.editor.session.undo() is .Some(_) && !app.game.editor.session.dirty()
+    }
+}
+
+test "letters of any keyboard, and what each field takes of them" {
+    provide { std.sys.MemFs } {
+        let b = bench("grotte.level.json")?
+        assert b.fill("level//name","Rødgrød på Ærø, é")
+        assert b.ed.session.doc.name == "Rødgrød på Ærø, é"
+        // An id is for files and code, and takes only what the format allows.
+        assert b.fill("level//id","Æske 1/b_2")
+        assert b.ed.session.doc.id == "ske1b_2"
+        // Keys alone write nothing, so a shortcut leaves no letter behind.
+        let _ = b.click("level//name")
+        b.key(.Q)
+        b.types("ø")
+        assert b.ed.ui.typing is .Some(t) && t.text == "ø"
+        // The keys of a control character or of an arrow on a Mac.
+        b.types("\n\t\u{f700}\u{7f}")
+        assert b.ed.ui.typing is .Some(t) && t.text == "ø"
+        b.key(.Escape)
+        assert !b.w.typing.wanted
+        std.sys.Fs.write_atomic("two.level.json",two_boxes().encode()?)?
+        let two = bench("two.level.json")?
+        let _ = two.click("row/a")
+        assert two.fill("objects/a/position.x","-1,25m") && two.object("a").position.x == -1.25
+    }
+}
+
+test "copy, cut, paste and Delete in a field" {
+    provide { std.sys.MemFs } {
+        let b = bench("grotte.level.json")?
+        let _ = b.fill("level//name","Blå grotte")
+        let _ = b.click("level//name")
+        b.key(.A,[.Control])
+        b.key(.C,[.Control])
+        assert b.clipboard == "Blå grotte"
+        b.key(.Down)
+        b.key(.V,[.Control])
+        assert b.ed.ui.typing is .Some(t) && t.text == "Blå grotteBlå grotte"
+        // Delete takes the letter after the caret, whole.
+        b.key(.Up)
+        b.key(.Right)
+        b.key(.Right)
+        b.key(.Delete)
+        assert b.ed.ui.typing is .Some(t) && t.text == "Bl grotteBlå grotte"
+        b.key(.Right,[.Shift])
+        b.key(.X,[.Control])
+        assert b.clipboard == " " && b.ed.ui.typing is .Some(t) && t.text == "BlgrotteBlå grotte"
+        // Only what fits the field, and never more than it holds.
+        b.clipboard = "en\nlinje"
+        b.key(.V,[.Control])
+        assert b.ed.ui.typing is .Some(t) && t.text == "BlenlinjegrotteBlå grotte"
+        b.clipboard = "æ".repeat(5000)
+        b.key(.V,[.Control])
+        assert b.ed.ui.typing is .Some(t) && t.text.len() <= 201
+        b.key(.Escape)
+        assert b.ed.session.doc.name == "Blå grotte" && b.ed.session.doc.objects.is_empty()
+    }
+}
+
+test "objects go to the clipboard and into another level" {
+    provide { std.sys.MemFs } {
+        let b = bench("one.level.json")?
+        b.ed.session = EditSession.new(two_boxes(),"")
+        b.turn(2)
+        let start = b.ed.session.doc.clone()
+        b.key(.A,[.Control])
+        b.key(.C,[.Control])
+        assert b.ed.session.doc == start
+        b.key(.V,[.Control])
+        b.turn(1)
+        // Beside the old ones, in the same places, as one step.
+        assert b.ed.session.doc.objects.len() == start.objects.len()*2 && b.ed.session.view.picked.len() == start.objects.len()
+        assert b.object("a-2").position == b.object("a").position && b.ed.session.doc.meshes == start.meshes
+        // All of it within one slow frame.
+        b.input.set(.Control,true)
+        b.input.set(.Z,true)
+        b.input.set(.Z,false)
+        b.input.set(.Control,false)
+        b.turn(2)
+        assert b.ed.session.doc == start
+        // Cut leaves the level, and another level gets what the objects need.
+        b.ed.session.view.picked = ["a"]
+        b.key(.X,[.Control])
+        assert b.ed.session.doc.find("a") is .None && b.ed.session.undo_label() == .Some("Cut a")
+        let other = bench("two.level.json")?
+        other.clipboard = b.clipboard.clone()
+        other.key(.V,[.Control])
+        other.turn(1)
+        assert other.object("a") == start.objects[start.find("a") ?? 99] && other.ed.session.doc.meshes.len() == 1 && other.ed.session.doc.materials.len() == 1
+        // Delete removes them as Backspace does.
+        other.key(.Delete)
+        assert other.ed.session.doc.objects.is_empty()
+        // Other text is no object.
+        other.clipboard = "{}"
+        let was = other.ed.session.doc.clone()
+        other.key(.V,[.Control])
+        other.turn(1)
+        assert other.ed.session.doc == was
+    }
+}
+
+test "what hung on an object that is not copied keeps its place" {
+    let doc = two_boxes()
+    doc.objects[0].position = v3(3.0,1.0,0.0)
+    doc.objects[0].body = .None
+    doc.objects[0].rotation = .Some(edit_turn(v3(0.0,90.0,0.0)))
+    doc.objects[1].body = .None
+    edit_set_parent(mut doc,doc.objects[1].id.clone(),doc.objects[0].id.clone())
+    let id = doc.objects[1].id.clone()
+    let place = edit_matrix(doc,1).w.xyz()
+    let clip = edit_clip(doc,[id])
+    let same = doc.clone()
+    let _ = edit_put_clip(mut same,clip)
+    assert same.objects[2].parent == doc.objects[0].id && edit_matrix(same,2).w.xyz().sub(place).length() < 0.001
+    let blank = edit_blank_level("blank","Blank")
+    let _ = edit_put_clip(mut blank,clip)
+    assert blank.objects[0].parent.is_empty() && edit_matrix(blank,0).w.xyz().sub(place).length() < 0.001
+    blank.validate()?
+}
+
+test "on a Mac shortcuts are pressed with Command" {
+    provide { std.sys.MemFs } {
+        let b = bench("mac.level.json")?
+        b.ed.ui.command = .Command
+        b.ed.session = EditSession.new(two_boxes(),"")
+        b.turn(2)
+        let count = b.ed.session.doc.objects.len()
+        b.key(.A,[.Command])
+        assert b.ed.session.view.picked.len() == count
+        b.key(.D,[.Control])
+        assert b.ed.session.doc.objects.len() == count
+        b.key(.D,[.Command])
+        assert b.ed.session.doc.objects.len() == count*2
+        b.key(.Z,[.Command])
+        assert b.ed.session.doc.objects.len() == count
+        b.key(.S,[.Command])
+        assert !b.ed.session.dirty()
+    }
+}

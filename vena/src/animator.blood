@@ -279,6 +279,8 @@ pub fn Animator.finished(a: Animator, layer: str = "") -> bool {
 /// Advance by one fixed tick and pose the model. Call it in .AfterPhysics with
 /// the nodes of the instance. Every node is written, so change bones after it.
 pub fn Animator.tick(mut a: Animator, mut w: World, targets: [Entity], dt: f32) -> AnimTick {
+    let span = w.span("animation")
+    defer span.end()
     let out = AnimTick {}
     if !dt.is_finite() || dt < 0.0 { return out }
     let rig: view AnimRig = w.anims[a.set.index]
@@ -289,6 +291,8 @@ pub fn Animator.tick(mut a: Animator, mut w: World, targets: [Entity], dt: f32) 
         let .Some(row) = w.transforms.row(targets[i]) else { continue }
         if w.blend_motion && !w.bones.contains(targets[i]) { put(mut w.bones,targets[i],w.transforms.values[row]) }
         w.transforms.values[row] = pose[i]
+        note_slot(mut w.transforms,targets[i].index())
     }
+    if w.inspect.picked is .Some(_) { inspect_note_clips(mut w,a.set.index,a.layers,targets) }
     out
 }

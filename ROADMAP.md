@@ -10,12 +10,13 @@ Vena is an early, code-first engine. The Blood workspace includes a reusable lib
 
 | Area | Working baseline | Current constraint |
 |---|---|---|
-| Runtime | Generational entities, dense component stores, typed game resources, plugins, queued changes and fixed ticks | Systems execute serially. Custom stores need explicit cleanup |
-| Physics | Rigid bodies, mesh and compound colliders, multi-point contacts, joints, motors, sensors, sleeping, sweeps, contact traces and a walking character | Finite iteration budgets. Queries test every body in turn. Walkers do not push crates or each other |
+| Runtime | Generational entities, dense component stores, typed game resources, plugins, queued changes and fixed ticks. Levels, navigation meshes and saves are worked out on other threads | Systems execute serially, and say what they touch. Custom stores need explicit cleanup |
+| Physics | Rigid bodies, mesh and compound colliders, multi-point contacts, joints, motors, sensors, sleeping, sweeps, contact traces and a walking character | Finite iteration budgets. One thread, which is enough for some thousand moving bodies. Walkers do not push crates or each other |
 | Characters | Blended clips with layers, root motion, markers and bone sockets, foot placement and aiming, melee and bolts, sight and hearing, and navigation around gates that move | Two worked-out opponents. Cloth is baked into the clips. No jumps or drops in navigation |
 | Graphics | Metal on macOS, SDL3 GPU with Vulkan on Windows and Linux, from one set of passes and shaders. Material maps, many lamps, shadow cascades and lamp shadows, reflections, an adapting eye, smoothing over frames, particles, trails, marks and three quality settings | Checked on a hosted Mac with a virtual GPU, not on one that someone owns since Phase 3. One camera and one sun, no spotlights, no traced reflections |
 | Sound and text | One mixer in Blood on every system, with places, walls, buses, ducking, priorities and streaming. Open fonts at any size, with right-to-left scripts | No reverb. No Chinese, Japanese, Korean, Thai or Indic scripts |
-| Content | Level files with live reload and saving, binary glTF meshes, skeletons, textures, animation clips and a Blender source asset | The loader implements a glTF subset. Meshes that a game makes itself are never released |
+| Content | Level files with live reload and saving, a level editor, simpler meshes for far away, memory budgets, binary glTF meshes, skeletons, textures, animation clips and a Blender source asset | The loader implements a glTF subset. Textures that a game makes itself are never released |
+| Tools | An inspector in every game, traces and their comparison, a run of the whole game that measures every frame, and the editor with play in the same window | No GPU times on Windows and Linux. Nobody but its makers has used the editor |
 | Player experience | Keyboard, mouse and controllers through rebindable actions, a follow camera, mouse capture, input replays, a menu with settings, subtitles and sound captions, saves that survive a crash and a damaged file, a playable race, a traversal course and a whole short game | No physical controller tested. No rumble. Nobody new has played the game yet |
 | Distribution | Native desktop executables, offline tests and a local game generator | Signed public releases, installer upgrades and physical device coverage are future work |
 
@@ -106,12 +107,14 @@ Games on macOS can already [bring their own renderer](docs/rendering.md#bring-yo
 
 **Outcome** — A small team can iterate on a real game without hand-editing every file. Profile the phase 5 game before choosing scheduler, streaming and editor work.
 
-- [ ] Build an in-game inspector around the existing physics overlay and picking rays. Add component editing, profiling spans and an asset dependency view.
-- [ ] Add scene manipulation, snapping, undo/redo and play-in-editor using the phase 1 file format. Keep a working command-line workflow.
-- [ ] Declare system read/write access before introducing parallel scheduling. Parallelize independent animation jobs, visibility batches and physics islands behind deterministic replay tests.
-- [ ] Add LOD, instance grouping, texture residency and streaming budgets. Track frame time, transient allocations, active contacts, asset memory and expensive systems per scene.
+- [x] Build an in-game [inspector](docs/performance.md#look-inside-a-running-game) around the existing physics overlay and picking rays. Add component editing, profiling spans and an asset dependency view. Components are edited in the editor, and the inspector only reads.
+- [x] Add scene manipulation, snapping, undo/redo and play-in-editor using the phase 1 file format. Keep a working command-line workflow. See the [editor](docs/editor.md).
+- [x] Declare system read/write access before introducing parallel scheduling. Parallelize independent animation jobs, visibility batches and physics islands behind deterministic replay tests. Loading, decoding and navigation meshes run beside the game. Islands were tried on four threads and did not pay, and animation takes 0.01 ms. [Numbers](docs/performance.md#what-runs-on-other-threads).
+- [x] Add LOD, instance grouping, texture residency and streaming budgets. Track frame time, transient allocations, active contacts, asset memory and expensive systems per scene.
 
 **Exit test** — On agreed baseline devices, target p95 frame time below 16.67 ms at 1080p for the shipped game and p99 below 33.3 ms after warmup. These are proposed budgets. Test 30 minutes of play and level changes for leaks and stalls. Require a trace for each performance regression.
+
+**Status** — Everything but the first sentence passes on Linux x64. For half an hour the autopilot went round and round the game, and buffers, textures, entities and memory stayed flat. The frame budget waits for a real graphics card: [one script](docs/budget.md) measures it.
 
 ### 7 · Ship a desktop release and maintain it
 
@@ -152,4 +155,4 @@ Games on macOS can already [bring their own renderer](docs/rendering.md#bring-yo
 - `games/starter/src/`, `examples/relay/src/level_tests.blood`, `examples/relay/src/race_tests.blood`, `examples/trail/src/route_tests.blood`, `examples/vigil/src/vigil_tests.blood` and `src/gallery_tests.blood` provide gameplay and asset regression cases.
 
 - `examples/lab/src`, `docs/physics.md` and `docs/desktop.md` show the verified physics stations and the native test environments.
-- `make test` and `blood test --asan --release --offline` pass 641 tests on Linux x64, and the tests pass on hosted macOS and Windows machines as well. On software Vulkan the autopilot played Vigil from the title to the credits through real loads and saves, and came back after quitting at every lantern. On an M4 Mac the 551 tests of Phase 4 passed, and no game has been started there since Phase 3. `Lab --verify` and the recorded runs of Trail and Vigil pass in the Windows binary under Wine and in the Linux binary inside Debian. The windowed checks of Phase 1, custom rendering and Phase 2 pass on an M4 Mac. Hardware-specific validation remains open.
+- `make test` and `blood test --asan --release --offline` pass 699 tests on Linux x64, and the tests pass on hosted macOS and Windows machines as well. On software Vulkan the autopilot played Vigil from the title to the credits through real loads and saves, and came back after quitting at every lantern. On an M4 Mac the 551 tests of Phase 4 passed, and no game has been started there since Phase 3. `Lab --verify` and the recorded runs of Trail and Vigil pass in the Windows binary under Wine and in the Linux binary inside Debian. The windowed checks of Phase 1, custom rendering and Phase 2 pass on an M4 Mac. Hardware-specific validation remains open.

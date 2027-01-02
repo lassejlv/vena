@@ -1,0 +1,211 @@
+namespace vena
+
+// A whole game without a window: the same work between frames as run_game, as
+// fast as it goes, with every frame measured. What it keeps does not grow with
+// the number of frames, so it can run for hours.
+
+/// Times in steps of 0.01 ms, the last one for everything from 100 ms.
+pub struct FrameTimes { frames: u64 = 0, sum: f64 = 0.0, most: f64 = 0.0, priv steps: Vec<u32> = [] }
+
+pub fn FrameTimes.add(mut t: FrameTimes, ms: f64) {
+    if t.steps.is_empty() { t.steps = Vec.filled(10001,0) }
+    t.frames += 1
+    t.sum += ms
+    t.most = t.most.max(ms)
+    t.steps[(ms.max(0.0)*100.0).min(10000.0).to_u64()] += 1
+}
+pub fn FrameTimes.mean(t: FrameTimes) -> f64 { t.sum/t.frames.to_f64().max(1.0) }
+/// The time that this many of 100 frames stay within.
+pub fn FrameTimes.within(t: FrameTimes, percent: u64) -> f64 {
+    let need = (t.frames*percent+99)/100
+    let seen: u64 = 0
+    for k in 0..t.steps.len() {
+        seen += t.steps[k].to_u64()
+        if seen >= need && seen > 0 { return if k == 10000 { t.most } else { ((k+1).to_f64()*0.01).min(t.most) } }
+    }
+    0.0
+}
+
+/// What one level cost.
+pub struct GameLevel {
+    level: str,
+    /// From frame to frame, the processor's work in it, and the GPU's where the system tells.
+    whole: FrameTimes = FrameTimes {}, work: FrameTimes = FrameTimes {}, gpu: FrameTimes = FrameTimes {},
+    /// The systems of its frames, when spans were asked for.
+    systems: Vec<InspectSystem> = [],
+    /// INSPECT_COUNTS of its frames, mean and most, when spans were asked for.
+    counts: Option<InspectLevel> = .None,
+    /// Its memory on the GPU when it opened, against World.budget.
+    budget: BudgetUse = BudgetUse {},
+}
+
+/// A change of level, or a frame whose work took long.
+pub struct GameMoment {
+    frame: u64, level: str, change: bool = false,
+    /// Milliseconds of work, and how much of it the driver took to accept the frame.
+    work: f64, driver: f64,
+    /// Where the work went, when spans were asked for.
+    parts: Vec<(str,f64)> = [],
+    gpu: GpuUsage = GpuUsage { buffers: 0, textures: 0 }, entities: u64 = 0, meshes: u64 = 0, materials: u64 = 0, memory: u64 = 0,
+}
+
+pub struct GameRun {
+    gpu: str, driver: str,
+    /// Drawn on the processor, so the times of whole frames say nothing about real speed.
+    software: bool,
+    /// Frames wait for the one before, so a whole frame is the processor's and the GPU's time together.
+    in_turn: bool,
+    seconds: f64 = 0.0,
+    levels: Vec<GameLevel> = [],
+    changes: Vec<GameMoment> = [],
+    /// Frames with more than `slow` ms of work of Vena's and the game's own, the first 200.
+    slow: Vec<GameMoment> = [], slow_count: u64 = 0,
+    trace: Option<SpanTrace> = .None,
+}
+
+@derive(Copy)
+pub struct MeasureGame {
+    /// Spans say where the time goes, and cost about 0.05 ms a frame.
+    spans: bool = false,
+    /// Frames to keep as a trace, from the first time a level loads.
+    trace: u64 = 0,
+    slow: f64 = 8.0,
+}
+
+/// Run a game as run_game does, without a window and without waiting for a screen.
+/// Each frame is a 60th of a second for the game, however long it takes. `between`
+/// gets the input to fill in and the number of the frame, and ends the run with false.
+pub fn measure_game<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<EngineError>, cfg: Benchmark, ask: MeasureGame, between: (mut App<G>, mut Input, u64) -> bool from {})
+    -> GameRun needs { Platform, std.sys.Fs, std.sys.Threads } fails { EngineError } {
+    let stage = open_stage(cfg.width,cfg.height,cfg.graphics,false)?
+    defer close_stage(mut stage)
+    let name = stage_name(stage)
+    let run = GameRun { software: name.software(), in_turn: !(std.os.target() is .MacOs), gpu: name.gpu.clone(), driver: name.driver.clone() }
+    let folder = app.world.saves.folder.clone()
+    let desk = open_desk(decode_helpers())
+    defer close_desk(move desk)
+    let line = open_save_line(folder)
+    let result = try measure_frames(mut app,rules,cfg,ask,mut stage,desk,line,mut run,between)
+    let last = close_save_line(move line)
+    leave_desk(mut app.world)
+    if !folder.is_empty() { save_rest(mut app.world.saves,last) }
+    result?
+    run
+}
+
+priv fn measure_frames<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Option<EngineError>, cfg: Benchmark, ask: MeasureGame, mut stage: ReviewStage, desk: LoadDesk, line: SaveLine, mut run: GameRun,
+    between: (mut App<G>, mut Input, u64) -> bool from {}) needs { Platform, std.sys.Fs } fails { EngineError } {
+    let mix = Mixdown.new()
+    defer mix.close()
+    let input = Input.new()
+    input.aspect = cfg.width.to_f32()/cfg.height.to_f32()
+    input.focused = true
+    app.start()
+    if ask.spans || ask.trace > 0 { app.world.start_inspecting() }
+    let start = std.perf.now_ns()
+    let number: u64 = 0
+    let (seen,revision) = (0u64,app.world.scene_revision())
+    loop {
+        app.world.inspect_frame(stage.plan.stats)
+        if ask.trace > 0 && !app.world.tracing() && run.trace is .None && app.world.inspect.tape.frames.is_empty() && app.world.loading() is .Some(_) { app.world.start_trace(ask.trace) }
+        let t0 = std.perf.now_ns()
+        let wait = app.world.span("wait")
+        stage_room(mut stage,true)?
+        wait.end()
+        let t1 = std.perf.now_ns()
+        level_frame(mut app.world,rules,desk,input,false,t1)
+        save_turn(mut app.world.saves,line)
+        input.clear_edges()
+        if !between(mut app,mut input,number) || app.world.exit_requested { break }
+        app.step(1.0/60.0,input)
+        let mixing = app.world.span("sound")
+        let _ = mix.next(app.world.audio,800)?
+        mixing.end()
+        stage_draw(mut stage,mut app.world)?
+        let end = std.perf.now_ns()
+        let work = (end-t1).to_f64()/1000000.0
+        let driver = stage.driver_ns.to_f64()/1000000.0
+        let level = inspect_level_name(app.world)
+        let changed = revision != app.world.scene_revision()
+        revision = app.world.scene_revision()
+        number += 1
+        if number <= cfg.warmup {
+            seen = stage.gpu_ms.len()
+            continue
+        }
+        let at = run.levels.find_index({ l => l.level == level }) ?? run.levels.len()
+        if at == run.levels.len() { run.levels.push(GameLevel { level: level.clone(), budget: app.world.budget_use() }) }
+        run.levels[at].whole.add((end-t0).to_f64()/1000000.0)
+        run.levels[at].work.add(work)
+        // The GPU is two frames behind, which only matters at a change of level.
+        for i in seen..stage.gpu_ms.len() { run.levels[at].gpu.add(stage.gpu_ms[i]) }
+        stage.gpu_ms.clear()
+        seen = 0
+        if work-driver > ask.slow { run.slow_count += 1 }
+        if !changed && (work-driver <= ask.slow || run.slow.len() >= 200) { continue }
+        let m = GameMoment {
+            frame: number, level, change: changed, work, driver, gpu: stage_usage(stage), entities: app.world.len(),
+            meshes: app.world.assets.mesh_count(), materials: app.world.assets.material_count(), memory: std.perf.rss_bytes() ?? 0,
+        }
+        if app.world.spans.on() {
+            app.world.inspect_frame(stage.plan.stats)
+            m.parts = inspect_last(app.world)
+        }
+        if changed { run.changes.push(move m) } else { run.slow.push(move m) }
+    }
+    stage_finish(mut stage)?
+    run.seconds = (std.perf.now_ns()-start).to_f64()/1000000000.0
+    let counts = app.world.inspect_levels()
+    for l in mut run.levels {
+        l.systems = app.world.inspect_level_systems(l.level)
+        for c in counts { if c.level == l.level { l.counts = .Some(c.clone()) } }
+    }
+    run.trace = app.world.stop_trace()
+}
+
+priv fn pad_start(x: str, width: u64) -> str {
+    let out = ""
+    std.text.push_pad_start(mut out,x,width,std.text.Char(32))
+    out
+}
+priv fn pad_end(x: str, width: u64) -> str {
+    let out = ""
+    std.text.push_pad_end(mut out,x,width,std.text.Char(32))
+    out
+}
+priv fn run_ms(ms: f64) -> str { pad_start(std.text.fmt_f64_fixed(ms,2),8) }
+
+/// A table of it all, for a file.
+pub fn GameRun.text(r: GameRun) -> str {
+    let out = "GPU      ${r.gpu}\nDriver   ${r.driver}${if r.software { "\n         Drawn on the processor: whole frames say nothing about real speed." } else { "" }}\n"
+    out.push("Ran for  ${std.text.fmt_f64_fixed(r.seconds,1)} s\n\nmilliseconds            frames     p50     p95     p99    most\n")
+    for l in r.levels {
+        out.push(times_line(l.level,"frame",l.whole))
+        out.push(times_line(l.level,"work",l.work))
+        out.push(times_line(l.level,"gpu",l.gpu))
+    }
+    out.push("\nchange to      frame    work  driver  buffers textures entities meshes materials  memory MB\n")
+    for m in r.changes { out.push(moment_line(m)) }
+    out.push("\n${r.slow_count} frames with slow work\n")
+    for m in r.slow { out.push(moment_line(m)) }
+    out.push("\n")
+    for l in r.levels { out.push("${pad_end(l.level,10)} textures ${byte_text(l.budget.textures)}, meshes ${byte_text(l.budget.meshes)}, most sent in a frame ${byte_text(l.budget.stream)}${if l.budget.problem.is_empty() { "" } else { "\n  OVER BUDGET: ${l.budget.problem}" }}\n") }
+    for l in r.levels {
+        if l.systems.is_empty() { continue }
+        if l.counts is .Some(c) { out.push("\n${l.level}, mean / most in a frame: ${std.text.join(["${INSPECT_COUNTS[k]} ${c.mean[k]} / ${c.most[k]}" for k in 2..14],", ")}\n") }
+        out.push("\n${l.level}, own time in ms a frame            mean   worst    calls  allocations\n")
+        for s in l.systems { if s.mean_ms >= 0.0005 || s.worst_ms >= 0.5 { out.push("  ${pad_end(s.name,32)}${pad_start(std.text.fmt_f64_fixed(s.mean_ms,4),9)}${run_ms(s.worst_ms)}${pad_start(std.text.fmt_f64_fixed(s.calls,1),9)}${pad_start(std.text.fmt_f64_fixed(s.allocations,1),9)}\n") } }
+    }
+    out
+}
+
+priv fn times_line(level: str, what: str, t: FrameTimes) -> str {
+    if t.frames == 0 { return "" }
+    "${pad_end(level,10)} ${pad_end(what,7)} ${pad_start("${t.frames}",10)}${run_ms(t.within(50))}${run_ms(t.within(95))}${run_ms(t.within(99))}${run_ms(t.most)}\n"
+}
+
+priv fn moment_line(m: GameMoment) -> str {
+    let line = "${pad_end(m.level,10)}${pad_start("${m.frame}",10)}${run_ms(m.work)}${run_ms(m.driver)}${pad_start("${m.gpu.buffers}",9)}${pad_start("${m.gpu.textures}",9)}${pad_start("${m.entities}",9)}${pad_start("${m.meshes}",7)}${pad_start("${m.materials}",10)}${pad_start("${m.memory/1048576}",11)}\n"
+    for i in 0..std.num.min(m.parts.len(),8) { line.push("    ${pad_end(m.parts[i].0,32)}${run_ms(m.parts[i].1)}\n") }
+    line
+}

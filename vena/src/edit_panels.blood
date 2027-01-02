@@ -1,0 +1,477 @@
+namespace vena
+
+// What surrounds the view: the list on the left, the bar on top and the values
+// of what is picked on the right.
+
+priv fn edit_words(value: str) -> str { std.text.replace(value,"_"," ") }
+
+/// Rows of the list: parents first, with what hangs on them below. A search is flat.
+priv fn edit_list_rows(mut ed: Editor) {
+    let mark = "${ed.session.revision}/${ed.search}/${ed.session.doc.objects.len()}"
+    if ed.rows_for == mark { return }
+    ed.rows_for = mark
+    ed.rows.clear()
+    let doc: view Scene = ed.session.doc
+    if !ed.search.is_empty() {
+        for i in 0..doc.objects.len() {
+            let o: view SceneObject = doc.objects[i]
+            if ui_matches("${o.id} ${o.role} ${o.mesh} ${o.material} ${o.prefab}",ed.search) { ed.rows.push((i,0)) }
+        }
+        return
+    }
+    let under: Map<str,Vec<u64>> = Map.new()
+    for i in 0..doc.objects.len() {
+        let up = doc.objects[i].parent.clone()
+        let list = under.lookup(up) ?? []
+        list.push(i)
+        under.insert(up,list)
+    }
+    let stack: Vec<(u64,u64)> = []
+    let roots = under.lookup("") ?? []
+    for k in 0..roots.len() { stack.push((roots[roots.len()-1-k],0)) }
+    while !stack.is_empty() {
+        let (i,deep) = stack.pop() catch { std.NotFound {} => return }
+        ed.rows.push((i,deep))
+        let kids = under.lookup(doc.objects[i].id) ?? []
+        for k in 0..kids.len() { stack.push((kids[kids.len()-1-k],deep+1)) }
+    }
+}
+
+priv fn edit_ground_fill(mut hud: Hud, v: Vec4, width: f32, height: f32) {
+    let ink = Fill {color:srgb(EDIT_GROUND)}
+    hud.rect(0.0,0.0,width,v.y,ink)
+    hud.rect(0.0,v.y,v.x,height-v.y,ink)
+    hud.rect(v.x+v.z,v.y,width-v.x-v.z,height-v.y,ink)
+    hud.rect(v.x,v.y+v.w,v.z,height-v.y-v.w,ink)
+    // Round the corners of the view from outside, a unit at a time.
+    let r: f32 = 14.0
+    for i in 0u64..14 {
+        let d = r-i.to_f32()-0.5
+        let w = r-(r*r-d*d).sqrt()
+        for (x,y) in [(v.x,v.y+i.to_f32()),(v.x+v.z-w,v.y+i.to_f32()),(v.x,v.y+v.w-1.0-i.to_f32()),(v.x+v.z-w,v.y+v.w-1.0-i.to_f32())] { hud.rect(x,y,w,1.0,ink) }
+    }
+}
+
+priv fn edit_add_spot() -> Vec4 { v4(EDIT_LEFT-68.0,EDIT_TOP+EDIT_ROW+EDIT_GAP,60.0,EDIT_ROW) }
+
+priv fn edit_left(mut ed: Editor, mut hud: Hud) {
+    let name = std.path.file_name(ed.path) catch { std.NotFound {} => ed.path.clone() }
+    let state = if ed.session.dirty() { "Not saved" } else { "Saved" }
+    ui_say(mut ed.ui,mut hud,v4(16.0,0.0,EDIT_LEFT-104.0,EDIT_TOP),std.text.replace(name,".level.json",""),EditInk {size:15.0,opacity:EDIT_STRONG})
+    ui_say(mut ed.ui,mut hud,v4(EDIT_LEFT-90.0,0.0,74.0,EDIT_TOP),state,EditInk {size:13.0,opacity:EDIT_FAINT,align:.Right})
+    let half = (EDIT_LEFT-20.0)*0.5
+    for (k,tab,label) in [(0.0f32,"objects","Objects"),(1.0,"assets","Assets")] {
+        if ui_button(mut ed.ui,mut hud,v4(8.0+k*(half+4.0),EDIT_TOP,half,EDIT_ROW),"tab/$tab",label:label.clone(),on:ed.tab == tab) { ed.ui.events.push(.Do(tab.clone())) }
+    }
+    let y = EDIT_TOP+EDIT_ROW+EDIT_GAP
+    let add = EditRef {section:"ui",path:"add"}
+    ui_field(mut ed.ui,mut hud,v4(8.0,y,EDIT_LEFT-16.0-64.0,EDIT_ROW),EditRef {section:"ui",path:"search"},ed.search,.Any,"Search")
+    let under = edit_add_spot()
+    if ui_button(mut ed.ui,mut hud,under,"add",label:"Add",look:.Filled,tip:"Add something   A") { ed.ui.events.push(.Choose {at:add,under}) }
+    y += EDIT_ROW+EDIT_GAP
+    let foot = edit_left_foot(mut ed,mut hud)
+    if ed.tab == "assets" { edit_asset_list(mut ed,mut hud,y,foot) } else { edit_object_list(mut ed,mut hud,y,foot) }
+}
+
+/// What the game's own rules miss, at the bottom. Gives where the list ends.
+priv fn edit_left_foot(mut ed: Editor, mut hud: Hud) -> f32 {
+    if ed.problem.is_empty() { return ed.ui.height-8.0 }
+    let lines = hud.wrap(ed.problem,EDIT_LEFT-32.0,Label {size:13.0})
+    let n = std.num.min(lines.len(),4)
+    let y = ed.ui.height-16.0-n.to_f32()*18.0
+    ui_say(mut ed.ui,mut hud,v4(16.0,y-24.0,EDIT_LEFT-32.0,20.0),"Not ready to play",EditInk {size:13.0,color:srgb(EDIT_RED),opacity:1.0})
+    for i in 0..n { ui_say(mut ed.ui,mut hud,v4(16.0,y+i.to_f32()*18.0,EDIT_LEFT-32.0,18.0),lines[i],EditInk {size:13.0,opacity:EDIT_MUTED}) }
+    y-36.0
+}
+
+priv fn edit_scroll(mut top: u64, ui: EditUi, area: Vec4, count: u64, most: u64) {
+    if ui.wheel != 0.0 && ui_over(ui,area) { top = std.num.clamp(top.to_i64()+(if ui.wheel > 0.0 { -3i64 } else { 3 }),0,count.to_i64()).to_u64() }
+    top = std.num.min(top,if count > most { count-most } else { 0 })
+}
+priv fn edit_scroll_mark(mut hud: Hud, x: f32, y: f32, tall: f32, from: f32, to: f32) {
+    if to-from < 0.999 { hud.rect(x,y+tall*from,3.0,(tall*(to-from)).max(16.0),color:splat(1.0),opacity:0.2,radius:1.5) }
+}
+
+priv fn edit_object_list(mut ed: Editor, mut hud: Hud, y: f32, foot: f32) {
+    edit_list_rows(mut ed)
+    let most = ((foot-y)/EDIT_ROW).max(1.0).to_u64()
+    let count = ed.rows.len()
+    // What is picked in the view is brought into the list.
+    let leader = if ed.session.view.picked.is_empty() { "" } else { ed.session.view.picked[ed.session.view.picked.len()-1].clone() }
+    if leader != ed.picked_last {
+        ed.picked_last = leader.clone()
+        if ed.rows.find_index({ r => ed.session.doc.objects[r.0].id == leader }) is .Some(at) {
+            if at < ed.list_top || at >= ed.list_top+most { ed.list_top = at-std.num.min(at,most/2) }
+        }
+    }
+    edit_scroll(mut ed.list_top,ed.ui,v4(0.0,y,EDIT_LEFT,foot-y),count,most)
+    if count == 0 {
+        ui_say(mut ed.ui,mut hud,v4(16.0,y,EDIT_LEFT-32.0,EDIT_ROW),if ed.search.is_empty() { "Empty. Add a box to begin" } else { "Nothing called that" },EditInk {opacity:EDIT_FAINT})
+        return
+    }
+    for k in 0..std.num.min(most,count-ed.list_top) {
+        let (i,deep) = ed.rows[ed.list_top+k]
+        let id = ed.session.doc.objects[i].id.clone()
+        let role = edit_role_label(ed,ed.session.doc.objects[i].role)
+        let r = v4(8.0,y+k.to_f32()*EDIT_ROW,EDIT_LEFT-16.0,EDIT_ROW)
+        ui_mark(mut ed.ui,"row/$id",r)
+        let on = ed.asset is .None && ed.session.view.picked.contains(id)
+        let hidden = ed.session.view.hidden.contains(id)
+        let locked = ed.session.view.locked.contains(id)
+        let over = ui_over(ed.ui,r)
+        if on || over { hud.rect(r.x,r.y,r.z,r.w,color:splat(1.0),opacity:if on { 0.12 } else { 0.05 },radius:8.0) }
+        let left = 16.0+deep.to_f32().min(6.0)*14.0
+        let right = EDIT_LEFT-16.0
+        let ink = EditInk {size:13.0,opacity:EDIT_FAINT,align:.Right}
+        let hit = false
+        if over || hidden || locked {
+            // Two quiet words instead of two small pictures.
+            let words = [("lock",if locked { "Locked" } else { "Lock" },locked),("hide",if hidden { "Hidden" } else { "Hide" },hidden)]
+            for (what,word,set) in words {
+                if !over && !set { continue }
+                let w = ui_width(mut ed.ui,hud,word,13.0)
+                let spot = v4(right-w-4.0,r.y,w+8.0,r.w)
+                let here = ui_over(ed.ui,spot)
+                ui_mark(mut ed.ui,"$what/$id",spot)
+                ui_say(mut ed.ui,mut hud,v4(right-w-2.0,r.y,w+2.0,r.w),word,EditInk {size:13.0,opacity:if here { EDIT_STRONG } else { EDIT_MUTED },align:.Right})
+                if here && ed.ui.press {
+                    hit = true
+                    ed.ui.events.push(.Do("$what.$id"))
+                }
+                right -= w+12.0
+            }
+        } else if !role.is_empty() {
+            let w = ui_width(mut ed.ui,hud,role,13.0).min(90.0)
+            ui_say(mut ed.ui,mut hud,v4(right-w-2.0,r.y,w+2.0,r.w),role,ink)
+            right -= w+10.0
+        }
+        ui_say(mut ed.ui,mut hud,v4(left,r.y,(right-left).max(20.0),r.w),id,EditInk {opacity:if hidden { EDIT_OFF } else if on { EDIT_STRONG } else { EDIT_PLAIN }})
+        if over && ed.ui.press && !hit { edit_click_row(mut ed,id,ed.list_top+k) }
+    }
+    edit_scroll_mark(mut hud,EDIT_LEFT-5.0,y,most.to_f32()*EDIT_ROW,ed.list_top.to_f32()/count.to_f32(),(ed.list_top+most).to_f32()/count.to_f32())
+}
+
+priv fn edit_role_label(ed: Editor, role: str) -> str {
+    for r in ed.roles { if r.role == role && !r.label.is_empty() { return r.label.clone() } }
+    role.clone()
+}
+
+/// A click picks one, Shift all from there to here, Control or Command one more. Twice looks at it.
+priv fn edit_click_row(mut ed: Editor, id: str, at: u64) {
+    ed.asset = .None
+    let input = ed.ui.input
+    if input.down(.Shift) && !ed.session.view.picked.is_empty() {
+        let leader = ed.session.view.picked[ed.session.view.picked.len()-1].clone()
+        if ed.rows.find_index({ r => ed.session.doc.objects[r.0].id == leader }) is .Some(from) {
+            for k in std.num.min(from,at)..=std.num.max(from,at) {
+                let next = ed.session.doc.objects[ed.rows[k].0].id.clone()
+                if !ed.session.view.picked.contains(next) { ed.session.view.picked.push(next) }
+            }
+        }
+    } else { ed.session.pick(id,input.down(ed.ui.command)) }
+    ed.picked_last = id.clone()
+    if ed.clicked == id && ed.ui.clock-ed.clicked_at < 0.4 { ed.ui.events.push(.Do("frame")) }
+    ed.clicked = id.clone()
+    ed.clicked_at = ed.ui.clock
+}
+
+priv fn edit_asset_list(mut ed: Editor, mut hud: Hud, y: f32, foot: f32) {
+    // A heading is a row without a section.
+    let rows: Vec<(str,str,str)> = []
+    let doc: view Scene = ed.session.doc
+    let groups: [(str,str,Vec<(str,str)>);4] = [
+        ("materials","Materials",[(m.id.clone(),m.color.clone()) for m in doc.materials]),
+        ("meshes","Meshes",[(m.id.clone(),m.primitive.clone()) for m in doc.meshes]),
+        ("prefabs","Prefabs",[(p.id.clone(),p.path.clone()) for p in doc.prefabs]),
+        ("areas","Areas",[(a.id.clone(),"") for a in doc.areas]),
+    ]
+    for (section,head,items) in groups {
+        let found = [(a.clone(),b.clone()) for (a,b) in items if ui_matches(a,ed.search)]
+        if found.is_empty() { continue }
+        rows.push(("",head.clone(),"${found.len()}"))
+        for (a,b) in found { rows.push((section.clone(),a.clone(),b.clone())) }
+    }
+    let most = ((foot-y)/EDIT_ROW).max(1.0).to_u64()
+    edit_scroll(mut ed.list_top,ed.ui,v4(0.0,y,EDIT_LEFT,foot-y),rows.len(),most)
+    if rows.is_empty() { ui_say(mut ed.ui,mut hud,v4(16.0,y,EDIT_LEFT-32.0,EDIT_ROW),if ed.search.is_empty() { "No materials or meshes yet" } else { "Nothing called that" },EditInk {opacity:EDIT_FAINT}) }
+    for k in 0..std.num.min(most,rows.len()-ed.list_top) {
+        let (section,id,note) = rows[ed.list_top+k].clone()
+        let r = v4(8.0,y+k.to_f32()*EDIT_ROW,EDIT_LEFT-16.0,EDIT_ROW)
+        if section.is_empty() {
+            ui_say(mut ed.ui,mut hud,v4(16.0,r.y+4.0,160.0,r.w),id,EditInk {size:13.0,opacity:EDIT_FAINT})
+            ui_say(mut ed.ui,mut hud,v4(EDIT_LEFT-76.0,r.y+4.0,60.0,r.w),note,EditInk {size:13.0,opacity:EDIT_FAINT,align:.Right})
+            continue
+        }
+        ui_mark(mut ed.ui,"asset/$section/$id",r)
+        let on = ed.asset is .Some(a) && a.section == section && a.id == id
+        let over = ui_over(ed.ui,r)
+        if on || over { hud.rect(r.x,r.y,r.z,r.w,color:splat(1.0),opacity:if on { 0.12 } else { 0.05 },radius:8.0) }
+        ui_say(mut ed.ui,mut hud,v4(16.0,r.y,EDIT_LEFT-120.0,r.w),id,EditInk {opacity:if on { EDIT_STRONG } else { EDIT_PLAIN }})
+        if section == "materials" { edit_swatch(mut hud,v4(EDIT_LEFT-34.0,r.y+7.0,18.0,18.0),note) }
+        else { ui_say(mut ed.ui,mut hud,v4(EDIT_LEFT-100.0,r.y,84.0,r.w),note,EditInk {size:13.0,opacity:EDIT_FAINT,align:.Right}) }
+        if over && ed.ui.press { ed.asset = .Some(EditRef {section,id,path:""}) }
+    }
+    if !rows.is_empty() { edit_scroll_mark(mut hud,EDIT_LEFT-5.0,y,most.to_f32()*EDIT_ROW,ed.list_top.to_f32()/rows.len().to_f32(),(ed.list_top+most).to_f32()/rows.len().to_f32()) }
+}
+
+priv fn edit_swatch(mut hud: Hud, r: Vec4, color: str) {
+    let c = hex_color("","",color) catch { EngineError {..} => return }
+    hud.rect(r.x-1.0,r.y-1.0,r.z+2.0,r.w+2.0,color:splat(1.0),opacity:0.14,radius:6.0)
+    hud.rect(r.x,r.y,r.z,r.w,color:c,radius:5.0)
+}
+
+priv fn edit_bar(mut ed: Editor, mut hud: Hud) {
+    let y = (EDIT_TOP-EDIT_ROW)*0.5
+    let v = edit_viewport(ed)
+    let x = v.x
+    let tools = [("move","Move","Move   W",ed.tool == .Move),("turn","Turn","Turn   E",ed.tool == .Turn),("scale","Scale","Scale   R",ed.tool == .Scale)]
+    for (name,label,tip,on) in tools { if ui_next_button(mut ed.ui,mut hud,mut x,y,name,label:label.clone(),on:on,tip:tip.clone()) { ed.ui.events.push(.Do(name.clone())) } }
+    x += 12.0
+    if ui_next_button(mut ed.ui,mut hud,mut x,y,"axes",label:if ed.own_axes { "Own axes" } else { "World axes" },tip:"Handles along the world or along the object   X") { ed.ui.events.push(.Do("axes")) }
+    x += 12.0
+    let at = x
+    if ui_next_button(mut ed.ui,mut hud,mut x,y,"step",label:if ed.snap.grid { "Grid ${ui_number(ed.snap.step)}" } else { "Grid off" },on:ed.snap.grid,tip:"Steps to move in. G turns them on and off, ${ui_command(ed.ui)} does while you drag") {
+        ed.ui.events.push(.Choose {at:EditRef {section:"ui",path:"step"},under:v4(at,y,x-at,EDIT_ROW)})
+    }
+    if ui_next_button(mut ed.ui,mut hud,mut x,y,"surfaces",label:"Surfaces",on:ed.snap.surfaces,tip:"The middle handle puts things on what the pointer is on") { ed.ui.events.push(.Do("surfaces")) }
+    if ui_next_button(mut ed.ui,mut hud,mut x,y,"snap",label:"Objects",on:ed.snap.objects,tip:"Line up with the faces and middles of other objects") { ed.ui.events.push(.Do("snap")) }
+
+    // From the right: what is done to the whole level.
+    let right = ed.ui.width-8.0
+    let ends: [(str,str,str,bool,bool);5] = [
+        ("play","Play","Play the level as it is now   P,  or from here  Shift P",false,false),
+        ("save","Save","Save   ${ui_command(ed.ui)} S",!ed.session.dirty(),false),
+        ("redo","Redo",if ed.session.redo_label() is .Some(l) { "$l   ${ui_command(ed.ui)} Shift Z" } else { "Nothing to do again" },ed.session.redo_label() is .None,false),
+        ("undo","Undo",if ed.session.undo_label() is .Some(l) { "$l   ${ui_command(ed.ui)} Z" } else { "Nothing to undo" },ed.session.undo_label() is .None,false),
+        ("light",if ed.stage.even { "Even light" } else { "Level light" },"Light of the editor, or with the areas of the level",false,false),
+    ]
+    for (name,label,tip,off,_on) in ends {
+        let w = ui_width(mut ed.ui,hud,label,EDIT_TEXT)+(if name == "play" { 32.0 } else { 22.0 })
+        right -= w
+        if right < x+4.0 { break }
+        if ui_button(mut ed.ui,mut hud,v4(right,y,w,EDIT_ROW),name,label:label.clone(),look:if name == "play" { .Main } else { .Quiet },off:off,tip:tip.clone()) { ed.ui.events.push(.Do(name.clone())) }
+        right -= if name == "play" || name == "undo" { 12.0 } else { 4.0 }
+    }
+}
+
+/// A column of rows that scrolls. Nothing cuts off what is drawn, so only whole rows show.
+priv struct EditPage { y: f32, low: f32, high: f32, section: str, id: str, many: bool }
+
+priv const EDIT_PAGE_X: f32 = 16.0
+priv const EDIT_LABEL: f32 = 84.0
+
+priv fn page_row(mut ed: Editor, mut p: EditPage, tall: f32) -> Option<Vec4> {
+    let r = v4(ed.ui.width-EDIT_RIGHT+EDIT_PAGE_X,p.y,EDIT_RIGHT-2.0*EDIT_PAGE_X,tall)
+    p.y += tall+4.0
+    if r.y < p.low || r.y+r.w > p.high { .None } else { .Some(r) }
+}
+priv fn page_ref(p: EditPage, path: str) -> EditRef { EditRef {section:p.section.clone(),id:p.id.clone(),path:path.clone()} }
+
+/// The value of a field, and whether the picked objects disagree.
+priv fn page_value(mut ed: Editor, p: EditPage, path: str) -> (str,bool) {
+    let key = "${p.section}/${p.id}/$path"
+    if ed.values.lookup(key) is .Some(v) { return v }
+    let value = edit_read(ed.session.doc,page_ref(p,path))
+    let mixed = false
+    if p.many { for id in ed.session.view.picked { if !mixed && edit_read(ed.session.doc,EditRef {section:p.section.clone(),id:id.clone(),path:path.clone()}) != value { mixed = true } } }
+    ed.values.insert(key,(value.clone(),mixed))
+    (value,mixed)
+}
+
+priv fn page_label(mut ed: Editor, mut hud: Hud, r: Vec4, label: str) -> Vec4 {
+    ui_say(mut ed.ui,mut hud,v4(r.x,r.y,EDIT_LABEL-6.0,r.w),label,EditInk {opacity:EDIT_MUTED})
+    v4(r.x+EDIT_LABEL,r.y,r.z-EDIT_LABEL,r.w)
+}
+priv fn page_head(mut ed: Editor, mut hud: Hud, mut p: EditPage, label: str, act: str, command: str) {
+    p.y += 12.0
+    let .Some(r) = page_row(mut ed,mut p,EDIT_ROW) else { return }
+    ui_say(mut ed.ui,mut hud,v4(r.x,r.y,r.z-90.0,r.w),label,EditInk {opacity:EDIT_STRONG})
+    if act.is_empty() { return }
+    let w = ui_width(mut ed.ui,hud,act,EDIT_TEXT)+20.0
+    if ui_button(mut ed.ui,mut hud,v4(r.x+r.z-w+10.0,r.y,w,r.w),command,label:act.clone()) { ed.ui.events.push(.Do(command.clone())) }
+}
+priv fn page_numbers(mut ed: Editor, mut hud: Hud, mut p: EditPage, label: str, path: str) {
+    let .Some(r) = page_row(mut ed,mut p,EDIT_ROW) else {
+        for axis in ["x","y","z"] { ed.ui.fields.push((page_ref(p,"$path.$axis"),.Number,page_value(mut ed,p,"$path.$axis").0)) }
+        return
+    }
+    let v = page_label(mut ed,mut hud,r,label)
+    let w = (v.z-8.0)/3.0
+    for (k,axis) in [(0.0f32,"x"),(1.0,"y"),(2.0,"z")] {
+        let (value,mixed) = page_value(mut ed,p,"$path.$axis")
+        ui_field(mut ed.ui,mut hud,v4(v.x+k*(w+4.0),v.y,w,v.w),page_ref(p,"$path.$axis"),if mixed { "" } else { value },.Number,if mixed { "mixed" } else { "0" })
+    }
+}
+priv fn page_field(mut ed: Editor, mut hud: Hud, mut p: EditPage, label: str, path: str, letters: EditLetters) {
+    let (value,mixed) = page_value(mut ed,p,path)
+    let .Some(r) = page_row(mut ed,mut p,EDIT_ROW) else {
+        ed.ui.fields.push((page_ref(p,path),letters,value))
+        return
+    }
+    let v = page_label(mut ed,mut hud,r,label)
+    if letters == .Color {
+        ui_field(mut ed.ui,mut hud,v4(v.x,v.y,v.z-40.0,v.w),page_ref(p,path),if mixed { "" } else { value },letters,"mixed")
+        edit_swatch(mut hud,v4(v.x+v.z-31.0,v.y+1.0,30.0,30.0),value)
+    } else { ui_field(mut ed.ui,mut hud,v,page_ref(p,path),if mixed { "" } else { value },letters,if mixed { "mixed" } else { "" }) }
+}
+priv fn page_choice(mut ed: Editor, mut hud: Hud, mut p: EditPage, label: str, path: str, hint: str) {
+    let .Some(r) = page_row(mut ed,mut p,EDIT_ROW) else { return }
+    let v = page_label(mut ed,mut hud,r,label)
+    let (value,mixed) = page_value(mut ed,p,path)
+    let shown = if path == "role" { edit_role_label(ed,value) } else { value }
+    ui_choice(mut ed.ui,mut hud,v,page_ref(p,path),if mixed { "" } else { shown },if mixed { "mixed" } else { hint })
+}
+priv fn page_switch(mut ed: Editor, mut hud: Hud, mut p: EditPage, label: str, path: str) {
+    let .Some(r) = page_row(mut ed,mut p,EDIT_ROW) else { return }
+    let v = page_label(mut ed,mut hud,r,label)
+    ui_switch(mut ed.ui,mut hud,v,page_ref(p,path),page_value(mut ed,p,path).0 == "true")
+}
+
+priv fn edit_right(mut ed: Editor, mut hud: Hud) {
+    let high = ed.ui.height-8.0
+    let area = v4(ed.ui.width-EDIT_RIGHT,EDIT_TOP,EDIT_RIGHT,high-EDIT_TOP)
+    let what = if ed.asset is .Some(a) { edit_field_name(a) } else { std.text.join(ed.session.view.picked,"/") }
+    let mark = "${ed.session.revision}/$what"
+    if ed.values_for != mark {
+        ed.values = Map.new()
+        ed.values_for = mark
+    }
+    if what != ed.page_of { ed.page_top = 0.0 }
+    ed.page_of = what
+    if ed.ui.wheel != 0.0 && ui_over(ed.ui,area) { ed.page_top += if ed.ui.wheel > 0.0 { -72.0 } else { 72.0 } }
+    ed.page_top = ed.page_top.min(ed.page_tall-area.w).max(0.0)
+    let p = EditPage {y:EDIT_TOP-ed.page_top,low:EDIT_TOP-0.5,high,section:"level",id:"",many:false}
+    if ed.asset is .Some(a) {
+        p.section = a.section.clone()
+        p.id = a.id.clone()
+        edit_asset_page(mut ed,mut hud,mut p)
+    } else if ed.session.leader() is .Some(i) {
+        p.section = "objects"
+        p.id = ed.session.doc.objects[i].id.clone()
+        p.many = ed.session.view.picked.len() > 1
+        edit_object_page(mut ed,mut hud,mut p,i)
+    } else { edit_level_page(mut ed,mut hud,mut p) }
+    ed.page_tall = p.y+ed.page_top-EDIT_TOP+4.0
+    if ed.page_tall > area.w { edit_scroll_mark(mut hud,ed.ui.width-5.0,EDIT_TOP,area.w,ed.page_top/ed.page_tall,(ed.page_top+area.w)/ed.page_tall) }
+}
+
+priv fn edit_object_page(mut ed: Editor, mut hud: Hud, mut p: EditPage, i: u64) {
+    let o = ed.session.doc.objects[i].clone()
+    if p.many {
+        if page_row(mut ed,mut p,EDIT_ROW) is .Some(r) { ui_say(mut ed.ui,mut hud,r,"${ed.session.view.picked.len()} objects",EditInk {size:15.0,opacity:EDIT_STRONG}) }
+    } else { page_field(mut ed,mut hud,mut p,"Name","id",.Name) }
+    page_choice(mut ed,mut hud,mut p,"Role","role","None")
+    page_choice(mut ed,mut hud,mut p,"Target","target","None")
+    page_choice(mut ed,mut hud,mut p,"Parent","parent","None")
+    p.y += 8.0
+    page_numbers(mut ed,mut hud,mut p,"Position","position")
+    page_numbers(mut ed,mut hud,mut p,"Turn °","degrees")
+    page_numbers(mut ed,mut hud,mut p,"Scale","scale")
+    p.y += 8.0
+    page_choice(mut ed,mut hud,mut p,"Mesh","mesh","None")
+    if !o.mesh.is_empty() { page_choice(mut ed,mut hud,mut p,"Material","material","None") }
+    page_choice(mut ed,mut hud,mut p,"Prefab","prefab","None")
+
+    if o.body is .Some(b) {
+        page_head(mut ed,mut hud,mut p,"Body","Remove","part.del.body")
+        page_choice(mut ed,mut hud,mut p,"Motion","body.motion","")
+        page_choice(mut ed,mut hud,mut p,"Shape","body.shape","")
+        if b.shape == "box" { page_numbers(mut ed,mut hud,mut p,"Half size","body.half") }
+        if b.shape == "sphere" || b.shape == "capsule" { page_field(mut ed,mut hud,mut p,"Radius","body.radius",.Number) }
+        if b.shape == "capsule" { page_field(mut ed,mut hud,mut p,"Half length","body.half_length",.Number) }
+        page_numbers(mut ed,mut hud,mut p,"Offset","body.offset")
+        page_switch(mut ed,mut hud,mut p,"Sensor","body.sensor")
+        if b.motion == "dynamic" {
+            page_field(mut ed,mut hud,mut p,"Mass","body.mass",.Number)
+            page_field(mut ed,mut hud,mut p,"Gravity","body.gravity_scale",.Number)
+            page_switch(mut ed,mut hud,mut p,"No turning","body.lock_rotation")
+            page_switch(mut ed,mut hud,mut p,"Fast","body.ccd")
+        }
+        page_field(mut ed,mut hud,mut p,"Friction","body.friction",.Number)
+        page_field(mut ed,mut hud,mut p,"Bounce","body.restitution",.Number)
+        page_field(mut ed,mut hud,mut p,"Layer","body.layer",.Number)
+        page_field(mut ed,mut hud,mut p,"Mask","body.mask",.Number)
+    } else { page_head(mut ed,mut hud,mut p,"Body","Add","part.add.body") }
+
+    if o.lamp is .Some(_) {
+        page_head(mut ed,mut hud,mut p,"Lamp","Remove","part.del.lamp")
+        page_field(mut ed,mut hud,mut p,"Color","lamp.color",.Color)
+        page_field(mut ed,mut hud,mut p,"Strength","lamp.strength",.Number)
+        page_field(mut ed,mut hud,mut p,"Range m","lamp.range",.Number)
+        page_switch(mut ed,mut hud,mut p,"Shadows","lamp.shadows")
+        page_field(mut ed,mut hud,mut p,"Priority","lamp.priority",.Number)
+    } else { page_head(mut ed,mut hud,mut p,"Lamp","Add","part.add.lamp") }
+
+    if o.travel is .Some(_) {
+        page_head(mut ed,mut hud,mut p,"Travel","Remove","part.del.travel")
+        page_numbers(mut ed,mut hud,mut p,"Distance","travel.delta")
+        page_field(mut ed,mut hud,mut p,"Seconds","travel.period",.Number)
+        page_field(mut ed,mut hud,mut p,"Phase","travel.phase",.Number)
+    } else { page_head(mut ed,mut hud,mut p,"Travel","Add","part.add.travel") }
+
+    if o.hinge is .Some(_) {
+        page_head(mut ed,mut hud,mut p,"Hinge","Remove","part.del.hinge")
+        page_choice(mut ed,mut hud,mut p,"Hangs on","hinge.anchor","")
+        page_numbers(mut ed,mut hud,mut p,"Pivot here","hinge.anchor_b")
+        page_numbers(mut ed,mut hud,mut p,"Axis","hinge.axis")
+        page_field(mut ed,mut hud,mut p,"From rad","hinge.min",.Number)
+        page_field(mut ed,mut hud,mut p,"To rad","hinge.max",.Number)
+        page_field(mut ed,mut hud,mut p,"Speed","hinge.speed",.Number)
+        page_field(mut ed,mut hud,mut p,"Force","hinge.force",.Number)
+    } else { page_head(mut ed,mut hud,mut p,"Hinge","Add","part.add.hinge") }
+}
+
+priv fn edit_asset_page(mut ed: Editor, mut hud: Hud, mut p: EditPage) {
+    page_field(mut ed,mut hud,mut p,"Name","id",.Name)
+    match p.section {
+        "materials" => {
+            page_field(mut ed,mut hud,mut p,"Color","color",.Color)
+            for (label,path) in [("Metallic","metallic"),("Roughness","roughness"),("Emission","emission"),("Opacity","opacity")] { page_field(mut ed,mut hud,mut p,label,path,.Number) }
+            for (label,path) in [("Texture","texture"),("Normals","normal_texture"),("Surface","surface_texture"),("Glow map","emission_texture")] { page_choice(mut ed,mut hud,mut p,label,path,"None") }
+            page_field(mut ed,mut hud,mut p,"Normals ×","normal_scale",.Number)
+        },
+        "meshes" => {
+            page_choice(mut ed,mut hud,mut p,"Shape","primitive","")
+            let kind = page_value(mut ed,p,"primitive").0
+            if kind == "box" { page_numbers(mut ed,mut hud,mut p,"Size","size") } else { page_field(mut ed,mut hud,mut p,"Radius","radius",.Number) }
+            if kind == "torus" { page_field(mut ed,mut hud,mut p,"Thickness","minor",.Number) }
+            if kind == "cylinder" { page_field(mut ed,mut hud,mut p,"Height","height",.Number) }
+            if kind == "box" || kind == "cylinder" { page_field(mut ed,mut hud,mut p,"Bevel","bevel",.Number) }
+        },
+        "prefabs" => page_choice(mut ed,mut hud,mut p,"File","path",""),
+        "areas" => {
+            page_numbers(mut ed,mut hud,mut p,"Middle","center")
+            page_numbers(mut ed,mut hud,mut p,"Half size","half")
+            page_field(mut ed,mut hud,mut p,"Turn rad","turn",.Number)
+            page_numbers(mut ed,mut hud,mut p,"Fade","fade")
+            for (label,path) in [("Sides","horizon"),("Above","zenith"),("Below","ground")] { page_field(mut ed,mut hud,mut p,label,path,.Color) }
+            page_field(mut ed,mut hud,mut p,"Light","light",.Number)
+            page_choice(mut ed,mut hud,mut p,"Panorama","panorama","None")
+        },
+        _ => {},
+    }
+    let users = [o.id.clone() for o in ed.session.doc.objects if (p.section == "meshes" && o.mesh == p.id) || (p.section == "materials" && o.material == p.id) || (p.section == "prefabs" && o.prefab == p.id)].len()
+    p.y += 8.0
+    let .Some(r) = page_row(mut ed,mut p,EDIT_ROW) else { return }
+    if p.section != "areas" { ui_say(mut ed.ui,mut hud,v4(r.x,r.y,r.z-90.0,r.w),if users == 1 { "Used by 1 object" } else { "Used by $users objects" },EditInk {size:13.0,opacity:EDIT_FAINT}) }
+    if users == 0 && ui_button(mut ed.ui,mut hud,v4(r.x+r.z-70.0,r.y,80.0,r.w),"remove",label:"Remove") { ed.ui.events.push(.Do("remove")) }
+}
+
+priv fn edit_level_page(mut ed: Editor, mut hud: Hud, mut p: EditPage) {
+    page_field(mut ed,mut hud,mut p,"Level","name",.Any)
+    page_field(mut ed,mut hud,mut p,"Id","id",.Name)
+    page_head(mut ed,mut hud,mut p,"Settings","Add","setting")
+    let keys = [s.key.clone() for s in ed.session.doc.settings]
+    if keys.is_empty() {
+        if page_row(mut ed,mut p,EDIT_ROW) is .Some(r) { ui_say(mut ed.ui,mut hud,r,"Numbers for the game's own rules",EditInk {opacity:EDIT_FAINT}) }
+    }
+    p.section = "settings"
+    for key in keys {
+        p.id = key.clone()
+        let value = page_value(mut ed,p,"value").0
+        let .Some(r) = page_row(mut ed,mut p,EDIT_ROW) else { continue }
+        ui_field(mut ed.ui,mut hud,v4(r.x,r.y,r.z-122.0,r.w),page_ref(p,"key"),key,.Name,"")
+        ui_field(mut ed.ui,mut hud,v4(r.x+r.z-118.0,r.y,84.0,r.w),page_ref(p,"value"),value,.Number,"0")
+        if ui_button(mut ed.ui,mut hud,v4(r.x+r.z-30.0,r.y,34.0,r.w),"unset.$key",label:"×",tip:"Remove this setting") { ed.ui.events.push(.Do("unset.$key")) }
+    }
+}

@@ -1,0 +1,426 @@
+namespace vena
+
+// The view: flying, picking, the handles, and what is drawn over the level. Then
+// the one call a host makes for each frame.
+
+/// Move the camera. True while it has the pointer and the keys.
+priv fn edit_fly(mut ed: Editor, mut w: World, dt: f32) -> bool {
+    let input = ed.ui.input
+    let inside = ed.ui.popup is .None && ui_inside(edit_viewport(ed),ed.ui.x,ed.ui.y)
+    if input.just_pressed(.MouseRight) && inside && ed.pull is .None { ed.flying = true }
+    if !input.down(.MouseRight) { ed.flying = false }
+    if input.just_pressed(.MouseMiddle) && inside { ed.panning = true }
+    if !input.down(.MouseMiddle) { ed.panning = false }
+    w.capture_pointer = ed.flying
+    let c = ed.camera
+    let ahead = edit_ahead(c)
+    let right = ahead.cross(axis3(1)).unit()
+    if ed.flying {
+        c.goal = .None
+        // Input counts pixels. One turns the view as far whatever the window.
+        c.yaw -= input.dx*0.0032
+        c.pitch = (c.pitch-input.dy*0.0032).clamp(-1.54,1.54)
+        if input.scroll != 0.0 { c.speed = (c.speed*(if input.scroll > 0.0 { 1.25 } else { 0.8 })).clamp(0.5,80.0) }
+        let go = Vec3 {}
+        if input.down(.W) { go = go.add(ahead) }
+        if input.down(.S) { go = go.sub(ahead) }
+        if input.down(.D) { go = go.add(right) }
+        if input.down(.A) { go = go.sub(right) }
+        if input.down(.E) { go.y += 1.0 }
+        if input.down(.Q) { go.y -= 1.0 }
+        c.eye = c.eye.add(go.unit().mul(c.speed*(if input.down(.Shift) { 4.0 } else { 1.0 })*dt))
+    } else if ed.panning {
+        c.goal = .None
+        let k = 2.0*std.f32.tan(0.44)*c.reach/ed.ui.height.max(1.0)
+        c.eye = c.eye.sub(right.mul(input.dx*k)).add(right.cross(ahead).mul(input.dy*k))
+    } else if inside && input.scroll != 0.0 {
+        c.goal = .None
+        let step = c.reach*0.12*(if input.scroll > 0.0 { 1.0 } else { -1.0 })*input.scroll.abs().min(3.0)
+        if c.reach-step > 0.4 { c.reach -= step }
+        c.eye = c.eye.add(ahead.mul(step))
+    }
+    if c.goal is .Some(to) {
+        c.eye = c.eye.lerp(to,1.0-std.f32.exp(-16.0*dt))
+        if to.sub(c.eye).length() < 0.01 {
+            c.eye = to
+            c.goal = .None
+        }
+    }
+    ed.camera = c
+    w.camera = Camera {eye:c.eye,target:c.eye.add(edit_ahead(c)),near:0.05,far:600.0}
+    ed.flying || ed.panning
+}
+
+priv fn edit_gizmos(ed: Editor, w: World, aspect: f32) -> Gizmos { Gizmos {clip:w.camera.clip(aspect),width:ed.ui.width,height:ed.ui.height,budget:4000} }
+
+/// Rows that the pointer looks through: hidden and locked ones.
+priv fn edit_looked_through(ed: Editor) -> Vec<bool> {
+    let v: view EditView = ed.session.view
+    if v.hidden.is_empty() && v.locked.is_empty() { return [] }
+    [v.hidden.contains(o.id) || v.locked.contains(o.id) for o in ed.session.doc.objects]
+}
+
+/// The object under the pointer. Things without a mesh have a mark, which comes first.
+priv fn edit_under(ed: Editor, w: World, g: Gizmos, aspect: f32) -> Option<u64> {
+    let skip = edit_looked_through(ed)
+    let best: Option<u64> = .None
+    let limit: f32 = 11.0
+    for i in 0..ed.stage.boxes.len() {
+        if ed.stage.shown[i] || (i < skip.len() && skip[i]) { continue }
+        let b = ed.stage.boxes[i]
+        let .Some(p) = screen_point(g,b.lo.lerp(b.hi,0.5)) else { continue }
+        let d = edit_far(ed.ui.x,ed.ui.y,p,p)
+        if d < limit && b.lo.sub(w.camera.eye).length() < 45.0 {
+            limit = d
+            best = .Some(i)
+        }
+    }
+    if best is .Some(_) { return best }
+    let ray = w.camera.ray(ed.ui.x/ed.ui.width,ed.ui.y/ed.ui.height,aspect)
+    if stage_ray(ed.stage,w,ray,skip) is .Some(hit) { .Some(hit.row) } else { .None }
+}
+
+/// The handles of what is picked, which stand on the last one.
+priv fn edit_own_handles(ed: Editor, w: World) -> Option<EditHandles> {
+    if ed.asset is .Some(_) || edit_picked(ed).is_empty() { return .None }
+    let .Some(i) = ed.session.leader() else { return .None }
+    let (above,base) = edit_above(ed.session.doc,i)
+    let pose = ed.session.doc.objects[i].pose()
+    let turn = if ed.own_axes || ed.tool == .Scale { base.mul(pose.rotation) } else { Quat {} }
+    .Some(edit_handles(w.camera,above.point(pose.translation),turn,ed.tool,ed.ui.height))
+}
+
+/// Picking, selecting with a box, and pulling handles.
+priv fn edit_point(mut ed: Editor, mut w: World, g: Gizmos, aspect: f32) -> Option<EditGrip> needs { std.sys.Fs } {
+    let input = ed.ui.input
+    let inside = ed.ui.popup is .None && ui_inside(edit_viewport(ed),ed.ui.x,ed.ui.y)
+    let ray = w.camera.ray(ed.ui.x/ed.ui.width,ed.ui.y/ed.ui.height,aspect)
+    if std.mem.replace(mut ed.pull,.None) is .Some(held) {
+        let pull = move held
+        if input.just_pressed(.Escape) || input.just_pressed(.MouseRight) {
+            ed.session.cancel()
+            let _ = edit_show(mut ed,mut w,false)
+            ed.ui.input.clear_edges()
+            return .None
+        }
+        let snap = ed.snap
+        if input.down(ed.ui.command) { snap.grid = !snap.grid; snap.objects = false }
+        let hit: Option<EditHit> = if pull.grip == .Free && snap.surfaces { stage_ray(ed.stage,w,ray,pull.skip) } else { .None }
+        edit_follow(mut pull,w.camera,g,ray,hit,ed.stage.boxes,snap,ed.ui.x,ed.ui.y)
+        let ids = edit_picked(ed)
+        let motion = pull.motion
+        let moved = try ed.session.hold() { doc => edit_move(mut doc,ids,motion) }
+        if moved is .Err(e) { edit_tell(mut ed,e.message,true) }
+        let _ = edit_show(mut ed,mut w,false)
+        let grip = pull.grip
+        if !input.down(.MouseLeft) {
+            let word = match ed.tool { .Move => "Move", .Turn => "Turn", .Scale => "Scale" }
+            let _ = ed.session.release("$word ${if ids.len() == 1 { ids[0].clone() } else { "${ids.len()} objects" }}")
+            return .None
+        }
+        ed.pull = .Some(move pull)
+        return .Some(grip)
+    }
+    let handles = edit_own_handles(ed,w)
+    let grip: Option<EditGrip> = .None
+    if inside && ed.press is .None && handles is .Some(h) { grip = edit_grip_at(h,g,w.camera.eye,ed.ui.x,ed.ui.y) }
+    if ed.ui.press && inside {
+        if grip is .Some(on) && handles is .Some(h) {
+            let doc: view Scene = ed.session.doc
+            let skip: Vec<bool> = Vec.filled(doc.objects.len(),false)
+            let ids = edit_picked(ed)
+            let rows = edit_family(doc,ids)
+            for i in rows { skip[i] = true }
+            for i in 0..doc.objects.len() { if ed.session.view.hidden.contains(doc.objects[i].id) { skip[i] = true } }
+            let box = stage_box(ed.stage,rows) ?? Aabb {lo:h.pivot,hi:h.pivot}
+            ed.pull = .Some(edit_pull(h,on,w.camera,ray,ed.ui.x,ed.ui.y,box,move skip))
+            ed.session.grab()
+            return .Some(on)
+        }
+        ed.press = .Some((ed.ui.x,ed.ui.y))
+        ed.boxing = false
+    }
+    let .Some(from) = ed.press else { return grip }
+    if (ed.ui.x-from.0).abs()+(ed.ui.y-from.1).abs() > 5.0 { ed.boxing = true }
+    if input.just_pressed(.Escape) {
+        ed.press = .None
+        return .None
+    }
+    if input.down(.MouseLeft) { return .None }
+    ed.press = .None
+    ed.asset = .None
+    let more = input.down(.Shift) || input.down(ed.ui.command)
+    if !ed.boxing {
+        if edit_under(ed,w,g,aspect) is .Some(i) {
+            let id = ed.session.doc.objects[i].id.clone()
+            ed.session.pick(id,more)
+        } else if !more { ed.session.view.picked.clear() }
+        return .None
+    }
+    let skip = edit_looked_through(ed)
+    if !more { ed.session.view.picked.clear() }
+    for i in 0..ed.stage.boxes.len() {
+        if i < skip.len() && skip[i] { continue }
+        let b = ed.stage.boxes[i]
+        let .Some(p) = screen_point(g,b.lo.lerp(b.hi,0.5)) else { continue }
+        let within = p.x >= from.0.min(ed.ui.x) && p.x <= from.0.max(ed.ui.x) && p.y >= from.1.min(ed.ui.y) && p.y <= from.1.max(ed.ui.y)
+        let id = ed.session.doc.objects[i].id.clone()
+        if within && !ed.session.view.picked.contains(id) { ed.session.view.picked.push(id) }
+    }
+    .None
+}
+
+/// Outlines, marks and handles over the level.
+priv fn edit_overlay(mut ed: Editor, mut w: World, g: Gizmos, lit: Option<EditGrip>) {
+    let doc: view Scene = ed.session.doc
+    let view: view EditView = ed.session.view
+    for i in 0..ed.stage.boxes.len() {
+        let o: view SceneObject = doc.objects[i]
+        if view.hidden.contains(o.id) { continue }
+        let on = ed.asset is .None && view.picked.contains(o.id)
+        if on {
+            let strong = splat(1.0).extend(if i == (ed.session.leader() ?? i) { 0.95 } else { 0.6 })
+            for s in ed.stage.solids { if s.row == i && w.global(s.entity) is .Some(m) { edit_cage(mut w.hud,g,m,s.lo,s.hi,strong,1.5) } }
+            if o.body is .Some(b) { edit_draw_body(mut w.hud,g,o,b,srgb(0xffcd48).extend(0.55)) }
+            edit_draw_links(mut w.hud,g,doc,ed.stage,i)
+        }
+        if ed.stage.shown[i] { continue }
+        let b = ed.stage.boxes[i]
+        let .Some(p) = screen_point(g,b.lo.lerp(b.hi,0.5)) else { continue }
+        // Far away they would only cover each other.
+        let near = 1.0-((b.lo.sub(w.camera.eye).length()-25.0)/20.0).clamp(0.0,1.0)
+        if near <= 0.0 && !on { continue }
+        // A lamp is round and shows its color. Any other place is a small diamond.
+        if o.lamp is .Some(l) {
+            w.hud.rect(p.x-7.0,p.y-7.0,14.0,14.0,color:srgb(EDIT_GROUND),opacity:0.7,radius:7.0)
+            w.hud.rect(p.x-5.0,p.y-5.0,10.0,10.0,color:(try hex_color("","",l.color)).ok() ?? splat(1.0),radius:5.0)
+        } else {
+            let ink = splat(1.0).extend(if on { 1.0 } else { 0.7*near })
+            for (ax,ay,bx,by) in [(0.0f32,-6.0f32,6.0f32,0.0f32),(6.0,0.0,0.0,6.0),(0.0,6.0,-6.0,0.0),(-6.0,0.0,0.0,-6.0)] { w.hud.line(p.x+ax,p.y+ay,p.x+bx,p.y+by,1.6,ink) }
+        }
+        if on { w.hud.text(p.x+12.0,p.y+5.0,o.id,size:13.0,opacity:0.9) }
+    }
+    if ed.asset is .Some(at) && at.section == "areas" {
+        for a in doc.areas { if a.id == at.id {
+            let m = Transform {translation:a.center,rotation:Quat.y_rotation(a.turn)}.matrix()
+            edit_cage(mut w.hud,g,m,a.half.negated(),a.half,splat(1.0).extend(0.9),1.5)
+        } }
+    }
+    let handles = edit_own_handles(ed,w)
+    if handles is .Some(h) { edit_draw_handles(mut w.hud,h,g,w.camera.eye,lit) }
+    if ed.pull is .Some(p) {
+        for (a,b) in p.guides { edit_cage(mut w.hud,g,Mat4 {},a,b,srgb(0xffcd48).extend(0.9),1.5) }
+        if handles is .Some(h) && screen_point(g,h.pivot) is .Some(at) && !p.says.is_empty() {
+            let wide = w.hud.measure(p.says,Label {size:14.0})+20.0
+            w.hud.rect(at.x+18.0,at.y+18.0,wide,28.0,color:srgb(EDIT_RAISED),radius:8.0)
+            w.hud.text(at.x+28.0,at.y+37.0,p.says,size:14.0)
+        }
+    }
+    if ed.boxing && ed.press is .Some(from) {
+        let (x,y) = (from.0.min(ed.ui.x),from.1.min(ed.ui.y))
+        let (wide,tall) = ((ed.ui.x-from.0).abs(),(ed.ui.y-from.1).abs())
+        w.hud.rect(x,y,wide,tall,color:splat(1.0),opacity:0.08)
+        let ink = splat(1.0).extend(0.7)
+        for (ax,ay,bx,by) in [(x,y,x+wide,y),(x+wide,y,x+wide,y+tall),(x+wide,y+tall,x,y+tall),(x,y+tall,x,y)] { w.hud.line(ax,ay,bx,by,1.0,ink) }
+    }
+}
+
+priv fn edit_draw_body(mut hud: Hud, g: Gizmos, o: SceneObject, b: SceneBody, color: Vec4) {
+    let pose = o.pose()
+    let box = b.shape == "box"
+    if box { edit_cage(mut hud,g,Transform {translation:pose.translation,rotation:pose.rotation}.matrix(),b.offset.sub(b.half),b.offset.add(b.half),color,1.2) }
+    else {
+        let shape: Shape = match b.shape { "sphere" => .Sphere(b.radius), "capsule" => .Capsule {radius:b.radius,half_length:b.half_length}, _ => .Plane }
+        let budget = Gizmos {..g}
+        debug_shape(mut hud,mut budget,Geometry {center:pose.translation.add(pose.rotation.rotate(b.offset)),rotation:pose.rotation,half:b.half,shape},color)
+    }
+}
+
+/// Lines to what an object names, the way it travels and the axis it turns on.
+priv fn edit_draw_links(mut hud: Hud, g: Gizmos, doc: Scene, st: EditStage, i: u64) {
+    let o: view SceneObject = doc.objects[i]
+    let here = edit_matrix(doc,i).w.xyz()
+    if doc.find(o.target) is .Some(t) && !o.target.is_empty() { edit_line(mut hud,g,here,edit_matrix(doc,t).w.xyz(),splat(1.0).extend(0.6),1.5) }
+    if o.travel is .Some(t) {
+        let ink = srgb(0xffcd48).extend(0.9)
+        edit_line(mut hud,g,here.sub(t.delta),here.add(t.delta),ink,2.0)
+        let b = st.boxes[i]
+        for way in [-1.0f32,1.0] { edit_cage(mut hud,g,Transform {translation:t.delta.mul(way)}.matrix(),b.lo,b.hi,srgb(0xffcd48).extend(0.4),1.0) }
+    }
+    if o.hinge is .Some(h) {
+        let p = hinge_pivot(o,h.anchor_b)
+        if doc.find(h.anchor) is .Some(k) {
+            let d = doc.objects[k].pose().rotation.rotate(h.axis.unit())
+            edit_line(mut hud,g,p.sub(d),p.add(d),srgb(0xffcd48).extend(0.95),2.4)
+        }
+    }
+}
+
+/// A floor of lines at height zero, under whatever the level has there.
+priv fn edit_floor(mut ed: Editor, mut w: World) {
+    if ed.floor is .None {
+        let m = Mesh.new()
+        for n in 0u64..121 {
+            let at = n.to_f32()-60.0
+            let thick: f32 = if n%5 == 0 { 0.022 } else { 0.008 }
+            for (x0,z0,x1,z1) in [(at-thick,-60.0f32,at+thick,60.0f32),(-60.0,at-thick,60.0,at+thick)] {
+                let k = m.vertices.len().to_u32()
+                for (x,z) in [(x0,z0),(x0,z1),(x1,z1),(x1,z0)] { m.vertices.push(Vertex {position:v3(x,0.0,z),normal:axis3(1)}) }
+                m.triangle(k,k+1,k+2)
+                m.triangle(k,k+2,k+3)
+            }
+        }
+        let mesh = w.assets.add_mesh(move m)
+        let ink = w.assets.add_material(Material {color:Vec3 {},emission:splat(0.45),roughness:1.0,double_sided:true,opacity:0.18,blend:.Alpha})
+        let e = w.spawn_mesh(mesh,ink)
+        let _ = w.renderables.edit(e) { r => r.casts_shadow = false }
+        ed.floor = .Some(e)
+    }
+    let .Some(e) = ed.floor else { return }
+    let at = v3(edit_snapped(ed.camera.eye.x,5.0),-0.003,edit_snapped(ed.camera.eye.z,5.0))
+    let _ = w.transforms.edit(e) { t => t.translation = at }
+}
+
+/// Plain light to work in. A game sets its own when it plays.
+priv fn edit_light(mut w: World, even: bool) {
+    w.sun = Sun {direction:v3(-0.45,0.8,0.35),light:if even { splat(2.2) } else { splat(1.6) },shadow_distance:70.0}
+    w.environment = Environment {horizon:splat(0.16),zenith:splat(0.3),ground:splat(0.1),ambient:if even { 1.5 } else { 0.6 },fog:0.0,bloom:0.0}
+    w.picture.smooth = false
+}
+
+priv fn edit_shortcuts(mut ed: Editor, flying: bool) {
+    let i = ed.ui.input
+    if ed.ui.typing is .Some(_) || ed.ui.popup is .Some(_) || flying || ed.pull is .Some(_) { return }
+    let (shift,control) = (ui_with(i,.Shift),ui_with(i,ed.ui.command))
+    let act = if control {
+        if i.just_pressed(.Z) { if shift { "redo" } else { "undo" } }
+        else if i.just_pressed(.Y) { "redo" } else if i.just_pressed(.S) { "save" }
+        else if i.just_pressed(.D) { "copy" } else if i.just_pressed(.C) { "clip.copy" } else if i.just_pressed(.X) { "clip.cut" }
+        else if i.just_pressed(.V) { "clip.paste" } else if i.just_pressed(.A) { "all" }
+        else if i.just_pressed(.Minus) { "smaller" } else if i.just_pressed(.Equals) { "larger" } else { "" }
+    } else if i.just_pressed(.W) { "move" } else if i.just_pressed(.E) { "turn" } else if i.just_pressed(.R) { "scale" }
+        else if i.just_pressed(.X) { "axes" } else if i.just_pressed(.G) { "grid" } else if i.just_pressed(.F) { "frame" }
+        else if i.just_pressed(.H) { if shift { "show.all" } else { "hide" } } else if i.just_pressed(.L) { "lock" }
+        else if i.just_pressed(.P) { if shift { "play.here" } else { "play" } }
+        else if i.just_pressed(.Backspace) || i.just_pressed(.Delete) { "remove" } else if i.just_pressed(.Escape) { "none" } else { "" }
+    if !act.is_empty() { ed.ui.events.push(.Do(act)) }
+    if !control && i.just_pressed(.A) {
+        ed.ui.events.push(.Choose {at:EditRef {section:"ui",path:"add"},under:edit_add_spot()})
+    }
+    if !control && i.just_pressed(.Slash) { ui_type(mut ed.ui,EditRef {section:"ui",path:"search"},ed.search,.Any) }
+}
+/// Arrow keys move what is picked by one step of the grid.
+priv fn edit_nudge(mut ed: Editor, mut w: World, flying: bool) needs { std.sys.Fs } {
+    let i = ed.ui.input
+    if ed.ui.typing is .Some(_) || ed.ui.popup is .Some(_) || flying || ed.pull is .Some(_) { return }
+    let by = Vec3 {}
+    let up = i.down(.Shift)
+    if i.just_pressed(.Left) { by.x -= 1.0 }
+    if i.just_pressed(.Right) { by.x += 1.0 }
+    if i.just_pressed(.Up) { if up { by.y += 1.0 } else { by.z -= 1.0 } }
+    if i.just_pressed(.Down) { if up { by.y -= 1.0 } else { by.z += 1.0 } }
+    let ids = edit_picked(ed)
+    if by == (Vec3 {}) || ids.is_empty() { return }
+    // Along the axes of the world that are closest to the screen's.
+    let quarter = (ed.camera.yaw/std.f32.HALF_PI).round()*std.f32.HALF_PI
+    let way = edit_round3(Quat.y_rotation(quarter).rotate(by)).mul(ed.snap.step)
+    let _ = edit_act(mut ed,mut w,"Move ${if ids.len() == 1 { ids[0].clone() } else { "${ids.len()} objects" }}",{ doc, _view => edit_move(mut doc,ids,EditMotion {by:way}) })
+}
+
+/// One line on what can be done right now, a message over it, and a question when there is one.
+priv fn edit_foot(mut ed: Editor, mut hud: Hud) {
+    let v = edit_viewport(ed)
+    let hint = if ed.flying { "W A S D  fly     E Q  up and down     Shift  faster     Wheel  ${ui_number(edit_round(ed.camera.speed,10.0))} m/s" }
+        else if ed.pull is .Some(_) { "${ui_command(ed.ui)}  without steps     Esc  put it back" }
+        else if ed.ui.typing is .Some(_) { "Enter  done     Tab  next     Esc  leave it as it was" }
+        else if ed.asset is .None && !ed.session.view.picked.is_empty() { "F  look at it     ${ui_command(ed.ui)} D  copy     Delete  remove     H  hide     L  lock     Arrows  move a step" }
+        else { "Right button  look, and fly with W A S D     Click  pick     Drag  pick several     A  add     F  see it all" }
+    let wide = ui_width(mut ed.ui,hud,hint,13.0)+28.0
+    let x = v.x+12.0
+    let y = v.y+v.w-40.0
+    hud.rect(x,y,wide.min(v.z-24.0),28.0,color:srgb(EDIT_GROUND),opacity:0.72,radius:10.0)
+    ui_say(mut ed.ui,mut hud,v4(x+14.0,y,(wide-28.0).min(v.z-52.0),28.0),hint,EditInk {size:13.0,opacity:EDIT_PLAIN})
+    if !ed.note.is_empty() && ed.ui.clock < ed.note_until {
+        let lead = if ed.note_bad { "Not done" } else { "" }
+        let gap = if ed.note_bad { ui_width(mut ed.ui,hud,lead,14.0)+10.0 } else { 0.0 }
+        let text = ed.note.clone()
+        let tall = (ui_width(mut ed.ui,hud,text,14.0)+gap+28.0).min(v.z-24.0)
+        let top = y-44.0
+        hud.rect(x,top,tall,36.0,color:srgb(EDIT_RAISED),radius:10.0)
+        if ed.note_bad { ui_say(mut ed.ui,mut hud,v4(x+14.0,top,gap,36.0),lead,EditInk {color:srgb(EDIT_RED),opacity:1.0}) }
+        ui_say(mut ed.ui,mut hud,v4(x+14.0+gap,top,tall-28.0-gap,36.0),text,EditInk {opacity:EDIT_STRONG})
+    }
+    let (ask,yes,no): (str,(str,str),(str,str)) = match ed.question {
+        .None => return,
+        .Recovered {..} => ("There is work from last time that was not saved.",("Bring it back","recover.take"),("Throw it away","recover.drop")),
+        .Changed {text} => if text.is_empty() { ("The file is gone.",("Keep the level","changed.mine"),("Close this","changed.theirs")) }
+            else { ("The file changed on disk, and so did the level here.",("Keep mine","changed.mine"),("Load the file","changed.theirs")) },
+    }
+    let text_wide = ui_width(mut ed.ui,hud,ask,14.0)
+    let whole = text_wide+ui_width(mut ed.ui,hud,yes.0,14.0)+ui_width(mut ed.ui,hud,no.0,14.0)+92.0
+    let left = v.x+(v.z-whole)*0.5
+    hud.rect(left,v.y+12.0,whole,48.0,color:srgb(EDIT_RAISED),radius:14.0)
+    ui_say(mut ed.ui,mut hud,v4(left+16.0,v.y+12.0,text_wide+2.0,48.0),ask,EditInk {opacity:EDIT_STRONG})
+    let at = left+16.0+text_wide+12.0
+    if ui_next_button(mut ed.ui,mut hud,mut at,v.y+20.0,yes.1,label:yes.0.clone(),look:.Main) { ed.ui.events.push(.Do(yes.1.clone())) }
+    if ui_next_button(mut ed.ui,mut hud,mut at,v.y+20.0,no.1,label:no.0.clone(),look:.Filled) { ed.ui.events.push(.Do(no.1.clone())) }
+}
+
+/// One frame of the editor in its own world. Call it between frames, never from
+/// a system: it reads and writes files.
+pub fn Editor.frame(mut ed: Editor, mut w: World, input: Input, dt: f32, rules: fn(Scene) -> Option<EngineError>) needs { std.sys.Fs } {
+    let aspect = input.aspect.max(0.1)
+    if ed.shown == 0 {
+        if edit_show(mut ed,mut w,false) is .Some(why) {
+            edit_tell(mut ed,why,true)
+            ed.shown = ed.session.revision
+        }
+        edit_light(mut w,ed.stage.even)
+        if ed.kept_at == 0.0 && ed.ui.clock == 0.0 && !ed.session.doc.objects.is_empty() {
+            edit_frame_rows(mut ed,edit_rows_of(ed.session.doc,edit_ids(ed.session.doc)))
+            if ed.camera.goal is .Some(at) { ed.camera.eye = at }
+        }
+    }
+    w.hud.height = ed.tall.max(1100.0/aspect)
+    ed.ui.typed = w.typing.text.clone()
+    ed.ui.pasted = w.typing.pasted.clone()
+    ui_begin(mut ed.ui,mut w.hud,input,dt)
+    edit_floor(mut ed,mut w)
+    edit_poll(mut ed,mut w)
+    if ed.checked != ed.session.revision && !ed.session.holding() {
+        ed.checked = ed.session.revision
+        ed.problem = if rules(ed.session.doc) is .Some(e) { e.message.clone() } else { "" }
+    }
+    let flying = edit_fly(mut ed,mut w,dt)
+    let g = edit_gizmos(ed,w,aspect)
+    edit_shortcuts(mut ed,flying)
+    edit_nudge(mut ed,mut w,flying)
+    let lit: Option<EditGrip> = if flying { .None } else { edit_point(mut ed,mut w,g,aspect) }
+    edit_overlay(mut ed,mut w,g,lit)
+    edit_ground_fill(mut w.hud,edit_viewport(ed),ed.ui.width,ed.ui.height)
+    edit_left(mut ed,mut w.hud)
+    edit_bar(mut ed,mut w.hud)
+    edit_right(mut ed,mut w.hud)
+    edit_foot(mut ed,mut w.hud)
+    ui_popup(mut ed.ui,mut w.hud)
+    ui_tip(mut ed.ui,mut w.hud)
+    let events = std.mem.replace(mut ed.ui.events,[])
+    for e in move events {
+        match e {
+            .Set {at,text} => edit_set(mut ed,mut w,at,text,aspect),
+            .Do(name) => edit_do(mut ed,mut w,name),
+            .Choose {at,under} => {
+                let options = edit_options(ed,at)
+                let free = at.path == "role"
+                ed.ui.popup = .Some(EditPopup {at,under,options,free})
+            },
+        }
+    }
+    // No field was open to take it, so it was meant for the level.
+    if std.mem.replace(mut ed.ui.pasted,.None) is .Some(text) { edit_paste(mut ed,mut w,text) }
+    if std.mem.replace(mut ed.ui.copies,.None) is .Some(text) { w.copy_text(text) }
+    if std.mem.replace(mut ed.ui.asks,false) { w.paste_text() }
+    w.typing.wanted = ed.ui.typing is .Some(_) || ed.ui.popup is .Some(_)
+    let _ = edit_show(mut ed,mut w,false)
+    edit_keep(mut ed,false)
+}

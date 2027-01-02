@@ -12,9 +12,8 @@ priv const NEAR_END: u64 = std.u64.MAX
 
 priv fn list_neighbours(mut p: Physics) {
     p.near.clear()
-    p.near_head.clear()
-    p.near_head.reserve(p.states.len())
-    for _i in 0..p.states.len() { p.near_head.push(NEAR_END) }
+    while p.near_head.len() < p.states.len() { p.near_head.push(NEAR_END) }
+    for i in p.live { p.near_head[i] = NEAR_END }
     for k in 0..p.pairs.len() {
         let pair = p.pairs[k]
         let mover = pair.i

@@ -1,0 +1,19 @@
+namespace vena
+
+priv fn touch_sun(mut w: World, mut g: u64, _frame: Frame) { g += 1; w.sun.direction.x += 0.1 }
+priv fn touch_hud(mut w: World, mut _g: u64, _frame: Frame) { w.hud.rect(0.0,0.0,1.0,1.0,color:splat(1.0)) }
+priv fn touch_place(mut w: World, mut _g: u64, _frame: Frame) { let _ = w.spawn() }
+
+test "systems that touch different things could run together, and a write that nobody declared is found" {
+    let a: App<u64> = App.new(0)
+    a.add_system(.Update,touch_sun,"sun",.Some(Touches { writes: [.View,.Game] }))
+    a.add_system(.Update,touch_hud,"hud",.Some(Touches { reads: [.Level], writes: [.Hud] }))
+    a.add_system(.Update,touch_place,"place",.Some(Touches { reads: [.View] }))
+    a.add_system(.Update,touch_hud,"more")
+    assert a.side_by_side(.Update) == [["game.sun","game.hud"],["game.place"],["game.more"]]
+    a.step(0.02)
+    assert a.access_problems().is_empty()
+    a.check_access()
+    for _i in 0..3 { a.step(0.02) }
+    assert a.access_problems() == ["game.place changes Part.Places","game.more changes Part.Hud"]
+}

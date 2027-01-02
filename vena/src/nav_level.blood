@@ -8,6 +8,8 @@ priv struct NavTop { outline: Vec<NavPoint>, floor: NavPlane, box: NavBox, owner
 /// when there is nothing flat enough to walk on.
 pub fn NavMesh.from_colliders(w: World, cfg: NavBuild = NavBuild {}) -> NavMesh fails { EngineError } {
     nav_check(cfg)?
+    let span = w.span("navigation.build")
+    defer span.end()
     let solids: Vec<NavSolid> = []
     let tops: Vec<NavTop> = []
     nav_gather(w,cfg,mut solids,mut tops)

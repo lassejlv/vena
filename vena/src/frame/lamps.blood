@@ -12,6 +12,8 @@ priv const CELL_COLUMNS: u64 = 16
 priv const CELL_ROWS: u64 = 9
 priv const CELL_SLICES: u64 = 24
 priv const CELL_COUNT: u64 = 3456
+/// So few that looking up a cell costs a pixel more than asking each of them.
+priv const FEW_LAMPS: u64 = 4
 
 @repr(C) @derive(Copy)
 priv struct LampPart { count: Vec4, grid: Vec4, across: Vec4, upward: Vec4 }
@@ -129,12 +131,15 @@ priv fn choose_shadows(mut plan: RenderPlan, budget: u64) {
 
 /// Split the view, and list the lamps of every cell.
 priv fn fill_cells(mut l: LampPlan, camera: Camera, aspect: f32) {
-    l.cells.clear()
     l.entries.clear()
     l.pairs.clear()
-    if l.picks.is_empty() || !l.split { return }
+    if l.picks.len() <= FEW_LAMPS || !l.split {
+        l.cells.clear()
+        return
+    }
     l.seen = cell_view(l.picks,camera,aspect)
-    for i in 0..CELL_COUNT*2 { l.cells.push(0) }
+    for c in mut l.cells { c = 0 }
+    while l.cells.len() < CELL_COUNT*2 { l.cells.push(0) }
     for i in 0..l.picks.len() { reach_cells(mut l,i) }
     // Count, add up, and place. Lamps stay in order within a cell, so that the
     // light is added up in the same order as in a loop over all of them.

@@ -30,7 +30,14 @@ pub struct SceneMesh {
     radius: f32 = 0.5,
     minor: f32 = 0.08,
     height: f32 = 1.0,
+    /// Other meshes of this level that stand in for it where it is small, the most
+    /// detailed first. A game uses them once it sets World.detail.
+    @std.Json(omit_empty:true) simpler: Vec<SceneSimpler> = [],
 }
+
+/// Used where the object is smaller than this share of the picture's height.
+@derive(std.Json, Eq) @std.Json(deny_unknown_fields)
+pub struct SceneSimpler { mesh: str, below: f32 }
 
 @derive(std.Json, Eq) @std.Json(deny_unknown_fields)
 pub struct SceneMaterial {

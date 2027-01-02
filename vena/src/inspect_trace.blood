@@ -1,0 +1,320 @@
+namespace vena
+
+// A run as a file that chrome://tracing and ui.perfetto.dev open, and a comparison
+// of two of them that names what got slower. Spans are complete events, counters
+// are counter events, and what the run was stands in otherData.
+
+/// Frames between two marks of the recorder. The tape stops by itself.
+priv struct TraceTape {
+    on: bool = false,
+    left: u64 = 0,
+    start: u64 = 0,
+    level: str = "",
+    frames: Vec<TraceFrame> = [],
+    events: Vec<SpanEvent> = [],
+}
+@derive(Copy)
+priv struct TraceFrame { start: u64, whole: u64, counts: [u64; 16] }
+
+/// A recording to write with text, or to measure with costs.
+pub struct SpanTrace {
+    /// What was recorded: level, game, GPU, size. Shown in the viewer and in reports.
+    about: Vec<(str,str)> = [],
+    priv names: Vec<str> = [],
+    priv start: u64 = 0,
+    priv frames: Vec<TraceFrame> = [],
+    priv events: Vec<SpanEvent> = [],
+}
+
+/// Record the next frames, one minute at 60 fps unless told otherwise.
+pub fn World.start_trace(mut w: World, frames: u64 = 3600) {
+    w.start_inspecting()
+    w.inspect.tape = TraceTape { on: frames > 0, left: frames }
+}
+/// True until the frames asked for are recorded, or stop_trace.
+pub fn World.tracing(w: World) -> bool { w.inspect.tape.on }
+
+/// Stop, and hand over what was recorded. None when that is nothing.
+pub fn World.stop_trace(mut w: World) -> Option<SpanTrace> {
+    w.inspect.tape.on = false
+    if w.inspect.tape.frames.is_empty() { return .None }
+    let tape = std.mem.replace(mut w.inspect.tape,TraceTape {})
+    let TraceTape { frames, events, start, level, .. } = move tape
+    .Some(SpanTrace { about: [("level",level)], names: w.inspect.names.clone(), start, frames: move frames, events: move events })
+}
+
+/// run_live writes a recording that has ended beside the game, and says where.
+/// Games on vena.run take it with stop_trace and write it themselves.
+priv fn save_live_trace(mut w: World) needs { std.sys.Fs } {
+    if w.inspect.tape.on { return }
+    let .Some(t) = w.stop_trace() else { return }
+    let n: u64 = 1
+    while std.sys.Fs.exists("vena-trace-$n.json") ?? false { n += 1 }
+    let name = "vena-trace-$n.json"
+    let saved = try std.sys.Fs.write_atomic(name,t.text())
+    scene_note(mut w,if saved is .Ok(_) { "Saved $name" } else { "Could not write $name" },std.perf.now_ns())
+}
+
+priv fn tape_frame(mut t: TraceTape, start: u64, whole: u64, counts: [u64; 16], events: [SpanEvent], level: str) {
+    if !t.on { return }
+    if t.frames.is_empty() {
+        t.start = start
+        t.level = level.clone()
+    }
+    t.frames.push(TraceFrame { start, whole, counts })
+    for e in events { if e.start >= t.start { t.events.push(e) } }
+    t.left -= 1
+    if t.left == 0 { t.on = false }
+}
+
+priv fn micros(ns: u64) -> str {
+    let rest = ns%1000
+    "${ns/1000}.${if rest < 10 { "00" } else if rest < 100 { "0" } else { "" }}$rest"
+}
+
+/// Say what was recorded, such as the size of the picture. Two traces that differ in
+/// it are compared with a warning. "commit" may differ.
+pub fn SpanTrace.note(mut t: SpanTrace, key: str, value: str) { t.about.push((key.clone(),value.clone())) }
+
+/// Chrome's trace format, one event to a line.
+pub fn SpanTrace.text(t: SpanTrace) -> str {
+    let out = "{\"displayTimeUnit\":\"ms\",\"otherData\":{\"format\":\"vena-trace 1\""
+    for (key,value) in t.about { out.push(",${std.json.encode(key)}:${std.json.encode(value)}") }
+    out.push("},\"traceEvents\":[\n{\"name\":\"process_name\",\"ph\":\"M\",\"pid\":1,\"args\":{\"name\":\"Vena\"}}")
+    for i in 0..t.frames.len() {
+        let f = t.frames[i]
+        let at = micros(f.start-t.start)
+        out.push(",\n{\"name\":\"frame\",\"ph\":\"X\",\"pid\":1,\"tid\":0,\"ts\":$at,\"dur\":${micros(f.whole)},\"args\":{\"frame\":$i}}")
+        for k in 2..16 { out.push(",\n{\"name\":\"${INSPECT_COUNTS[k]}\",\"ph\":\"C\",\"pid\":1,\"ts\":$at,\"args\":{\"count\":${f.counts[k]}}}") }
+    }
+    for e in t.events {
+        out.push(",\n{\"name\":${std.json.encode(t.names[e.name.to_u64()])},\"ph\":\"X\",\"pid\":1,\"tid\":${e.thread+1},\"ts\":${micros(e.start-t.start)},\"dur\":${micros(e.end-e.start)},\"args\":{\"allocations\":${e.allocations}}}")
+    }
+    out.push("\n]}\n")
+    out
+}
+
+/// What one name cost in every frame of a trace, without the spans inside it.
+pub struct TraceCost {
+    name: str,
+    /// Milliseconds in each frame, in order. Zero where it did not run.
+    frames: Vec<f64>,
+    calls: u64 = 0,
+    allocations: u64 = 0,
+}
+pub struct TraceCosts { about: Vec<(str,str)>, costs: Vec<TraceCost>, counts: Vec<(str,f64)> }
+
+/// "work" is every frame without its waits, and "between spans" what no span covers.
+pub fn SpanTrace.costs(t: SpanTrace) -> TraceCosts {
+    let rows = [TraceCost { name: n.clone(), frames: Vec.filled(t.frames.len(),0.0) } for n in t.names]
+    let work: Vec<f64> = []
+    let order = [e for e in t.events]
+    let next: u64 = 0
+    let slice: Vec<SpanEvent> = []
+    for f in 0..t.frames.len() {
+        let end = t.frames[f].start+t.frames[f].whole
+        slice.clear()
+        while next < order.len() && order[next].end <= end {
+            slice.push(order[next])
+            next += 1
+        }
+        let sums: Vec<SpanSum> = []
+        sum_spans(slice,mut sums)
+        let covered: u64 = 0
+        for root in span_roots(slice) { covered += root.end-root.start }
+        let wait: u64 = 0
+        for n in 0..sums.len() {
+            rows[n].frames[f] = sums[n].own.to_f64()*0.000001
+            rows[n].calls += sums[n].calls
+            rows[n].allocations += sums[n].allocations
+            if inspect_waits(t.names[n]) { wait += sums[n].whole }
+        }
+        let whole = t.frames[f].whole
+        rows[0].frames[f] += (whole-std.num.min(covered,whole)).to_f64()*0.000001
+        work.push((whole-std.num.min(wait,whole)).to_f64()*0.000001)
+    }
+    if !rows.is_empty() { rows[0].name = "between spans" }
+    rows.retain { r => !inspect_waits(r.name) && r.frames.any({ ms => ms > 0.0 }) }
+    let costs: Vec<TraceCost> = [TraceCost { name: "work", frames: move work }]
+    for r in move rows { costs.push(move r) }
+    let counts: Vec<(str,f64)> = []
+    for k in 2..16 {
+        let sum: f64 = 0.0
+        for f in t.frames { sum += f.counts[k].to_f64() }
+        counts.push((INSPECT_COUNTS[k].clone(),sum/std.num.max(t.frames.len(),1).to_f64()))
+    }
+    TraceCosts { about: t.about.clone(), costs: move costs, counts: move counts }
+}
+
+@derive(std.Json)
+priv struct TraceLine { name: str = "", ph: str = "", ts: f64 = 0.0, dur: f64 = 0.0, tid: u64 = 0, args: std.json.Value = .Null }
+@derive(std.Json)
+priv struct TraceFile { otherData: Map<str,str>, traceEvents: Vec<TraceLine> }
+
+priv fn line_number(l: TraceLine, key: str) -> u64 {
+    let .Some(v) = l.args.get_view(key) else { return 0 }
+    v.as_u64() ?? 0
+}
+
+/// Read a file that SpanTrace.text wrote.
+pub fn SpanTrace.read(text: str) -> SpanTrace fails { EngineError } {
+    let file = std.json.decode<TraceFile>(text) catch { e => fail EngineError { message: "Not a trace: $e" } }
+    let t = SpanTrace {}
+    let .Some(format) = file.otherData.get_view("format") else { fail EngineError { message: "Not a trace of Vena" } }
+    if format != "vena-trace 1" { fail EngineError { message: "This trace was written by another version" } }
+    file.otherData.for_each { key, value => if key != "format" { t.about.push((key.clone(),value.clone())) } }
+    let ids: Map<str,u32> = Map.new()
+    for l in file.traceEvents {
+        if !(l.ts >= 0.0 && l.dur >= 0.0) { fail EngineError { message: "The trace has an event with a time below zero" } }
+        let start = std.f64.round(l.ts*1000.0).to_u64()
+        let whole = std.f64.round(l.dur*1000.0).to_u64()
+        if l.ph == "C" {
+            let n = t.frames.len()
+            for k in 2..16 { if INSPECT_COUNTS[k] == l.name && n > 0 { t.frames[n-1].counts[k] = line_number(l,"count") } }
+        }
+        if l.ph != "X" { continue }
+        if l.tid == 0 {
+            t.frames.push(TraceFrame { start, whole, counts: [0; 16] })
+            continue
+        }
+        if ids.get_view(l.name) is .None {
+            if t.names.is_empty() { t.names.push("other") }
+            ids.insert(l.name.clone(),if l.name == "other" { 0 } else { t.names.len().to_u32() })
+            if l.name != "other" { t.names.push(l.name.clone()) }
+        }
+        t.events.push(SpanEvent { name: ids.get(l.name) ?? 0, thread: (l.tid-1).to_u32(), start, end: start+whole, allocations: line_number(l,"allocations").to_u32() })
+    }
+    if t.names.is_empty() { t.names.push("other") }
+    if t.frames.is_empty() { fail EngineError { message: "The trace has no frames" } }
+    t
+}
+
+@derive(Copy)
+priv struct CostShape { mean: f64 = 0.0, p25: f64 = 0.0, p50: f64 = 0.0, p75: f64 = 0.0, p95: f64 = 0.0, worst: f64 = 0.0 }
+priv fn cost_shape(ms: [f64]) -> CostShape {
+    if ms.is_empty() { return CostShape {} }
+    let s = [x for x in ms]
+    std.perf.stats.sort_f64(mut s)
+    let sum: f64 = 0.0
+    for x in s { sum += x }
+    let n = s.len()
+    CostShape { mean: sum/n.to_f64(), p25: s[(n*25-1)/100], p50: s[(n*50-1)/100], p75: s[(n*75-1)/100], p95: s[(n*95-1)/100], worst: s[n-1] }
+}
+
+/// A system that changed between two traces. Milliseconds per frame.
+pub struct TraceChange {
+    name: str,
+    before: f64, after: f64, before_p95: f64, after_p95: f64,
+    /// Calls per frame.
+    before_calls: f64, after_calls: f64,
+}
+pub struct TraceDiff {
+    /// The biggest change first.
+    slower: Vec<TraceChange> = [], faster: Vec<TraceChange> = [],
+    /// Whole frames without waiting.
+    work: TraceChange,
+    /// Counters whose mean moved by more than a twentieth.
+    counts: Vec<(str,f64,f64)> = [],
+    /// Why the two may not be comparable. Empty when they are.
+    doubts: Vec<str> = [],
+}
+
+/// A change counts when it is at least 15 percent and a twentieth of a millisecond,
+/// and when the quick, the usual and the slow frames all moved. Otherwise one busy
+/// moment of the machine would name a system that did nothing wrong. Hitches count
+/// by themselves: the slowest twentieth of frames half as long again, and by 0.5 ms.
+priv fn cost_grew(a: CostShape, b: CostShape) -> bool {
+    let steady = b.mean-a.mean >= 0.05 && b.mean >= a.mean*1.15 && b.p25 >= a.p25*1.075 && b.p50 >= a.p50*1.15 && b.p75 >= a.p75*1.15 && b.p75 > 0.0
+    let hitches = b.p95-a.p95 >= 0.5 && b.p95 >= a.p95*1.5
+    steady || hitches
+}
+
+pub fn compare_span_traces(before: TraceCosts, after: TraceCosts) -> TraceDiff {
+    let none = TraceCost { name: "", frames: [] }
+    let frames = (before.costs[0].frames.len(),after.costs[0].frames.len())
+    let names = [c.name.clone() for c in before.costs]
+    for c in after.costs { if !names.contains(c.name) { names.push(c.name.clone()) } }
+    let diff = TraceDiff { work: TraceChange { name: "work", before: 0.0, after: 0.0, before_p95: 0.0, after_p95: 0.0, before_calls: 0.0, after_calls: 0.0 } }
+    let (moved,up): (u64,u64) = (0,0)
+    for name in names {
+        let a: view TraceCost = if before.costs.find_index({ c => c.name == name }) is .Some(i) { before.costs[i] } else { none }
+        let b: view TraceCost = if after.costs.find_index({ c => c.name == name }) is .Some(i) { after.costs[i] } else { none }
+        let (x,y) = (cost_shape(a.frames),cost_shape(b.frames))
+        let change = TraceChange {
+            name: name.clone(), before: x.mean, after: y.mean, before_p95: x.p95, after_p95: y.p95,
+            before_calls: a.calls.to_f64()/frames.0.to_f64(), after_calls: b.calls.to_f64()/frames.1.to_f64(),
+        }
+        if name == "work" {
+            diff.work = move change
+            continue
+        }
+        if x.mean > 0.02 && y.mean > 0.02 {
+            moved += 1
+            if y.p50 >= x.p50*1.1 { up += 1 }
+        }
+        if cost_grew(x,y) { diff.slower.push(move change) } else if cost_grew(y,x) { diff.faster.push(move change) }
+    }
+    diff.slower.sort_by { a, b => if a.after-a.before > b.after-b.before { .Less } else if a.after-a.before < b.after-b.before { .Greater } else { a.name.cmp(b.name) } }
+    diff.faster.sort_by { a, b => if a.before-a.after > b.before-b.after { .Less } else if a.before-a.after < b.before-b.after { .Greater } else { a.name.cmp(b.name) } }
+    for i in 0..before.counts.len() {
+        let (x,y) = (before.counts[i].1,after.counts[i].1)
+        if (x-y).abs() > x.max(y)*0.05 && (x-y).abs() >= 0.5 { diff.counts.push((before.counts[i].0.clone(),x,y)) }
+    }
+    for (key,value) in before.about {
+        for (k,v) in after.about { if k == key && v != value && key != "commit" { diff.doubts.push("$key was $value and is $v") } }
+    }
+    if frames.0 != frames.1 { diff.doubts.push("${frames.0} frames against ${frames.1}") }
+    if moved >= 5 && up*10 >= moved*8 { diff.doubts.push("almost everything is slower, so the machine itself may be. Record both again, one after the other") }
+    diff
+}
+
+priv fn pad_right(text: str, width: u64) -> str {
+    let out = text.clone()
+    while out.len() < width { out.push(" ") }
+    out
+}
+priv fn pad_left(text: str, width: u64) -> str {
+    let out = ""
+    while out.len()+text.len() < width { out.push(" ") }
+    out.push(text)
+    out
+}
+
+priv fn change_text(c: TraceChange) -> str {
+    let share = if c.before > 0.0005 { "${if c.after >= c.before { "+" } else { "" }}${std.text.fmt_f64_fixed((c.after/c.before-1.0)*100.0,0)}%" } else { "new" }
+    "${pad_right(c.name,26)} ${ms(c.before)} to ${ms(c.after)} ms a frame ($share), p95 ${ms(c.before_p95)} to ${ms(c.after_p95)}, ${std.text.fmt_f64_fixed(c.before_calls,1)} to ${std.text.fmt_f64_fixed(c.after_calls,1)} calls"
+}
+
+/// The report for a commit message or a pull request.
+pub fn TraceDiff.text(d: TraceDiff) -> str {
+    let out = "${change_text(d.work)}\n"
+    for why in d.doubts { out.push("careful: $why\n") }
+    if d.slower.is_empty() { out.push("nothing got slower\n") }
+    for c in d.slower { out.push("SLOWER  ${change_text(c)}\n") }
+    for c in d.faster { out.push("faster  ${change_text(c)}\n") }
+    for (name,x,y) in d.counts { out.push("count   $name ${std.text.fmt_f64_fixed(x,1)} to ${std.text.fmt_f64_fixed(y,1)} a frame\n") }
+    out
+}
+
+/// What costs most in a trace, the worst first.
+pub fn TraceCosts.text(c: TraceCosts) -> str {
+    let out = ""
+    for (key,value) in c.about { out.push("$key: $value\n") }
+    let frames = std.num.max(c.costs[0].frames.len(),1)
+    let total = cost_shape(c.costs[0].frames).mean
+    let order = [i for i in 0..c.costs.len()]
+    let shapes = [cost_shape(x.frames) for x in c.costs]
+    order.sort_by { a, b => if shapes[a].mean > shapes[b].mean { .Less } else if shapes[a].mean < shapes[b].mean { .Greater } else { a.cmp(b) } }
+    out.push("frames: $frames\n${pad_right("ms a frame",26)}    mean share    p50    p95  worst   calls  allocations\n")
+    for i in order {
+        let s = shapes[i]
+        if s.mean < 0.0005 { continue }
+        let cells = [ms(s.mean),"${std.text.fmt_f64_fixed(100.0*s.mean/total.max(0.000001),0)}%",ms(s.p50),ms(s.p95),ms(s.worst),
+            std.text.fmt_f64_fixed(c.costs[i].calls.to_f64()/frames.to_f64(),1),std.text.fmt_f64_fixed(c.costs[i].allocations.to_f64()/frames.to_f64(),1)]
+        out.push(pad_right(c.costs[i].name,26))
+        for (cell,width) in [(0u64,8u64),(1,6),(2,7),(3,7),(4,7),(5,8),(6,8)] { out.push(pad_left(cells[cell],width)) }
+        out.push("\n")
+    }
+    for (name,mean) in c.counts { if mean > 0.0 { out.push("${pad_right(name,26)}${pad_left(std.text.fmt_f64_fixed(mean,1),14)}\n") } }
+    out
+}

@@ -316,6 +316,8 @@ pub fn Follow.tick(mut f: Follow, w: World, target: Entity, dt: f32) {
 /// the level as it is now, so no frame shows the inside or the back of a wall.
 /// If tick is never called, update advances the camera by dt itself.
 pub fn Follow.update(mut f: Follow, mut w: World, target: Entity, dt: f32, alpha: f32 = 1.0) {
+    let span = w.span("camera")
+    defer span.end()
     let .Some(center) = follow_center(w,target) else { return }
     if !f.state.ticked {
         if !f.state.ready || (dt.is_finite() && dt > 0.0) { follow_advance(mut f,w,target,center,dt.max(0.0001)) }

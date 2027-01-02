@@ -1,0 +1,467 @@
+namespace vena
+
+// The editor itself: a level, a camera, what the pointer is doing, and the
+// commands that buttons and keys share. It draws into a world of its own.
+
+/// What a game calls one of its roles.
+pub struct EditRole { role: str, label: str = "", note: str = "" }
+
+/// Something the person has to decide before the editor can go on with a file.
+priv enum EditQuestion {
+    None,
+    /// Work from last time that was never saved.
+    Recovered { level: str },
+    /// The file changed on disk, and so did the level here. Empty when the file is gone.
+    Changed { text: str },
+}
+
+@derive(Copy)
+priv struct EditCamera { eye: Vec3 = Vec3 {x:7.0,y:6.0,z:10.0}, yaw: f32 = 0.6, pitch: f32 = -0.42, speed: f32 = 6.0, reach: f32 = 12.0, goal: Option<Vec3> = .None }
+priv fn edit_ahead(c: EditCamera) -> Vec3 {
+    let (s,k) = std.f32.sin_cos(c.yaw)
+    let (u,f) = std.f32.sin_cos(c.pitch)
+    v3(-s*f,u,-k*f)
+}
+
+pub struct Editor {
+    session: EditSession,
+    path: str,
+    tool: EditTool = .Move,
+    snap: EditSnap = EditSnap {},
+    /// Handles along the object's own axes.
+    own_axes: bool = false,
+    /// Height of the canvas. More makes everything on it smaller.
+    tall: f32 = 900.0,
+    roles: Vec<EditRole> = [],
+    /// Set by the editor when the person wants to play, and for from where the camera is.
+    play: bool = false,
+    play_here: bool = false,
+    priv ui: EditUi = EditUi {},
+    priv stage: EditStage = EditStage {},
+    priv camera: EditCamera = EditCamera {},
+    /// The revision and the hidden ids that the world shows.
+    priv shown: u64 = 0,
+    priv shown_hidden: Vec<str> = [],
+    priv tab: str = "objects",
+    priv search: str = "",
+    priv rows: Vec<(u64,u64)> = [],
+    priv rows_for: str = "",
+    priv list_top: u64 = 0,
+    priv page_top: f32 = 0.0,
+    priv page_tall: f32 = 0.0,
+    priv page_of: str = "",
+    /// A mesh, material, prefab or area that the right side shows.
+    priv asset: Option<EditRef> = .None,
+    priv values: Map<str,(str,bool)> = Map.new(),
+    priv values_for: str = "",
+    priv clicked: str = "",
+    priv clicked_at: f32 = -9.0,
+    priv pull: Option<EditPull> = .None,
+    priv press: Option<(f32,f32)> = .None,
+    priv boxing: bool = false,
+    priv flying: bool = false,
+    priv panning: bool = false,
+    priv note: str = "",
+    priv note_bad: bool = false,
+    priv note_until: f32 = 0.0,
+    priv problem: str = "",
+    priv checked: u64 = 0,
+    priv question: EditQuestion = .None,
+    priv files: SceneFiles = SceneFiles {},
+    priv polled: f32 = 0.0,
+    /// Where work is kept that is not saved yet. Empty for none.
+    priv recovery: str = "",
+    priv kept: u64 = 0,
+    priv kept_at: f32 = 0.0,
+    priv floor: Option<Entity> = .None,
+    priv picked_last: str = "",
+}
+
+priv const EDIT_LEFT: f32 = 264.0
+priv const EDIT_RIGHT: f32 = 332.0
+priv const EDIT_TOP: f32 = 48.0
+
+priv fn edit_viewport(ed: Editor) -> Vec4 { v4(EDIT_LEFT,EDIT_TOP,(ed.ui.width-EDIT_LEFT-EDIT_RIGHT).max(1.0),(ed.ui.height-EDIT_TOP-8.0).max(1.0)) }
+
+priv fn edit_tell(mut ed: Editor, text: str, bad: bool) {
+    ed.note = text.clone()
+    ed.note_bad = bad
+    ed.note_until = ed.ui.clock+(if bad { 8.0 } else { 2.5 })
+}
+
+/// Do something as one step, and show it. What cannot be shown did not happen.
+priv fn edit_act(mut ed: Editor, mut w: World, label: str, act: (mut Scene, mut EditView) -> () from {}) -> bool needs { std.sys.Fs } {
+    let doc = ed.session.doc.clone()
+    let view = ed.session.view.clone()
+    act(mut doc,mut view)
+    edit_adopt(mut ed,mut w,label,.Ok((move doc,move view)))
+}
+
+/// The same for a level and a view that were worked out before, or could not be.
+priv fn edit_adopt(mut ed: Editor, mut w: World, label: str, move next: Result<(Scene,EditView),EngineError>) -> bool needs { std.sys.Fs } {
+    let result: Result<bool,EngineError> = match move next {
+        .Ok((doc,view)) => try ed.session.adopt(label,move doc,move view),
+        .Err(e) => .Err(e),
+    }
+    match result {
+        .Err(e) => {
+            edit_tell(mut ed,e.message,true)
+            return false
+        },
+        .Ok(changed) => { if !changed { return false } },
+    }
+    let problem = edit_show(mut ed,mut w,false)
+    if problem is .Some(why) {
+        edit_take_back(mut ed.session)
+        let _ = edit_show(mut ed,mut w,false)
+        edit_tell(mut ed,why,true)
+        return false
+    }
+    if ed.note_bad { ed.note_until = 0.0 }
+    true
+}
+
+/// Bring the world up to date with the level. Fresh reads every file again.
+priv fn edit_show(mut ed: Editor, mut w: World, fresh: bool) -> Option<str> needs { std.sys.Fs } {
+    if !fresh && ed.shown == ed.session.revision && ed.shown_hidden == ed.session.view.hidden { return .None }
+    let before = w.assets.scene_generation()
+    let result = try stage_level(mut ed.stage,mut w,ed.path,ed.session.doc,ed.session.view,fresh)
+    if result is .Err(e) { return .Some(e.message.clone()) }
+    ed.shown = ed.session.revision
+    ed.shown_hidden = ed.session.view.hidden.clone()
+    if before != w.assets.scene_generation() { watch_files(mut ed.files,scene_files(ed.path,ed.session.doc,.None)) }
+    .None
+}
+
+priv fn edit_undo(mut ed: Editor, mut w: World, forward: bool) needs { std.sys.Fs } {
+    let done = if forward { ed.session.redo() } else { ed.session.undo() }
+    let .Some(label) = done else {
+        edit_tell(mut ed,if forward { "Nothing to do again" } else { "Nothing to undo" },false)
+        return
+    }
+    if edit_show(mut ed,mut w,false) is .Some(why) {
+        let _ = if forward { ed.session.undo() } else { ed.session.redo() }
+        let _ = edit_show(mut ed,mut w,false)
+        edit_tell(mut ed,why,true)
+        return
+    }
+    ed.asset = edit_still_there(ed.session.doc,ed.asset)
+    edit_tell(mut ed,if forward { "Done again: $label" } else { "Undone: $label" },false)
+}
+priv fn edit_still_there(doc: Scene, at: Option<EditRef>) -> Option<EditRef> {
+    let .Some(r) = at else { return .None }
+    if edit_record_text(doc,r) is .Some(_) { .Some(r.clone()) } else { .None }
+}
+
+/// The picked objects that may be changed. Locked ones stay as they are.
+priv fn edit_picked(ed: Editor) -> Vec<str> { [id.clone() for id in ed.session.view.picked if !ed.session.view.locked.contains(id)] }
+
+priv fn edit_rows_of(doc: Scene, ids: [str]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for id in ids { if doc.find(id) is .Some(i) { out.push(i) } }
+    out
+}
+
+priv fn edit_frame_rows(mut ed: Editor, rows: [u64]) {
+    let box = stage_box(ed.stage,rows) ?? Aabb {lo:v3(-4.0,0.0,-4.0),hi:v3(4.0,2.0,4.0)}
+    if rows.len() > 8 {
+        // A ground that reaches far would leave the rest a speck, so the middles of things count.
+        box = Aabb {lo:splat(1.0e9),hi:splat(-1.0e9)}
+        for i in rows {
+            if i >= ed.stage.boxes.len() { continue }
+            let c = ed.stage.boxes[i].lo.lerp(ed.stage.boxes[i].hi,0.5)
+            box = Aabb {lo:box.lo.min(c),hi:box.hi.max(c)}
+        }
+    }
+    let size = (box.hi.sub(box.lo).length()*0.5).max(0.6)
+    ed.camera.reach = size/std.f32.tan(0.44)*(if rows.len() > 8 { 1.1 } else { 1.8 })
+    ed.camera.goal = .Some(box.lo.lerp(box.hi,0.5).sub(edit_ahead(ed.camera).mul(ed.camera.reach)))
+}
+
+/// Where a new thing goes: on what the middle of the view shows.
+priv fn edit_place(ed: Editor, w: World, aspect: f32) -> Vec3 {
+    let v = edit_viewport(ed)
+    let ray = w.camera.ray((v.x+v.z*0.5)/ed.ui.width.max(1.0),(v.y+v.w*0.55)/ed.ui.height.max(1.0),aspect)
+    let none: Vec<bool> = []
+    let at = edit_ground(ray,stage_ray(ed.stage,w,ray,none))
+    if at is .Some(g) && g.0.sub(ray.origin).length() < 60.0 { return g.0 }
+    ray.origin.add(ray.direction.mul(8.0))
+}
+
+/// Carry out a command. Buttons, keys and tests all come through here.
+priv fn edit_do(mut ed: Editor, mut w: World, name: str) needs { std.sys.Fs } {
+    let ids = edit_picked(ed)
+    let count = if ids.len() == 1 { ids[0].clone() } else { "${ids.len()} objects" }
+    match name {
+        "undo" => edit_undo(mut ed,mut w,false),
+        "redo" => edit_undo(mut ed,mut w,true),
+        "save" => edit_save(mut ed,false),
+        "move" => ed.tool = .Move,
+        "turn" => ed.tool = .Turn,
+        "scale" => ed.tool = .Scale,
+        "axes" => ed.own_axes = !ed.own_axes,
+        "grid" => ed.snap.grid = !ed.snap.grid,
+        "surfaces" => ed.snap.surfaces = !ed.snap.surfaces,
+        "snap" => ed.snap.objects = !ed.snap.objects,
+        "light" => {
+            ed.stage.even = !ed.stage.even
+            ed.shown = 0
+        },
+        "play" => ed.play = true,
+        "play.here" => {
+            ed.play = true
+            ed.play_here = true
+        },
+        "objects" | "assets" => {
+            ed.tab = name.clone()
+            ed.search = ""
+            ed.list_top = 0
+        },
+        "smaller" => ed.tall = (ed.tall*1.1).min(2000.0),
+        "larger" => ed.tall = (ed.tall/1.1).max(620.0),
+        "all" => ed.session.view.picked = [o.id.clone() for o in ed.session.doc.objects if !ed.session.view.locked.contains(o.id) && !ed.session.view.hidden.contains(o.id)],
+        "none" => {
+            ed.session.view.picked.clear()
+            ed.asset = .None
+        },
+        "frame" => {
+            let rows = edit_rows_of(ed.session.doc,ed.session.view.picked)
+            if rows.is_empty() { for i in 0..ed.session.doc.objects.len() { rows.push(i) } }
+            edit_frame_rows(mut ed,rows)
+        },
+        "copy" => if !ids.is_empty() {
+            if edit_act(mut ed,mut w,"Copy $count",{ doc, view => view.picked = edit_duplicate(mut doc,ids) }) { edit_tell(mut ed,"Copied in place. Drag a handle to move the copy",false) }
+        },
+        "clip.copy" | "clip.cut" => if !ids.is_empty() {
+            ed.ui.copies = .Some(std.json.encode(edit_clip(ed.session.doc,ids)))
+            let did = name == "clip.copy" || edit_act(mut ed,mut w,"Cut $count",{ doc, _view => edit_delete(mut doc,ids) })
+            if did { edit_tell(mut ed,"${if name == "clip.copy" { "Copied" } else { "Cut" }} $count",false) }
+        },
+        "clip.paste" => ed.ui.asks = true,
+        "remove" => {
+            if ed.asset is .Some(at) {
+                let gone = at.clone()
+                let next = try edit_without(ed.session,gone)
+                if edit_adopt(mut ed,mut w,"Remove ${gone.id}",move next) { ed.asset = .None }
+            } else if !ids.is_empty() { let _ = edit_act(mut ed,mut w,"Remove $count",{ doc, _view => edit_delete(mut doc,ids) }) }
+            else if !ed.session.view.picked.is_empty() { edit_tell(mut ed,"That is locked",false) }
+        },
+        "hide" => if !ed.session.view.picked.is_empty() {
+            let all = ed.session.view.picked.clone()
+            let _ = edit_act(mut ed,mut w,"Hide or show ${all.len()}",{ _doc, view => edit_flip(mut view.hidden,all) })
+        },
+        "lock" => if !ed.session.view.picked.is_empty() {
+            let all = ed.session.view.picked.clone()
+            let _ = edit_act(mut ed,mut w,"Lock or unlock ${all.len()}",{ _doc, view => edit_flip(mut view.locked,all) })
+        },
+        "show.all" => { let _ = edit_act(mut ed,mut w,"Show everything",{ _doc, view => view.hidden.clear() }) },
+        "recover.take" | "recover.drop" | "changed.theirs" | "changed.mine" => edit_answer(mut ed,mut w,name),
+        "setting" => {
+            let _ = edit_act(mut ed,mut w,"Add a setting",{ doc, _view =>
+                let taken = [s.key.clone() for s in doc.settings]
+                doc.settings.push(SceneSetting {key:edit_free(taken,"setting"),value:0.0})
+            })
+        },
+        _ => {
+            if name.starts_with("part.") {
+                let word = name[9..].clone()
+                let on = name.starts_with("part.add.")
+                let next = try edit_with_part(ed.session,ids,word,on)
+                let _ = edit_adopt(mut ed,mut w,if on { "Add a $word" } else { "Remove the $word" },move next)
+            } else if name.starts_with("hide.") || name.starts_with("lock.") {
+                let id = name[5..].clone()
+                let hides = name.starts_with("hide.")
+                let _ = edit_act(mut ed,mut w,if hides { "Hide or show $id" } else { "Lock or unlock $id" },{ _doc, view =>
+                    if hides { edit_flip(mut view.hidden,[id.clone()]) } else { edit_flip(mut view.locked,[id.clone()]) }
+                })
+            } else if name.starts_with("unset.") {
+                let key = name[6..].clone()
+                let _ = edit_act(mut ed,mut w,"Remove the setting $key",{ doc, _view => doc.settings.retain { s => s.key != key } })
+            }
+        },
+    }
+}
+
+/// Objects from the clipboard, from this level or another one. They keep their place.
+priv fn edit_paste(mut ed: Editor, mut w: World, text: str) needs { std.sys.Fs } {
+    let clip = std.json.decode<EditClip>(text) catch { std.json.Bad {..} => {
+        edit_tell(mut ed,"There are no objects on the clipboard",false)
+        return
+    } }
+    let count = clip.objects.len()
+    let what = if count == 1 { clip.objects[0].id.clone() } else { "$count objects" }
+    if edit_act(mut ed,mut w,"Paste $what",{ doc, view => view.picked = edit_put_clip(mut doc,clip) }) {
+        ed.asset = .None
+        edit_tell(mut ed,"Pasted in the same place. Drag a handle to move it",false)
+    }
+}
+
+priv fn edit_without(s: EditSession, at: EditRef) -> (Scene,EditView) fails { EngineError } {
+    let doc = s.doc.clone()
+    edit_remove_asset(mut doc,at)?
+    (move doc,s.view.clone())
+}
+priv fn edit_with_part(s: EditSession, ids: [str], part: str, on: bool) -> (Scene,EditView) fails { EngineError } {
+    let doc = s.doc.clone()
+    for id in ids { edit_part(mut doc,id,part,on)? }
+    (move doc,s.view.clone())
+}
+priv fn edit_with_value(s: EditSession, ids: [str], at: EditRef, text: str) -> (Scene,EditView) fails { EngineError } {
+    let doc = s.doc.clone()
+    let view = s.view.clone()
+    for id in ids { edit_write(mut doc,mut view,EditRef {section:at.section.clone(),id:id.clone(),path:at.path.clone()},text)? }
+    (move doc,move view)
+}
+priv fn edit_with_object(s: EditSession, what: str) -> (Scene,EditView) {
+    let doc = s.doc.clone()
+    let view = s.view.clone()
+    view.picked = [edit_new_object(mut doc,what)]
+    (move doc,move view)
+}
+
+/// All of them on, or off when they all were on.
+priv fn edit_flip(mut list: Vec<str>, ids: [str]) {
+    let all = ids.all({ id => list.any({ l => l == id }) })
+    if all { list.retain { l => !ids.any({ id => id == l }) } }
+    else { for id in ids { if !list.contains(id) { list.push(id.clone()) } } }
+}
+
+priv fn edit_remove_asset(mut doc: Scene, at: EditRef) fails { EngineError } {
+    let used = [o.id.clone() for o in doc.objects if (at.section == "meshes" && o.mesh == at.id) || (at.section == "materials" && o.material == at.id) || (at.section == "prefabs" && o.prefab == at.id)]
+    if !used.is_empty() { fail scene_error(at.id,"remove","${used.len()} objects still use it, such as '${used[0]}'") }
+    match at.section {
+        "meshes" => doc.meshes.retain { m => m.id != at.id },
+        "materials" => doc.materials.retain { m => m.id != at.id },
+        "prefabs" => doc.prefabs.retain { m => m.id != at.id },
+        "areas" => doc.areas.retain { m => m.id != at.id },
+        _ => {},
+    }
+}
+
+/// A value came out of a field or a list.
+priv fn edit_set(mut ed: Editor, mut w: World, at: EditRef, text: str, aspect: f32) needs { std.sys.Fs } {
+    if at.section == "ui" {
+        match at.path {
+            "search" => {
+                ed.search = text.clone()
+                ed.list_top = 0
+            },
+            "add" => edit_add(mut ed,mut w,text,aspect),
+            "step" => {
+                ed.snap.grid = text != "off"
+                if ed.snap.grid { ed.snap.step = std.num.parse_f32(text) ?? ed.snap.step }
+            },
+            _ => {},
+        }
+        return
+    }
+    let now = at.clone()
+    let all: Vec<str> = if at.section == "objects" && at.path != "id" { edit_picked(ed) } else { [at.id.clone()] }
+    if at.section == "objects" && at.path == "id" && ed.session.view.locked.contains(at.id) { all.clear() }
+    if all.is_empty() {
+        edit_tell(mut ed,"That is locked",false)
+        return
+    }
+    let what = if all.len() == 1 { all[0].clone() } else { "${all.len()} objects" }
+    let word = if now.path == "id" { "name" } else { std.text.replace(now.path,"."," ") }
+    let next = try edit_with_value(ed.session,all,now,text)
+    let ok = edit_adopt(mut ed,mut w,"Change the $word of ${if what.is_empty() { "the level" } else { what }}",move next)
+    if ok && at.path == "id" && ed.ui.typing is .Some(t) && t.at.section == at.section && t.at.id == at.id {
+        ed.ui.typing = .Some(EditTyping {at:EditRef {section:at.section.clone(),id:text.trim(),path:t.at.path.clone()},..t.clone()})
+    }
+    if ok && at.path == "id" && ed.asset is .Some(a) && a.id == at.id { ed.asset = .Some(EditRef {section:at.section.clone(),id:text.trim(),path:""}) }
+}
+
+/// Add something to the level. What says what: shape/box, mesh/crate, prefab/gate,
+/// file/models/gate.glb, empty, lamp, or new/material for a thing of the level itself.
+priv fn edit_add(mut ed: Editor, mut w: World, what: str, aspect: f32) needs { std.sys.Fs } {
+    let at = edit_place(ed,w,aspect)
+    if what.starts_with("new/") {
+        let kind = what[4..].clone()
+        let name = ""
+        let _ = edit_act(mut ed,mut w,"Add a $kind",{ doc, _view => name = edit_new_asset(mut doc,kind,at) })
+        if !name.is_empty() { ed.asset = .Some(EditRef {section:if kind == "material" { "materials" } else if kind == "area" { "areas" } else { "meshes" },id:name,path:""}) }
+        return
+    }
+    let next = edit_with_object(ed.session,what)
+    let done = edit_adopt(mut ed,mut w,"Add an object",.Ok(move next))
+    if !done { return }
+    ed.asset = .None
+    // Now that its size is known, stand it on what is there. This belongs to the same step.
+    let id = ed.session.view.picked[0].clone()
+    let .Some(i) = ed.session.doc.find(id) else { return }
+    let box = ed.stage.boxes[i]
+    let place = edit_round3(edit_rest(Vec3 {},box,at,axis3(1)))
+    if ed.snap.grid { place = v3(edit_snapped(place.x,ed.snap.step),place.y,edit_snapped(place.z,ed.snap.step)) }
+    let lift = if what == "empty" || what == "lamp" { 1.0 } else { 0.0 }
+    edit_same_step(mut ed.session) { doc => doc.objects[i].position = edit_round3(place.add(v3(0.0,lift,0.0))) }
+    let _ = edit_show(mut ed,mut w,false)
+}
+
+priv fn edit_new_asset(mut doc: Scene, kind: str, at: Vec3) -> str {
+    if kind == "material" {
+        let id = edit_free([m.id.clone() for m in doc.materials],"material")
+        doc.materials.push(SceneMaterial {id:id.clone(),color:"#b8b8b8",roughness:0.7})
+        return id
+    }
+    if kind == "area" {
+        let id = edit_free([m.id.clone() for m in doc.areas],"area")
+        doc.areas.push(SceneArea {id:id.clone(),center:edit_round3(at.add(v3(0.0,1.5,0.0))),half:v3(3.0,1.5,3.0)})
+        return id
+    }
+    let id = edit_free([m.id.clone() for m in doc.meshes],kind)
+    doc.meshes.push(SceneMesh {id:id.clone(),primitive:kind.clone()})
+    id
+}
+
+priv fn edit_new_object(mut doc: Scene, what: str) -> str {
+    let taken = edit_ids(doc)
+    let cut = std.text.find(what,"/") catch { std.NotFound {} => what.len() }
+    let (kind,name) = (what[..cut].clone(),if cut < what.len() { what[cut+1..].clone() } else { "" })
+    let o = SceneObject {id:""}
+    match kind {
+        "lamp" => {
+            o.id = edit_free(taken,"lamp")
+            o.lamp = .Some(SceneLamp {})
+        },
+        "shape" => {
+            // Every plain box can share one mesh, since objects have a scale of their own.
+            let same = doc.meshes.find_index { m => m.primitive == name && m == SceneMesh {id:m.id.clone(),primitive:name.clone()} }
+            o.mesh = if same is .Some(i) { doc.meshes[i].id.clone() } else { edit_new_asset(mut doc,name,Vec3 {}) }
+            if doc.materials.is_empty() { let _ = edit_new_asset(mut doc,"material",Vec3 {}) }
+            o.material = doc.materials[0].id.clone()
+            o.id = edit_free(taken,name)
+            o.body = .Some(edit_fit(doc,o))
+        },
+        "mesh" => {
+            o.id = edit_free(taken,name)
+            o.mesh = name.clone()
+            // Like the others that have this mesh.
+            if doc.objects.find_index({ x => x.mesh == name }) is .Some(i) {
+                o.material = doc.objects[i].material.clone()
+                o.body = doc.objects[i].body.clone()
+                o.scale = doc.objects[i].scale
+            } else {
+                if doc.materials.is_empty() { let _ = edit_new_asset(mut doc,"material",Vec3 {}) }
+                o.material = doc.materials[0].id.clone()
+                o.body = .Some(edit_fit(doc,o))
+            }
+        },
+        "prefab" => {
+            o.id = edit_free(taken,name)
+            o.prefab = name.clone()
+        },
+        "file" => {
+            let known = doc.prefabs.find_index { p => p.path == name }
+            let stem = std.text.replace(std.text.replace((std.path.file_name(name) catch { std.NotFound {} => name.clone() }),".glb",""),".prefab.json","")
+            let id = if known is .Some(i) { doc.prefabs[i].id.clone() } else { edit_free([p.id.clone() for p in doc.prefabs],stem) }
+            if known is .None { doc.prefabs.push(ScenePrefab {id:id.clone(),path:name.clone()}) }
+            o.id = edit_free(taken,id)
+            o.prefab = id
+        },
+        _ => o.id = edit_free(taken,"object"),
+    }
+    let id = o.id.clone()
+    doc.objects.push(move o)
+    id
+}

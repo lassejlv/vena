@@ -213,15 +213,16 @@ blood run gallery.main --release -- --check-picture                         # ve
 | Pass | File in `vena/src/frame` | What it does |
 |---|---|---|
 | `Reflections` | `surround.blood` | draws the surroundings that changed, sharp and blurred, into one image |
-| `SunShadow` | `shadows.blood` | the one map that a game places, or up to four cascades in one image |
-| `LampShadows` | `shadows.blood` | six squares for each lamp with a shadow, in one image |
-| `Motion` | `motion.blood` | motion vectors and a depth image that shaders can read, when something asks. Set `plan.wants_depth` during `extract` and read it with [distance.glsl](../vena/shaders/distance.glsl) |
+| `SunShadow` | `shadows.blood` | the one map that a game places, or up to four cascades in one image. Only squares in which something changed are drawn |
+| `LampShadows` | `shadows.blood` | six squares for each lamp with a shadow, in one image. The same applies |
+| `Motion` | `motion.blood` | motion vectors and a depth image that shaders can read, when something asks. When only the depth is wanted, only that is drawn. Set `plan.wants_depth` during `extract` and read it with [distance.glsl](../vena/shaders/distance.glsl) |
 | `Scene` | `surfaces.blood` | the layers `Sky`, `Opaque`, `Decals` and `Transparent` in one multisampled pass. The last two are in `effects.blood`. `Transparent` holds see-through meshes, particles and trails in [one sorted list](effects.md) |
 | `Exposure` | `picture.blood` | measures the scene's brightness and moves the eye, when `picture.adapt` is on |
 | `Temporal` | `picture.blood` | blends with earlier frames, when `picture.smooth` is on |
 | `Bloom` | `picture.blood` | bright pixels, blurred at quarter size |
 | `Finish` | `picture.blood` | exposure and tone mapping, then the HUD from `overlay.blood` |
 
+- **Between frames,** `objects.blood` keeps what the passes know of each object, `casters.blood` what each square of a shadow map holds, and `packs.blood` the buffers that meshes share when only their depth is drawn. See [performance](performance.md#what-the-renderer-does-not-do-again).
 - **Frame data** is one block of `vec4` and `mat4`, in a part for each feature: [frame.glsl](../vena/shaders/frame.glsl) and [uniforms.blood](../vena/src/uniforms.blood). A test compares every offset. Keep it below 4096 bytes, and put lists into a `Stream`.
 - **Everything that can fail** (pipelines, uploads) happens before the first pass begins, so an error never leaves a pass half recorded.
 - **Slots** are fixed in [bindings.glsl](../vena/shaders/bindings.glsl). Free ones hold a white image or the lamp buffer.

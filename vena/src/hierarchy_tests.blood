@@ -1,0 +1,129 @@
+namespace vena
+
+/// World.propagate as it was before it remembered anything: every matrix, every
+/// time. Returns the world matrices and the hidden rows.
+priv fn whole_propagate(w: World) -> (Vec<Mat4>,Vec<bool>) {
+    let n = w.transforms.len()
+    let globals: Vec<Mat4> = [t.matrix() for t in w.transforms.values]
+    if w.blend_motion && w.blend < 1.0 {
+        for i in 0..w.earlier.len() {
+            let e = w.earlier.owners[i]
+            if !w.physics.bodies.contains(e) { continue }
+            let .Some(row) = w.transforms.row(e) else { continue }
+            let a = w.earlier.values[i]
+            let b = w.transforms.values[row]
+            if b.translation.sub(a.translation).length() > 2.0 { continue }
+            globals[row] = Transform {
+                translation: a.translation.lerp(b.translation,w.blend),
+                rotation: a.rotation.slerp(b.rotation,w.blend),scale: b.scale,
+            }.matrix()
+        }
+        for i in 0..w.bones.len() {
+            let .Some(row) = w.transforms.row(w.bones.owners[i]) else { continue }
+            globals[row] = anim_mix(w.bones.values[i],w.transforms.values[row],w.blend).matrix()
+        }
+    }
+    let hidden: Vec<bool> = []
+    if w.hidden.len() != 0 { for e in w.transforms.owners { hidden.push(w.hidden.contains(e)) } }
+    let resolved = Vec.filled(n,false)
+    for i in 0..n {
+        let path: Vec<u64> = []
+        let j = i
+        while !resolved[j] {
+            let .Some(p) = w.parents.get(w.transforms.owners[j]) else { break }
+            let .Some(up) = w.transforms.row(p) else { break }
+            path.push(j)
+            j = up
+        }
+        resolved[j] = true
+        for k in 0..path.len() {
+            let row = path[path.len()-1-k]
+            globals[row] = globals[j].mul(globals[row])
+            if !hidden.is_empty() { hidden[row] = hidden[row] || hidden[j] }
+            resolved[row] = true
+            j = row
+        }
+    }
+    (globals,hidden)
+}
+
+priv fn row_bits(v: Vec4) -> [u32; 4] { [v.x.to_bits(),v.y.to_bits(),v.z.to_bits(),v.w.to_bits()] }
+priv fn matrix_bits(m: Mat4) -> [[u32; 4]; 4] { [row_bits(m.x),row_bits(m.y),row_bits(m.z),row_bits(m.w)] }
+
+priv fn random_part(mut random: std.Tape) -> f32 { (random.pick(4001).to_f32()-2000.0)*0.003 }
+priv fn random_pose(mut random: std.Tape) -> Transform {
+    Transform {
+        translation: v3(random_part(mut random),random_part(mut random),if random.pick(6) == 0 { -0.0 } else { 0.0 }), rotation: Quat.axis(v3(random_part(mut random),random_part(mut random),1.0),random_part(mut random)),
+        scale: v3(0.2+random_part(mut random).abs(),if random.pick(5) == 0 { -1.0 } else { 1.0 },1.0),
+    }
+}
+
+/// One thing that a game, a level or a system might do between two frames.
+priv fn disturb(mut w: World, mut random: std.Tape, mut living: Vec<Entity>) {
+    let some = if living.is_empty() { NOBODY } else { living[random.pick(living.len())] }
+    let other = if living.is_empty() { NOBODY } else { living[random.pick(living.len())] }
+    match random.pick(12) {
+        0 | 1 => living.push(w.spawn(random_pose(mut random))),
+        2 => {
+            let _ = w.despawn(some)
+            living.retain { e => e != some }
+        },
+        3 | 4 => { let _ = w.set_parent(some,other) },
+        5 => { let _ = w.detach(some) },
+        6 | 7 => {
+            let pose = random_pose(mut random)
+            let _ = w.transforms.edit(some) { t => t = pose }
+        },
+        8 => w.set_visible(some,random.pick(2) == 0),
+        9 => { let _ = w.transforms.edit(some) { t => t.translation.z = -t.translation.z } },
+        10 => if w.alive(some) && w.parent(some) is .None { let _ = w.add_body(some,motion: .Dynamic) },
+        _ => if w.transforms.get(some) is .Some(t) { put(mut w.bones,some,t) },
+    }
+}
+
+test "what stays is kept, and every matrix is the same as when all of them are made again" {
+    let (kept,made): (u64,u64) = (0,0)
+    for seed in 0..60u64 {
+        let random = std.tape.fresh(seed*7919+13)
+        let w = World.new()
+        w.blend_motion = seed%3 != 0
+        let living: Vec<Entity> = []
+        for _i in 0..30 { living.push(w.spawn(random_pose(mut random))) }
+        let before: Vec<(Entity,Mat4)> = []
+        for _frame in 0..120 {
+            if random.pick(3) != 0 { for _i in 0..random.pick(5) { disturb(mut w,mut random,mut living) } }
+            if random.pick(4) == 0 { w.keep_poses() }
+            w.blend = if random.pick(2) == 0 { 1.0 } else { random.pick(8).to_f32()*0.14 }
+            let (globals,hidden) = whole_propagate(w)
+            w.propagate()
+            assert w.globals.len() == globals.len() && w.hidden_tree == hidden
+            for i in 0..globals.len() {
+                assert matrix_bits(w.globals[i]) == matrix_bits(globals[i])
+                let moved = w.tree.moved[i] == w.tree.now
+                if moved { made += 1 } else { kept += 1 }
+                // Whoever keeps something that depends on a matrix trusts this.
+                if !moved { assert i < before.len() && before[i].0 == w.transforms.owners[i] && matrix_bits(before[i].1) == matrix_bits(globals[i]) }
+            }
+            before = [(w.transforms.owners[i],w.globals[i]) for i in 0..globals.len()]
+        }
+    }
+    // And it does keep most of them.
+    assert kept > 2*made && made > 5000
+}
+
+test "a second pass over a world that stands still changes nothing and allocates nothing" {
+    let w = World.new()
+    let root = w.spawn(at(1.0,0.0,0.0))
+    let arm = w.spawn(at(0.0,2.0,0.0))
+    assert w.set_parent(arm,root)
+    w.propagate()
+    let first = w.tree.now
+    let before = std.perf.heap_allocs()
+    w.propagate()
+    assert std.perf.heap_allocs() == before && w.tree.now > first
+    for m in w.tree.moved { assert m == first }
+    let _ = w.transforms.edit(root) { t => t.translation.x = 2.0 }
+    w.propagate()
+    for m in w.tree.moved { assert m == w.tree.now }
+    assert w.global(arm) is .Some(m) && m.w.x == 2.0 && m.w.y == 2.0
+}

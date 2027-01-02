@@ -2,7 +2,7 @@ namespace vena
 
 /// What a navigation mesh is built for. Metres and radians. The defaults match
 /// WalkSettings and a body of radius 0.35.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct NavBuild {
     /// Agents prepared for at once. NavMesh.prepare adds more sizes.
     radius: f32 = 0.4,
@@ -27,6 +27,10 @@ pub struct NavMesh {
     priv blocks: Vec<NavSolid> = [],
     /// Changes with the obstacles. Equal obstacles give an equal stamp.
     priv stamp: u64 = 0,
+    /// The places and shapes that the stamp was made from, so that nothing is built to find the same.
+    priv seen: u64 = 0,
+    /// Copied from World.spans in track.
+    priv spans: Spans = Spans {},
 }
 
 @derive(Copy, Eq, Show)
@@ -42,6 +46,9 @@ pub struct NavInfo {
 pub fn NavMesh.info(n: NavMesh) -> NavInfo {
     NavInfo { pieces:n.base.polys.len(),islands:if n.sheets.is_empty() { 0 } else { n.sheets[0].islands },obstacles:n.blocks.len() }
 }
+
+/// Do both hold the same floor for the same radii, with the same obstacles on it?
+pub fn NavMesh.same(n: NavMesh, other: NavMesh) -> bool { n.settings == other.settings && n.stamp == other.stamp && n.base == other.base && n.sheets == other.sheets }
 
 priv fn nav_mesh(move base: NavSheet, cfg: NavBuild) -> NavMesh {
     base.step = cfg.step_height.to_f64()+0.001
@@ -103,6 +110,12 @@ pub fn NavMesh.nearest(n: NavMesh, point: Vec3, radius: f32) -> Option<Vec3> {
 /// that are gone, inactive or sensors do not count, and neither do parts lower
 /// than a step or higher than the agents. Returns true when the mesh changed.
 pub fn NavMesh.track(mut n: NavMesh, w: World, obstacles: [Entity]) -> bool {
+    let span = w.span("navigation.track")
+    defer span.end()
+    n.spans = w.spans
+    let seen = nav_look(w,obstacles)
+    if seen == n.seen { return false }
+    n.seen = seen
     let blocks: Vec<NavSolid> = []
     let stamp: u64 = 0
     for e in obstacles {
@@ -124,7 +137,25 @@ pub fn NavMesh.track(mut n: NavMesh, w: World, obstacles: [Entity]) -> bool {
     true
 }
 
+priv fn nav_look(w: World, obstacles: [Entity]) -> u64 {
+    let look: u64 = 1
+    for e in obstacles {
+        let .Some(body) = w.physics.bodies.get_view(e) else { continue }
+        let .Some(pose) = w.transforms.get(e) else { continue }
+        if !body.active || body.sensor || !finite3(pose.translation) { continue }
+        let g = body_geometry(body,pose)
+        for i in 0..part_count(w.physics,e) {
+            let s = world_shape(w.physics,e,g,i)
+            let (kind,a,b) = match s.shape { .Sphere(r) => (1u64,r,0.0f32), .Capsule { radius, half_length } => (2u64,radius,half_length), .Box => (3u64,0.0f32,0.0f32), .Plane => (4u64,0.0f32,0.0f32) }
+            look = nav_mix(look,kind)
+            for x in [s.center.x,s.center.y,s.center.z,s.rotation.x,s.rotation.y,s.rotation.z,s.rotation.w,s.half.x,s.half.y,s.half.z,a,b] { look = nav_mix(look,x.to_bits().to_u64()) }
+        }
+    }
+    look
+}
+
 @overflow(wrap)
+@inline(always)
 priv fn nav_mix(hash: u64, x: u64) -> u64 {
     let h = (hash ^ (x+0x9e3779b97f4a7c15+(hash << 6)+(hash >> 2)))*0x100000001b3
     if h == 0 { 1 } else { h }

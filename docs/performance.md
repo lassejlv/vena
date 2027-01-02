@@ -1,4 +1,163 @@
-# Reproducing the measurements
+# Performance
+
+## Look inside a running game
+
+Press **backquote** (the key left of 1) in any Vena window with `debug_keys` on. Nothing is measured until you do. The keys wait while a game asks for [text](input.md#text).
+
+| Key | Does |
+|---|---|
+| backquote | Show or hide the inspector |
+| `[` `]` | Change between frames, object and assets |
+| backslash | Start or stop recording a trace, one minute at most |
+| backspace | Forget the slowest frame and the counters |
+
+**Frames** shows the last 300 frames as bars, in the colors of their parts, with lines at 16.7 and 33.3 ms. Time spent waiting for the GPU or the screen is gray. Beside them is the slowest frame since the last reset, as a timeline of what ran inside what, without the waiting. On the right are the systems that cost most, and on the left the counters of the open level. The last line on the left is what the inspector itself costs.
+
+**Object** lets go of the pointer. Click something to see its place in the level file, its components, body, meshes, materials, textures and the clips it plays. The game does not see the click.
+
+**Assets** shows what the level and its prefabs need, the largest files and who needs them, what is loaded although nothing in the world shows it, and how all of it compares with the [budget](levels.md#load-a-level-while-the-game-runs), in orange when it is over. Memory on the GPU is worked out from sizes and formats, so a driver may use more.
+
+Vigil keeps the keys to itself. `vigil --debug` opens the inspector there.
+
+The inspector only reads. [Vigil's recorded run](../examples/vigil/src/inspect_tests.blood) ends the same in every bone and every tick with all of it switched on.
+
+## Spans
+
+A span is a named piece of work. The engine has them in every stage, and a game adds its own:
+
+```blood
+fn think(mut w: vena.World, mut g: Game, frame: vena.Frame) {
+    let span = w.span("game.think")
+    defer span.end()
+}
+app.add_system(.FixedUpdate,think,"think")   // the same name, without writing the span
+```
+
+- A dot puts a name inside a group. Keep names the same from frame to frame. The first 127 get a row of their own, the rest count as "other".
+- On another thread, copy `w.spans` into the task and call `vena.span_begin(spans,"decode")`. Each thread has its own track. The threads that [load a level](levels.md#load-a-level-while-the-game-runs) show as `load.read`, `load.build` and `load.decode`.
+- A failure that skips `end` loses that one span and harms no other.
+- Off, a span costs about 1.4 ns. On, about 110 ns.
+- Every name shows its **own** time, without the spans inside it. "between spans" is what no span covers.
+
+A game with its own loop calls `World.inspect_frame` once per frame. `World.inspect_levels`, `inspect_systems`, `inspect_entity` and `inspect_assets` return what the view shows, as data.
+
+## Traces
+
+```sh
+./build/vigil --demo --review examples/vigil/review/ruin.path --review-trace before.json
+./build/vena-inspect rank before.json
+./build/vena-inspect compare before.json after.json
+```
+
+`make build` builds both programs. The first command plays the game along a [camera path](#review-frames) and records every span. `lab --bench 1000 --trace FILE` does it for physics alone. In a window, backslash writes `vena-trace-1.json` to the folder the game was started in. Open the files in `chrome://tracing` or [ui.perfetto.dev](https://ui.perfetto.dev).
+
+`compare` names what got slower and ends with status 1 if something did:
+
+```text
+work                       1.133 to 1.192 ms a frame (+5%), p95 1.580 to 1.736, 0.0 to 0.0 calls
+SLOWER  physics.solve              0.453 to 0.558 ms a frame (+23%), p95 0.849 to 1.039, 1.0 to 1.0 calls
+```
+
+That is the lab with 13 rounds in the contact solver instead of 10.
+
+- **A performance regression needs both traces**, recorded one after the other on the same machine with nothing else running.
+- A system counts as slower when its mean grows by 15 percent and by 0.05 ms, and its quick, usual and slow frames all grew. It also counts when its slowest twentieth grew by half and by 0.5 ms.
+- Two traces of the same build differed by up to 23 percent in small systems on a shared cloud machine. Repeat a close result.
+- After adding or renaming spans, record both traces again. Otherwise the time only seems to move.
+- It warns when the level, GPU, size or number of frames differ, and when nearly everything is slower, which points to the machine.
+- Spans add their own cost, so compare a trace with a trace and take absolute times from `--review-timing`.
+- SDL 3.4 has no GPU timestamps. Render passes show what the processor needs to record them, not what the GPU needs to draw them.
+
+## Measure a whole game
+
+```sh
+./build/vigil --tour tour.txt --spans --trace trace.json     # [--games N] [--minutes N] [--width W] [--height H]
+```
+
+The autopilot plays Vigil from the title to the credits without a window, with real loading and saving, as fast as the machine goes. The file has the frame times of every chapter, the own time of every system, what each change of level cost and what was alive after it. `vena.measure_game` does it for your own game. To measure the [frame budget on a real machine](budget.md), run `scripts/budget.sh`.
+
+Three runs of each build in turn with the driver that [draws nothing](#without-a-gpu), on the cloud machine with 4 cores. Medians, in ms of work a frame:
+
+| | Ruin | Cistern | Crown |
+|---|---:|---:|---:|
+| p50 / p95 / p99 | 0.37 / 0.75 / 1.18 | 0.61 / 1.15 / 2.26 | 0.39 / 0.92 / 1.08 |
+| The frame that opens it, before | 8.6 | 12.0 | 7.5 |
+| The same with the floor built beside the game | 3.0 | 5.2 | 2.7 |
+| Visibility and draw lists | 0.10 | 0.19 | 0.08 |
+| Recording the scene pass | 0.09 | 0.05 | 0.03 |
+| Particles, trails and marks | 0.03 | 0.06 | 0.02 |
+| Sound | 0.03 | 0.04 | 0.03 |
+| Interface | 0.03 | 0.01 | 0.07 |
+| Sweeps and rays | 0.03 | 0.06 | 0.04 |
+| Floor around gates and water that move | 0.01 | 0.06 | 0.00 |
+
+The slowest frames of the Cistern are those in which the water sinks: the floor is cut anew in every tick, 1.8 ms each.
+
+## What runs on other threads
+
+| Work | Where | Why |
+|---|---|---|
+| Reading, decoding and building a level, and its [navigation mesh](navigation.md#where-the-mesh-comes-from) | `run_game`'s worker, and up to three more for images | With everything on one core, the worst frame of Vigil took 16 to 18 ms, because loading got in the way. With four it took 3 to 5 |
+| Saving | A thread of its own | A disk can take any time |
+| Systems | One after the other | They [say what they touch](guide.md#schedule). All of Vigil's write the game's own state, so no two could run at once. Without the parts of the engine that they call, they take about 0.1 ms together |
+| Islands of bodies in the physics | One thread | Tried on four, with the same result bit for bit. Up to 5,000 moving bodies it was no faster than runs differ, and with 10,000 it saved 8 to 15 percent of 7 ms. Copying the islands cost what the threads won. Vigil moves a handful of bodies |
+| Visibility | One thread | 0.08 to 0.19 ms in Vigil, and 0.57 ms with 30,000 objects out of view. Waking threads and putting their lists in order again would cost a large part of that |
+
+A recording ends the same with one thread and with many, which [Vigil's tests](../examples/vigil/src/tools_tests.blood) check across a change of level at 30, 60 and 144 fps.
+
+## What costs most in the recorded runs
+
+Own time of the processor in ms per frame at 60 fps, in the recorded runs at high quality and 480 x 270. Median of five runs on one cloud machine with 4 cores of an AMD EPYC. The Vulkan driver was one that [draws nothing](#without-a-gpu), so these are Vena and SDL alone. A real driver adds its own share to every pass.
+
+| | Vigil | Relay | Trail |
+|---|---:|---:|---:|
+| Work, mean / p95 | 0.34 / 0.57 | 0.15 / 0.17 | 0.06 / 0.08 |
+| Visibility and draw lists | **0.09** | **0.10** | **0.02** |
+| Recording the scene pass | **0.07** | 0.00 | 0.00 |
+| Particles, trails and marks | 0.03 | 0 | 0 |
+| Recording shadow passes | 0.01 | 0.00 | 0.01 |
+| Shape sweeps and rays | 0.01 | 0 | 0.00 |
+| Placing the hierarchy (`propagate`) | 0.01 | 0.03 | 0.00 |
+
+Bodies that do not move lie in an index, so a query costs the same in a large level. At 10 meters a ray takes about 2 µs among 300 bodies and among 30,000, and a physics step with 16 moving bodies takes 5 to 7 µs. `lab --queries N` measures both. Opening a level builds the index once: 2 ms for 3,000 bodies, 24 ms for 30,000. With 1,000 falling spheres, where everything moves and nobody asks, a tick takes 0.50 ms and the index is about a tenth of it.
+
+Small functions in hot loops need `@inline(always)`. Blood calls them otherwise, and that alone was half of Vigil's frame.
+
+## What the renderer does not do again
+
+- **Places.** `World.propagate` makes a matrix again only when the pose changed or something above it moved. It compares poses, so a game can write them in any way it likes.
+- **Objects.** The lists for each pass keep what they know of an object until its place, mesh, material or tint changes.
+- **Shadow maps.** Each face of a lamp and each cascade remembers what it was drawn from, and is drawn again only when that differs. A lamp in a room where nobody moves is drawn once. Cascades follow the camera, so they stay only while it stands still or turns. `shadow maps kept` in a timing report counts them.
+- **Meshes for depth.** Shadow passes read most meshes out of a few shared buffers, which costs 16 bytes a vertex more on the GPU and makes each of their draws far cheaper. A mesh with more than 16,384 vertices or 65,536 indices, with bones or with a cutout is drawn from its own.
+
+`vena --check-lights` draws a changing world with a renderer that remembers and with a new one for every picture, and fails on the first byte that differs.
+
+## Save on what is small in the picture
+
+Both are off until a game asks, because they change the picture.
+
+```blood
+w.assets.set_simpler(tree,[
+    vena.SimplerMesh { mesh: tree_rough, below: 0.2 },   // less than a fifth of the picture's height
+    vena.SimplerMesh { mesh: tree_card, below: 0.05 },
+])
+w.detail = vena.Detail { simpler: 1.0, smallest: 0.004 }
+```
+
+`simpler` multiplies the sizes, so 2.0 changes to the simpler meshes at half the distance. `smallest` leaves out objects below that size together with their shadows. Simpler meshes can come from a [level file](levels.md#simpler-meshes-for-far-away), a `.glb` with `MSFT_lod`, or the game itself. A mesh that bones carry is never replaced. The change is at once, without a blend, so choose sizes at which it does not show. Reports count both as `simpler` and `tiny` in `Stats`.
+
+Vigil does not use it. It draws 80,000 to 120,000 triangles a frame and 290,000 at most, which is little for a GPU, and each simpler mesh would add a draw.
+
+## Without a GPU
+
+Software Vulkan shares the processor with the game, and its own work is larger than Vena's. To measure Vena alone, use the mock driver of [Vulkan-Tools](https://github.com/KhronosGroup/Vulkan-Tools), which accepts every command and draws nothing. Vigil's whole run then takes 8 seconds instead of 13 minutes.
+
+- Build it with `-DBUILD_ICD=ON`. SDL only takes a driver that reports a conformance version, so let `GetPhysicalDeviceProperties2KHR` in `icd/generated/function_definitions.h` fill `VkPhysicalDeviceDriverProperties.conformanceVersion`.
+- Point `VK_DRIVER_FILES` at its JSON file, set `SDL_VIDEO_DRIVER=offscreen` and unset `DISPLAY`.
+
+`prepare.command` is such a case. It takes 0.4 to 0.6 ms with llvmpipe and 0.001 ms with the mock driver. SDL resets the command buffer of an earlier frame there, and Mesa's software driver then frees its commands one by one. The time grows with their number, also when the GPU has been idle, so nothing waits there.
+
+## Reproducing the measurements
 
 Build with the pinned Blood toolchain in release mode. The scripts use optimization level 3. Run GPU commands from a login session with access to the Mac's Metal device. CPU tests and the wave CPU benchmark do not need a display.
 

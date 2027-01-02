@@ -1,0 +1,145 @@
+namespace vena
+
+// What the passes need to know of an object, kept until the object changes. Most
+// of a level stands still, so most frames only ask whether it is in view.
+
+/// Everything about a caster that changes how a shadow map draws it. Casters of one
+/// kind share a draw.
+@derive(Copy)
+priv struct CasterKind {
+    mesh: u64, cutout: Maps, faces: u64,
+    /// SKINNED and MASKED from frame/surfaces.blood.
+    program: u64,
+    tris: u64,
+    next: u64,
+    // While a view is sorted: how many it has, and where the next one goes.
+    count: u64 = 0, at: u64 = 0,
+}
+
+@derive(Copy)
+priv struct KnownObject {
+    // What the rest was made from. World.propagate says when the place changed.
+    owner: Entity = NOBODY, mesh_id: MeshId = MeshId { index: 0 }, material: MaterialId = MaterialId { index: 0 },
+    tint: Vec3 = Vec3 {}, casts_shadow: bool = false,
+    moved: u64 = 0, paint: u64 = 0,
+    /// Its simpler meshes, see detail.blood, and which of them it draws.
+    set: u64 = 0, level: u64 = 0,
+    /// Changes whenever a shadow map would show something else.
+    stamp: u64 = 0,
+    sphere: Bounds = Bounds { center: Vec3 {}, radius: 0.0 },
+    /// The same for the mesh that the game chose, when a simpler one is drawn.
+    whole: Bounds = Bounds { center: Vec3 {}, radius: 0.0 },
+    mesh: u64 = 0, tris: u64 = 0, faces: u64 = 0, maps: Maps = Maps {},
+    casts: bool = false, opaque: bool = true,
+    /// Its kind, and its batches in the lists for the picture and the placed map plus one, or 0.
+    kind: u64 = 0, batch: u64 = 0, shade: u64 = 0,
+    /// Its row among this pass's casters.
+    row: u64 = 0, row_pass: u64 = 0,
+}
+
+/// A material and the number of its last change.
+@derive(Copy)
+priv struct KnownPaint { material: Material, stamp: u64 }
+
+priv struct KnownObjects {
+    /// In the order of World.renderables.
+    list: Vec<KnownObject> = [],
+    items: Vec<Instance> = [],
+    paints: Vec<KnownPaint> = [],
+    kinds: Vec<CasterKind> = [],
+    /// First kind of each mesh plus one, or 0.
+    heads: Vec<u64> = [],
+    /// The store's own meshes and textures. A level's come after them, so their slots shift with these.
+    identity: u64 = 0, meshes: u64 = 0, textures: u64 = 0, simpler_edits: u64 = 0, releases: u64 = 0,
+    stamps: u64 = 0,
+}
+
+priv fn forget_objects(mut k: KnownObjects) {
+    k.list.clear()
+    k.items.clear()
+    k.paints.clear()
+    k.kinds.clear()
+    k.heads.clear()
+}
+
+priv fn same_paint(a: Material, b: Material) -> bool {
+    a.color == b.color && a.metallic == b.metallic && a.roughness == b.roughness && a.emission == b.emission && a.texture == b.texture
+        && a.double_sided == b.double_sided && a.alpha_cutoff == b.alpha_cutoff && a.opacity == b.opacity && a.normal_texture == b.normal_texture
+        && a.normal_scale == b.normal_scale && a.surface_texture == b.surface_texture && a.emission_texture == b.emission_texture && a.blend == b.blend
+}
+
+@inline(always)
+priv fn paint_slot(a: Assets, id: MaterialId) -> u64 { if id.generation == 0 { id.index } else { a.materials.len()+id.index } }
+
+/// Look at every material once, before the objects that use them.
+priv fn meet_paints(mut k: KnownObjects, a: Assets) {
+    let n = a.material_count()
+    if k.identity != a.identity || k.meshes != a.meshes.len() || k.textures != a.textures.len() || k.simpler_edits != a.simpler_edits || k.releases != a.releases {
+        forget_objects(mut k)
+        k.identity = a.identity
+        k.meshes = a.meshes.len()
+        k.textures = a.textures.len()
+        k.simpler_edits = a.simpler_edits
+        k.releases = a.releases
+    }
+    if k.paints.len() > n { k.paints.truncate(n) }
+    for i in 0..n {
+        let m = if i < a.materials.len() { a.materials[i] } else { a.bank.materials[i-a.materials.len()] }
+        if i < k.paints.len() && same_paint(m,k.paints[i].material) { continue }
+        k.stamps += 1
+        let p = KnownPaint { material: m, stamp: k.stamps }
+        if i < k.paints.len() { k.paints[i] = p } else { k.paints.push(p) }
+    }
+    while k.heads.len() < a.mesh_count() { k.heads.push(0) }
+}
+
+priv fn caster_kind(mut k: KnownObjects, mesh: u64, cutout: Maps, faces: u64, program: u64, tris: u64) -> u64 {
+    let at = k.heads[mesh]
+    while at > 0 {
+        let c = k.kinds[at-1]
+        if c.cutout == cutout && c.faces == faces && c.program == program { return at-1 }
+        at = c.next
+    }
+    k.kinds.push(CasterKind { mesh, cutout, faces, program, tris, next: k.heads[mesh] })
+    k.heads[mesh] = k.kinds.len()
+    k.kinds.len()-1
+}
+
+/// Learn an object again.
+priv fn meet_object(mut k: KnownObjects, a: Assets, i: u64, owner: Entity, r: Renderable, model: Mat4, moved: u64, level: u64, skinned: bool) {
+    let old = k.list[i]
+    let m = k.paints[paint_slot(a,r.material)].material
+    let own = mesh_slot(a,r.mesh)
+    let set = if skinned { 0u64 } else { simpler_set(a,r.mesh) }
+    let mesh = if set == 0 || level == 0 { own } else { mesh_slot(a,a.simpler[set-1].levels[level-1].mesh) }
+    let tris = mesh_at(a,mesh).indices.len()/3
+    let flipped = model.x.xyz().cross(model.y.xyz()).dot(model.z.xyz()) < 0.0
+    let faces: u64 = if m.double_sided { 2 } else if flipped { 1 } else { 0 }
+    let maps = Maps {
+        color: map_number(a,m.texture), normal: map_number(a,m.normal_texture),
+        surface: map_number(a,m.surface_texture), emission: map_number(a,m.emission_texture),
+    }
+    let cutout = Maps { color: if m.alpha_cutoff > 0.0 { maps.color } else { 0 } }
+    let program = (if skinned { SKINNED } else { 0 })+(if m.alpha_cutoff > 0.0 { MASKED } else { 0 })
+    let kind = caster_kind(mut k,mesh,cutout,faces,program,tris)
+    let item = Instance {
+        model, base_roughness: m.color.hadamard(r.tint).extend(m.roughness), emission_metallic: m.emission.hadamard(r.tint).extend(m.metallic),
+        params: v4(0.0,m.alpha_cutoff,if flipped { -1.0 } else { 1.0 },m.opacity), maps: v4(if maps.normal != 0 { m.normal_scale } else { 0.0 },0.0,0.0,0.0),
+    }
+    let whole = bounds_at(a,own).transformed(model)
+    let same = old.owner == owner && old.moved == moved && old.kind == kind && k.items[i].params.y == m.alpha_cutoff && k.items[i].params.w == m.opacity
+    if !same { k.stamps += 1 }
+    k.items[i] = item
+    k.list[i] = KnownObject {
+        owner, mesh_id: r.mesh, material: r.material, tint: r.tint, casts_shadow: r.casts_shadow, moved, paint: k.paints[paint_slot(a,r.material)].stamp, set, level,
+        stamp: if same { old.stamp } else { k.stamps }, whole, sphere: if mesh == own { whole } else { bounds_at(a,mesh).transformed(model) },
+        mesh, tris, faces, maps, casts: r.casts_shadow && m.blend == .Opaque, opaque: m.blend == .Opaque, kind,
+    }
+}
+
+@inline(always)
+priv fn known(k: KnownObjects, a: Assets, i: u64, owner: Entity, r: Renderable, moved: u64) -> bool {
+    let o: view KnownObject = k.list[i]
+    same_entity(o.owner,owner) && o.moved == moved && o.mesh_id == r.mesh && o.material == r.material && o.casts_shadow == r.casts_shadow
+        && o.tint == r.tint && o.paint == k.paints[paint_slot(a,r.material)].stamp
+}

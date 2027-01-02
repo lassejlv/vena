@@ -1,0 +1,284 @@
+namespace vena
+
+priv fn falling(count: u64) -> World {
+    let w = World.new()
+    let ground = w.spawn()
+    assert w.add_body(ground,shape:.Plane)
+    for i in 0..count {
+        let e = w.spawn(Transform { translation: v3((i%8).to_f32(),1.0+(i%3).to_f32(),(i/8).to_f32()) })
+        assert w.add_body(e,motion:.Dynamic,shape:.Sphere(0.4))
+    }
+    w
+}
+
+priv fn busy(ns: u64) {
+    let from = std.perf.now_ns()
+    while std.perf.now_ns()-from < ns { }
+}
+
+test "a span that is off records nothing and allocates nothing" {
+    let off = Spans {}
+    let before = std.perf.heap_allocs()
+    for _i in 0..1000 { span_begin(off,"a name longer than what fits inside a string").end() }
+    assert std.perf.heap_allocs() == before
+    let events: Vec<SpanEvent> = []
+    let names: Vec<str> = []
+    assert off.take(mut events,mut names) == 0 && events.is_empty() && names.is_empty()
+}
+
+test "spans nest by their times, and a name keeps what is its own" {
+    let s = Spans.start()
+    let outer = span_begin(s,"outer")
+    busy(200000)
+    for _i in 0..3 {
+        let inner = span_begin(s,"inner")
+        busy(100000)
+        inner.end()
+    }
+    // A span that a failure skips leaves the others alone.
+    let _lost = span_begin(s,"never ends")
+    outer.end()
+    let events: Vec<SpanEvent> = []
+    let names: Vec<str> = []
+    assert s.take(mut events,mut names) == 0
+    assert events.len() == 4 && names.len() == 3
+    let sums: Vec<SpanSum> = []
+    sum_spans(events,mut sums)
+    assert names[2] == "outer" && names[1] == "inner"
+    assert sums[1].calls == 3 && sums[1].own == sums[1].whole && sums[1].own >= 300000
+    assert sums[2].calls == 1 && sums[2].whole-sums[2].own == sums[1].whole && sums[2].own >= 200000
+    assert span_roots(events).len() == 1
+    assert s.take(mut events,mut names) == 0 && events.is_empty() && names.len() == 3
+    s.stop()
+    assert !s.on()
+}
+
+test "spans from other threads get a track of their own" {
+    provide { std.tasks.PoolTasks } {
+        let s = Spans.start()
+        span_begin(s,"here").end()
+        let _ = std.tasks.par_map([1u64,2,3,4,5,6,7,8]) { n =>
+            let there = span_begin(s,"there")
+            busy(300000)
+            there.end()
+            n
+        }
+        let events: Vec<SpanEvent> = []
+        let names: Vec<str> = []
+        assert s.take(mut events,mut names) == 0
+        assert events.len() == 9 && names.len() == 3
+        for e in events { assert e.end >= e.start && (e.name != 1 || e.thread == 0) }
+        let sums: Vec<SpanSum> = []
+        sum_spans(events,mut sums)
+        assert sums[2].calls == 8 && sums[2].own == sums[2].whole
+        s.stop()
+    }
+}
+
+test "more names than fit count together" {
+    let s = Spans.start()
+    for i in 0..SPAN_NAMES+20 { span_begin(s,"name $i").end() }
+    let events: Vec<SpanEvent> = []
+    let names: Vec<str> = []
+    let _ = s.take(mut events,mut names)
+    assert names.len() == SPAN_NAMES
+    let other: u64 = 0
+    for e in events { if e.name == 0 { other += 1 } }
+    assert other == 21
+    s.stop()
+}
+
+test "measuring everything leaves the simulation bit for bit the same" {
+    let plain = App.new<u64>(0)
+    plain.world = falling(60)
+    let seen = App.new<u64>(0)
+    seen.world = falling(60)
+    seen.world.show_inspector(.Object)
+    seen.world.start_trace()
+    let input = Input { aspect: 16.0/9.0 }
+    let plan = RenderPlan.new()
+    for i in 0..180 {
+        plain.step(1.0/60.0,input)
+        seen.world.inspect_frame(plan.stats)
+        if i%20 == 0 { let _ = seen.world.inspect_at(seen.world.camera.ray(0.5,0.6,input.aspect)) }
+        seen.step(1.0/60.0,input)
+        seen.world.propagate()
+        plan.extract(seen.world,input.aspect)
+        seen.world.show_inspector(match i%3 { 0 => .Frames, 1 => .Object, _ => .Assets })
+        seen.world.hud.notices.clear()
+        draw_inspect(mut seen.world,input.aspect)
+        assert !seen.world.hud.notices.is_empty() && seen.world.hud.ops.is_empty()
+    }
+    for i in 0..plain.world.transforms.len() {
+        let (a,b) = (plain.world.transforms.values[i],seen.world.transforms.values[i])
+        assert a.translation == b.translation && a.rotation == b.rotation
+    }
+    assert seen.world.inspect_frame() == ()
+    seen.world.stop_inspecting()
+    assert !seen.world.spans.on()
+}
+
+priv fn count_at(name: str) -> u64 { INSPECT_COUNTS.find_index({ n => n == name }) ?? 0 }
+
+test "counters, the ranking and the slowest frame" {
+    let app = App.new<u64>(0)
+    app.world = falling(20)
+    app.add_system(.Update,{ _w, mut n, _f =>
+        n += 1
+        busy(if n == 40 { 6000000 } else { 300000 })
+    },"waiting around")
+    app.world.start_inspecting()
+    for _i in 0..60 {
+        app.world.inspect_frame(Stats { draws: 7, triangles: 300 })
+        app.step(1.0/60.0)
+    }
+    app.world.inspect_frame(Stats { draws: 7, triangles: 300 })
+    let levels = app.world.inspect_levels()
+    assert levels.len() == 1 && levels[0].frames == 60 && levels[0].level == "no level"
+    assert levels[0].mean[count_at("draws")] == 7 && levels[0].most[count_at("triangles")] == 300
+    assert levels[0].mean[count_at("bodies")] == 21 && levels[0].most[count_at("contacts")] > 0
+    assert levels[0].work_ms.p50 >= 0.3 && levels[0].work_ms.p50 < 6.0 && levels[0].most[COUNT_WORK] >= 6000
+    let ranked = app.world.inspect_systems()
+    assert ranked[0].name == "game.waiting around" && ranked[0].mean_ms > 0.3 && ranked[0].worst_ms >= 6.0
+    assert app.world.inspect.held.number == 39 && app.world.inspect.held.work >= 6000000
+    assert app.world.inspect_own_ms() > 0.0
+    app.world.reset_inspector()
+    assert app.world.inspect_levels().is_empty() && app.world.inspect.held.events.is_empty()
+    app.world.stop_inspecting()
+}
+
+test "the keys of the inspector do not reach the game" {
+    let w = falling(1)
+    let input = Input { aspect: 1.5, dx: 4.0 }
+    input.set(.Backquote,true)
+    input.set(.W,true)
+    let game = inspect_host(mut w,input,false,Stats {})
+    assert game.down(.Backquote) && !w.inspect.shown && !w.spans.on()
+    game = inspect_host(mut w,input,true,Stats {})
+    assert w.inspect.shown && w.spans.on() && !game.down(.Backquote) && !game.just_pressed(.Backquote) && game.down(.W) && game.dx == 4.0
+    input = Input { aspect: 1.5, dx: 4.0 }
+    input.set(.RightBracket,true)
+    input.set(.MouseLeft,true)
+    game = inspect_host(mut w,input,true,Stats {})
+    assert inspect_points(w) && !game.down(.MouseLeft) && game.dx == 0.0 && !game.down(.RightBracket)
+    input = Input {}
+    input.set(.Backquote,true)
+    let _ = inspect_host(mut w,input,true,Stats {})
+    assert !w.inspect.shown && !w.spans.on() && !inspect_points(w)
+}
+
+test "a ray finds colliders and meshes without one" {
+    let w = World.new()
+    let box = w.assets.add_mesh(cuboid(v3(1.0,1.0,1.0)))
+    let paint = w.assets.add_material(Material {})
+    let bare = w.spawn_mesh(box,paint,Transform { translation: v3(0.0,0.0,-5.0) })
+    let solid = w.spawn_mesh(box,paint,Transform { translation: v3(3.0,0.0,-5.0) })
+    assert w.add_body(solid)
+    w.propagate()
+    let ahead = Ray { origin: Vec3 {}, direction: v3(0.0,0.0,-1.0) }
+    assert w.inspect_ray(ahead) is .Some(h) && h.entity == bare && (h.distance-4.5).abs() < 0.0001 && h.normal.z.abs() > 0.99
+    assert w.inspect_ray(Ray { origin: v3(3.0,0.0,0.0), direction: v3(0.0,0.0,-1.0) }) is .Some(h) && h.entity == solid
+    assert w.inspect_ray(Ray { origin: v3(0.0,2.0,0.0), direction: v3(0.0,0.0,-1.0) }) is .None
+    assert w.inspect_at(ahead) == .Some(bare) && w.inspected() == .Some(bare)
+    let lines = w.inspect_entity(solid)
+    assert lines.any({ l => l.label == "Body" && l.text == "static, box 1.00, 1.00, 1.00" })
+    assert lines.any({ l => l.label == "Mesh" && l.text.contains("used by 2") })
+    let _ = w.despawn(solid)
+    assert w.inspect_entity(solid)[0].label == "Gone"
+}
+
+test "assets know who needs them and which ones nobody shows" {
+    let w = World.new()
+    let image = w.assets.add_texture(Texture { width: 4, height: 2, rgba: Vec.zeroed_u8(32) })
+    let box = w.assets.add_mesh(cuboid(v3(1.0,1.0,1.0)))
+    let paint = w.assets.add_material(Material { texture: .Some(image) })
+    let mark = w.assets.mark()
+    let spare = w.assets.add_mesh(sphere(1.0))
+    let _ = w.assets.add_material(Material {})
+    w.assets.note_source("spare.glb",mark)
+    let _ = w.spawn_mesh(box,paint)
+    let a = w.inspect_assets()
+    let texture = a.items.find_index({ x => x.kind == .Texture }) ?? 999
+    assert a.items[texture].used && a.items[texture].bytes == 32 && a.items[texture].gpu_bytes == 42
+    assert a.needed_by(texture).len() == 1 && a.items[a.needed_by(texture)[0]].kind == .Material
+    let model = a.items.find_index({ x => x.name == "spare.glb" }) ?? 999
+    assert a.items[model].kind == .Prefab && !a.items[model].used && a.items[model].needs.len() == 2
+    assert a.total(model).0 == mesh_memory(w.assets.mesh(spare))
+    let unused = [a.items[i].name.clone() for i in a.unused()]
+    assert unused.len() == 3 && unused.contains("spare.glb") && unused.contains("spare.glb 1")
+    assert a.text().contains("UNUSED") && inspect_memory(w) > 32
+}
+
+/// A made-up run: physics and drawing in every frame, in microseconds.
+priv fn made_trace(frames: u64, physics: fn(u64) -> u64, drawing: u64) -> SpanTrace {
+    let t = SpanTrace { names: ["other","physics","drawing","wait"] }
+    let at: u64 = 5000
+    for i in 0..frames {
+        let p = physics(i)*1000
+        // A little uneven, like a real machine.
+        let d = (drawing+i*7%13)*1000
+        t.events.push(SpanEvent { name: 1, thread: 0, start: at, end: at+p, allocations: 3 })
+        t.events.push(SpanEvent { name: 2, thread: 0, start: at+p, end: at+p+d })
+        t.events.push(SpanEvent { name: 3, thread: 0, start: at+p+d, end: at+p+d+4000000 })
+        let counts: [u64; 16] = [0; 16]
+        counts[8] = 50
+        t.frames.push(TraceFrame { start: at, whole: p+d+4010000, counts })
+        at += p+d+4010000
+    }
+    t.note("level","made \"up\"")
+    t
+}
+
+test "a trace survives its file" {
+    let t = made_trace(20,{ i => 900+i },400)
+    let text = t.text()
+    let back = SpanTrace.read(text)?
+    let (a,b) = (t.costs(),back.costs())
+    assert b.about == [("level","made \"up\"")] && a.costs.len() == b.costs.len() && a.costs.len() == 4
+    for i in 0..a.costs.len() {
+        assert a.costs[i].name == b.costs[i].name && a.costs[i].calls == b.costs[i].calls && a.costs[i].allocations == b.costs[i].allocations
+        for f in 0..20 { assert (a.costs[i].frames[f]-b.costs[i].frames[f]).abs() < 0.00001 }
+    }
+    assert b.costs[0].name == "work" && (b.costs[0].frames[0]-1.31).abs() < 0.0001
+    assert b.costs[1].name == "between spans" && (b.costs[1].frames[3]-0.01).abs() < 0.0001
+    assert (try SpanTrace.read("{}")) is .Err(_) && (try SpanTrace.read("{\"otherData\":{},\"traceEvents\":[]}")) is .Err(_)
+    assert (try SpanTrace.read(text[..text.len()-9])) is .Err(_)
+}
+
+test "a comparison names what got slower and nothing else" {
+    let base = made_trace(200,{ i => 900+i%40 },400).costs()
+    let same = compare_span_traces(base,made_trace(200,{ i => 905+(i*3)%40 },402).costs())
+    assert same.slower.is_empty() && same.faster.is_empty() && same.doubts.is_empty()
+    let worse = compare_span_traces(base,made_trace(200,{ i => 1200+i%40 },400).costs())
+    assert worse.slower.len() == 1 && worse.slower[0].name == "physics" && worse.faster.is_empty()
+    assert (worse.slower[0].after-worse.slower[0].before-0.3).abs() < 0.01
+    assert worse.text().contains("SLOWER  physics") && worse.work.after > worse.work.before
+    let better = compare_span_traces(made_trace(200,{ i => 1200+i%40 },400).costs(),base)
+    assert better.slower.is_empty() && better.faster.len() == 1
+    // One slow frame is a busy machine. Every fifteenth one is a hitch of ours.
+    assert compare_span_traces(base,made_trace(200,{ i => if i == 77 { 30000 } else { 900+i%40 } },400).costs()).slower.is_empty()
+    let hitches = compare_span_traces(base,made_trace(200,{ i => if i%15 == 0 { 9000 } else { 900+i%40 } },400).costs())
+    assert hitches.slower.len() == 1 && hitches.slower[0].after_p95 > 5.0
+    assert compare_span_traces(base,made_trace(90,{ i => 900+i%40 },400).costs()).doubts.len() == 1
+}
+
+test "a run of the engine becomes a trace with its stages in it" {
+    let app = App.new<u64>(0)
+    app.world = falling(30)
+    app.world.start_trace(25)
+    for _i in 0..40 {
+        app.world.inspect_frame()
+        app.step(1.0/60.0)
+    }
+    assert !app.world.tracing()
+    let .Some(t) = app.world.stop_trace() else { assert false; return }
+    assert app.world.stop_trace() is .None
+    let c = SpanTrace.read(t.text())?.costs()
+    for name in ["physics.pairs","physics.contacts","physics.solve","step","effects"] { assert c.costs.any({ x => x.name == name && x.frames.len() == 25 && x.calls == 25 }) }
+    app.world.stop_inspecting()
+}
+
+test "the timeline of the slowest frame leaves the waiting out" {
+    let waits = [SpanEvent { name: 1, thread: 0, start: 100, end: 400 },SpanEvent { name: 1, thread: 0, start: 600, end: 650 }]
+    assert waited(waits,50) == 0 && waited(waits,400) == 300 && waited(waits,700) == 350
+}

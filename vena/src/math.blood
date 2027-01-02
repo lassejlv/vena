@@ -13,24 +13,38 @@ pub fn v3(x: f32, y: f32, z: f32) -> Vec3 { Vec3 { x, y, z } }
 @inline(always)
 pub fn v4(x: f32, y: f32, z: f32, w: f32) -> Vec4 { Vec4 { x, y, z, w } }
 
+@inline(always)
 pub fn splat(v: f32) -> Vec3 { v3(v, v, v) }
+@inline(always)
 pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+@inline(always)
 pub fn Vec3.sub(a: Vec3, b: Vec3) -> Vec3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+@inline(always)
 pub fn Vec3.mul(a: Vec3, s: f32) -> Vec3 { v3(a.x * s, a.y * s, a.z * s) }
+@inline(always)
 pub fn Vec3.hadamard(a: Vec3, b: Vec3) -> Vec3 { v3(a.x * b.x, a.y * b.y, a.z * b.z) }
+@inline(always)
 pub fn Vec3.dot(a: Vec3, b: Vec3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline(always)
 pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 {
     v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
 }
+@inline(always)
 pub fn Vec3.length(a: Vec3) -> f32 { a.dot(a).sqrt() }
+@inline(always)
 pub fn Vec3.unit(a: Vec3) -> Vec3 {
     let n = a.length()
     if n > 0.0000001 { a.mul(1.0 / n) } else { Vec3 {} }
 }
+@inline(always)
 pub fn Vec3.lerp(a: Vec3, b: Vec3, t: f32) -> Vec3 { a.add(b.sub(a).mul(t)) }
+@inline(always)
 pub fn Vec3.extend(a: Vec3, w: f32) -> Vec4 { v4(a.x, a.y, a.z, w) }
+@inline(always)
 pub fn Vec4.xyz(a: Vec4) -> Vec3 { v3(a.x, a.y, a.z) }
+@inline(always)
 pub fn Vec4.add(a: Vec4, b: Vec4) -> Vec4 { v4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w) }
+@inline(always)
 pub fn Vec4.mul(a: Vec4, s: f32) -> Vec4 { v4(a.x * s, a.y * s, a.z * s, a.w * s) }
 
 @derive(Copy, Show, Eq, std.Json) @std.Json(deny_unknown_fields)
@@ -47,6 +61,7 @@ pub fn Quat.x_rotation(angle: f32) -> Quat { Quat.axis(v3(1.0, 0.0, 0.0), angle)
 pub fn Quat.y_rotation(angle: f32) -> Quat { Quat.axis(v3(0.0, 1.0, 0.0), angle) }
 pub fn Quat.z_rotation(angle: f32) -> Quat { Quat.axis(v3(0.0, 0.0, 1.0), angle) }
 
+@inline(always)
 pub fn Quat.mul(a: Quat, b: Quat) -> Quat {
     Quat {
         x: a.w*b.x + a.x*b.w + a.y*b.z - a.z*b.y,
@@ -56,6 +71,7 @@ pub fn Quat.mul(a: Quat, b: Quat) -> Quat {
     }
 }
 
+@inline(always)
 pub fn Quat.unit(q: Quat) -> Quat {
     let n = std.f32.sqrt(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w)
     if n < 0.0000001 { return Quat {} }
@@ -76,6 +92,7 @@ pub fn Quat.slerp(a: Quat, b: Quat, t: f32) -> Quat {
     Quat { x: a.x*l+b.x*r, y: a.y*l+b.y*r, z: a.z*l+b.z*r, w: a.w*l+b.w*r }.unit()
 }
 
+@inline(always)
 pub fn Quat.rotate(q: Quat, v: Vec3) -> Vec3 {
     let u = v3(q.x, q.y, q.z)
     let t = u.cross(v).mul(2.0)
@@ -90,7 +107,7 @@ pub struct Mat4 {
     w: Vec4 = Vec4 { w: 1.0 },
 }
 
-@derive(Copy, Show)
+@derive(Copy, Show, Eq)
 pub struct Transform {
     translation: Vec3 = Vec3 {},
     rotation: Quat = Quat {},
@@ -99,6 +116,7 @@ pub struct Transform {
 
 pub fn at(x: f32, y: f32, z: f32) -> Transform { Transform { translation: v3(x, y, z) } }
 
+@inline(always)
 pub fn Transform.matrix(t: Transform) -> Mat4 {
     let q = t.rotation
     let xx = 2.0*q.x*q.x
@@ -118,10 +136,13 @@ pub fn Transform.matrix(t: Transform) -> Mat4 {
     }
 }
 
+@inline(always)
 pub fn Mat4.transform(m: Mat4, v: Vec4) -> Vec4 {
     m.x.mul(v.x).add(m.y.mul(v.y)).add(m.z.mul(v.z)).add(m.w.mul(v.w))
 }
+@inline(always)
 pub fn Mat4.point(m: Mat4, v: Vec3) -> Vec3 { m.transform(v.extend(1.0)).xyz() }
+@inline(always)
 pub fn Mat4.mul(a: Mat4, b: Mat4) -> Mat4 {
     Mat4 { x: a.transform(b.x), y: a.transform(b.y), z: a.transform(b.z), w: a.transform(b.w) }
 }

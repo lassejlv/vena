@@ -508,6 +508,7 @@ priv fn check_lights() -> str needs { vena.Platform, std.sys.Fs } fails { vena.E
     check_thin(mut f)?
     check_budget(mut f)?
     check_casters(mut f)?
+    check_kept(mut f)?
     if f.missed > 0 { fail vena.EngineError { message: "${f.missed} light checks failed\n${f.text}" } }
     "${f.text}Lamps and shadows are within bounds"
 }

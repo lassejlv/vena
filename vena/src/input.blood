@@ -1,7 +1,8 @@
 namespace vena
 
 /// Physical key positions. Mouse coordinates are normalized, origin top left.
-/// Shift, Control and Alt stand for either side of the keyboard.
+/// Shift, Control, Alt and Command stand for either side of the keyboard. Command
+/// is the Windows key on a PC. What a person types is in World.typing.
 @derive(Copy, Eq, Show)
 pub enum Key {
     A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
@@ -10,6 +11,7 @@ pub enum Key {
     MouseLeft, MouseRight, MouseMiddle,
     Control, Alt, Backspace, Minus, Equals, LeftBracket, RightBracket, Backslash,
     Semicolon, Quote, Backquote, Comma, Period, Slash,
+    Delete, Command,
 }
 
 priv fn key_bit(k: Key) -> u64 {
@@ -25,6 +27,7 @@ priv fn key_bit(k: Key) -> u64 {
         .Control => 48, .Alt => 49, .Backspace => 50, .Minus => 51, .Equals => 52,
         .LeftBracket => 53, .RightBracket => 54, .Backslash => 55, .Semicolon => 56,
         .Quote => 57, .Backquote => 58, .Comma => 59, .Period => 60, .Slash => 61,
+        .Delete => 62, .Command => 63,
     }
     1u64 << n
 }

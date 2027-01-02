@@ -1,0 +1,134 @@
+namespace editor
+
+priv const HELP: str = "editor LEVEL [--game PROGRAM] [--width W] [--height H]
+       [--quality low|medium|high] [--frames N]
+  Open a level file, or begin a new one where there is none yet.
+  --game PROGRAM  plays the level in a game, started as PROGRAM --level COPY. While
+                  it runs, what you change in the editor shows in the game.
+                  Without it, Play lets you walk around in the level.
+Right button looks around and W A S D fly. Everything else is on screen. See docs/editor.md."
+
+priv struct Options { level: str = "", game: str = "", width: u64 = 1440, height: u64 = 900, frames: u64 = 0, quality: vena.Quality = .High }
+
+priv fn parse(args: [str]) -> Options fails { vena.EngineError } {
+    let out = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let word = args[i].clone()
+        i += 1
+        if !word.starts_with("--") {
+            if !out.level.is_empty() { fail vena.EngineError { message: "One level at a time, please: $word" } }
+            out.level = word
+            continue
+        }
+        if i >= args.len() { fail vena.EngineError { message: "$word needs a value" } }
+        let value = args[i].clone()
+        i += 1
+        if word == "--game" {
+            out.game = value
+            continue
+        }
+        if word == "--quality" {
+            out.quality = match value { "low" => .Low, "medium" => .Medium, "high" => .High, _ => fail vena.EngineError { message: "Choose low, medium or high" } }
+            continue
+        }
+        let n = std.num.parse_u64(value) catch { std.Malformed { .. } | std.Overflow {} => 0 }
+        if word == "--frames" && n > 0 { out.frames = n }
+        else if word == "--width" && n >= 800 && n <= 8192 { out.width = n }
+        else if word == "--height" && n >= 500 && n <= 8192 { out.height = n }
+        else { fail vena.EngineError { message: "Invalid option $word $value" } }
+    }
+    if out.level.is_empty() { fail vena.EngineError { message: HELP.clone() } }
+    out
+}
+
+priv fn start(program: str, copy: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let options = std.sys.SpawnOptions.piped()
+    options.stdout = .Inherit
+    std.sys.spawn_io(std.sys.Command { args: ["--level",copy.clone()], ..std.sys.command(program) },options)?
+}
+
+/// Keep a game in a process of its own going. It plays a copy of the level. A
+/// game reads its level again when the file changes, so writing the copy again
+/// is all it takes to show an edit there.
+priv fn beside(mut ed: vena.Editor, mut running: Vec<std.sys.IoChild>, mut shown: u64, mut said: str, program: str) needs { std.sys.Fs, std.sys.Process } {
+    if !running.is_empty() {
+        // A game says on its error output why it cannot play a level.
+        let more = std.bytes.Bytes.new()
+        let ended = running[0].try_wait() ?? .None
+        if (try running[0].read_stderr_within(mut more,0)) is .Ok(_) { said.push(std.text.from_utf8_lossy(more)) }
+        if ended is .Some(how) {
+            stop(mut running)
+            ed.drop_play()
+            let last = ""
+            for line in said.split("\n") { if !line.trim().is_empty() { last = line.trim() } }
+            if how != (std.sys.Exit.Code { code: 0 }) { ed.tell(if last.is_empty() { "The game ended with an error" } else { last },true) }
+            said = ""
+        }
+    }
+    let wants = ed.play
+    ed.play = false
+    ed.play_here = false
+    let changed = !running.is_empty() && shown != ed.session.revision && !ed.session.holding()
+    if !wants && !changed { return }
+    let copy = ed.write_play() catch { vena.EngineError { message } => {
+        ed.tell(message,true)
+        return
+    } }
+    shown = ed.session.revision
+    if !wants { return }
+    if !running.is_empty() {
+        ed.tell("The game is running and shows what you change",false)
+        return
+    }
+    let child = start(program,copy) catch { e => {
+        ed.tell("Cannot start $program: $e",true)
+        return
+    } }
+    running.push_linear(move child)
+}
+
+priv fn stop(mut running: Vec<std.sys.IoChild>) needs { std.sys.Process } {
+    while !running.is_empty() {
+        let child = running.pop_linear() catch { std.NotFound {} => return }
+        std.sys.IoChild.abort(move child)
+    }
+}
+
+priv fn edit(cfg: Options) -> str needs { vena.Platform, std.sys.Fs, std.sys.Env, std.sys.Process } fails { vena.EngineError } {
+    let editor = vena.Editor.open(cfg.level,vena.edit_recovery_path(cfg.level))?
+    let kit: vena.EditKit<vena.EditWalk> = vena.EditKit { place: .Some(vena.edit_walk_from) }
+    let size = vena.EditWindow { width: cfg.width, height: cfg.height, quality: cfg.quality, frame_limit: cfg.frames }
+    if cfg.game.is_empty() { return vena.edit_level(move editor,kit,vena.any_scene,size,{ path => try vena.edit_walk(path) })? }
+    let copy = editor.play_path()
+    let running: Vec<std.sys.IoChild> = Vec.new_linear()
+    let shown: u64 = 0
+    let words = ""
+    let said = try vena.edit_level_beside(move editor,kit,vena.any_scene,size,{ path => try vena.edit_walk(path) },{ ed => beside(mut ed,mut running,mut shown,mut words,cfg.game) })
+    stop(mut running)
+    Vec.drain_with(move running) { move c => std.sys.IoChild.abort(move c) }
+    if std.sys.Fs.exists(copy) ?? false { std.sys.Fs.remove(copy) catch { std.sys.IoError {..} => return said? } }
+    said?
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let args = std.os.args()
+    if args.contains("--help") {
+        std.sys.Stdio.eprintln(HELP)
+        return 0
+    }
+    provide { vena.Platform } {
+        let said = try edit(parse(args) catch { vena.EngineError { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 2
+        } })
+        match said {
+            .Ok(text) => if !text.is_empty() { std.sys.Stdio.eprintln(text) },
+            .Err(e) => {
+                std.sys.Stdio.eprintln(e.message)
+                return 1
+            },
+        }
+    }
+    0
+}

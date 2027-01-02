@@ -7,9 +7,9 @@ namespace vena
 @derive(Copy)
 priv struct Gfx {
     device: u64,
-    /// Metal only: the queue, and depth states for .Ignored, .Tested and .Written.
+    /// Metal only: the queue, and depth states for .Ignored, .Tested, .Written and .Replaced.
     queue: u64 = 0,
-    depth_states: [u64; 3] = [0; 3],
+    depth_states: [u64; 4] = [0; 4],
     /// The command buffer of the frame being drawn.
     command: u64 = 0,
     /// Metal only: which of the frames in flight this is.
@@ -119,6 +119,8 @@ priv enum DepthUse {
     /// Hidden behind what is there, without changing it. For see-through surfaces.
     Tested,
     Written,
+    /// Written over everything, whatever is there.
+    Replaced,
 }
 
 /// Which triangles to drop. Mirrored objects wind the other way round.
@@ -165,13 +167,15 @@ priv struct PassInto {
     resolve: u64 = 0,
     depth: u64 = 0,
     keep_depth: bool = false,
+    /// Draw into what the depth image holds.
+    load_depth: bool = false,
     /// Draw on top of what the color image holds.
     keep: bool = false,
 }
 
 /// A pass being recorded. End it with gfx_end before the next one begins.
 @derive(Copy)
-priv struct Drawing { pass: u64, command: u64, metal_depth: [u64; 3] }
+priv struct Drawing { pass: u64, command: u64, metal_depth: [u64; 4] }
 
 priv fn gfx_begin(g: Gfx, into: PassInto) -> Drawing needs { Platform } {
     let pass = if std.os.target() is .MacOs { metal_begin(g, into).raw } else { vk_begin(g,into) }
@@ -185,7 +189,7 @@ priv fn gfx_use(d: Drawing, pipe: Pipe) needs { Platform } {
     if std.os.target() is .MacOs {
         let enc = Id { raw: d.pass }
         Platform.set_pipeline(enc, Id { raw: pipe.id })
-        let state: u64 = match pipe.depth { .None => 0, .Ignored => d.metal_depth[0], .Tested => d.metal_depth[1], .Written => d.metal_depth[2] }
+        let state: u64 = match pipe.depth { .None => 0, .Ignored => d.metal_depth[0], .Tested => d.metal_depth[1], .Written => d.metal_depth[2], .Replaced => d.metal_depth[3] }
         if state != 0 { Platform.set_depth(enc, Id { raw: state }) }
         Platform.winding(enc, if pipe.faces == .Mirrored { 0 } else { 1 })
         Platform.culling(enc, if pipe.faces == .Both { 0 } else { 2 })
@@ -194,11 +198,12 @@ priv fn gfx_use(d: Drawing, pipe: Pipe) needs { Platform } {
     } else { Platform.bind_pipeline(d.pass,pipe.id) }
 }
 
-/// Draw into a part of the image, in pixels from the top left.
-priv fn gfx_viewport(d: Drawing, x: f32, y: f32, width: f32, height: f32) needs { Platform } {
+/// Draw into a part of the image, in pixels from the top left. Depth runs from
+/// `near` to 1, so 1 puts everything as far away as it gets.
+priv fn gfx_viewport(d: Drawing, x: f32, y: f32, width: f32, height: f32, near: f32 = 0.0) needs { Platform } {
     if std.os.target() is .MacOs {
-        Platform.viewport(Id { raw: d.pass }, Viewport { x: x.to_f64(), y: y.to_f64(), width: width.to_f64(), height: height.to_f64() })
-    } else { Platform.sdl_viewport(d.pass,VkViewport {x,y,width,height}) }
+        Platform.viewport(Id { raw: d.pass }, Viewport { x: x.to_f64(), y: y.to_f64(), width: width.to_f64(), height: height.to_f64(), near: near.to_f64() })
+    } else { Platform.sdl_viewport(d.pass,VkViewport {x,y,width,height,near}) }
 }
 
 /// The frame block, in uniform slot 0 of both stages. SDL keeps it for the whole
@@ -225,11 +230,12 @@ priv fn gfx_fragment_rows(d: Drawing, slot: u64, rows: [Vec4]) needs { Platform 
     else { Platform.push_fragment_rows(d.command,slot.to_u32(),rows,size.to_u32()) }
 }
 
-/// Storage buffers for the vertex stage, from slot 0.
-priv fn gfx_vertex_buffers(d: Drawing, buffers: [u64]) needs { Platform } {
+/// Storage buffers for the vertex stage, from slot `first`. They stay until the
+/// pass ends, also when the pipeline changes.
+priv fn gfx_vertex_buffers(d: Drawing, buffers: [u64], first: u64 = 0) needs { Platform } {
     if std.os.target() is .MacOs {
-        for i in 0..buffers.len() { Platform.vertex_buffer(Id { raw: d.pass }, Id { raw: buffers[i] }, 0, i) }
-    } else { Platform.bind_storage(d.pass,0,buffers,buffers.len().to_u32()) }
+        for i in 0..buffers.len() { Platform.vertex_buffer(Id { raw: d.pass }, Id { raw: buffers[i] }, 0, first+i) }
+    } else { Platform.bind_storage(d.pass,first.to_u32(),buffers,buffers.len().to_u32()) }
 }
 priv fn gfx_fragment_buffers(d: Drawing, buffers: [u64]) needs { Platform } {
     if std.os.target() is .MacOs {
@@ -250,12 +256,19 @@ priv fn gfx_draw(d: Drawing, vertices: u64, instances: u64 = 1) needs { Platform
     if std.os.target() is .MacOs { Platform.overlay_draw(Id { raw: d.pass }, 3, 0, vertices, instances) }
     else { Platform.draw_primitives(d.pass,vertices.to_u32(),instances.to_u32(),0,0) }
 }
-priv fn gfx_draw_mesh(d: Drawing, indices: u64, count: u64, instances: u64) needs { Platform } {
-    if std.os.target() is .MacOs { Platform.indexed(Id { raw: d.pass }, 3, count, 1, Id { raw: indices }, 0, instances) }
-    else {
-        Platform.bind_indices(d.pass,BufferAddress {buffer:indices},1)
-        Platform.draw_indices(d.pass,count.to_u32(),instances.to_u32(),0,0,0)
-    }
+/// The instances count from `first` in gl_InstanceIndex.
+priv fn gfx_draw_mesh(d: Drawing, indices: u64, count: u64, instances: u64, first: u64 = 0) needs { Platform } {
+    gfx_indices(d,indices)
+    gfx_draw_part(d,indices,0,0,count,instances,first)
+}
+/// The index buffer for gfx_draw_part. Metal takes it with every draw.
+priv fn gfx_indices(d: Drawing, indices: u64) needs { Platform } {
+    if !(std.os.target() is .MacOs) { Platform.bind_indices(d.pass,BufferAddress {buffer:indices},1) }
+}
+/// `count` indices from `start`, each of them counted from vertex `base`.
+priv fn gfx_draw_part(d: Drawing, indices: u64, start: u64, base: u64, count: u64, instances: u64, first: u64) needs { Platform } {
+    if std.os.target() is .MacOs { Platform.indexed_part(Id { raw: d.pass }, 3, count, 1, Id { raw: indices }, start*4, instances, base.to_i64(), first) }
+    else { Platform.draw_indices(d.pass,count.to_u32(),instances.to_u32(),start.to_u32(),base.to_i32(),first.to_u32()) }
 }
 
 /// One pass that covers `output` with a fragment shader reading `images`.
@@ -270,11 +283,15 @@ priv fn gfx_fullscreen(g: Gfx, pipe: Pipe, output: u64, images: [SamplerBinding]
 /// A storage buffer that is written again every frame. Metal keeps one for each
 /// frame in flight, and SDL swaps them itself.
 @derive(Copy)
-priv struct Stream { ring: [u64; 3] = [0; 3], sizes: [u64; 3] = [0; 3], sdl: VkBuffer = VkBuffer {} }
+priv struct Stream { ring: [u64; 3] = [0; 3], sizes: [u64; 3] = [0; 3], sdl: VkBuffer = VkBuffer {},
+    /// Bytes of the last gfx_write.
+    sent: u64 = 0,
+}
 
 /// Make room, and return where to write this frame's bytes. Write all of them,
 /// then call gfx_send. Do both before the first pass begins.
 priv fn gfx_write(g: Gfx, mut s: Stream, bytes: u64) -> u64 needs { Platform } fails { EngineError } {
+    s.sent = bytes
     if std.os.target() is .MacOs {
         let i = g.slot
         if s.ring[i] == 0 || s.sizes[i] < bytes {
@@ -345,4 +362,41 @@ priv fn gfx_rows(g: Gfx, rows: [Vec4]) -> u64 needs { Platform } fails { EngineE
 priv fn gfx_free_buffer(g: Gfx, id: u64) needs { Platform } {
     if id == 0 { return }
     if std.os.target() is .MacOs { Platform.release(Id { raw: id }) } else { Platform.free_buffer(g.device,id) }
+}
+
+/// A buffer to fill bit by bit with gfx_fill_pages, for shaders or for indices.
+priv fn gfx_room(g: Gfx, bytes: u64, indices: bool) -> u64 needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs {
+        let .Some(buffer) = Platform.buffer(Id { raw: g.device }, bytes, 0) else { fail EngineError { message: "Insufficient Metal memory for meshes" } }
+        buffer.raw
+    } else { vk_need(Platform.gpu_buffer(g.device,BufferInfo {usage:if indices { 2 } else { 8 },size:bytes.to_u32()}),"Create mesh page")? }
+}
+
+/// Copy new meshes to parts of their pages that no frame has read yet.
+priv fn gfx_fill_pages(g: Gfx, p: Packs) needs { Platform } fails { EngineError } {
+    if p.items.is_empty() { return }
+    if std.os.target() is .MacOs {
+        for i in p.items {
+            let page = p.pages[i.place.page]
+            let _ = Platform.copy_rows(Platform.contents(Id { raw: page.points })+i.place.point*16,p.points[i.points.0..i.points.0+i.points.1],i.points.1*16)
+            let _ = Platform.copy_indices(Platform.contents(Id { raw: page.indices })+i.place.first*4,p.indices[i.indices.0..i.indices.0+i.indices.1],i.indices.1*4)
+        }
+        return
+    }
+    let (points,indices) = (p.points.len()*16,p.indices.len()*4)
+    let staging = vk_need(Platform.transfer_buffer(g.device,BufferInfo {usage:0,size:(points+indices).to_u32()}),"Allocate mesh upload")?
+    defer Platform.free_transfer(g.device,staging)
+    let ptr = vk_need(Platform.map_transfer(g.device,staging,false),"Map mesh upload")?
+    let _ = Platform.copy_rows(ptr,p.points,points)
+    let _ = Platform.copy_indices(ptr+points,p.indices,indices)
+    Platform.unmap_transfer(g.device,staging)
+    let pass = Platform.begin_copy(g.command)
+    for i in p.items {
+        let page = p.pages[i.place.page]
+        Platform.upload_buffer(pass,BufferAddress {buffer:staging,offset:(i.points.0*16).to_u32()},
+            BufferRegion {buffer:page.points,offset:(i.place.point*16).to_u32(),size:(i.points.1*16).to_u32()},false)
+        Platform.upload_buffer(pass,BufferAddress {buffer:staging,offset:(points+i.indices.0*4).to_u32()},
+            BufferRegion {buffer:page.indices,offset:(i.place.first*4).to_u32(),size:(i.indices.1*4).to_u32()},false)
+    }
+    Platform.end_copy(pass)
 }

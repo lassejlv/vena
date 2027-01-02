@@ -6,7 +6,13 @@ namespace vena
 priv const MATERIAL_MAPS: u64 = 4
 
 @derive(Copy, Eq)
-priv enum ListKind { Depth, Surface, Motion }
+priv enum ListKind {
+    /// For a light.
+    Depth,
+    Surface, Motion,
+    /// For the depth that shaders read.
+    Ahead,
+}
 
 // Bits of Batch.program.
 priv const SKINNED: u64 = 1
@@ -14,18 +20,18 @@ priv const MASKED: u64 = 2
 priv const MAPPED: u64 = 4
 
 priv fn list_pipe_slot(kind: ListKind, b: Batch, wire: bool) -> u64 {
-    let k: u64 = match kind { .Depth => 0, .Surface => if wire { 2 } else { 1 }, .Motion => 3 }
+    let k: u64 = match kind { .Depth => 0, .Surface => if wire { 2 } else { 1 }, .Motion => 3, .Ahead => 4 }
     (k*8+b.program)*3+b.faces
 }
-priv const LIST_PIPES: u64 = 96
+priv const LIST_PIPES: u64 = 120
 
 priv fn list_pipe_spec(r: Renderer, kind: ListKind, b: Batch) -> PipeSpec {
     let faces: Faces = if b.faces == 2 || !r.graphics.backface_culling { .Both } else if b.faces == 1 { .Mirrored } else { .Front }
     let skinned = (b.program & SKINNED) != 0
     let masked = (b.program & MASKED) != 0
-    if kind == .Depth {
+    if kind == .Depth || kind == .Ahead {
         let vertex: Shader = if masked { .DepthMaskedVs } else if skinned { .DepthSkinnedVs } else { .DepthVs }
-        return PipeSpec {vertex,fragment:if masked { .DepthMaskedFs } else { .DepthFs },output:.None,depth:.Written,faces,slope:true}
+        return PipeSpec {vertex,fragment:if masked { .DepthMaskedFs } else { .DepthFs },output:.None,depth:.Written,faces,slope:kind == .Depth}
     }
     if kind == .Motion {
         return PipeSpec {
@@ -51,7 +57,7 @@ priv fn list_pipe_spec(r: Renderer, kind: ListKind, b: Batch) -> PipeSpec {
 /// that a failure never leaves a pass half recorded.
 priv fn ready_list(mut r: Renderer, assets: Assets, list: DrawList, kind: ListKind) needs { Platform } fails { EngineError } {
     for b in list.batches {
-        if b.instances.is_empty() { continue }
+        if b.instances.is_empty() || (kind == .Ahead && shares_pages(r,b)) { continue }
         let slot = list_pipe_slot(kind,b,r.graphics.wireframe)
         if r.list_pipes[slot].id == 0 { r.list_pipes[slot] = make_pipe(r,list_pipe_spec(r,kind,b))? }
         if kind == .Surface { ready_tangents(mut r,assets,b.mesh,b.maps)? }
@@ -72,28 +78,53 @@ priv fn bind_frame(r: Renderer, d: Drawing) needs { Platform } {
     gfx_fragment_buffers(d,[gfx_stream(r.gfx,r.lamps), cluster_buffer(r), lamp_row_buffer(r), decal_buffer(r)])
 }
 
-/// Draw a list whose instances begin at row `start` of the instance buffer.
+/// Its depth is drawn by draw_casters.
+priv fn shares_pages(r: Renderer, b: Batch) -> bool { (b.program & (SKINNED|MASKED)) == 0 && place_of(r.packs,b.mesh) is .Some(_) }
+
+/// Draw a list whose instances begin at row `start` of the instance buffer. What a
+/// pass has bound stays bound, so only what differs from the last batch is said again.
 priv fn draw_list(r: Renderer, d: Drawing, list: DrawList, kind: ListKind, start: u64) needs { Platform } {
+    if list.count == 0 { return }
     let current = std.u64.MAX
     let first = start
-    let instances = gfx_stream(r.gfx,r.instances)
-    let palette = gfx_stream(r.gfx,r.palette)
+    let (vertices,weights,extra): (u64,u64,u64) = (0,0,0)
+    let maps: Option<Maps> = .None
+    gfx_vertex_rows(d,1,[Vec4 {}])
     for b in list.batches {
         let n = b.instances.len()
         if n == 0 { continue }
+        if kind == .Ahead && shares_pages(r,b) {
+            first += n
+            continue
+        }
         let slot = list_pipe_slot(kind,b,r.graphics.wireframe)
         if slot != current {
             current = slot
             gfx_use(d,r.list_pipes[slot])
         }
         let m = r.meshes[b.mesh]
-        // Shaders that read neither still need a buffer in the slot.
-        let weights = if m.weights != 0 { m.weights } else { m.vertices }
-        let extra = if kind == .Motion { gfx_stream(r.gfx,r.earlier) } else if m.tangents != 0 { m.tangents } else { m.vertices }
-        gfx_vertex_buffers(d,[m.vertices,instances,weights,palette,extra])
-        if kind == .Surface { bind_maps(r,d,b.maps) } else if (b.program & MASKED) != 0 { gfx_images(d,0,[map_image(r,r.color_maps,b.maps.color,r.white)]) }
-        gfx_vertex_rows(d,1,[v4(first.to_f32(),0.0,0.0,0.0)])
-        gfx_draw_mesh(d,m.indices,m.count,n)
+        let beside = if kind == .Motion { gfx_stream(r.gfx,r.earlier) } else { m.tangents }
+        if vertices == 0 {
+            // Shaders that read no weights or tangents still need a buffer in the slot.
+            weights = if m.weights != 0 { m.weights } else { m.vertices }
+            extra = if beside != 0 { beside } else { m.vertices }
+            gfx_vertex_buffers(d,[m.vertices,gfx_stream(r.gfx,r.instances),weights,gfx_stream(r.gfx,r.palette),extra])
+        } else {
+            if vertices != m.vertices { gfx_vertex_buffers(d,[m.vertices]) }
+            if m.weights != 0 && m.weights != weights {
+                weights = m.weights
+                gfx_vertex_buffers(d,[weights],2)
+            }
+            if beside != 0 && beside != extra {
+                extra = beside
+                gfx_vertex_buffers(d,[extra],4)
+            }
+        }
+        vertices = m.vertices
+        if kind == .Surface { if maps != .Some(b.maps) { bind_maps(r,d,b.maps) } }
+        else if (b.program & MASKED) != 0 { gfx_images(d,0,[map_image(r,r.color_maps,b.maps.color,r.white)]) }
+        maps = .Some(b.maps)
+        gfx_draw_mesh(d,m.indices,m.count,n,first)
         first += n
     }
 }
@@ -113,7 +144,7 @@ priv fn clamped(r: Renderer, texture: u64) -> SamplerBinding { SamplerBinding {t
 
 /// Sky, opaque surfaces and then whatever blends over them, in one pass that
 /// keeps its samples until the end.
-priv fn scene_pass(r: Renderer, plan: RenderPlan, u: Uniforms) needs { Platform } {
+priv fn scene_pass(r: Renderer, plan: RenderPlan, u: Uniforms) -> u64 needs { Platform } {
     let i = r.images
     let d = gfx_begin(r.gfx,if i.samples != 0 { PassInto {color:i.samples,resolve:i.color,depth:i.depth} } else { PassInto {color:i.color,depth:i.depth} })
     gfx_frame(d,u)
@@ -129,4 +160,5 @@ priv fn scene_pass(r: Renderer, plan: RenderPlan, u: Uniforms) needs { Platform 
         }
     }
     gfx_end(d)
+    1
 }

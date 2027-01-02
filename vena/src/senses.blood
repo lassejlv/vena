@@ -53,6 +53,8 @@ priv fn sense_clear(w: World, eye: Vec3, ahead: Vec3, point: Vec3, target: Entit
 /// True when target is in range, inside the view and not behind something solid.
 /// Eye and forward are in the world. A target without a body is a single point.
 pub fn World.sees(w: World, eye: Vec3, forward: Vec3, target: Entity, sight: Sight = Sight {}) -> bool {
+    let span = w.span("senses.sight")
+    defer span.end()
     let ahead = forward.unit()
     let .Some(pose) = w.transforms.get(target) else { return false }
     if ahead.dot(ahead) < 0.5 || !finite3(eye) { return false }
@@ -93,6 +95,8 @@ pub struct Hearing {
 /// How loud a noise is at the ear: 1 beside it, falling to 0 where it can no
 /// longer be heard.
 pub fn World.hears(w: World, ear: Vec3, noise: Noise, hearing: Hearing = Hearing {}) -> f32 {
+    let span = w.span("senses.hearing")
+    defer span.end()
     let way = noise.at.sub(ear)
     let gap = way.length()
     let reach = noise.reach*hearing.keenness

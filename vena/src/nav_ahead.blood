@@ -1,0 +1,35 @@
+namespace vena
+
+// A level that loads beside the game can bring its navigation mesh along. Building
+// one is the longest part of opening a level, and it only needs the level's bodies.
+
+/// What to build, and the radii beside the one in the settings to prepare for.
+pub struct NavAhead { build: NavBuild = NavBuild {}, radii: Vec<f32> = [] }
+
+/// The mesh that begin_load was asked for, once its level is open, or None without
+/// one. It is what NavMesh.from_colliders gives for the same settings as long as
+/// nothing but the level has static bodies in those layers. Only the first call
+/// gets it, and a change to the level drops it.
+pub fn World.take_nav(mut w: World, build: NavBuild = NavBuild {}) -> Option<NavMesh> {
+    if !(w.scene.nav is .Some(n) && n.settings == build) { return .None }
+    std.mem.replace(mut w.scene.nav,.None)
+}
+
+priv fn set_nav(mut w: World, nav: Option<NavAhead>) {
+    let .Some(order) = std.mem.replace(mut w.scene.load.order,.None) else { return }
+    let asked = move order
+    asked.nav = nav.clone()
+    w.scene.load.order = .Some(move asked)
+}
+
+/// None when the level has no floor. Whoever asked finds out why with from_colliders.
+priv fn nav_beside(doc: Scene, bodies: [Option<Body>], wanted: NavAhead) -> Option<NavMesh> {
+    let w = World.new()
+    for i in 0..doc.objects.len() {
+        let .Some(body) = bodies[i] else { continue }
+        if body.motion == .Static { put(mut w.physics.bodies,w.spawn(travel_pose(doc.objects[i],0.0)),body) }
+    }
+    let n = NavMesh.from_colliders(w,wanted.build) catch { EngineError {..} => return .None }
+    for r in wanted.radii { n.prepare(r) }
+    .Some(move n)
+}

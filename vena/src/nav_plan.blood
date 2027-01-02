@@ -3,18 +3,18 @@ namespace vena
 // Plan geometry for navigation. Points are (x, z) seen from above and heights
 // come from the plane of the floor. Polygons are convex and run so that their
 // inside is on the positive side of every edge.
-@derive(Copy)
+@derive(Copy, Eq)
 priv struct NavPoint { x: f64 = 0.0, z: f64 = 0.0 }
 
 /// The floor under a polygon, y = a*x + b*z + c.
-@derive(Copy)
+@derive(Copy, Eq)
 priv struct NavPlane { a: f64 = 0.0, b: f64 = 0.0, c: f64 = 0.0 }
 
 /// A half-plane. Points with nx*x + nz*z > d are outside.
 @derive(Copy)
 priv struct NavSide { nx: f64, nz: f64, d: f64 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 priv struct NavBox { lo: NavPoint, hi: NavPoint }
 
 /// A convex solid with vertices in the world.

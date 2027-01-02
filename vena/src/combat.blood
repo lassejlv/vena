@@ -312,6 +312,8 @@ pub fn Combat.protect(mut c: Combat, entity: Entity, ticks: u64, after: u64 = 0)
 /// Advance the fight by one fixed tick and answer with the hits that landed. Push,
 /// sounds and reactions are up to the game. dt only moves the bolts.
 pub fn Combat.tick(mut c: Combat, w: World, dt: f32) -> Vec<CombatHit> {
+    let span = w.span("combat")
+    defer span.end()
     std.mem.swap(mut c.events,mut c.pending)
     c.pending.clear()
     if !dt.is_finite() || dt <= 0.0 { return [] }

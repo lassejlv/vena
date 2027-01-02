@@ -10,8 +10,8 @@ priv fn sdl_key(scancode: u32) -> Option<Key> {
         42 => .Some(.Backspace), 45 => .Some(.Minus), 46 => .Some(.Equals),
         47 => .Some(.LeftBracket), 48 => .Some(.RightBracket), 49 | 50 => .Some(.Backslash),
         51 => .Some(.Semicolon), 52 => .Some(.Quote), 53 => .Some(.Backquote),
-        54 => .Some(.Comma), 55 => .Some(.Period), 56 => .Some(.Slash),
-        224 | 228 => .Some(.Control), 225 | 229 => .Some(.Shift), 226 | 230 => .Some(.Alt),
+        54 => .Some(.Comma), 55 => .Some(.Period), 56 => .Some(.Slash), 76 => .Some(.Delete),
+        224 | 228 => .Some(.Control), 225 | 229 => .Some(.Shift), 226 | 230 => .Some(.Alt), 227 | 231 => .Some(.Command),
         _ => .None,
     }
 }
@@ -22,6 +22,7 @@ priv fn sdl_modifier(key: Key, mods: u16) -> bool {
         .Shift => (mods & 0x0003) != 0,
         .Control => (mods & 0x00c0) != 0,
         .Alt => (mods & 0x0300) != 0,
+        .Command => (mods & 0x0c00) != 0,
         _ => false,
     }
 }
@@ -91,6 +92,15 @@ priv fn sdl_apply(mut input: Input, mut pads: PadPorts, event: [u8], options: Wi
     true
 }
 
+/// SDL sends text only while it is asked to. It can bring up a keyboard on the
+/// screen and a list of words, so a game that is being played goes without.
+priv fn sdl_typing(win: u64, mut typing: HostText, wanted: bool) needs { Platform } {
+    if typing.on == wanted { return }
+    typing.on = wanted
+    typing.typed = ""
+    let _ = if wanted { Platform.start_text(win) } else { Platform.stop_text(win) }
+}
+
 /// Returns false for a click or a movement that is not for the game.
 priv fn sdl_pointer_event(mut pointer: PointerHold, kind: u32, now: u64) -> bool {
     match kind {
@@ -122,7 +132,7 @@ priv fn sdl_pointer(win: u64, mut pointer: PointerHold, input: Input) needs { Pl
     if pointer_rests(mut pointer) { let _ = if pointer.hidden { Platform.hide_mouse() } else { Platform.show_mouse() } }
 }
 
-priv fn sdl_poll(win: u64, mut input: Input, mut pads: PadPorts, mut pointer: PointerHold, options: Window) -> bool needs { Platform } {
+priv fn sdl_poll(win: u64, mut input: Input, mut pads: PadPorts, mut pointer: PointerHold, mut typing: HostText, options: Window) -> bool needs { Platform } {
     let event: [u8;128] = [0;128]
     while Platform.sdl_event(mut event) {
         let kind = std.bytes.load_u32_le(event,0)
@@ -138,6 +148,8 @@ priv fn sdl_poll(win: u64, mut input: Input, mut pads: PadPorts, mut pointer: Po
                     Platform.close_gamepad(handle)
                 }
             },
+            // The text is SDL's and only there until the next event.
+            0x303 => host_typed(mut typing,read_c_string(std.bytes.load_u64_le(event,24))),
             _ => if !sdl_apply(mut input,mut pads,event,options) { return false },
         }
     }
@@ -180,6 +192,7 @@ priv fn vk_run<G: std.Storable>(mut app: App<G>, options: Window, between: (mut 
     let input = Input.new()
     let pads = PadPorts {}
     let pointer = PointerHold {}
+    let typing = HostText {}
     defer { if pointer.held { sdl_hold_pointer(win,pointer,false,input) } }
     let stats = options.show_stats
     let sound = PortableMixer {}
@@ -193,7 +206,13 @@ priv fn vk_run<G: std.Storable>(mut app: App<G>, options: Window, between: (mut 
     while !app.world.exit_requested && (options.frame_limit == 0 || shown < options.frame_limit) {
         pointer.asked = wants_pointer(app)
         pointer.unseen = hides_pointer(app)
-        if !sdl_poll(win,mut input,mut pads,mut pointer,options) { break }
+        sdl_typing(win,mut typing,app.world.typing.wanted)
+        let debugs = options.debug_keys && !typing.on
+        let polling = app.world.span("window.events")
+        if !sdl_poll(win,mut input,mut pads,mut pointer,mut typing,options) { break }
+        polling.end()
+        let given = inspect_host(mut app.world,input,debugs,plan.stats)
+        let wait = app.world.span("wait")
         let cmd = vk_need(Platform.begin_gpu(device),"Acquire Vulkan command buffer")?
         let target: u64 = 0
         let width: u32 = 0
@@ -202,31 +221,42 @@ priv fn vk_run<G: std.Storable>(mut app: App<G>, options: Window, between: (mut 
             let _ = Platform.cancel(cmd)
             fail sdl_failure("Acquire window image")
         }
+        wait.end()
         if target == 0 || width == 0 || height == 0 {
             let _ = Platform.submit(cmd)
             Platform.delay(12)
             last = std.perf.now_ns()
             continue
         }
-        if options.debug_keys && input.just_pressed(.F) { renderer.graphics.wireframe = !renderer.graphics.wireframe }
-        if options.debug_keys && input.just_pressed(.Tab) {
+        if debugs && given.just_pressed(.F) { renderer.graphics.wireframe = !renderer.graphics.wireframe }
+        if debugs && given.just_pressed(.Tab) {
             stats = !stats
             if !stats { sdl_title(win,options.title) }
         }
         let now = std.perf.now_ns()
         input.aspect = width.to_f32()/height.to_f32()
-        between(mut app,input)
-        app.step((now-last).to_f64()*0.000000001,input)
+        given.aspect = input.aspect
+        let level = app.world.span("level files")
+        give_text(mut app.world,mut typing)
+        between(mut app,given)
+        level.end()
+        app.step((now-last).to_f64()*0.000000001,given)
+        take_text(mut app.world,mut typing)
         input.clear_edges()
         last = now
+        let mixing = app.world.span("sound")
         stream_audio(mut sound,app.world.audio,input.focused)?
+        mixing.end()
+        app.world.inspect.voices = mixed_voices(sound)
         vk_frame(mut renderer,mut app.world,mut plan,cmd,target,width,height) catch {
             e => {
                 let _ = Platform.submit(cmd)
                 fail e
             },
         }
+        let submit = app.world.span("present")
         if !Platform.submit(cmd) { fail sdl_failure("Submit Vulkan frame") }
+        submit.end()
         frames += 1
         shown += 1
         if now-period >= 500000000 {

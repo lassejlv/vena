@@ -43,7 +43,7 @@ Both games accept `--level FILE`.
 | Part | What it holds |
 |---|---|
 | `settings` | Numbers for the game's own rules, read with `doc.setting("speed", 5.2)` |
-| `meshes` | `box`, `sphere`, `cylinder` or `torus` with sizes in metres |
+| `meshes` | `box`, `sphere`, `cylinder` or `torus` with sizes in metres, and `simpler` ones for [far away](#simpler-meshes-for-far-away) |
 | `materials` | `#RRGGBB` color, `metallic`, `roughness`, `emission`, `opacity` below 1 for [see-through](effects.md#see-through-meshes) ones, and optional PNGs: `texture`, `normal_texture` with `normal_scale`, `surface_texture` and `emission_texture`. See [maps](rendering.md#maps) |
 | `prefabs` | A `.glb` model, or a `.prefab.json` list of mesh parts |
 | `areas` | Rooms with light of their own from all sides, so that they don't reflect the sky: a box (`center`, `half`, `turn`, `fade`), three colors (`horizon`, `zenith`, `ground`) or a `panorama` PNG, and `light`. See [areas](rendering.md#light-from-all-sides) |
@@ -128,6 +128,7 @@ priv fn travel(mut w: vena.World, mut g: Game, _f: vena.Frame) {     // a .Fixed
 | Call | Use |
 |---|---|
 | `begin_load(path)` | Start. Another path replaces the load, the same path changes nothing |
+| `begin_load(path, nav)`, `take_nav(build)` | Build the [navigation mesh](navigation.md#where-the-mesh-comes-from) on the way, and take it once the level is open |
 | `loading()` | How much is done, 0 to 1, or `None`. Show it, but don't let a system decide by it, because it depends on the machine |
 | `coming_scene()` | The new level once it is ready. Build meshes of your own from it here, a few per frame, before the swap |
 | `finish_load()` | Swap now if the level is ready. True when it did |
@@ -136,15 +137,34 @@ priv fn travel(mut w: vena.World, mut g: Game, _f: vena.Frame) {     // a .Fixed
 | `World.hold` | Loading goes on while a title, a pause or a journey holds the ticks. Call `finish_load()` from the block of `run_game` then |
 | `poll_load(rules)` | Do the work here and now, for a headless test or a loop of your own. Call it between frames |
 
-**What the swap does.** It happens between two pictures. Every object of the old level goes and its meshes and textures are released. What the game spawned stays as it is, with its body, children and joints to each other. The game puts the player where the new level wants it. Meshes and textures that the game added with `assets.add_mesh` or `add_texture` belong to the game and stay too.
+**What the swap does.** It happens between two pictures. Every object of the old level goes and its meshes and textures are released. What the game spawned stays as it is, with its body, children and joints to each other. The game puts the player where the new level wants it. Meshes and textures that the game added with `assets.add_mesh` or `add_texture` belong to the game and stay too. `assets.release_mesh(id)` lets go of a mesh that it needs no longer, here and on the GPU.
 
 **If it fails**, `loading()` returns `None`, `scene_problem()` has the same words as `load_scene`, and the running level plays on. A `finish_load` that waits lets the ticks go on. So if `loading()` is `None` after `begin_load` and nothing was opened, turn back.
 
-**Replays.** Call `finish_load` from a fixed system. A recording notes the tick and the content of the level, and its replay opens the same level on the same tick, however fast it loads. Use `App.replay_levels` instead of `App.replay` without a window. A recording stops being valid if a load is refused on the way, because that comes at a different moment each time. With `finish_load(true)` the tick is also the same at every frame rate and on every machine.
+**Replays.** Call `finish_load` from a fixed system. A recording notes the tick and the content of the level, and its replay opens the same level on the same tick, however fast it loads. Use `App.replay_levels` instead of `App.replay` without a window, or `App.replay_beside` with the threads of `run_game`. Both end the same. A recording stops being valid if a load is refused on the way, because that comes at a different moment each time. With `finish_load(true)` the tick is also the same at every frame rate and on every machine.
 
-**How much per frame.** At most 8 MiB, or a single row of a larger texture, and never more than about 250 buffers and textures. 250 MB take half a second at 60 frames a second. Both levels are in memory until the swap.
+**How much per frame.** At most `World.budget.stream`, which is 8 MiB, or a single row of a larger texture, and never more than about 250 buffers and textures. 250 MB take half a second at 60 frames a second. Both levels are in memory until the swap.
+
+**Budgets.** `World.budget` holds what textures and meshes may take on the GPU. Nothing is refused because of it. A level that goes over says so in the [inspector](performance.md#look-inside-a-running-game) and on the level panel (H), with the three largest:
+
+```blood
+w.budget = vena.Budget { textures: 32*1048576, meshes: 64*1048576 }   // 0 is no limit
+```
+
+`World.budget_use()` gives the numbers and the message, for a test of your levels.
 
 `vena.time_loads` opens levels in turn and returns what every frame cost and how many bytes it sent.
+
+## Simpler meshes for far away
+
+```json
+"meshes": [
+  {"id": "pillar", "primitive": "cylinder", "radius": 0.4, "height": 5.0, "simpler": [{"mesh": "post", "below": 0.08}]},
+  {"id": "post", "primitive": "box", "size": {"x": 0.7, "y": 5.0, "z": 0.7}}
+]
+```
+
+Where the object is smaller than `below`, as a share of the picture's height, the other mesh stands in, with the same material. Name the most detailed first. A `.glb` brings its own with the glTF extension `MSFT_lod`: a node names the nodes whose meshes stand in for its own, with `MSFT_screencoverage` as the sizes, or 0.25, 0.1, 0.04 and so on without it. Both do nothing until the game sets [`World.detail`](performance.md#save-on-what-is-small-in-the-picture).
 
 ## Where levels live
 

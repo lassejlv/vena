@@ -1,0 +1,192 @@
+namespace vena
+
+// Where everything is in the world. Most objects stand still, so a matrix is made
+// again only when its own pose changed or something above it moved. The result is
+// the same, bit for bit, as making all of them again. Nobody has to say what moved:
+// poses are compared with the ones that the matrices were made from, because games
+// and systems write to World.transforms in many ways.
+
+@derive(Copy)
+priv struct TreeLink { row: u64, parent: u64 }
+
+priv const NOBODY: Entity = Entity { slot: 0, generation: 0 }
+
+priv struct Hierarchy {
+    // By row of World.transforms: who is there, the pose behind its matrix, that
+    // matrix, the parent that World.globals was made with, and the pass that last
+    // changed World.globals. Passes have numbers that no other world uses.
+    owners: Vec<Entity> = [], poses: Vec<Transform> = [], own: Vec<Mat4> = [], above: Vec<Entity> = [], moved: Vec<u64> = [],
+    /// Everything that hangs from something, parents before children.
+    links: Vec<TreeLink> = [],
+    // World.parents and World.hidden as they were when `links` and the hidden rows were made.
+    children: Vec<Entity> = [], parents: Vec<Entity> = [], hidden: Vec<Entity> = [],
+    /// Poses between two ticks, and for each row its place in there plus one, or 0.
+    mixes: Vec<Transform> = [], mixed: Vec<u64> = [], mix_rows: Vec<u64> = [],
+    /// The number of the pass under way, or of the last one.
+    now: u64 = 0,
+    // For sorting the links.
+    placed: Vec<bool> = [], path: Vec<u64> = [],
+}
+
+/// Compares bits, so that a zero that changes its sign counts and nothing else is missed.
+@inline(always)
+priv fn pose_stays(a: Transform, b: Transform) -> bool {
+    let (p,q) = (a.translation,b.translation)
+    let (r,s) = (a.rotation,b.rotation)
+    let (m,n) = (a.scale,b.scale)
+    ((p.x.to_bits() ^ q.x.to_bits()) | (p.y.to_bits() ^ q.y.to_bits()) | (p.z.to_bits() ^ q.z.to_bits())
+        | (r.x.to_bits() ^ s.x.to_bits()) | (r.y.to_bits() ^ s.y.to_bits()) | (r.z.to_bits() ^ s.z.to_bits()) | (r.w.to_bits() ^ s.w.to_bits())
+        | (m.x.to_bits() ^ n.x.to_bits()) | (m.y.to_bits() ^ n.y.to_bits()) | (m.z.to_bits() ^ n.z.to_bits())) == 0
+}
+
+@inline(always)
+priv fn same_entity(a: Entity, b: Entity) -> bool { a.slot == b.slot && a.generation == b.generation }
+priv fn same_owners(a: [Entity], b: [Entity]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if !same_entity(a[i],b[i]) { return false } }
+    true
+}
+priv fn note_owners(mut to: Vec<Entity>, from: [Entity]) {
+    to.clear()
+    to.reserve(from.len())
+    for e in from { to.push(e) }
+}
+
+priv fn mix_pose(mut t: Hierarchy, row: u64, pose: Transform) {
+    if t.mixed[row] == 0 {
+        t.mixes.push(pose)
+        t.mix_rows.push(row)
+        t.mixed[row] = t.mixes.len()
+    } else { t.mixes[t.mixed[row]-1] = pose }
+}
+
+/// Where moving bodies and bones are between their last two ticks.
+priv fn mix_poses(mut w: World) {
+    for i in 0..w.earlier.len() {
+        let e = w.earlier.owners[i]
+        if !w.physics.bodies.contains(e) { continue }
+        let .Some(row) = w.transforms.row(e) else { continue }
+        let a = w.earlier.values[i]
+        let b = w.transforms.values[row]
+        // A jump this long is a respawn, not motion.
+        if b.translation.sub(a.translation).length() > 2.0 { continue }
+        mix_pose(mut w.tree,row,Transform {
+            translation: a.translation.lerp(b.translation,w.blend),
+            rotation: a.rotation.slerp(b.rotation,w.blend),scale: b.scale,
+        })
+    }
+    for i in 0..w.bones.len() {
+        let .Some(row) = w.transforms.row(w.bones.owners[i]) else { continue }
+        mix_pose(mut w.tree,row,anim_mix(w.bones.values[i],w.transforms.values[row],w.blend))
+    }
+}
+
+/// List what hangs from something, parents first. Each edge is followed once, in
+/// whatever order the rows are.
+priv fn link_rows(mut w: World) {
+    let n = w.transforms.len()
+    w.tree.links.clear()
+    note_owners(mut w.tree.children,w.parents.owners)
+    note_owners(mut w.tree.parents,w.parents.values)
+    w.tree.placed.clear()
+    w.tree.placed.reserve(n)
+    for _i in 0..n { w.tree.placed.push(false) }
+    for i in 0..n {
+        if w.tree.placed[i] { continue }
+        w.tree.path.clear()
+        let j = i
+        while !w.tree.placed[j] {
+            let up: Option<u64> = if w.parents.row(w.transforms.owners[j]) is .Some(k) { w.transforms.row(w.parents.values[k]) } else { .None }
+            let .Some(parent) = up else {
+                w.tree.placed[j] = true
+                // It may have hung from something before.
+                if w.tree.above[j] != NOBODY {
+                    w.tree.above[j] = NOBODY
+                    w.globals[j] = w.tree.own[j]
+                    w.tree.moved[j] = w.tree.now
+                }
+                break
+            }
+            w.tree.path.push(j)
+            j = parent
+        }
+        let k = w.tree.path.len()
+        while k > 0 {
+            k -= 1
+            let row = w.tree.path[k]
+            w.tree.links.push(TreeLink { row, parent: j })
+            w.tree.placed[row] = true
+            j = row
+        }
+    }
+}
+
+/// Bring World.globals and the hidden rows up to date. Call it after changes, before
+/// reading World.global or World.visible.
+pub fn World.propagate(mut w: World) {
+    let span = w.span("propagate")
+    defer span.end()
+    let n = w.transforms.len()
+    w.tree.now = std.sync.next_unique_id()
+    let now = w.tree.now
+    let changed = w.tree.owners.len() != n
+    if w.tree.owners.len() > n {
+        w.tree.owners.truncate(n)
+        w.tree.poses.truncate(n)
+        w.tree.own.truncate(n)
+        w.tree.above.truncate(n)
+        w.tree.moved.truncate(n)
+        w.tree.mixed.truncate(n)
+        w.globals.truncate(n)
+    }
+    while w.tree.owners.len() < n {
+        w.tree.owners.push(NOBODY)
+        w.tree.poses.push(Transform {})
+        w.tree.own.push(Mat4 {})
+        w.tree.above.push(NOBODY)
+        w.tree.moved.push(0)
+        w.tree.mixed.push(0)
+        w.globals.push(Mat4 {})
+    }
+    let between = w.blend_motion && w.blend < 1.0
+    if between { mix_poses(mut w) }
+    for i in 0..n {
+        let e = w.transforms.owners[i]
+        let pose = if between && w.tree.mixed[i] != 0 { w.tree.mixes[w.tree.mixed[i]-1] } else { w.transforms.values[i] }
+        if !same_entity(w.tree.owners[i],e) {
+            w.tree.owners[i] = e
+            w.tree.above[i] = NOBODY
+            changed = true
+        } else if pose_stays(pose,w.tree.poses[i]) { continue }
+        let m = pose.matrix()
+        w.tree.poses[i] = pose
+        w.tree.own[i] = m
+        w.globals[i] = m
+        w.tree.moved[i] = now
+    }
+    for row in w.tree.mix_rows { w.tree.mixed[row] = 0 }
+    w.tree.mix_rows.clear()
+    w.tree.mixes.clear()
+    if changed || !same_owners(w.tree.children,w.parents.owners) || !same_owners(w.tree.parents,w.parents.values) {
+        link_rows(mut w)
+        changed = true
+    }
+    for l in w.tree.links {
+        let up = w.tree.owners[l.parent]
+        if w.tree.moved[l.row] != now && w.tree.moved[l.parent] != now && same_entity(w.tree.above[l.row],up) { continue }
+        w.globals[l.row] = w.globals[l.parent].mul(w.tree.own[l.row])
+        w.tree.moved[l.row] = now
+        w.tree.above[l.row] = up
+    }
+    if w.hidden.len() == 0 {
+        w.hidden_tree.clear()
+        w.tree.hidden.clear()
+        return
+    }
+    if !changed && same_owners(w.tree.hidden,w.hidden.owners) { return }
+    note_owners(mut w.tree.hidden,w.hidden.owners)
+    w.hidden_tree.clear()
+    w.hidden_tree.reserve(n)
+    for e in w.transforms.owners { w.hidden_tree.push(w.hidden.contains(e)) }
+    for l in w.tree.links { if w.hidden_tree[l.parent] { w.hidden_tree[l.row] = true } }
+}

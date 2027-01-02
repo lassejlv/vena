@@ -1,0 +1,75 @@
+namespace gallery
+
+// Part of `vena --check-lights`: shadow maps that stay from frame to frame, through
+// everything that could make them wrong.
+
+priv fn kept_level(id: str, size: f32, step: f32) -> vena.Scene {
+    let boxes: Vec<vena.SceneObject> = []
+    for i in 0..14u64 {
+        let k = i.to_f32()
+        boxes.push(vena.SceneObject {
+            id: "$id-$i", mesh: if i%3 == 0 { "post" } else { "box" }, material: "chalk",
+            position: vena.v3((k*step)%9.0-4.5,0.3+(k*0.37)%2.0,-(k*1.7)%11.0),
+        })
+    }
+    vena.Scene {
+        id: id.clone(), name: id.clone(), objects: move boxes, materials: [vena.SceneMaterial { id: "chalk", color: "#c8b8a0" }],
+        meshes: [
+            vena.SceneMesh { id: "box", primitive: "box", size: vena.splat(size) },
+            vena.SceneMesh { id: "post", primitive: "box", size: vena.v3(0.25,size*3.0,0.25) },
+        ],
+    }
+}
+
+priv fn check_kept(mut f: Findings) needs { vena.Platform } fails { vena.EngineError } {
+    provide { std.sys.MemFs } {
+        for (file,level) in [("a.level.json",kept_level("first",0.9,2.3)),("b.level.json",kept_level("second",0.6,3.1))] {
+            level.save(file)?
+        }
+        let (w,cube,chalk) = bare_world(true)
+        w.environment.ambient = 0.3
+        w.sun.light = vena.splat(1.5)
+        w.camera = vena.Camera { eye: vena.v3(0.0,3.5,8.0), target: vena.v3(0.0,0.5,-4.0), far: 300.0 }
+        let movers: Vec<vena.Entity> = []
+        for i in 0..8u64 { movers.push(w.spawn_mesh(cube,chalk,vena.at(8.0*grain(i)-4.0,0.5+2.0*grain(i+9),-9.0*grain(i+17)))) }
+        let lamps = [w.spawn_light(vena.v3(-2.5,2.6,-2.0),light:vena.v3(6.0,3.0,1.0),range:9.0,shadows:true),
+            w.spawn_light(vena.v3(2.5,2.2,-5.0),light:vena.v3(1.0,3.0,6.0),range:8.0,shadows:true)]
+        let check = vena.open_kept_check(400,225)?
+        defer check.close()
+        let size: (u64,u64) = (400,225)
+        let first = ""
+        for round in 0..60u64 {
+            let some = movers[(round*5)%8]
+            // Every third round nothing happens, so that there is something to keep.
+            let what = match round%3 {
+                0 => "nothing",
+                1 => {
+                    let _ = w.transforms.edit(some) { t => t.translation = vena.v3(8.0*grain(round+40)-4.0,0.5+2.0*grain(round+70),-9.0*grain(round+90)) }
+                    "an object that moved"
+                },
+                _ => match (round/3)%10 {
+                    0 => { w.load_scene("a.level.json",any_level)?; "a first level" },
+                    1 => { w.camera.target.x += 1.5; "a camera that turned" },
+                    2 => { w.load_scene("b.level.json",any_level)?; "another level" },
+                    3 => { size = if size.0 == 400 { (256,256) } else { (400,225) }; "another window" },
+                    4 => { w.quality = if round < 30 { .Medium } else { .Low }; "another quality" },
+                    5 => { w.camera.eye.x += 0.37; "a camera that moved" },
+                    6 => { let _ = w.transforms.edit(lamps[0]) { t => t.translation.x += 0.4 }; "a lamp that moved" },
+                    7 => { w.quality = .High; w.set_visible(some,round > 30); "the first quality and a hidden object" },
+                    8 => {
+                        let mesh = w.assets.add_mesh(vena.cuboid(vena.v3(0.4,1.5,0.4)))
+                        movers[round%8] = w.spawn_mesh(mesh,chalk,vena.at(1.0,1.0,-1.0))
+                        "a mesh of the game's own"
+                    },
+                    _ => { w.sun.shadow_distance = if w.sun.shadow_distance > 0.0 { 0.0 } else { 90.0 }; "one placed map or cascades" },
+                },
+            }
+            let n = check.draw(mut w,size.0,size.1)?
+            if n > 0 && first.is_empty() { first = ", first in round $round after $what" }
+        }
+        note(mut f,"shadow maps that are kept, ${check.pictures} pictures against a new renderer$first",check.different.to_f32(),0.0,"bytes")
+        need(mut f,"  squares kept",check.kept.to_f32(),200.0,"of ${check.kept+check.drawn}")
+    }
+}
+
+priv fn any_level(_s: vena.Scene) -> Option<vena.EngineError> { .None }

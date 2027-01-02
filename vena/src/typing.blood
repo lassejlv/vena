@@ -1,0 +1,79 @@
+namespace vena
+
+// Text for fields to type in. A Key is a place on the keyboard, the same on every
+// layout, and that is what a game is played with. Text is what the person's own
+// layout makes of the keys, with æ, ø and å and the accents that take two keys.
+
+/// World.typing. The window fills it in before each frame, so nothing here is
+/// recorded in a replay or reaches a tick.
+pub struct Typing {
+    /// Ask for text, as long as a field is open. On a Mac, keys pressed with
+    /// Command reach the game meanwhile as well.
+    wanted: bool = false,
+    /// What was typed since the frame before. Never a line break or another control character.
+    text: str = "",
+    /// What the clipboard holds, once, in the frame after World.paste_text. Empty when it has no text.
+    pasted: Option<str> = .None,
+    priv copied: Option<str> = .None,
+    priv asked: bool = false,
+}
+
+/// Put text on the system's clipboard, at the end of this frame.
+pub fn World.copy_text(mut w: World, text: str) { w.typing.copied = .Some(text.clone()) }
+/// Ask for the text on the system's clipboard. It is in `typing.pasted` in the next frame.
+pub fn World.paste_text(mut w: World) { w.typing.asked = true }
+
+/// Command on a Mac and Control elsewhere: what a shortcut such as copy is pressed with.
+pub fn shortcut_key() -> Key { if std.os.target() is .MacOs { .Command } else { .Control } }
+
+priv const TYPED_MOST: u64 = 4096
+priv const CLIPBOARD_MOST: u64 = 4194304
+
+/// What the window keeps between the events and the game's turn.
+priv struct HostText { on: bool = false, typed: str = "", arrived: Option<str> = .None }
+
+/// Without control characters, and without the private ones that a Mac has for arrows and F keys.
+priv fn host_typed(mut h: HostText, text: str) {
+    if !h.on || h.typed.len()+text.len() > TYPED_MOST { return }
+    for c in text.chars() { if typed_letter(c) { std.text.push_char(mut h.typed,std.text.Char(c)) } }
+}
+priv fn typed_letter(c: u32) -> bool { c >= 32 && !(c >= 127 && c < 160) && !(c >= 0xf700 && c < 0xf900) }
+
+/// Before the game's turn. All of it is set every time, because the world may be another one.
+priv fn give_text(mut w: World, mut h: HostText) {
+    w.typing.text = std.mem.replace(mut h.typed,"")
+    w.typing.pasted = std.mem.replace(mut h.arrived,.None)
+}
+/// After it.
+priv fn take_text(mut w: World, mut h: HostText) needs { Platform } {
+    if std.mem.replace(mut w.typing.copied,.None) is .Some(text) {
+        if std.os.target() is .MacOs { mac_copy(text) } else { sdl_copy(text) }
+    }
+    if std.mem.replace(mut w.typing.asked,false) {
+        h.arrived = .Some(if std.os.target() is .MacOs { mac_paste() } else { sdl_paste() })
+    }
+}
+
+priv fn sdl_copy(text: str) needs { Platform } {
+    let bytes: Vec<u8> = Vec.with_capacity(text.len()+1)
+    for i in 0..text.len() { if text.byte(i) != 0 { bytes.push(text.byte(i)) } }
+    bytes.push(0)
+    let _ = Platform.sdl_copy(bytes)
+}
+priv fn sdl_paste() -> str needs { Platform } {
+    let held = Platform.sdl_paste()
+    defer Platform.sdl_free(held)
+    read_c_string(held,CLIPBOARD_MOST)
+}
+
+priv fn mac_board() -> Id needs { Platform } { Platform.pasteboard(Platform.pasteboard_class()) }
+priv fn mac_copy(text: str) needs { Platform } {
+    let board = mac_board()
+    let _ = Platform.clear_board(board)
+    let _ = Platform.write_board(board,ns(text),ns("public.utf8-plain-text"))
+}
+priv fn mac_paste() -> str needs { Platform } {
+    let .Some(held) = Platform.read_board(mac_board(),ns("public.utf8-plain-text")) else { return "" }
+    let found = text(held)
+    if found.len() > CLIPBOARD_MOST { "" } else { found }
+}

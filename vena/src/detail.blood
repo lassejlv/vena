@@ -1,0 +1,60 @@
+namespace vena
+
+/// What a game saves on objects that are small in the picture. All of it is off by
+/// default, because it changes the picture. Sizes are shares of the picture's height.
+@derive(Copy, Eq, Show)
+pub struct Detail {
+    /// Draw the simpler meshes that Assets.set_simpler gave. Each has the size from
+    /// which it is used, multiplied by this. 0 draws every mesh as it is.
+    simpler: f32 = 0.0,
+    /// Leave out objects smaller than this, with their shadows. 0 draws everything.
+    smallest: f32 = 0.0,
+}
+
+/// A mesh to draw in place of another one that is smaller than `below` in the picture.
+@derive(Copy, Eq, Show)
+pub struct SimplerMesh { mesh: MeshId, below: f32 }
+
+priv struct SimplerSet { mesh: MeshId, levels: Vec<SimplerMesh> }
+
+/// Give a mesh simpler ones to stand in for it far away, the most detailed first.
+/// An empty list takes them away again. They are used once World.detail asks for
+/// them, and never for a mesh that bones carry.
+pub fn Assets.set_simpler(mut a: Assets, mesh: MeshId, levels: [SimplerMesh]) {
+    assert a.has_mesh(mesh)
+    for i in 0..levels.len() { assert a.has_mesh(levels[i].mesh) && levels[i].below > 0.0 && (i == 0 || levels[i].below < levels[i-1].below) }
+    // Those of a level that was closed went with it.
+    let sets: Vec<SimplerSet> = []
+    for s in a.simpler { if s.mesh != mesh && a.has_mesh(s.mesh) { sets.push(s.clone()) } }
+    if !levels.is_empty() { sets.push(SimplerSet { mesh, levels: [l for l in levels] }) }
+    a.simpler = move sets
+    a.simpler_edits += 1
+}
+
+/// Those of the level that has just opened, in place of the ones that went with the last.
+priv fn adopt_simpler(mut a: Assets) {
+    if a.simpler.is_empty() && a.bank.simpler.is_empty() { return }
+    let sets = [s.clone() for s in a.simpler if a.has_mesh(s.mesh) && s.levels.all({ l => a.has_mesh(l.mesh) })]
+    for s in a.bank.simpler { sets.push(s.clone()) }
+    a.simpler = move sets
+    a.simpler_edits += 1
+}
+
+/// Its place in the list plus one, or 0.
+priv fn simpler_set(a: Assets, mesh: MeshId) -> u64 {
+    for i in 0..a.simpler.len() { if a.simpler[i].mesh == mesh { return i+1 } }
+    0
+}
+/// Which mesh of a set to draw plus one, or 0 for the full one.
+priv fn simpler_level(a: Assets, set: u64, size: f32) -> u64 {
+    let level: u64 = 0
+    for l in a.simpler[set-1].levels { if size < l.below && a.has_mesh(l.mesh) { level += 1 } }
+    level
+}
+
+/// How much of the picture's height a sphere takes, wherever it is around the camera.
+priv fn shown_size(c: Camera, b: Bounds) -> f32 {
+    if c.ortho_height > 0.0 { return 2.0*b.radius/c.ortho_height }
+    let away = b.center.sub(c.eye).length()
+    if away <= b.radius { std.f32.MAX } else { b.radius/(away*std.f32.tan(c.fov()*0.5)) }
+}

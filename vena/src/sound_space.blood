@@ -48,6 +48,8 @@ pub fn Camera.listener(c: Camera) -> Transform {
 /// corner changes the result in steps, which the mixer smooths out. Leave the
 /// bodies of the speaker and the player out through query.mask or query.ignore.
 pub fn World.blocked(w: World, sound: Vec3, query: Query = Query {}) -> f32 {
+    let span = w.span("sound.walls")
+    defer span.end()
     let ear = w.audio.listener.translation
     let away = sound.sub(ear)
     if !(away.length() > 0.01) { return 0.0 }

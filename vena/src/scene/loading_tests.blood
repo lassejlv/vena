@@ -257,6 +257,36 @@ test "a worker gives the same level and the same refusals as the main thread" {
     }
 }
 
+test "what the worker does shows on tracks of its own" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        // As the engine writes it, also on Windows.
+        let at = forward_slashes(dir.path())
+        write_loads(at)?
+        let desk = open_desk(0)
+        defer close_desk(move desk)
+        let w = load_world(at)?
+        w.spans = Spans.start()
+        let game = w.span("game")
+        game.end()
+        w.begin_load("$at/cistern.level.json")
+        while w.loading() is .Some(part) && part < 1.0 { load_turn(mut w,desk,0) }
+        assert w.finish_load()
+        let events: Vec<SpanEvent> = []
+        let names: Vec<str> = []
+        // The worker ends its last span after it has sent the level.
+        let seen: Set<str> = Set.new()
+        let limit = std.perf.now_ns()+5000000000
+        while seen.len() < 3 && std.perf.now_ns() < limit {
+            let _ = w.spans.take(mut events,mut names)
+            for e in events { if names[e.name.to_u64()].starts_with("load.") && e.thread != 0 { let _ = seen.insert(names[e.name.to_u64()].clone()) } }
+        }
+        assert seen.contains("load.read") && seen.contains("load.decode") && seen.contains("load.build")
+        w.spans.stop()
+    }
+}
+
 test "many random loads, cancels, edits and swaps never mix two levels up" {
     provide { std.sys.Host, std.sys.Threads.Live } {
         let dir = std.r#test.TempDir.new()?

@@ -5,6 +5,7 @@ pub enum Motion { Static, Kinematic, Dynamic }
 
 /// A rigid body and its primary collider. The shape rotates about its center
 /// of mass. Rendering scale is independent from physical dimensions.
+@derive(Eq)
 pub struct Body {
     shape: Shape = .Box,
     half: Vec3 = Vec3 { x: 0.5, y: 0.5, z: 0.5 },
@@ -73,11 +74,17 @@ pub struct Physics {
     sleep_linear: f32 = 0.035,
     sleep_angular: f32 = 0.055,
     stats: PhysicsStats = PhysicsStats {},
+    /// App.step copies World.spans here.
+    spans: Spans = Spans {},
     priv joints: Vec<Binding>, priv joint_rows: Vec<JointRow>, priv joint_history: Vec<JointRow>, priv next_joint: u64 = 1,
     priv compounds: Components<Compound>,
     priv surfaces: Components<SurfaceTree>, priv patches: Vec<Patch>,
     priv near: Vec<Near>, priv near_head: Vec<u64>, priv near_ready: bool = false,
     priv targets: Components<Transform>,
+    priv index: BodyIndex = BodyIndex {},
+    /// Rows of the bodies that the last step looked at, and whether the other
+    /// states are those of the bodies in their rows.
+    priv live: Vec<u64> = [], priv gathered: bool = false, priv round: u64 = 0, priv stood: Vec<Entity> = [],
     priv states: Vec<Rigid>, priv intervals: Vec<Interval>, priv pairs: Vec<Candidate>,
     priv previous: Vec<Contact>, priv rows: Vec<Constraint>, priv history: Vec<Constraint>,
     priv trace: Trace = Trace {},
@@ -85,10 +92,12 @@ pub struct Physics {
 }
 
 pub fn Physics.new() -> Physics {
-    Physics {
+    let p = Physics {
         compounds:Components.new(), surfaces:Components.new(), patches:[], near:[], near_head:[], bodies: Components.new(), targets: Components.new(), contacts: [], events: [],
         joints: [], joint_rows: [], joint_history: [], intervals: [], states: [], pairs: [], previous: [], rows: [], history: [],
     }
+    p.bodies.watch_all = true
+    p
 }
 
 pub fn World.add_body(mut w: World, entity: Entity, body: Body = Body {}) -> bool {
@@ -106,6 +115,7 @@ pub fn World.add_body(mut w: World, entity: Entity, body: Body = Body {}) -> boo
 /// not limits. These buffers also grow automatically when demand changes.
 pub fn Physics.reserve(mut p: Physics, bodies: u64, pairs: u64, points: u64) {
     p.states.reserve(bodies)
+    p.live.reserve(bodies)
     p.intervals.reserve(bodies)
     p.pairs.reserve(pairs)
     p.contacts.reserve(pairs)
@@ -151,6 +161,8 @@ priv fn notify_collision(mut p: Physics, c: Contact, phase: CollisionPhase) {
 
 // Report each pair once, including sensors that were crossed during a CCD slice.
 priv fn finish_contacts(mut p: Physics) {
+    let span = span_begin(p.spans,"physics.events")
+    defer span.end()
     p.contacts.sort_unstable_by { a,b => pair_key(a.a,a.b).cmp(pair_key(b.a,b.b)) }
     let n: u64 = 0
     for i in 0..p.contacts.len() {
@@ -190,8 +202,14 @@ priv fn finish_contacts(mut p: Physics) {
 }
 
 pub fn Physics.step(mut p: Physics, mut poses: Components<Transform>, dt: f32) {
+    let span = span_begin(p.spans,"physics")
+    defer span.end()
     p.events.clear()
-    if p.paused || !dt.is_finite() || dt <= 0.0 { return }
+    if p.paused || !dt.is_finite() || dt <= 0.0 {
+        if !p.bodies.changed.is_empty() || !poses.changed.is_empty() || !index_holds(p,poses) { p.gathered = false }
+        index_follow(mut p,mut poses)
+        return
+    }
     p.stats = PhysicsStats {}
     std.mem.swap(mut p.contacts,mut p.previous)
     p.contacts.clear()
@@ -220,6 +238,7 @@ pub fn Physics.step(mut p: Physics, mut poses: Components<Transform>, dt: f32) {
         }
     }
     finish_tick(mut p,mut poses,dt)
+    index_follow(mut p,mut poses)
     finish_contacts(mut p)
     if p.trace.on { record_tick(mut p,dt) }
 }

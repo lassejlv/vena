@@ -17,6 +17,7 @@ priv enum Shader {
     DepthVs,
     DepthSkinnedVs,
     DepthMaskedVs,
+    DepthPackedVs,
     DepthFs,
     DepthMaskedFs,
     MotionVs,
@@ -43,8 +44,8 @@ priv enum Shader {
     HudFs,
 }
 
-priv const SHADER_COUNT: u64 = 35
-priv const ALL_SHADERS: [Shader; 35] = [.SurfaceVs, .SurfaceSkinnedVs, .SurfaceMappedVs, .SurfaceSkinnedMappedVs, .SurfaceFs, .SurfaceMaskedFs, .SurfaceMappedFs, .SurfaceMaskedMappedFs, .DepthVs, .DepthSkinnedVs, .DepthMaskedVs, .DepthFs, .DepthMaskedFs, .MotionVs, .MotionSkinnedVs, .MotionFs, .MotionMaskedFs, .ScreenVs, .SkyFs, .BrightFs, .BlurXFs, .BlurYFs, .FinishFs, .SurroundFs, .TemporalFs, .MeterFs, .EyeFs, .GlassFs, .GlassMappedFs, .DecalVs, .DecalFs, .ParticleVs, .ParticleFs, .HudVs, .HudFs]
+priv const SHADER_COUNT: u64 = 36
+priv const ALL_SHADERS: [Shader; 36] = [.SurfaceVs, .SurfaceSkinnedVs, .SurfaceMappedVs, .SurfaceSkinnedMappedVs, .SurfaceFs, .SurfaceMaskedFs, .SurfaceMappedFs, .SurfaceMaskedMappedFs, .DepthVs, .DepthSkinnedVs, .DepthMaskedVs, .DepthPackedVs, .DepthFs, .DepthMaskedFs, .MotionVs, .MotionSkinnedVs, .MotionFs, .MotionMaskedFs, .ScreenVs, .SkyFs, .BrightFs, .BlurXFs, .BlurYFs, .FinishFs, .SurroundFs, .TemporalFs, .MeterFs, .EyeFs, .GlassFs, .GlassMappedFs, .DecalVs, .DecalFs, .ParticleVs, .ParticleFs, .HudVs, .HudFs]
 
 @derive(Copy)
 priv struct ShaderSlots { vertex: bool, textures: u64, buffers: u64, uniforms: u64 }
@@ -62,6 +63,7 @@ priv fn shader_slots(s: Shader) -> ShaderSlots {
         .DepthVs => ShaderSlots { vertex: true, textures: 0, buffers: 5, uniforms: 2 },
         .DepthSkinnedVs => ShaderSlots { vertex: true, textures: 0, buffers: 5, uniforms: 2 },
         .DepthMaskedVs => ShaderSlots { vertex: true, textures: 0, buffers: 5, uniforms: 2 },
+        .DepthPackedVs => ShaderSlots { vertex: true, textures: 0, buffers: 3, uniforms: 1 },
         .DepthFs => ShaderSlots { vertex: false, textures: 0, buffers: 0, uniforms: 0 },
         .DepthMaskedFs => ShaderSlots { vertex: false, textures: 1, buffers: 0, uniforms: 0 },
         .MotionVs => ShaderSlots { vertex: true, textures: 0, buffers: 5, uniforms: 2 },
@@ -102,6 +104,7 @@ priv fn shader_name(s: Shader) -> str {
         .DepthVs => "depth_vs",
         .DepthSkinnedVs => "depth_skinned_vs",
         .DepthMaskedVs => "depth_masked_vs",
+        .DepthPackedVs => "depth_packed_vs",
         .DepthFs => "depth_fs",
         .DepthMaskedFs => "depth_masked_fs",
         .MotionVs => "motion_vs",
@@ -149,6 +152,7 @@ priv fn shader_metal(s: Shader) -> str {
         .DepthVs => msl_depth_vs(),
         .DepthSkinnedVs => msl_depth_skinned_vs(),
         .DepthMaskedVs => msl_depth_masked_vs(),
+        .DepthPackedVs => msl_depth_packed_vs(),
         .DepthFs => msl_depth_fs(),
         .DepthMaskedFs => msl_depth_masked_fs(),
         .MotionVs => msl_motion_vs(),
@@ -4555,6 +4559,44 @@ vertex depth_masked_vs_out depth_masked_vs(const device Mesh& _198 [[buffer(0)]]
     out.gl_Position = light.clip * (drawnMatrix(param, v_81, gl_VertexIndex, v_115) * float4(a.posFloat.xyz, 1.0));
     out.uv = a.normalUV.zw;
     out.opacity = float2(i.params.y, i.params.w * a.color.w);
+    return out;
+}
+"# }
+
+priv fn msl_depth_packed_vs() -> str { r#"#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct Light
+{
+    float4x4 clip;
+};
+
+struct Casters
+{
+    float4x4 casters[1];
+};
+
+struct Order
+{
+    uint order[1];
+};
+
+struct Points
+{
+    float4 points[1];
+};
+
+struct depth_packed_vs_out
+{
+    float4 gl_Position [[position]];
+};
+
+vertex depth_packed_vs_out depth_packed_vs(const device Points& _42 [[buffer(0)]], const device Casters& _26 [[buffer(1)]], const device Order& _30 [[buffer(2)]], constant Light& light [[buffer(16)]], uint gl_InstanceIndex [[instance_id]], uint gl_VertexIndex [[vertex_id]])
+{
+    depth_packed_vs_out out = {};
+    out.gl_Position = light.clip * (_26.casters[_30.order[int(gl_InstanceIndex)]] * float4(_42.points[int(gl_VertexIndex)].xyz, 1.0));
     return out;
 }
 "# }

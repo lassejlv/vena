@@ -1,0 +1,111 @@
+namespace vena
+
+// What a system reads and writes. Systems run one after the other, and this says
+// which of them would not have to. A checked run finds writes nobody declared.
+
+/// The parts of a game that a system can touch.
+@derive(Copy, Eq, Show)
+pub enum Part {
+    /// Places of entities, and which there are.
+    Places,
+    Bodies,
+    /// Meshes, materials and visibility of entities.
+    Drawn,
+    Lights,
+    /// What the asset store holds.
+    Assets,
+    /// Camera, sun, surroundings, areas and picture.
+    View,
+    Effects,
+    Audio,
+    Hud,
+    /// The open level, and one on its way.
+    Level,
+    /// The pointer, holding the ticks, and closing the window.
+    Host,
+    /// The game's own data. Nobody can check this one.
+    Game,
+}
+priv const PARTS: [Part; 12] = [.Places, .Bodies, .Drawn, .Lights, .Assets, .View, .Effects, .Audio, .Hud, .Level, .Host, .Game]
+
+pub struct Touches { reads: Vec<Part> = [], writes: Vec<Part> = [] }
+
+priv fn Touches.has(a: Touches, p: Part) -> bool { a.reads.contains(p) || a.writes.contains(p) }
+
+/// Would running both at once change anything? A system that declares nothing may touch everything.
+pub fn Touches.meets(a: Touches, b: Touches) -> bool { a.writes.any({ p => b.has(p) }) || b.writes.any({ p => a.has(p) }) }
+
+/// The systems of a stage in order, in groups whose members could run at the same
+/// time. Each group begins where a system needs one before it.
+pub fn App.side_by_side<G>(a: App<G>, stage: Stage) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    let group: Vec<u64> = []
+    for i in 0..a.systems.len() {
+        if a.systems[i].stage != stage { continue }
+        let apart = a.system_access[i] is .Some(mine) && group.all({ k => a.system_access[k] is .Some(other) && !mine.meets(other) })
+        if group.is_empty() || !apart {
+            out.push([])
+            group.clear()
+        }
+        group.push(i)
+        let last = out.len()-1
+        out[last].push(a.system_names[i].clone())
+    }
+    out
+}
+
+/// A world's parts as they were before a system ran.
+priv struct PartsBefore {
+    places: Vec<Transform>, owners: Vec<Entity>, bodies: Vec<Body>, drawn: Vec<Renderable>, lights: Vec<PointLight>, materials: Vec<Material>,
+    assets: [u64; 4], view: (Camera,Sun,Environment,Picture), areas: Vec<Area>, hidden: u64,
+    effects: (u64,f32,bool), voices: u64, listener: Transform, hud: u64, level: (u64,bool,bool), host: [bool; 4],
+}
+
+priv fn parts_before(w: World) -> PartsBefore {
+    PartsBefore {
+        places: w.transforms.values.clone(), owners: w.transforms.owners.clone(), bodies: w.physics.bodies.values.clone(), drawn: w.renderables.values.clone(),
+        lights: w.lights.values.clone(), materials: w.assets.materials.clone(), assets: [w.assets.meshes.len(),w.assets.textures.len(),w.assets.releases,w.assets.simpler_edits],
+        view: (w.camera,w.sun,w.environment,w.picture), areas: w.areas.clone(), hidden: w.hidden.len(), effects: (w.effects.seed,w.effects.pace,w.effects.shown),
+        voices: audio_touches(w.audio), listener: w.audio.listener, hud: w.hud.ops.len(), level: (w.scene.serial,w.scene.load.order is .Some(_),w.scene.load.waiting),
+        host: [w.capture_pointer,w.hide_pointer,w.hold,w.exit_requested],
+    }
+}
+
+/// Changes with every sound that is asked for, steered or stopped.
+priv fn audio_touches(a: Audio) -> u64 {
+    let sum = a.sounds.len()
+    for v in a.voices { if v.on { sum = sum.wrapping_mul(31)+v.serial%1000003+(v.request.volume*1000.0).max(0.0).to_u64() } }
+    sum
+}
+
+/// The parts that are not what they were.
+priv fn parts_changed(w: World, b: PartsBefore) -> Vec<Part> {
+    let now = parts_before(w)
+    let out: Vec<Part> = []
+    if now.places != b.places || now.owners != b.owners { out.push(.Places) }
+    if now.bodies != b.bodies { out.push(.Bodies) }
+    if now.drawn != b.drawn || now.hidden != b.hidden { out.push(.Drawn) }
+    if now.lights != b.lights { out.push(.Lights) }
+    if now.materials != b.materials || now.assets != b.assets { out.push(.Assets) }
+    if now.view != b.view || now.areas != b.areas { out.push(.View) }
+    if now.effects != b.effects { out.push(.Effects) }
+    if now.voices != b.voices || now.listener != b.listener { out.push(.Audio) }
+    if now.hud != b.hud { out.push(.Hud) }
+    if now.level != b.level { out.push(.Level) }
+    if now.host != b.host { out.push(.Host) }
+    out
+}
+
+/// Compare the world before and after every system from now on. It copies most of
+/// the world each time, so it is for tests.
+pub fn App.check_access<G>(mut a: App<G>) { a.checks = true }
+/// What systems wrote without saying so, each once.
+pub fn App.access_problems<G>(a: App<G>) -> Vec<str> { a.undeclared.clone() }
+
+priv fn note_access<G>(mut a: App<G>, i: u64, before: PartsBefore) {
+    for p in parts_changed(a.world,before) {
+        if a.system_access[i] is .Some(mine) && mine.writes.contains(p) { continue }
+        let line = "${a.system_names[i]} changes $p"
+        if !a.undeclared.contains(line) { a.undeclared.push(line) }
+    }
+}

@@ -95,6 +95,7 @@ pub fn Clip.apply(clip: Clip, mut w: World, targets: [Entity], seconds: f32, loo
             .Rotation => pose.rotation = if blend == 1.0 { quaternion(v) } else { pose.rotation.slerp(quaternion(v), blend) },
         }
         w.transforms.values[row] = pose
+        note_slot(mut w.transforms,targets[t.node].index())
     }
 }
 

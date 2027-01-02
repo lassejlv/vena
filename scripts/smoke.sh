@@ -51,6 +51,9 @@ for scene in impact cradle motor traverse beacon-rest beacon-wave instances mate
     dimensions=$(od -An -tx1 -j16 -N8 "$frame" | tr -d '[:space:]')
     test "$dimensions" = '00000500000002d0' || { echo "Bad PNG dimensions in $frame" >&2; exit 1; }
 done
+# The run behind scripts/budget.sh, cut short: it opens, draws, measures and writes.
+./build/vigil --tour build/review/tour.txt --frames 200 --width 480 --height 270 --spans
+grep -q '^vigil  *work  *80 ' build/review/tour.txt || { sed -n 1,12p build/review/tour.txt; exit 1; }
 if ./build/vena --model build/review/nonexistent.glb --snapshot build/review/invalid.png; then
     echo "A missing model should be rejected" >&2
     exit 1

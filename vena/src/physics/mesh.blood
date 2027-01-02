@@ -448,7 +448,7 @@ priv fn mesh_ray(tree: SurfaceTree, base: Geometry, origin: Vec3, dir: Vec3, lim
         let bounds = node.bounds
         let half = bounds.hi.sub(bounds.lo).mul(0.5)
         let v = o.sub(bounds.lo.lerp(bounds.hi,0.5))
-        let range = Span {enter:0.0,exit:dist,normal:Vec3 {}}
+        let range = SlabRange {enter:0.0,exit:dist,normal:Vec3 {}}
         let intersects = true
         for k in 0..3 {
             if !slab(mut range,v.component(k),d.component(k),half.component(k)+1.0e-6,axis3(k)) { intersects = false }

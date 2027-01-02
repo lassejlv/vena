@@ -1,0 +1,358 @@
+namespace vena
+
+// The queries as they were before there was an index: every body, one after the
+// other. The index has to give the same answers, bit for bit.
+
+priv fn plain_cast(w: World, ray: Ray, query: Query) -> Option<Hit> {
+    let d = ray.direction.unit()
+    if d.dot(d) < 0.5 || query.distance < 0.0 { return .None }
+    if query.half.dot(query.half) > 0.0 {
+        let moving = Geometry { center: ray.origin, rotation: Quat {},shape: .Box,half: query.half.abs() }
+        return plain_sweep(w,moving,d,query.distance,query,false)
+    }
+    let nearest: Option<Hit> = .None
+    let limit = query.distance
+    for i in 0..w.physics.bodies.len() {
+        if !eligible(w,i,query) { continue }
+        let entity = w.physics.bodies.owners[i]
+        let .Some(t) = w.transforms.get(entity) else { continue }
+        let geo = body_geometry(w.physics.bodies.values[i],t)
+        for child in 0..part_count(w.physics,entity) {
+            let shape = world_shape(w.physics,entity,geo,child)
+            let hit = if w.physics.surfaces.get_view(entity) is .Some(tree) {
+                mesh_ray(tree,shape,ray.origin,d,limit)
+            } else { ray_primitive(ray.origin,d,shape,limit) }
+            if hit is .Some(h) {
+                limit = h.time
+                nearest = .Some(Hit {entity,distance:limit,position:h.point,normal:h.normal,point:h.point})
+            }
+        }
+    }
+    nearest
+}
+
+priv fn plain_sweep(w: World, g: Geometry, dir: Vec3, length: f32, query: Query, slide: bool) -> Option<Hit> {
+    let nearest: Option<Hit> = .None
+    let limit = length.min(query.distance)
+    let start = geometry_bounds(g)
+    let v = dir.mul(limit)
+    let volume = expand_bounds(unite_bounds(start,Aabb { lo:start.lo.add(v),hi:start.hi.add(v) }),0.00001)
+    for i in 0..w.physics.bodies.len() {
+        if !eligible(w,i,query) { continue }
+        let entity = w.physics.bodies.owners[i]
+        let .Some(t) = w.transforms.get(entity) else { continue }
+        let other = body_geometry(w.physics.bodies.values[i],t)
+        if !overlaps_box(volume,geometry_bounds(other)) { continue }
+        for child in 0..part_count(w.physics,entity) {
+            let shape = world_shape(w.physics,entity,other,child)
+            let result = if w.physics.surfaces.get_view(entity) is .Some(tree) {
+                mesh_sweep(tree,shape,g,dir,Vec3 {},limit,0.0000004,0.0,slide)
+            } else { sweep_pair(g,dir,Vec3 {},shape,Vec3 {},Vec3 {},limit,0.0000004) }
+            let .Some(hit) = result else { continue }
+            if slide && dir.dot(hit.normal) >= -0.00001 { continue }
+            limit = hit.time
+            nearest = .Some(Hit { entity,distance:limit,position:g.center.add(dir.mul(limit)),normal:hit.normal,point:hit.point })
+        }
+    }
+    nearest
+}
+
+priv fn plain_overlaps(w: World, body: Body, pose: Transform, mut results: Vec<Entity>, query: Query) {
+    results.clear()
+    let g = body_geometry(body,pose)
+    for i in 0..w.physics.bodies.len() {
+        if !eligible(w,i,query) { continue }
+        let e = w.physics.bodies.owners[i]
+        let .Some(t) = w.transforms.get(e) else { continue }
+        let other = body_geometry(w.physics.bodies.values[i],t)
+        if w.physics.surfaces.get_view(e) is .Some(tree) {
+            if mesh_sweep(tree,other,g,Vec3 {},Vec3 {},0.0,0.0,0.0,false) is .Some(_) { results.push(e) }
+        } else {
+            for child in 0..part_count(w.physics,e) {
+                if collide(g,world_shape(w.physics,e,other,child),0.0).count > 0 {
+                    results.push(e)
+                    break
+                }
+            }
+        }
+    }
+}
+
+priv fn plain_near(w: World, center: Vec3, radius: f32, query: Query, mut near: Vec<Entity>) {
+    near.clear()
+    for i in 0..w.physics.bodies.len() {
+        if !eligible(w,i,query) { continue }
+        let entity = w.physics.bodies.owners[i]
+        let .Some(row) = w.transforms.row(entity) else { continue }
+        let g = body_geometry(w.physics.bodies.values[i],w.transforms.values[row])
+        let far = radius+bounding_radius(g)
+        let gap = g.center.sub(center)
+        if g.shape is .Plane || gap.dot(gap) <= far*far { near.push(entity) }
+    }
+}
+
+priv fn index_same(a: Option<Hit>, b: Option<Hit>) -> bool {
+    let .Some(x) = a else { return b is .None }
+    let .Some(y) = b else { return false }
+    let same = x.entity == y.entity && x.distance.to_bits() == y.distance.to_bits()
+    for pair in [(x.position,y.position),(x.normal,y.normal),(x.point,y.point)] {
+        for k in 0..3 { same = same && pair.0.component(k).to_bits() == pair.1.component(k).to_bits() }
+    }
+    same
+}
+
+priv fn index_number(mut r: std.Tape, lo: f32, hi: f32) -> f32 { lo+(hi-lo)*r.pick(100001).to_f32()/100000.0 }
+
+priv fn index_spot(mut r: std.Tape, span: f32) -> Vec3 {
+    let p = v3(index_number(mut r,-span,span),index_number(mut r,-0.3*span,0.3*span),index_number(mut r,-span,span))
+    // On a coarse grid many things are equally near.
+    if r.pick(3) == 0 { v3(p.x.round(),p.y.round(),p.z.round()) } else { p }
+}
+
+priv fn index_turn(mut r: std.Tape) -> Quat {
+    if r.pick(2) == 0 { return Quat {} }
+    Quat.axis(v3(index_number(mut r,-1.0,1.0),index_number(mut r,-1.0,1.0),1.1),index_number(mut r,-3.0,3.0))
+}
+
+priv fn index_shape(mut r: std.Tape, big: bool) -> Body {
+    let size = if r.pick(3) == 0 { 0.5 } else { index_number(mut r,0.02,if big { 6.0 } else { 0.8 }) }
+    let b = Body { half:v3(size,index_number(mut r,0.05,1.0),size) }
+    b.shape = match r.pick(4) { 0 => .Sphere(size), 1 => .Capsule { radius:0.4*size,half_length:size }, _ => .Box }
+    b
+}
+
+priv fn index_body_added(mut r: std.Tape, mut w: World, mesh: MeshId, span: f32) -> Entity {
+    let e = w.spawn(Transform { translation:index_spot(mut r,span),rotation:index_turn(mut r) })
+    let b = index_shape(mut r,true)
+    b.offset = if r.pick(5) == 0 { index_spot(mut r,1.0) } else { Vec3 {} }
+    b.motion = match r.pick(5) { 0 => .Dynamic, 1 => .Kinematic, _ => .Static }
+    b.velocity = index_spot(mut r,4.0)
+    b.layer = 1u32 << r.pick(3).to_u32()
+    b.sensor = r.pick(7) == 0
+    b.active = r.pick(7) != 0
+    match r.pick(12) {
+        0 => { assert w.add_compound(e,[Collider { offset:index_spot(mut r,2.0) },Collider { shape:.Sphere(0.3),offset:index_spot(mut r,2.0),rotation:index_turn(mut r) }],b) },
+        1 => {
+            b.motion = .Static
+            assert w.add_mesh_collider(e,mesh,b)
+        },
+        _ => { assert w.add_body(e,b) },
+    }
+    e
+}
+
+priv fn index_change(mut r: std.Tape, mut w: World, mut all: Vec<Entity>, mesh: MeshId, span: f32) {
+    if all.is_empty() || r.pick(5) == 0 {
+        all.push(index_body_added(mut r,mut w,mesh,span))
+        return
+    }
+    let at = r.pick(all.len())
+    let e = all[at]
+    match r.pick(10) {
+        0 => {
+            let _ = w.despawn(e)
+            let _ = all.swap_remove(at) catch { std.NotFound {} => return }
+        },
+        1 => { let _ = w.physics.remove_body(e) },
+        2 => { let _ = w.transforms.remove(e) },
+        3 => if w.alive(e) { put(mut w.transforms,e,Transform { translation:index_spot(mut r,span) }) },
+        4 => { let _ = w.physics.bodies.edit(e) { b => b.active = !b.active } },
+        5 => { let _ = w.physics.bodies.edit(e) { b => b.layer = 1u32 << r.pick(3).to_u32() } },
+        6 => {
+            let to = index_shape(mut r,true)
+            let _ = w.physics.bodies.edit(e) { b =>
+                b.half = to.half
+                b.shape = to.shape
+            }
+        },
+        7 => {
+            let motion: Motion = match r.pick(3) { 0 => .Static, 1 => .Dynamic, _ => .Kinematic }
+            let _ = w.physics.bodies.edit(e) { b => b.motion = motion }
+        },
+        8 => {
+            if r.pick(4) == 0 { w.transforms.each { _e,t => t.translation.y += 0.25 } }
+            else { let _ = w.move_character(e,index_spot(mut r,1.0)) }
+        },
+        _ => {
+            let to = Transform { translation:index_spot(mut r,span),rotation:index_turn(mut r) }
+            let _ = w.transforms.edit(e) { t => t = to }
+        },
+    }
+}
+
+priv fn index_compare(mut r: std.Tape, w: World, all: [Entity], span: f32) -> u64 {
+    let hits: u64 = 0
+    let query = Query { mask:if r.pick(2) == 0 { std.u32.MAX } else { 1u32+r.pick(7).to_u32() },sensors:r.pick(2) == 0 }
+    if !all.is_empty() && r.pick(2) == 0 { query.ignore = .Some(all[r.pick(all.len())]) }
+    if r.pick(2) == 0 { query.distance = index_number(mut r,0.0,2.0*span) }
+    let from = index_spot(mut r,span)
+    let way = if r.pick(3) == 0 { axis3(r.pick(3)).mul(if r.pick(2) == 0 { 1.0 } else { -1.0 }) } else { index_spot(mut r,span).sub(from) }
+    let ray = Ray { origin:from,direction:way }
+    let a = plain_cast(w,ray,query)
+    assert index_same(a,w.cast(ray,query))
+    if a is .Some(_) { hits += 1 }
+    let b = index_shape(mut r,r.pick(4) == 0)
+    let pose = Transform { translation:from,rotation:index_turn(mut r) }
+    let path = way.unit().mul(index_number(mut r,0.0,10.0))
+    let g = body_geometry(b,pose)
+    let c = plain_sweep(w,g,path.unit(),path.length(),query,false)
+    assert index_same(c,w.sweep(b,pose,path,query))
+    assert index_same(plain_sweep(w,g,path.unit(),path.length(),query,true),sweep_world(w,g,path.unit(),path.length(),query,true))
+    if c is .Some(_) { hits += 1 }
+    let (x,y): (Vec<Entity>,Vec<Entity>) = ([],[])
+    plain_overlaps(w,b,pose,mut x,query)
+    w.overlaps(b,pose,mut y,query)
+    assert x == y
+    plain_near(w,from,1.5,query,mut x)
+    limb_foot_near(w,from,1.5,query,mut y)
+    assert x == y
+    hits+x.len()
+}
+
+test "the index answers as a look at every body does, whatever happened since the last step" (seed: u64) {
+    let r = std.tape.fresh(seed)
+    let hits: u64 = 0
+    for size in [0u64,5,40,400] {
+        let w = World.new()
+        let mesh = w.assets.add_mesh(floor_mesh(6))
+        let span: f32 = if size == 400 { 40.0 } else { 8.0 }
+        let all: Vec<Entity> = []
+        if r.pick(2) == 0 {
+            let ground = w.spawn(at(0.0,-3.0,0.0))
+            assert w.add_body(ground,shape:.Plane)
+        }
+        for _ in 0..size { all.push(index_body_added(mut r,mut w,mesh,span)) }
+        let saved = w.transforms.clone()
+        let copy = w.clone()
+        for round in 0..60 {
+            for _ in 0..r.pick(6) { index_change(mut r,mut w,mut all,mesh,span) }
+            for _ in 0..4 { hits += index_compare(mut r,w,all,span) }
+            match r.pick(12) {
+                0 => w.transforms = saved.clone(),
+                1 => saved = w.transforms.clone(),
+                2 => copy = w.clone(),
+                3 => w = copy.clone(),
+                4 => w.physics.paused = !w.physics.paused,
+                _ => w.physics.step(mut w.transforms,1.0/60.0),
+            }
+            for _ in 0..4 { hits += index_compare(mut r,w,all,span) }
+            if round%20 == 19 { for _ in 0..40 { index_change(mut r,mut w,mut all,mesh,span) } }
+        }
+    }
+    assert hits > 1000
+}
+
+test "far away and out of bounds the index answers the same" (seed: u64) {
+    let r = std.tape.fresh(seed)
+    let hits: u64 = 0
+    for reach in [300.0f32,5000.0,2.0e6] {
+        let w = World.new()
+        let all: Vec<Entity> = []
+        for _ in 0..200 {
+            let e = w.spawn(Transform { translation:index_spot(mut r,reach),rotation:index_turn(mut r) })
+            assert w.add_body(e,index_shape(mut r,true))
+            all.push(e)
+        }
+        for e in [all[3],all[90]] { let _ = w.transforms.edit(e) { t => t.translation.x = std.f32.NAN } }
+        let _ = w.physics.bodies.edit(all[7]) { b => b.half = v3(-1.0,1.0,std.f32.INFINITY) }
+        w.physics.step(mut w.transforms,1.0/60.0)
+        for _ in 0..1500 {
+            let from = index_spot(mut r,reach)
+            // Just past the edge, where rounding decides.
+            let .Some(to) = w.transforms.get(all[r.pick(all.len())]) else { continue }
+            let aim = to.translation.add(index_spot(mut r,2.0)).sub(from)
+            let ray = Ray { origin:from,direction:aim }
+            let a = plain_cast(w,ray,Query {})
+            assert index_same(a,w.cast(ray))
+            if a is .Some(_) { hits += 1 }
+        }
+        for bad in [std.f32.NAN,std.f32.INFINITY,1.0e30] {
+            for k in 0..4 {
+                let ray = Ray { origin:if k == 0 { v3(bad,0.0,0.0) } else { Vec3 {} },direction:if k == 1 { v3(bad,1.0,0.0) } else { axis3(0) } }
+                let query = Query { distance:if k == 2 { bad } else { 100.0 },half:if k == 3 { splat(0.3) } else { Vec3 {} } }
+                assert index_same(plain_cast(w,ray,query),w.cast(ray,query))
+            }
+        }
+    }
+    assert hits > 500
+}
+
+test "a small round thing far away is hit a little outside of itself, with and without the index" (seed: u64) {
+    let r = std.tape.fresh(seed)
+    let wide: f32 = 0.0
+    for shape in [Shape.Sphere(0.02),.Capsule { radius:0.02,half_length:0.3 }] {
+        for _ in 0..4000 {
+            let w = World.new()
+            let reach = index_number(mut r,10.0,2000.0)
+            let center = index_spot(mut r,reach)
+            let e = w.spawn(Transform { translation:center,rotation:index_turn(mut r) })
+            assert w.add_body(e,shape:shape)
+            w.physics.step(mut w.transforms,1.0/60.0)
+            let from = index_spot(mut r,reach)
+            let gap = from.sub(center).length()
+            let miss = index_spot(mut r,1.0).unit().mul(0.02+0.002*gap*index_number(mut r,0.0,1.0))
+            let ray = Ray { origin:from,direction:center.add(miss).sub(from) }
+            let a = plain_cast(w,ray,Query {})
+            assert index_same(a,w.cast(ray))
+            if a is .Some(_) && shape is .Sphere(_) {
+                let d = ray.direction.unit()
+                let v = center.sub(from)
+                wide = wide.max((v.sub(d.mul(v.dot(d))).length()-0.02)/gap)
+            }
+        }
+    }
+    // The room that ray_meets leaves is 0.003.
+    assert wide > 0.00002 && wide < 0.001
+}
+
+/// Everything a step writes, as text. Equal text means equal bits.
+priv fn index_state(w: World) -> str {
+    let out = "${w.physics.stats} ${w.physics.events.len()}"
+    for i in 0..w.physics.bodies.len() {
+        let e = w.physics.bodies.owners[i]
+        let b: view Body = w.physics.bodies.values[i]
+        out.push("\n$e ${b.sleeping} ${b.grounded} ${b.active} ${b.quiet_time.to_bits()}")
+        let t = w.transforms.get(e) ?? Transform {}
+        for v in [t.translation,b.velocity,b.angular_velocity,b.force,b.torque,v3(t.rotation.x,t.rotation.y,t.rotation.z)] {
+            out.push(" ${v.x.to_bits()} ${v.y.to_bits()} ${v.z.to_bits()}")
+        }
+    }
+    for c in w.physics.contacts { out.push("\n${c.a} ${c.b} ${c.normal.x.to_bits()} ${c.point.y.to_bits()} ${c.depth.to_bits()} ${c.impulse.to_bits()} ${c.points}") }
+    out
+}
+
+test "a step that skips what stands still ends like one that looks at everything" (seed: u64) {
+    let touched: u64 = 0
+    for size in [12u64,80,300] {
+        let span: f32 = if size == 300 { 14.0 } else { 5.0 }
+        let worlds = [World.new(),World.new()]
+        let tapes = [std.tape.fresh(seed+size),std.tape.fresh(seed+size)]
+        let lists: Vec<Vec<Entity>> = [[],[]]
+        let saved = [Components.new<Transform>(),Components.new<Transform>()]
+        for k in 0..2 {
+            let mesh = worlds[k].assets.add_mesh(floor_mesh(6))
+            let ground = worlds[k].spawn(at(0.0,-3.0,0.0))
+            assert worlds[k].add_body(ground,shape:.Plane)
+            for _ in 0..size { lists[k].push(index_body_added(mut tapes[k],mut worlds[k],mesh,span)) }
+            for i in 0..size/10 {
+                let _ = worlds[k].physics.bodies.edit(lists[k][i]) { b => b.ccd = true }
+                let _ = worlds[k].add_joint(lists[k][i],lists[k][i+3],kind:.Distance(2.0))
+            }
+        }
+        for tick in 0..150 {
+            for k in 0..2 {
+                let mesh = worlds[k].assets.add_mesh(floor_mesh(2))
+                if tick%4 == 1 { for _ in 0..tapes[k].pick(4) { index_change(mut tapes[k],mut worlds[k],mut lists[k],mesh,span) } }
+                if k == 1 { worlds[k].physics.gathered = false }
+                if tick%23 == 0 { saved[k] = worlds[k].transforms.clone() }
+                if tick%23 == 15 { worlds[k].transforms = saved[k].clone() }
+                if tick%31 == 9 { worlds[k] = worlds[k].clone() }
+                worlds[k].physics.paused = tick%17 == 5 || tick%23 == 15
+                worlds[k].physics.step(mut worlds[k].transforms,1.0/60.0)
+            }
+            assert index_state(worlds[0]) == index_state(worlds[1])
+            touched += worlds[0].physics.contacts.len()
+        }
+    }
+    assert touched > 1000
+}

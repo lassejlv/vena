@@ -1,0 +1,41 @@
+namespace inspect
+
+// Reads traces that a game wrote. It never draws, so it needs no GPU.
+
+priv const HELP: str = "inspect rank TRACE
+  What costs most in each frame, the worst first.
+inspect compare BEFORE AFTER
+  What got slower between two traces of the same run on the same machine.
+Exit status: 0 nothing got slower, 1 something did, 2 the traces could not be read."
+
+priv fn load(file: str) -> vena.TraceCosts needs { std.sys.Fs } fails { vena.EngineError } {
+    let bytes = std.sys.Fs.read(file) catch { e => fail vena.EngineError { message: "Cannot read $file: $e" } }
+    let text = std.text.from_utf8_lossy(bytes)
+    let trace = vena.SpanTrace.read(text) catch { vena.EngineError { message } => fail vena.EngineError { message: "$file: $message" } }
+    trace.costs()
+}
+
+priv fn run(args: [str]) -> (str,u8) needs { std.sys.Fs } fails { vena.EngineError } {
+    if args.len() == 2 && args[0] == "rank" { return (load(args[1])?.text(),0) }
+    if args.len() == 3 && args[0] == "compare" {
+        let diff = vena.compare_span_traces(load(args[1])?,load(args[2])?)
+        return (diff.text(),if diff.slower.is_empty() { 0 } else { 1 })
+    }
+    fail vena.EngineError { message: HELP }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let args = std.os.args()
+    if args.contains("--help") {
+        std.sys.Stdio.eprintln(HELP)
+        return 0
+    }
+    let (text,status) = run(args) catch {
+        vena.EngineError { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 2
+        },
+    }
+    std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => return 2 }
+    status
+}

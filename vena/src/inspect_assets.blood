@@ -1,0 +1,267 @@
+namespace vena
+
+// Which level, prefab, material, texture and mesh need each other, and what is in
+// memory without anything in the world that uses it.
+
+@derive(Copy, Eq, Show)
+pub enum InspectKind { Level, Prefab, Mesh, Material, Texture, Sound }
+
+pub struct InspectAsset {
+    kind: InspectKind,
+    name: str,
+    /// Of its own, without what it needs.
+    bytes: u64 = 0,
+    /// On the GPU, from sizes and formats. Drivers may add to it.
+    gpu_bytes: u64 = 0,
+    /// Places in InspectAssets.items.
+    needs: Vec<u64> = [],
+    /// Entities that show it, or that were spawned from it.
+    users: u64 = 0,
+    /// Something in the world needs it, directly or through another asset.
+    used: bool = false,
+}
+
+pub struct InspectAssets { items: Vec<InspectAsset> = [] }
+
+/// A name for meshes, materials and textures that a game added itself.
+pub struct InspectSource { name: str, meshes: (u64,u64), materials: (u64,u64), textures: (u64,u64) }
+/// How much an asset store held at some moment.
+@derive(Copy)
+pub struct AssetMark { meshes: u64, materials: u64, textures: u64 }
+
+/// Take a mark, add a model, then call note_source with the mark and the name of
+/// the file. The inspector then shows the model as a prefab.
+pub fn Assets.mark(a: Assets) -> AssetMark { AssetMark { meshes: a.meshes.len(), materials: a.materials.len(), textures: a.textures.len() } }
+pub fn Assets.note_source(mut a: Assets, name: str, from: AssetMark) {
+    a.sources.push(InspectSource { name: name.clone(), meshes: (from.meshes,a.meshes.len()), materials: (from.materials,a.materials.len()), textures: (from.textures,a.textures.len()) })
+}
+
+priv fn mesh_memory(m: Mesh) -> u64 { m.vertices.len()*48+m.indices.len()*4+m.influences.len()*32+m.tangents.len()*16+m.uv1.len()*4 }
+/// With every smaller copy of it.
+priv fn texture_memory(t: Texture) -> u64 { t.width*t.height*16/3 }
+
+/// Bytes of meshes, textures, sounds and clips in main memory.
+priv fn inspect_memory(w: World) -> u64 {
+    let sum: u64 = 0
+    for i in 0..w.assets.mesh_count() { sum += mesh_memory(mesh_at(w.assets,i)) }
+    for i in 0..w.assets.texture_count() { sum += texture_at(w.assets,i).rgba.len() }
+    for s in w.audio.sounds { sum += s.data.len() }
+    for rig in w.anims { for c in rig.clips { for t in c.tracks { sum += t.times.len()*4+t.values.len()*16 } } }
+    sum
+}
+
+/// What this renderer holds for the assets, its images and its shadow maps.
+priv fn gpu_memory(r: Renderer, assets: Assets) -> u64 {
+    let sum: u64 = 0
+    for i in 0..std.num.min(r.meshes.len(),assets.mesh_count()) {
+        let m: view Mesh = mesh_at(assets,i)
+        sum += m.vertices.len()*48+m.indices.len()*4+m.influences.len()*32+(if r.meshes[i].tangents != 0 { m.vertices.len()*16 } else { 0 })
+    }
+    for i in 0..std.num.min(r.color_maps.len(),assets.texture_count()) {
+        let bytes = texture_memory(texture_at(assets,i))
+        if r.color_maps[i] != 0 { sum += bytes }
+        if r.data_maps[i] != 0 { sum += bytes }
+    }
+    // Sixteen-bit color in four channels, and 32-bit depth.
+    let pixels = r.images.width*r.images.height
+    sum += pixels*8+pixels*4*std.num.max(r.samples,1)+pixels
+    if r.samples > 1 { sum += pixels*8*r.samples }
+    sum+pack_memory(r)+(r.sun_map.width*r.sun_map.height+r.lamp_map.width*r.lamp_map.height)*4
+}
+
+priv fn asset_range(a: Assets, kind: InspectKind, id: u64) -> str {
+    for s in a.sources {
+        let range = match kind { .Mesh => s.meshes, .Material => s.materials, _ => s.textures }
+        if id >= range.0 && id < range.1 { return "${s.name} ${id-range.0+1}" }
+    }
+    "the game's own ${id+1}"
+}
+
+priv fn bump(mut items: Vec<InspectAsset>, i: u64) { items[i].users += 1 }
+
+/// Everything loaded, in the order level, prefabs, meshes, materials, textures, sounds.
+pub fn World.inspect_assets(w: World) -> InspectAssets {
+    let a: view Assets = w.assets
+    let items: Vec<InspectAsset> = []
+    let level: Option<u64> = .None
+    let base = a.meshes.len()
+    let paints = a.materials.len()
+    let images = a.textures.len()
+    if w.scene.mounted is .Some(m) {
+        items.push(InspectAsset { kind: .Level, name: m.doc.id.clone(), used: true })
+        level = .Some(0)
+    }
+    let prefabs = items.len()
+    if w.scene.mounted is .Some(m) {
+        for k in 0..m.prefabs.items.len() {
+            let path = ""
+            for p in 0..m.doc.prefabs.len() { if m.prefabs.slots[p] == k && path.is_empty() { path = m.doc.prefabs[p].path.clone() } }
+            items.push(InspectAsset { kind: .Prefab, name: path })
+        }
+    }
+    let sources = items.len()
+    for s in a.sources { items.push(InspectAsset { kind: .Prefab, name: s.name.clone() }) }
+    let meshes = items.len()
+    let materials = meshes+a.mesh_count()
+    let textures = materials+a.material_count()
+    for i in 0..a.mesh_count() {
+        let m: view Mesh = mesh_at(a,i)
+        let gpu = m.vertices.len()*48+m.indices.len()*4+m.influences.len()*32+m.tangents.len()*16
+        items.push(InspectAsset { kind: .Mesh, name: if i < base { asset_range(a,.Mesh,i) } else { "mesh ${i-base+1}" }, bytes: mesh_memory(m), gpu_bytes: gpu })
+    }
+    for i in 0..a.material_count() { items.push(InspectAsset { kind: .Material, name: if i < paints { asset_range(a,.Material,i) } else { "material ${i-paints+1}" } }) }
+    for i in 0..a.texture_count() {
+        let t: view Texture = texture_at(a,i)
+        items.push(InspectAsset { kind: .Texture, name: if i < images { asset_range(a,.Texture,i) } else { "texture ${i-images+1}" }, bytes: t.rgba.len() })
+    }
+    for i in 0..w.audio.sounds.len() {
+        let s: view Sound = w.audio.sounds[i]
+        let name = if s.file is .Some(_) { "sound ${i+1}, streamed" } else { "sound ${i+1}" }
+        items.push(InspectAsset { kind: .Sound, name, bytes: s.data.len(), users: 1, used: true })
+    }
+    // Materials and the textures they name. One that serves as a color and as data is on the GPU twice.
+    for i in 0..a.material_count() {
+        let m = if i < paints { a.materials[i] } else { a.bank.materials[i-paints] }
+        for (map,data) in [(m.texture,false),(m.emission_texture,false),(m.normal_texture,true),(m.surface_texture,true)] {
+            let .Some(t) = map else { continue }
+            if !a.has_texture(t) { continue }
+            let at = textures+texture_slot(a,t)
+            if !items[materials+i].needs.contains(at) { items[materials+i].needs.push(at) }
+            let side = texture_memory(texture_at(a,texture_slot(a,t)))
+            if items[at].gpu_bytes == 0 || (data && items[at].gpu_bytes == side && uses_as_color(a,t)) { items[at].gpu_bytes += side }
+        }
+    }
+    for i in 0..a.sources.len() {
+        let s: view InspectSource = a.sources[i]
+        for n in s.meshes.0..s.meshes.1 { items[sources+i].needs.push(meshes+n) }
+        for n in s.materials.0..s.materials.1 { items[sources+i].needs.push(materials+n) }
+    }
+    if level is .Some(top) && w.scene.mounted is .Some(m) {
+        for i in 0..m.doc.meshes.len() {
+            items[meshes+base+i].name = m.doc.meshes[i].id.clone()
+            items[top].needs.push(meshes+base+i)
+        }
+        for i in 0..m.doc.materials.len() {
+            let at = materials+paints+i
+            items[at].name = m.doc.materials[i].id.clone()
+            items[top].needs.push(at)
+            let paint = a.bank.materials[i]
+            let maps = [paint.texture,paint.normal_texture,paint.surface_texture,paint.emission_texture]
+            let files = material_images(m.doc.materials[i])
+            for k in 0..4 { if maps[k] is .Some(t) { items[textures+texture_slot(a,t)].name = files[k].1.clone() } }
+        }
+        for area in m.doc.areas {
+            if a.bank.panoramas.get_view(area.panorama) is .Some(t) {
+                let at = textures+texture_slot(a,t)
+                items[at].name = area.panorama.clone()
+                items[at].gpu_bytes = texture_memory(texture_at(a,texture_slot(a,t)))
+                items[at].users += 1
+                items[top].needs.push(at)
+            }
+        }
+        // A GLB adds its materials in file order, and one more for parts without any.
+        let next = m.doc.materials.len()
+        for k in 0..m.prefabs.items.len() {
+            let model: view Prefab = m.prefabs.items[k]
+            items[top].needs.push(prefabs+k)
+            let file = items[prefabs+k].name.clone()
+            let glb = file.ends_with(".glb")
+            if glb {
+                for n in 0..model.material_names.len() {
+                    if next+n < a.bank.materials.len() { items[materials+paints+next+n].name = "$file ${model.material_names[n]}" }
+                }
+            }
+            let part: u64 = 0
+            for group in model.groups {
+                for p in group {
+                    let mesh = meshes+mesh_slot(a,p.mesh)
+                    let paint = materials+a.materials.len()+p.material.index
+                    part += 1
+                    if glb { items[mesh].name = "$file mesh $part" }
+                    if !items[prefabs+k].needs.contains(mesh) { items[prefabs+k].needs.push(mesh) }
+                    if !items[prefabs+k].needs.contains(paint) { items[prefabs+k].needs.push(paint) }
+                    for t in items[paint].needs.clone() { if items[t].name.starts_with("texture ") { items[t].name = "$file ${items[t].name}" } }
+                }
+            }
+            if glb {
+                let spare = materials+paints+next+model.material_names.len()
+                if spare < textures { items[spare].name = "$file default" }
+                next += model.material_names.len()+1
+            }
+        }
+        for i in 0..m.doc.objects.len() {
+            if m.models[i] is .Some(_) && w.alive(m.roots[i]) {
+                bump(mut items,prefabs+m.prefabs.slots[m.names.prefabs.get(m.doc.objects[i].prefab) ?? 0])
+            }
+        }
+    }
+    for i in 0..w.renderables.len() {
+        let r = w.renderables.values[i]
+        if a.has_mesh(r.mesh) { bump(mut items,meshes+mesh_slot(a,r.mesh)) }
+        if a.has_material(r.material) { bump(mut items,materials+(if r.material.generation == 0 { r.material.index } else { paints+r.material.index })) }
+    }
+    for s in 0..a.sources.len() {
+        let most: u64 = 0
+        for n in items[sources+s].needs { most = std.num.max(most,items[n].users) }
+        items[sources+s].users = most
+    }
+    for i in 0..items.len() { if items[i].users > 0 { items[i].used = true } }
+    // A material brings its textures. A prefab does not bring parts that nobody shows.
+    for i in materials..textures { if items[i].used { for t in items[i].needs.clone() { items[t].used = true } } }
+    if w.environment.panorama is .Some(t) && a.has_texture(t) { items[textures+texture_slot(a,t)].used = true }
+    InspectAssets { items: move items }
+}
+
+priv fn uses_as_color(a: Assets, id: TextureId) -> bool {
+    for m in a.materials { if m.texture == .Some(id) || m.emission_texture == .Some(id) { return true } }
+    for m in a.bank.materials { if m.texture == .Some(id) || m.emission_texture == .Some(id) { return true } }
+    false
+}
+
+/// What needs this asset directly.
+pub fn InspectAssets.needed_by(a: InspectAssets, i: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in 0..a.items.len() { if a.items[k].needs.contains(i) { out.push(k) } }
+    out
+}
+
+/// Own memory and that of everything it needs, each counted once.
+pub fn InspectAssets.total(a: InspectAssets, i: u64) -> (u64,u64) {
+    let seen: Vec<u64> = [i]
+    let at: u64 = 0
+    let (bytes,gpu): (u64,u64) = (0,0)
+    while at < seen.len() {
+        let item: view InspectAsset = a.items[seen[at]]
+        at += 1
+        bytes += item.bytes
+        gpu += item.gpu_bytes
+        for n in item.needs { if !seen.contains(n) { seen.push(n) } }
+    }
+    (bytes,gpu)
+}
+
+/// Loaded, and nothing in the world shows it. The largest first.
+pub fn InspectAssets.unused(a: InspectAssets) -> Vec<u64> {
+    let out = [i for i in 0..a.items.len() if !a.items[i].used]
+    out.sort_by { x, y => (a.items[y].bytes+a.items[y].gpu_bytes).cmp(a.items[x].bytes+a.items[x].gpu_bytes).then(x.cmp(y)) }
+    out
+}
+
+priv fn byte_text(n: u64) -> str {
+    if n >= 1048576 { "${std.text.fmt_f64_fixed(n.to_f64()/1048576.0,1)} MB" } else if n >= 1024 { "${n/1024} KB" } else { "$n B" }
+}
+pub fn InspectKind.word(k: InspectKind) -> str {
+    match k { .Level => "level", .Prefab => "prefab", .Mesh => "mesh", .Material => "material", .Texture => "texture", .Sound => "sound" }
+}
+
+/// One line for each asset with its size, who shows it and what it needs.
+pub fn InspectAssets.text(a: InspectAssets) -> str {
+    let out = ""
+    for i in 0..a.items.len() {
+        let x: view InspectAsset = a.items[i]
+        out.push("${x.kind.word()} ${x.name}: ${byte_text(x.bytes)}, GPU ${byte_text(x.gpu_bytes)}, ${x.users} users${if x.used { "" } else { ", UNUSED" }}")
+        if !x.needs.is_empty() { out.push(", needs ${std.text.join([a.items[n].name.clone() for n in x.needs],"; ")}") }
+        out.push("\n")
+    }
+    out
+}

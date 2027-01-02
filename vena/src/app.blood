@@ -30,6 +30,10 @@ pub struct App<G> {
     world: World,
     game: G,
     priv systems: Vec<System<G>>,
+    /// What the inspector calls each system.
+    priv system_names: Vec<str> = [],
+    /// What each says it touches, see access.blood.
+    priv system_access: Vec<Option<Touches>> = [], priv checks: bool = false, priv undeclared: Vec<str> = [],
     priv started: bool = false,
     priv clock: f64 = 0.0,
     priv fixed_clock: f64 = 0.0,
@@ -42,6 +46,8 @@ pub struct App<G> {
     priv observer: Option<fn(World, G, mut RunTrace) -> ()> = .None,
     /// What the observer set with watch has reported so far.
     trace: RunTrace = RunTrace {},
+    /// A step does nothing. The editor's window steps the game that plays in it by itself.
+    priv parked: bool = false,
     fixed_dt: f64 = 0.016666666666666666,
     max_steps: u64 = 8,
     dropped_ticks: u64 = 0,
@@ -51,7 +57,13 @@ pub fn App.new<G>(move game: G) -> App<G> {
     App { world: World.new(), game: move game, systems: [] }
 }
 
-pub fn App.add_system<G>(mut a: App<G>, stage: Stage, system: fn(mut World, mut G, Frame) -> ()) {
+/// The name is what the inspector calls it. Without one it is the stage and a number.
+/// With `access` the system says what it reads and writes, see App.side_by_side and App.check_access.
+pub fn App.add_system<G>(mut a: App<G>, stage: Stage, system: fn(mut World, mut G, Frame) -> (), name: str = "", access: Option<Touches> = .None) {
+    let count: u64 = 1
+    for s in a.systems { if s.stage == stage { count += 1 } }
+    a.system_names.push(if name.is_empty() { "${stage_word(stage)} $count" } else { "game.$name" })
+    a.system_access.push(access.clone())
     a.systems.push(System { stage, run: system })
 }
 
@@ -59,11 +71,19 @@ pub fn App.add_plugin<G: std.Storable>(mut a: App<G>, plugin: (mut App<G>) -> ()
     plugin(mut a)
 }
 
+priv fn stage_word(stage: Stage) -> str {
+    match stage { .Startup => "game.startup", .FixedUpdate => "game.fixed", .AfterPhysics => "game.after physics", .Update => "game.update", .PostUpdate => "game.post update" }
+}
+
 priv fn dispatch<G: std.Storable>(mut a: App<G>, stage: Stage, frame: Frame) {
-    for s in a.systems {
-        if s.stage == stage {
-            let run = s.run
+    for i in 0..a.systems.len() {
+        if a.systems[i].stage == stage {
+            let run = a.systems[i].run
+            let before: Option<PartsBefore> = if a.checks { .Some(parts_before(a.world)) } else { .None }
+            let span = span_begin(a.world.spans,a.system_names[i])
             run(mut a.world, mut a.game, frame)
+            span.end()
+            if before is .Some(b) { note_access(mut a,i,b) }
         }
     }
     a.world.flush()
@@ -80,6 +100,9 @@ pub fn App.start<G: std.Storable>(mut a: App<G>) {
 /// render-only frames and reach exactly one fixed tick, even during catch-up.
 pub fn App.step<G: std.Storable>(mut a: App<G>, delta: f64, input: Input = Input {}) {
     a.start()
+    if a.parked { return }
+    let whole = a.world.span("step")
+    defer whole.end()
     assert a.fixed_dt >= 0.000001 && a.fixed_dt.is_finite() && a.max_steps > 0
     let dt = if delta.is_finite() { delta.clamp(0.0, 0.25) } else { 0.0 }
     a.clock += dt
@@ -108,6 +131,7 @@ pub fn App.step<G: std.Storable>(mut a: App<G>, delta: f64, input: Input = Input
         a.world.keep_poses()
         a.world.advance_scene(a.fixed_dt)
         dispatch(mut a, .FixedUpdate, tick)
+        a.world.physics.spans = a.world.spans
         a.world.physics.step(mut a.world.transforms, tick.time.delta)
         dispatch(mut a, .AfterPhysics, tick)
         if a.observer is .Some(observe) {
@@ -137,6 +161,8 @@ pub fn App.step<G: std.Storable>(mut a: App<G>, delta: f64, input: Input = Input
     let frame = Frame { time, input: replay_tape_frame_input(a.tape,input) }
     dispatch(mut a, .Update, frame)
     dispatch(mut a, .PostUpdate, frame)
+    let effects = a.world.span("effects")
     a.world.effects.advance(dt)
+    effects.end()
     a.frame += 1
 }

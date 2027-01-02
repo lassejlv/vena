@@ -1,0 +1,162 @@
+namespace vena
+
+// Where the time of a frame goes. A span is a named piece of work on one thread.
+// It is written down when it ends, so one that a failure skips leaves nothing
+// behind, and what ran inside it follows from the times alone.
+
+/// One finished span. Times are std.perf.now_ns.
+@derive(Copy)
+pub struct SpanEvent {
+    /// Place in Spans.names.
+    name: u32,
+    /// 0 is the first thread that ended a span, usually the one that runs the game.
+    thread: u32,
+    start: u64,
+    end: u64,
+    /// Heap allocations of this thread inside the span.
+    allocations: u32 = 0,
+}
+
+/// The names that fit in one recording. More count together as "other".
+pub const SPAN_NAMES: u64 = 128
+/// Spans kept between two Spans.take. The rest are counted and dropped.
+priv const SPAN_LIMIT: u64 = 65536
+
+priv struct SpanStore {
+    names: Vec<str> = ["other"],
+    ids: Map<str,u32> = Map.new(),
+    threads: Vec<u64> = [],
+    events: Vec<SpanEvent> = [],
+    lost: u64 = 0,
+}
+
+/// Where spans go. A copy writes to the same place, also from another thread. The
+/// default one is off: a span then costs one comparison.
+@derive(Copy)
+pub struct Spans { priv store: u64 = 0 }
+
+/// An open span. Call end, or put `defer s.end()` on the next line.
+pub struct Span { priv store: u64 = 0, priv name: str = "", priv start: u64 = 0, priv allocations: u64 = 0 }
+
+pub fn Spans.start() -> Spans { Spans { store: std.hot.box_new_shared<SpanStore>(SpanStore {}) } }
+
+/// Give the memory back. Copies of it then record nothing.
+pub fn Spans.stop(mut s: Spans) {
+    if s.store != 0 { let _ = std.hot.try_box_drop<SpanStore>(s.store) }
+    s.store = 0
+}
+
+pub fn Spans.on(s: Spans) -> bool { s.store != 0 }
+
+/// Names are shown as they are. A dot puts one inside another group, as in
+/// "physics.solve". Use names that stay the same from frame to frame.
+@inline
+pub fn span_begin(s: Spans, name: str) -> Span {
+    if s.store == 0 { return Span {} }
+    Span { store: s.store, name: name.clone(), start: std.perf.now_ns(), allocations: std.perf.heap_allocs() }
+}
+
+/// The same for a system of a game, which has the world at hand.
+@inline
+pub fn World.span(w: World, name: str) -> Span { span_begin(w.spans,name) }
+
+@inline
+pub fn Span.end(s: Span) { if s.store != 0 { span_close(s) } }
+
+@inline(never)
+priv fn span_close(s: Span) {
+    let end = std.perf.now_ns()
+    let allocations = std.perf.heap_allocs()-s.allocations
+    let thread = std.perf.thread_id()
+    // Another thread holds the store for a fraction of a microsecond at most.
+    for _try in 0..400u64 {
+        let done = std.hot.try_with_box_mut<SpanStore,bool>(s.store) { store =>
+            span_keep(mut store,s,end,allocations,thread)
+            true
+        }
+        if done is .Some(_) { return }
+    }
+}
+
+priv fn span_keep(mut store: SpanStore, s: Span, end: u64, allocations: u64, thread: u64) {
+    if store.events.len() >= SPAN_LIMIT {
+        store.lost += 1
+        return
+    }
+    let name: u32 = 0
+    if store.ids.get_view(s.name) is .Some(id) { name = id }
+    else if store.names.len() < SPAN_NAMES {
+        name = store.names.len().to_u32()
+        store.names.push(s.name.clone())
+        store.ids.insert(s.name.clone(),name)
+    }
+    let t: u64 = 0
+    while t < store.threads.len() && store.threads[t] != thread { t += 1 }
+    if t == store.threads.len() { store.threads.push(thread) }
+    store.events.push(SpanEvent { name, thread: t.to_u32(), start: s.start, end, allocations: allocations.to_u32() })
+}
+
+/// Move what has ended since the last call into `events`, which is cleared first,
+/// and add names that are new. Returns how many spans were dropped.
+pub fn Spans.take(s: Spans, mut events: Vec<SpanEvent>, mut names: Vec<str>) -> u64 {
+    events.clear()
+    if s.store == 0 { return 0 }
+    for _try in 0..400u64 {
+        let lost = std.hot.try_with_box_mut<SpanStore,u64>(s.store) { store =>
+            std.mem.swap(mut store.events,mut events)
+            for i in names.len()..store.names.len() { names.push(store.names[i].clone()) }
+            std.mem.replace(mut store.lost,0)
+        }
+        if lost is .Some(n) { return n }
+    }
+    0
+}
+
+/// Nanoseconds that one span adds to a frame on this machine, the best of a few tries.
+pub fn span_cost() -> f64 {
+    let s = Spans.start()
+    let best: u64 = std.u64.MAX
+    for _round in 0..8u64 {
+        let t = std.perf.now_ns()
+        for _i in 0..128u64 { span_begin(s,"physics.solve").end() }
+        best = std.num.min(best,std.perf.now_ns()-t)
+    }
+    s.stop()
+    best.to_f64()/128.0
+}
+
+/// What the spans of one name cost, without what ran inside them.
+@derive(Copy)
+pub struct SpanSum { calls: u64 = 0, own: u64 = 0, whole: u64 = 0, allocations: u64 = 0 }
+
+@derive(Copy)
+priv struct SpanInside { start: u64, time: u64, allocations: u64 }
+
+/// Add up spans by name. `sums` has a place for every name. Spans come in the
+/// order in which they ended, so what ran inside one has always been seen before it.
+pub fn sum_spans(events: [SpanEvent], mut sums: Vec<SpanSum>) {
+    let threads: u32 = 0
+    for e in events { threads = std.num.max(threads,e.thread+1) }
+    let open: Vec<SpanInside> = []
+    for t in 0..threads {
+        open.clear()
+        for e in events {
+            if e.thread != t { continue }
+            let inside: u64 = 0
+            let allocations: u64 = 0
+            while !open.is_empty() && open[open.len()-1].start >= e.start {
+                inside += open[open.len()-1].time
+                allocations += open[open.len()-1].allocations
+                open.truncate(open.len()-1)
+            }
+            let whole = e.end-e.start
+            open.push(SpanInside { start: e.start, time: whole, allocations: e.allocations.to_u64() })
+            let i = e.name.to_u64()
+            while sums.len() <= i { sums.push(SpanSum {}) }
+            sums[i].calls += 1
+            sums[i].own += whole-std.num.min(inside,whole)
+            sums[i].whole += whole
+            sums[i].allocations += e.allocations.to_u64()-std.num.min(allocations,e.allocations.to_u64())
+        }
+    }
+}

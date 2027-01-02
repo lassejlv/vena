@@ -1,0 +1,357 @@
+namespace vena
+
+// Where the bodies are, so that a query looks only at those near it. Static
+// bodies lie in trees that do not change and are joined into larger ones as
+// their number grows. All others lie in one tree that follows them after every
+// step. Whatever changed since then is listed by Components, and each query
+// looks at those bodies too, so its answer never depends on when the index last
+// caught up. Bodies are then tried in the order of their rows, as a plain loop
+// over all of them would, which decides between two that are equally near.
+
+@derive(Copy)
+priv struct Leaf { entity: Entity, bounds: Aabb }
+
+/// The nodes cover the first `built` leaves. The rest are looked at one by one.
+priv struct BodyTree { leaves: Vec<Leaf> = [], nodes: Vec<TreeNode> = [], built: u64 = 0 }
+
+/// The tree and leaf of a body. Zero is nowhere, one is BodyIndex.wide.
+@derive(Copy)
+priv struct Place { tree: u32 = 0, leaf: u32 = 0 }
+
+priv const INDEX_WIDE: u64 = 1
+priv const INDEX_MOVERS: u64 = 2
+priv const INDEX_LOOSE: u64 = 3
+
+priv struct BodyIndex {
+    /// Bodies without an end, or too far out to measure. Every query tries them.
+    wide: Vec<Entity> = [],
+    /// Bodies that move, static ones that came last, then the larger trees.
+    trees: Vec<BodyTree> = [],
+    places: Vec<Place> = [],
+    /// Made from everything that went in. Both columns carry a copy, so replacing
+    /// one of them shows.
+    stamp: u64 = 0,
+    /// The same for what the running step has moved so far.
+    moved: u64 = 0,
+    age: u64 = 0,
+}
+
+/// Rows of bodies, in order.
+priv struct Found { rows: [u32; 48] = [0u32; 48], count: u64 = 0, more: Vec<u32> = [] }
+
+priv fn found_add(mut f: Found, row: u64) {
+    if f.count < 48 {
+        f.rows[f.count] = row.to_u32()
+        f.count += 1
+        return
+    }
+    if f.more.is_empty() { for k in 0..48 { f.more.push(f.rows[k]) } }
+    f.more.push(row.to_u32())
+}
+
+priv fn found_len(f: Found) -> u64 { if f.more.is_empty() { f.count } else { f.more.len() } }
+
+@inline(always)
+priv fn found_row(f: Found, k: u64) -> u64 { if f.more.is_empty() { f.rows[k].to_u64() } else { f.more[k].to_u64() } }
+
+priv fn found_sort(mut f: Found) {
+    if !f.more.is_empty() {
+        f.more.sort_unstable_by { a,b => a.cmp(b) }
+        let n: u64 = 1
+        for k in 1..f.more.len() {
+            if f.more[k] == f.more[n-1] { continue }
+            f.more[n] = f.more[k]
+            n += 1
+        }
+        f.more.truncate(n)
+        return
+    }
+    let n: u64 = 0
+    for k in 0..f.count {
+        let row = f.rows[k]
+        let at = n
+        while at > 0 && f.rows[at-1] > row { at -= 1 }
+        if at > 0 && f.rows[at-1] == row { continue }
+        let j = n
+        while j > at {
+            f.rows[j] = f.rows[j-1]
+            j -= 1
+        }
+        f.rows[at] = row
+        n += 1
+    }
+    f.count = n
+}
+
+/// The rows of all bodies whose bounds may pass the test, and perhaps others. The
+/// test has to pass for any box around one that passes.
+priv fn near_bodies(w: World, hits: Aabb -> bool) -> Found {
+    if !index_holds(w.physics,w.transforms) {
+        let all = Found {}
+        for i in 0..w.physics.bodies.len() { found_add(mut all,i) }
+        return all
+    }
+    let found = Found {}
+    nearby(w.physics,mut found,0,hits)
+    for e in w.physics.index.wide { if w.physics.bodies.row(e) is .Some(i) { found_add(mut found,i) } }
+    for slot in w.physics.bodies.changed { if slot_row(w.physics.bodies,slot.to_u64()) is .Some(i) { found_add(mut found,i) } }
+    for slot in w.transforms.changed { if slot_row(w.physics.bodies,slot.to_u64()) is .Some(i) { found_add(mut found,i) } }
+    found_sort(mut found)
+    found
+}
+
+/// Is the index about these columns, apart from what they list as changed?
+priv fn index_holds(p: Physics, poses: Components<Transform>) -> bool { p.index.stamp == p.bodies.stamp && p.index.stamp == poses.stamp }
+
+/// The same from the trees alone, in no order.
+priv fn nearby(p: Physics, mut found: Found, first: u64, hits: Aabb -> bool) {
+    for k in first..p.index.trees.len() {
+        let tree: view BodyTree = p.index.trees[k]
+        let at: u64 = 0
+        while at < tree.nodes.len() {
+            if !hits(tree.nodes[at].bounds) {
+                at = tree.nodes[at].escape
+                continue
+            }
+            let start = tree.nodes[at].start
+            for j in start..(start+tree.nodes[at].count) {
+                if hits(tree.leaves[j].bounds) && p.bodies.row(tree.leaves[j].entity) is .Some(i) { found_add(mut found,i) }
+            }
+            at += 1
+        }
+        for j in tree.built..tree.leaves.len() {
+            if hits(tree.leaves[j].bounds) && p.bodies.row(tree.leaves[j].entity) is .Some(i) { found_add(mut found,i) }
+        }
+    }
+}
+
+/// Where the index keeps a body that moves, if it does.
+priv fn mover_leaf(p: Physics, e: Entity) -> Option<u64> {
+    if e.index() >= p.index.places.len() { return .None }
+    let at = p.index.places[e.index()]
+    if at.tree.to_u64() != INDEX_MOVERS || p.index.trees[0].leaves[at.leaf.to_u64()].entity != e { return .None }
+    .Some(at.leaf.to_u64())
+}
+
+/// A step moved a body.
+@inline(always)
+priv fn index_moved(mut p: Physics, leaf: u64, b: Body, t: Transform) {
+    let e = p.index.trees[0].leaves[leaf].entity
+    let bounds = body_bounds(p,e,b,t)
+    p.index.moved = stamp_with(p.index.moved,bounds)
+    if !measurable(bounds) { p.stood.push(e) }
+    p.index.trees[0].leaves[leaf].bounds = bounds
+}
+
+/// Could a ray report a hit on something inside these bounds? Far from its origin
+/// a ray hits round shapes a little outside of them, because the precision of a
+/// distance falls with its square. The room for that grows with the distance.
+@inline(always)
+priv fn ray_meets(o: Vec3, d: Vec3, inv: Vec3, limit: f32, bounds: Aabb) -> bool {
+    let c = bounds.lo.add(bounds.hi).mul(0.5).sub(o)
+    let e = bounds.hi.sub(bounds.lo).mul(0.5)
+    let pad = 0.003*(c.x.abs()+c.y.abs()+c.z.abs()+e.x+e.y+e.z)+0.00001*(o.x.abs()+o.y.abs()+o.z.abs())+0.001
+    let enter: f32 = 0.0
+    let exit = limit+pad
+    for k in 0..3 {
+        let at = c.component(k)
+        let reach = e.component(k)+pad
+        if d.component(k).abs() < 0.000001 {
+            if at.abs() > reach { return false }
+            continue
+        }
+        let mid = at*inv.component(k)
+        let half = reach*inv.component(k).abs()
+        enter = enter.max(mid-half)
+        exit = exit.min(mid+half)
+    }
+    enter <= exit
+}
+
+priv const NOWHERE: Aabb = Aabb { lo: Vec3 { x:3.0e38,y:3.0e38,z:3.0e38 }, hi: Vec3 { x:-3.0e38,y:-3.0e38,z:-3.0e38 } }
+
+/// Everything of a body that a query can touch, also where its box was changed
+/// after its parts or its mesh.
+@inline(always)
+priv fn body_bounds(p: Physics, e: Entity, b: Body, t: Transform) -> Aabb {
+    let g = body_geometry(b,t)
+    let bounds = geometry_bounds(g)
+    // The step turns the offset by a rotation of length one, a query as it is.
+    if b.offset != (Vec3 {}) { bounds = unite_bounds(bounds,geometry_bounds(Geometry { center:t.translation.add(g.rotation.rotate(b.offset)),..g })) }
+    if p.surfaces.len() > 0 && p.surfaces.get_view(e) is .Some(tree) {
+        let box = tree.nodes[0].bounds
+        let mid = box.lo.add(box.hi).mul(0.5)
+        return unite_bounds(bounds,geometry_bounds(Geometry { center:world_point(g,mid),rotation:g.rotation,half:box.hi.sub(mid),shape:.Box }))
+    }
+    if p.compounds.len() > 0 { for k in 0..part_count(p,e) { bounds = unite_bounds(bounds,geometry_bounds(world_shape(p,e,g,k))) } }
+    bounds
+}
+
+@inline(always)
+priv fn measurable(b: Aabb) -> bool {
+    b.lo.x <= b.hi.x && b.lo.y <= b.hi.y && b.lo.z <= b.hi.z && b.lo.x > -1.0e6 && b.lo.y > -1.0e6 && b.lo.z > -1.0e6 && b.hi.x < 1.0e6 && b.hi.y < 1.0e6 && b.hi.z < 1.0e6
+}
+
+@overflow(wrap) @inline(always)
+priv fn stamp_with(stamp: u64, b: Aabb) -> u64 {
+    let h = stamp
+    for pair in [(b.lo.x,b.lo.y),(b.lo.z,b.hi.x),(b.hi.y,b.hi.z)] {
+        h = (h ^ ((pair.0.to_bits().to_u64() << 32) | pair.1.to_bits().to_u64()))*0x9e3779b97f4a7c15
+        h = h ^ (h >> 29)
+    }
+    h
+}
+
+priv fn index_drop(mut ix: BodyIndex, at: Place) {
+    let tree = at.tree.to_u64()
+    let leaf = at.leaf.to_u64()
+    if tree == INDEX_WIDE {
+        let _ = ix.wide.swap_remove(leaf) catch { std.NotFound {} => return }
+        if leaf < ix.wide.len() { ix.places[ix.wide[leaf].index()].leaf = at.leaf }
+    } else if tree >= INDEX_MOVERS { ix.trees[tree-INDEX_MOVERS].leaves[leaf].bounds = NOWHERE }
+}
+
+priv fn index_body(mut p: Physics, mut poses: Components<Transform>, slot: u64) {
+    if p.index.places.len() <= slot {
+        p.index.places.reserve(slot+1-p.index.places.len())
+        while p.index.places.len() <= slot { p.index.places.push(Place {}) }
+    }
+    let old = p.index.places[slot]
+    let bounds = NOWHERE
+    let entity = Entity { slot:0,generation:0 }
+    let moves = false
+    if slot_row(p.bodies,slot) is .Some(i) {
+        watch_slot(mut poses,slot)
+        entity = p.bodies.owners[i]
+        moves = p.bodies.values[i].motion != .Static
+        if poses.row(entity) is .Some(row) { bounds = body_bounds(p,entity,p.bodies.values[i],poses.values[row]) }
+    } else { unwatch_slot(mut poses,slot) }
+    p.index.stamp = stamp_with(p.index.stamp ^ slot,bounds)
+    if bounds.lo.x == NOWHERE.lo.x {
+        index_drop(mut p.index,old)
+        p.index.places[slot] = Place {}
+        return
+    }
+    let home = if !measurable(bounds) { INDEX_WIDE } else if moves { INDEX_MOVERS } else { INDEX_LOOSE }
+    let tree = old.tree.to_u64()
+    let leaf = old.leaf.to_u64()
+    if tree == home {
+        if home == INDEX_WIDE { p.index.wide[leaf] = entity }
+        else { p.index.trees[home-INDEX_MOVERS].leaves[leaf] = Leaf { entity,bounds } }
+        return
+    }
+    if tree > INDEX_LOOSE && home == INDEX_LOOSE {
+        let now = p.index.trees[tree-INDEX_MOVERS].leaves[leaf]
+        if now.entity == entity && now.bounds.lo == bounds.lo && now.bounds.hi == bounds.hi { return }
+    }
+    index_drop(mut p.index,old)
+    if home == INDEX_WIDE {
+        p.index.places[slot] = Place { tree:home.to_u32(),leaf:p.index.wide.len().to_u32() }
+        p.index.wide.push(entity)
+    } else {
+        let n = p.index.trees[home-INDEX_MOVERS].leaves.len()
+        p.index.places[slot] = Place { tree:home.to_u32(),leaf:n.to_u32() }
+        p.index.trees[home-INDEX_MOVERS].leaves.push(Leaf { entity,bounds })
+    }
+}
+
+priv fn grow_tree(mut tree: BodyTree, first: u64, last: u64, depth: u64) {
+    let box = tree.leaves[first].bounds
+    let lo = box.lo.add(box.hi)
+    let hi = lo
+    for i in (first+1)..last {
+        let b = tree.leaves[i].bounds
+        let twice = b.lo.add(b.hi)
+        box = unite_bounds(box,b)
+        lo = lo.min(twice)
+        hi = hi.max(twice)
+    }
+    let index = tree.nodes.len()
+    tree.nodes.push(TreeNode { bounds:box,start:first,count:last-first,escape:index+1 })
+    if last-first <= 4 { return }
+    let size = hi.sub(lo)
+    let axis: u64 = if size.x > size.y && size.x >= size.z { 0 } else if size.y >= size.z { 1 } else { 2 }
+    let mid = 0.5*(lo.component(axis)+hi.component(axis))
+    let i = first
+    let j = last
+    while i < j {
+        let b = tree.leaves[i].bounds
+        if b.lo.component(axis)+b.hi.component(axis) < mid { i += 1 }
+        else {
+            j -= 1
+            tree.leaves.swap(i,j)
+        }
+    }
+    if i == first || i == last || depth >= 40 { i = first+(last-first)/2 }
+    tree.nodes[index].count = 0
+    grow_tree(mut tree,first,i,depth+1)
+    grow_tree(mut tree,i,last,depth+1)
+    tree.nodes[index].escape = tree.nodes.len()
+}
+
+/// Build the nodes over the leaves that are still in use.
+priv fn index_build(mut ix: BodyIndex, tree: u64) {
+    ix.trees[tree].nodes.clear()
+    ix.trees[tree].leaves.retain { leaf => leaf.bounds.lo.x <= leaf.bounds.hi.x }
+    let n = ix.trees[tree].leaves.len()
+    ix.trees[tree].built = n
+    if n > 0 { grow_tree(mut ix.trees[tree],0,n,0) }
+    for k in 0..n {
+        ix.places[ix.trees[tree].leaves[k].entity.index()] = Place { tree:(tree+INDEX_MOVERS).to_u32(),leaf:k.to_u32() }
+    }
+}
+
+/// Catch up with everything that changed.
+priv fn index_follow(mut p: Physics, mut poses: Components<Transform>) {
+    let span = span_begin(p.spans,"physics.index")
+    defer span.end()
+    if !index_holds(p,poses) {
+        p.index = BodyIndex { stamp:p.index.stamp }
+        for e in p.bodies.owners { watch_slot(mut p.bodies,e.index()) }
+        for i in 0..p.bodies.len() { note_slot(mut p.bodies,p.bodies.owners[i].index()) }
+    }
+    if p.index.trees.is_empty() { for _k in 0..2 { p.index.trees.push(BodyTree {}) } }
+    for k in 0..p.bodies.changed.len() { index_body(mut p,mut poses,p.bodies.changed[k].to_u64()) }
+    for k in 0..poses.changed.len() {
+        let slot = poses.changed[k].to_u64()
+        index_body(mut p,mut poses,slot)
+    }
+    forget_changes(mut p.bodies)
+    forget_changes(mut poses)
+    for e in p.stood { note_slot(mut p.bodies,e.index()) }
+    p.stood.clear()
+
+    if p.index.moved != 0 {
+        p.index.stamp = stamp_with(p.index.stamp ^ p.index.moved,NOWHERE)
+        p.index.moved = 0
+    }
+    p.bodies.stamp = p.index.stamp
+    poses.stamp = p.index.stamp
+    p.index.age += 1
+    let moving = p.index.trees[0].leaves.len()
+    if moving > p.index.trees[0].built+16 || (moving > 16 && p.index.age >= 64) {
+        index_build(mut p.index,0)
+        p.index.age = 0
+    } else {
+        let at = p.index.trees[0].nodes.len()
+        while at > 0 {
+            at -= 1
+            let node = p.index.trees[0].nodes[at]
+            let box = NOWHERE
+            if node.count > 0 { for j in node.start..(node.start+node.count) { box = unite_bounds(box,p.index.trees[0].leaves[j].bounds) } }
+            else { box = unite_bounds(p.index.trees[0].nodes[at+1].bounds,p.index.trees[0].nodes[p.index.trees[0].nodes[at+1].escape].bounds) }
+            p.index.trees[0].nodes[at].bounds = box
+        }
+    }
+    if p.index.trees[1].leaves.len() <= 32 { return }
+    // Join the newest with every tree that is not much larger, so each body is
+    // sorted again only a few times however many follow.
+    let fresh = BodyTree {}
+    std.mem.swap(mut fresh,mut p.index.trees[1])
+    while p.index.trees.len() > 2 && p.index.trees[p.index.trees.len()-1].leaves.len() <= 2*fresh.leaves.len() {
+        let older = p.index.trees.pop() catch { std.NotFound {} => break }
+        fresh.leaves.append_move(move older.leaves)
+    }
+    p.index.trees.push(move fresh)
+    index_build(mut p.index,p.index.trees.len()-1)
+}

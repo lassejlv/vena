@@ -1,15 +1,22 @@
 namespace vena
 
+priv const NO_LEAF: u64 = std.u64.MAX
+
 // Only the solve phase touches this dense working set. ECS data is gathered
 // once per tick and written back once, keeping the iterative path independent
 // of entity-table lookups, renderer state, and allocations.
 priv struct Rigid {
-    entity: Entity, row: u64, geo: Geometry,
-    linear: Vec3, angular: Vec3,
-    im: f32, inv: Tensor, diagonal: Vec3,
+    entity: Entity = Entity { slot:0,generation:0 }, row: u64 = 0,
+    geo: Geometry = Geometry { center:Vec3 {},rotation:Quat {},shape:.Box,half:Vec3 {} },
+    linear: Vec3 = Vec3 {}, angular: Vec3 = Vec3 {},
+    im: f32 = 0.0, inv: Tensor = Tensor {}, diagonal: Vec3 = Vec3 {},
     shift: Vec3 = Vec3 {}, turn: Vec3 = Vec3 {},
-    awake: bool, dynamic: bool, active: bool,
-    root: u64, quiet: bool = true,
+    awake: bool = false, dynamic: bool = false, active: bool = false,
+    root: u64 = 0, quiet: bool = true,
+    /// The last step that had it on its list.
+    round: u64 = 0,
+    /// Where the index keeps it, if it can move.
+    leaf: u64 = NO_LEAF,
 }
 
 priv struct Constraint {
@@ -88,7 +95,7 @@ priv fn connect(mut states: Vec<Rigid>, a: u64, b: u64) {
 
 priv fn resolve_islands(mut p: Physics) {
     p.stats.islands = 0
-    for i in 0..p.states.len() {
+    for i in p.live {
         if !p.states[i].dynamic || !p.states[i].active { continue }
         let root = root_of(p.states,i)
         p.states[i].root = root
@@ -196,6 +203,8 @@ priv fn separate(mut states: Vec<Rigid>, mut row: Constraint, slop: f32) {
 }
 
 priv fn solve(mut p: Physics) {
+    let span = span_begin(p.spans,"physics.solve")
+    defer span.end()
     std.mem.swap(mut p.joint_history,mut p.joint_rows)
     p.joint_rows.clear()
     let recalled: u64 = 0
@@ -222,10 +231,10 @@ priv fn solve(mut p: Physics) {
         }
     }
     for row in p.rows { p.contacts[row.report].impulse += row.lambda }
-    for s in mut p.states {
-        if !s.dynamic || !s.awake { continue }
-        s.geo.center = s.geo.center.add(s.shift)
-        s.geo.rotation = advance_rotation(s.geo.rotation,s.turn,1.0)
+    for i in p.live {
+        if !p.states[i].dynamic || !p.states[i].awake { continue }
+        p.states[i].geo.center = p.states[i].geo.center.add(p.states[i].shift)
+        p.states[i].geo.rotation = advance_rotation(p.states[i].geo.rotation,p.states[i].turn,1.0)
     }
     std.mem.swap(mut p.history,mut p.rows)
 }

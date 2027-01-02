@@ -156,7 +156,8 @@ priv fn watch_play(mut app: vena.App<Vigil>, desk: Desk, input: vena.Input, dt: 
     let next = app.game.flow.here+1
     if way_out(app.game) && !app.game.flow.ahead && next < app.game.flow.chapters.len() {
         let file = app.game.flow.chapters[next].file.clone()
-        app.world.begin_load(chapter_path(file))
+        let path = chapter_path(file)
+        app.world.begin_load(path,floor_of(path))
         app.game.flow.ahead = true
     }
     let lanterns = app.game.keeps
@@ -274,7 +275,7 @@ priv fn set_out(mut app: vena.App<Vigil>) -> Option<Said> needs { std.sys.Fs, st
 
 /// The time starts over, and a level that is on its way already keeps going.
 priv fn ask_level(mut app: vena.App<Vigil>, path: str) {
-    app.world.begin_load(path)
+    app.world.begin_load(path,floor_of(path))
     app.game.flow.going = Going { path: path.clone(), seems: app.game.flow.going.seems }
 }
 

@@ -56,7 +56,13 @@ priv struct FileNode {
     translation: Vec<f32> = [],
     rotation: Vec<f32> = [],
     scale: Vec<f32> = [],
+    extensions: FileNodeExtensions = FileNodeExtensions {},
+    extras: Option<std.json.Value> = .None,
 }
+@derive(std.Json)
+priv struct FileLod { ids: Vec<u64> = [] }
+@derive(std.Json)
+priv struct FileNodeExtensions { @std.Json(rename: "MSFT_lod") lod: Option<FileLod> = .None }
 @derive(std.Json, Copy)
 priv struct FileTexture { source: u64 }
 @derive(std.Json, Copy)
@@ -241,6 +247,6 @@ priv fn read_header(data: [u8]) -> (Glb, u64) fails { EngineError } {
         || doc.buffers[0].length > length || length-doc.buffers[0].length > 3 {
         fail invalid("expected glTF 2.0 and one embedded buffer")
     }
-    if !doc.required.is_empty() { fail invalid("required extension ${doc.required[0]} is unsupported") }
+    for name in doc.required { if name != "MSFT_lod" { fail invalid("required extension $name is unsupported") } }
     (move doc, offset)
 }

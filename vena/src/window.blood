@@ -11,6 +11,9 @@ pub struct Window {
     exit_on_escape: bool = true,
     /// J, K, L and H control the open level in run_live.
     level_keys: bool = true,
+    /// On a Mac, a key pressed with Command reaches the game too. Command Q and W
+    /// always close the window.
+    command_keys: bool = false,
     frame_limit: u64 = 0,
     graphics: Graphics = Graphics {},
 }
@@ -20,6 +23,8 @@ priv struct Desktop {
     app: Id, window: Id, layer_id: Id, mode: Id,
     last_width: f64 = 0.0, last_height: f64 = 0.0, last_scale: f64 = 0.0,
     stats: bool, quit: bool = false, wire: bool, pointer: PointerHold = PointerHold {},
+    /// Turns keys into text, once a game has asked for some.
+    writer: Option<Id> = .None,
 }
 
 priv fn open_window(device: Id, options: Window) -> Desktop needs { Platform } fails { EngineError } {
@@ -70,32 +75,81 @@ priv fn mac_key(code: u16) -> Option<Key> {
         125 => .Some(.Down), 126 => .Some(.Up),
         24 => .Some(.Equals), 27 => .Some(.Minus), 30 => .Some(.RightBracket), 33 => .Some(.LeftBracket),
         39 => .Some(.Quote), 41 => .Some(.Semicolon), 42 => .Some(.Backslash), 43 => .Some(.Comma),
-        44 => .Some(.Slash), 47 => .Some(.Period), 50 => .Some(.Backquote), 51 => .Some(.Backspace),
+        44 => .Some(.Slash), 47 => .Some(.Period), 50 => .Some(.Backquote), 51 => .Some(.Backspace), 117 => .Some(.Delete),
         _ => .None,
     }
 }
 
-priv fn process_event(mut d: Desktop, mut input: Input, event: Id, options: Window) needs { Platform } {
+// A view that nobody sees does the typing, as in every other Mac program: it knows
+// the keyboard's layout, accents that take two keys, and other ways to write.
+priv fn mac_writer(mut d: Desktop) -> Id needs { Platform } {
+    if d.writer is .Some(known) { return known }
+    // A key that is held repeats. The list of accents would stand where the view is.
+    let values = Platform.auto(Platform.create(Platform.dictionary_class()))
+    Platform.put_object(values,Platform.integer(Platform.number_class(),0),ns("ApplePressAndHoldEnabled"))
+    Platform.register_defaults(Platform.defaults(Platform.defaults_class()),values)
+    let view = Platform.init_view(Platform.alloc(Platform.text_view_class()),Rect {x:-8.0,y:-8.0,width:1.0,height:1.0})
+    Platform.smart_quotes(view,false)
+    Platform.smart_dashes(view,false)
+    Platform.smart_words(view,false)
+    Platform.smart_spelling(view,false)
+    Platform.add_view(Platform.content(d.window),view)
+    // The window holds it from here on.
+    Platform.release(view)
+    d.writer = .Some(view)
+    view
+}
+
+priv fn mac_typing(mut d: Desktop, mut typing: HostText, wanted: bool) needs { Platform } {
+    if typing.on == wanted { return }
+    typing.on = wanted
+    typing.typed = ""
+    let view = mac_writer(mut d)
+    Platform.set_view_text(view,ns(""))
+    let _ = Platform.first_responder(d.window,if wanted { .Some(view) } else { .None })
+    // Without this the first key after it writes nothing.
+    if wanted { Platform.update_windows(d.app) }
+}
+
+/// True when the key only went into a letter that is not finished, or changed one.
+priv fn mac_type(mut d: Desktop, mut typing: HostText, event: Id) -> bool needs { Platform } {
+    let view = mac_writer(mut d)
+    let before = Platform.composing(view)
+    let named = match Platform.key_code(event) { 36 | 48 | 51 | 53 | 76 | 117 | 123 | 124 | 125 | 126 => true, _ => false }
+    if named && !before { return false }
+    Platform.interpret(view,Platform.array_of(Platform.array_class(),event))
+    if Platform.composing(view) { return true }
+    host_typed(mut typing,text(Platform.view_text(view)))
+    Platform.set_view_text(view,ns(""))
+    before
+}
+
+priv fn process_event(mut d: Desktop, mut input: Input, mut typing: HostText, event: Id, options: Window) needs { Platform } {
     let kind = Platform.event_type(event)
     match kind {
         10 | 11 => {
+            let cmd = (Platform.flags(event) & 0x100000) != 0
+            // Command and Control belong to shortcuts.
+            let writes = typing.on && kind == 10 && (Platform.flags(event) & 0x140000) == 0
+            if writes && mac_type(mut d,mut typing,event) { return }
             if mac_key(Platform.key_code(event)) is .Some(k) {
-                let cmd = (Platform.flags(event) & 0x100000) != 0
                 if kind == 10 && ((options.exit_on_escape && k == .Escape) || (cmd && (k == .Q || k == .W))) {
                     d.quit = true
                     return
                 }
-                if !cmd || kind == 11 {
+                if !cmd || kind == 11 || options.command_keys || typing.on {
                     input.set(k, kind == 10)
                     return
                 }
             }
+            if writes { return }
         },
         12 => {
             let flags = Platform.flags(event)
             input.set(.Shift, (flags & 0x20000) != 0)
             input.set(.Control, (flags & 0x40000) != 0)
             input.set(.Alt, (flags & 0x80000) != 0)
+            input.set(.Command, (flags & 0x100000) != 0)
         },
         1 | 2 => input.set(.MouseLeft, kind == 1 && pointer_clicks(d.pointer)),
         3 | 4 => input.set(.MouseRight, kind == 3 && pointer_clicks(d.pointer)),
@@ -194,12 +248,12 @@ priv fn mac_pointer(mut d: Desktop, focused: bool) needs { Platform } {
     mac_hold_pointer(d.pointer.held)
 }
 
-priv fn poll_window(mut d: Desktop, mut input: Input, mut ports: PadPorts, options: Window) -> bool needs { Platform } {
+priv fn poll_window(mut d: Desktop, mut input: Input, mut ports: PadPorts, mut typing: HostText, options: Window) -> bool needs { Platform } {
     let past = Platform.past(Platform.date_class())
     let until = if Platform.minimized(d.window) { Platform.after(Platform.date_class(), 0.05) } else { past }
     for _i in 0..1024 {
         let .Some(event) = Platform.next(d.app, std.u64.MAX, until, d.mode, true) else { break }
-        process_event(mut d, mut input, event, options)
+        process_event(mut d, mut input, mut typing, event, options)
         if d.quit { return false }
         until = past
     }
@@ -267,6 +321,7 @@ priv fn metal_run<G: std.Storable>(mut app: App<G>, options: Window, between: (m
     defer { if desktop.pointer.held { mac_hold_pointer(false) } }
     let input = Input {}
     let ports = PadPorts {}
+    let typing = HostText {}
     let plan = RenderPlan.new()
     app.start()
     let mixer = open_audio()
@@ -281,20 +336,33 @@ priv fn metal_run<G: std.Storable>(mut app: App<G>, options: Window, between: (m
         defer Platform.drain(frame_pool)
         desktop.pointer.asked = wants_pointer(app)
         desktop.pointer.unseen = hides_pointer(app)
-        if !poll_window(mut desktop, mut input, mut ports, options) {
+        mac_typing(mut desktop, mut typing, app.world.typing.wanted)
+        let polling = app.world.span("window.events")
+        if !poll_window(mut desktop, mut input, mut ports, mut typing, options) {
             sync_audio(mut mixer,app.world.audio,false)?
             last = std.perf.now_ns()
             continue
         }
+        polling.end()
+        let given = inspect_host(mut app.world,input,options.debug_keys && !typing.on,plan.stats)
+        let wait = app.world.span("wait")
         let .Some(drawable) = Platform.drawable(desktop.layer_id) else { continue }
-        debug_keys(mut desktop, input, options)
+        wait.end()
+        if !typing.on { debug_keys(mut desktop, given, options) }
         let now = std.perf.now_ns()
         let delta = (now - last).to_f64() * 0.000000001
         last = now
-        between(mut app, input)
-        app.step(delta, input)
+        let level = app.world.span("level files")
+        give_text(mut app.world, mut typing)
+        between(mut app, given)
+        level.end()
+        app.step(delta, given)
+        take_text(mut app.world, mut typing)
         input.clear_edges()
+        let mixing = app.world.span("sound")
         sync_audio(mut mixer,app.world.audio,input.focused)?
+        mixing.end()
+        app.world.inspect.voices = mixed_voices(mixer.mix)
         r.graphics.wireframe = desktop.wire
         render_frame(mut r, mut app.world, mut plan, Platform.drawable_texture(drawable), .Some(drawable))?
         shown += 1

@@ -157,10 +157,10 @@ priv fn reflection_image(r: Renderer) -> SamplerBinding { if r.surround.image !=
 priv fn reflection_scale_image(r: Renderer) -> SamplerBinding { unused_image(r) }
 
 /// Draw the rows that changed, six squares each.
-priv fn reflection_pass(r: Renderer) needs { Platform } {
+priv fn reflection_pass(r: Renderer) -> u64 needs { Platform } {
     let any = false
     for stale in r.surround.stale { any = any || stale }
-    if !any { return }
+    if !any { return 0 }
     let d = gfx_begin(r.gfx,color:r.surround.image,keep:!r.surround.fresh)
     gfx_use(d,r.picture.surround)
     let size = r.surround.size.to_f32()
@@ -181,6 +181,7 @@ priv fn reflection_pass(r: Renderer) needs { Platform } {
         }
     }
     gfx_end(d)
+    1
 }
 
 /// The same as squareOf in surround.glsl.

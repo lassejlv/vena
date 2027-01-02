@@ -115,6 +115,8 @@ priv fn nav_flat(p: NavPoint) -> Vec3 { v3(p.x.to_f32(),0.0,p.z.to_f32()) }
 /// and those of everyone to keep clear of. The agent notices when the mesh has
 /// changed. Read state afterwards to see how it is getting on.
 pub fn NavAgent.steer(mut a: NavAgent, n: NavMesh, at: Vec3, others: [Vec3], dt: f32) -> Vec3 {
+    let span = span_begin(n.spans,"navigation")
+    defer span.end()
     if !dt.is_finite() || dt <= 0.0 || !finite3(at) { return Vec3 {} }
     nav_watch(mut a,at,others,dt)
     let .Some(goal) = a.goal else { return nav_stop(mut a,.Idle) }

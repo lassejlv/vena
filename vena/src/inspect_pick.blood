@@ -1,0 +1,247 @@
+namespace vena
+
+// What is this? One ray, then everything the engine knows about what it met.
+
+/// What one animator plays, noted in its tick while its model is picked.
+priv struct InspectClips { model: Entity, lines: Vec<str> }
+
+pub struct InspectLine { label: str, text: str }
+
+/// The entity at the top of a hierarchy. Bodies and level objects stand there.
+priv fn inspect_top(w: World, e: Entity) -> Entity {
+    let at = e
+    while w.parent(at) is .Some(up) { at = up }
+    at
+}
+
+/// The nearest thing a ray meets: a collider, or a mesh that has none. A skinned
+/// mesh counts as the sphere around its joints, unless its body was met first.
+pub fn World.inspect_ray(w: World, ray: Ray, distance: f32 = 1000.0) -> Option<Hit> {
+    let nearest = w.cast(ray,distance: distance,sensors: false)
+    let limit = if nearest is .Some(h) { h.distance } else { distance }
+    let d = ray.direction.unit()
+    for i in 0..w.renderables.len() {
+        let e = w.renderables.owners[i]
+        let r = w.renderables.values[i]
+        if !r.visible || !w.visible(e) || !w.assets.has_mesh(r.mesh) { continue }
+        if nearest is .Some(h) && w.physics.bodies.contains(h.entity) && inspect_top(w,e) == h.entity { continue }
+        let .Some(model) = w.global(e) else { continue }
+        let mesh: view Mesh = w.assets.mesh(r.mesh)
+        if w.skins.get_view(e) is .Some(bound) {
+            let palette: Vec<Mat4> = []
+            let .Some(ball) = append_skin(mut palette,w,bound.skin,bounds_at(w.assets,mesh_slot(w.assets,r.mesh))) else { continue }
+            if ray_sphere(ray.origin,d,ball.center,ball.radius*0.6,limit) is .Some(hit) {
+                limit = hit.time
+                nearest = .Some(Hit { entity: e, distance: limit, position: hit.point, normal: hit.normal, point: hit.point })
+            }
+            continue
+        }
+        let ball = bounds_at(w.assets,mesh_slot(w.assets,r.mesh)).transformed(model)
+        if ray_sphere(ray.origin,d,ball.center,ball.radius,limit) is .None { continue }
+        for k in 0..mesh.indices.len()/3 {
+            let a = model.point(mesh.vertices[mesh.indices[k*3].to_u64()].position)
+            let b = model.point(mesh.vertices[mesh.indices[k*3+1].to_u64()].position)
+            let c = model.point(mesh.vertices[mesh.indices[k*3+2].to_u64()].position)
+            if inspect_triangle(ray.origin,d,a,b,c,limit) is .Some(t) {
+                limit = t
+                let at = ray.origin.add(d.mul(t))
+                nearest = .Some(Hit { entity: e, distance: t, position: at, normal: b.sub(a).cross(c.sub(a)).unit(), point: at })
+            }
+        }
+    }
+    nearest
+}
+
+/// Where a ray crosses a triangle, from either side.
+priv fn inspect_triangle(from: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3, limit: f32) -> Option<f32> {
+    let (u,v) = (b.sub(a),c.sub(a))
+    let p = d.cross(v)
+    let det = u.dot(p)
+    if det.abs() < 1.0e-12 { return .None }
+    let s = from.sub(a)
+    let x = s.dot(p)/det
+    let q = s.cross(u)
+    let y = d.dot(q)/det
+    let t = v.dot(q)/det
+    if x < 0.0 || y < 0.0 || x+y > 1.0 || t < 0.0 || t >= limit { .None } else { .Some(t) }
+}
+
+/// Pick what a ray meets, or nothing. The Object pane then shows it.
+pub fn World.inspect_at(mut w: World, ray: Ray) -> Option<Entity> {
+    let hit = w.inspect_ray(ray)
+    w.inspect.part = if hit is .Some(h) { .Some(h.entity) } else { .None }
+    w.inspect.picked = if w.inspect.part is .Some(e) { .Some(inspect_owner(w,e)) } else { .None }
+    w.inspect.clips.clear()
+    w.inspect.text_for = .None
+    w.inspect.picked
+}
+
+/// Pick an entity by hand, for a game that has its own list of them.
+pub fn World.inspect_pick(mut w: World, e: Entity) {
+    if !w.alive(e) { return }
+    w.inspect.part = .Some(e)
+    w.inspect.picked = .Some(inspect_owner(w,e))
+    w.inspect.clips.clear()
+    w.inspect.text_for = .None
+}
+pub fn World.inspected(w: World) -> Option<Entity> { w.inspect.picked }
+
+/// The level object a part belongs to, or the top of its hierarchy.
+priv fn inspect_owner(w: World, e: Entity) -> Entity {
+    let at = e
+    while true {
+        if inspect_row(w,at) is .Some(_) { return at }
+        let .Some(up) = w.parent(at) else { return at }
+        at = up
+    }
+    at
+}
+
+priv fn inspect_row(w: World, e: Entity) -> Option<u64> {
+    let .Some(m) = w.scene.mounted else { return .None }
+    m.roots.find_index { x => x == e }
+}
+
+/// Called by Animator.tick while something is picked. Nothing reads it back.
+priv fn inspect_note_clips(mut w: World, set: u64, layers: [AnimLayerState], targets: [Entity]) {
+    let .Some(picked) = w.inspect.picked else { return }
+    if targets.is_empty() || !w.alive(picked) || inspect_top(w,targets[0]) != inspect_top(w,picked) { return }
+    let lines: Vec<str> = []
+    for l in layers {
+        for e in l.entries {
+            let .Some(state) = e.state else { continue }
+            let s: view AnimRigState = w.anims[set].states[state]
+            let clips = std.text.join([w.anims[set].clips[c].name.clone() for c in s.clips],", ")
+            let length = w.anims[set].clips[s.clips[0]].duration
+            let share = if e.fade > 0.0 { (e.age/e.fade).min(1.0)*l.weight } else { l.weight }
+            // A mix of gaits has a length of its own.
+            let end = if s.clips.len() > 1 { "" } else { " of ${std.text.fmt_f32_fixed(length,2)}" }
+            lines.push("${if l.name.is_empty() { "base" } else { l.name }}: ${e.name} ($clips) ${std.text.fmt_f32_fixed(e.time,2)}$end s, ${(share*100.0).to_u64()}%")
+        }
+    }
+    let model = targets[0]
+    w.inspect.clips.retain { c => c.model != model }
+    w.inspect.clips.push(InspectClips { model, lines: move lines })
+}
+
+priv fn metres(v: Vec3) -> str { "${std.text.fmt_f32_fixed(v.x,2)}, ${std.text.fmt_f32_fixed(v.y,2)}, ${std.text.fmt_f32_fixed(v.z,2)}" }
+
+/// A name for an entity: its place in the level file, or its number.
+pub fn World.inspect_name(w: World, e: Entity) -> str {
+    let owner = inspect_owner(w,e)
+    if inspect_row(w,owner) is .Some(i) && w.scene.mounted is .Some(m) { return m.doc.objects[i].id.clone() }
+    "entity ${owner.index()}"
+}
+
+priv fn inspect_shape(b: Body) -> str {
+    match b.shape {
+        .Box => "box ${metres(b.half.mul(2.0))}", .Sphere(r) => "sphere ${std.text.fmt_f32_fixed(r,2)}", .Plane => "plane",
+        .Capsule { radius, half_length } => "capsule ${std.text.fmt_f32_fixed(radius,2)} by ${std.text.fmt_f32_fixed(2.0*(half_length+radius),2)}",
+    }
+}
+
+/// Everything about one entity as it is now, in words. `part` is the entity below
+/// it that a ray met.
+pub fn World.inspect_entity(w: World, e: Entity, part: Option<Entity> = .None) -> Vec<InspectLine> {
+    let out: Vec<InspectLine> = []
+    if !w.alive(e) {
+        out.push(InspectLine { label: "Gone", text: "It was removed from the world" })
+        return out
+    }
+    let file = std.path.file_name_view(w.scene.files.path) ?? "the level"
+    if inspect_row(w,e) is .Some(i) && w.scene.mounted is .Some(m) {
+        let o: view SceneObject = m.doc.objects[i]
+        out.push(InspectLine { label: "Level", text: "$file, objects[$i]" })
+        out.push(InspectLine { label: "Object", text: if o.role.is_empty() { o.id.clone() } else { "${o.id}, role ${o.role}" } })
+        if !o.parent.is_empty() { out.push(InspectLine { label: "Parent", text: o.parent.clone() }) }
+        if !o.prefab.is_empty() {
+            let path = ""
+            for p in m.doc.prefabs { if p.id == o.prefab { path = p.path.clone() } }
+            out.push(InspectLine { label: "Prefab", text: "${o.prefab}, $path" })
+            if part is .Some(leaf) && m.models[i] is .Some(model) {
+                let prefab: view Prefab = m.prefabs.items[m.prefabs.slots[m.names.prefabs.get(o.prefab) ?? 0]]
+                let node: Option<Entity> = if model.nodes.contains(leaf) { .Some(leaf) } else { w.parent(leaf) }
+                for n in 0..model.nodes.len() { if node == .Some(model.nodes[n]) { out.push(InspectLine { label: "Part", text: prefab.nodes[n].name.clone() }) } }
+            }
+        }
+    } else { out.push(InspectLine { label: "Level", text: "not in it, the game made this" }) }
+    let parts: Vec<str> = []
+    for (has,word) in [(w.transforms.contains(e),"transform"),(w.renderables.contains(e),"mesh"),(w.lights.contains(e),"lamp"),(w.skins.contains(e),"skin"),
+        (w.physics.bodies.contains(e),"body"),(w.physics.targets.contains(e),"moving target"),(w.hidden.contains(e),"hidden"),(w.parents.contains(e),"parent")] { if has { parts.push(word.clone()) } }
+    out.push(InspectLine { label: "Entity", text: "${e.index()}: ${std.text.join(parts,", ")}" })
+    if w.transforms.get(e) is .Some(t) {
+        out.push(InspectLine { label: "Place", text: metres(t.translation) })
+        if t.scale.sub(splat(1.0)).length() > 0.001 { out.push(InspectLine { label: "Scale", text: metres(t.scale) }) }
+    }
+    if w.physics.bodies.get_view(e) is .Some(b) {
+        let motion = match b.motion { .Static => "static", .Kinematic => "kinematic", .Dynamic => "dynamic" }
+        let shape = if w.physics.surfaces.get_view(e) is .Some(s) { "mesh, ${s.faces.len()} triangles" }
+            else if w.physics.compounds.get_view(e) is .Some(c) { "${c.children.len()} shapes" } else { inspect_shape(b) }
+        out.push(InspectLine { label: "Body", text: "$motion, $shape" })
+        let state = "layer ${b.layer}, mask ${std.text.fmt_hex_u64(b.mask.to_u64(),8)}"
+        if b.motion == .Dynamic { state.push(", ${std.text.fmt_f32_fixed(1.0/b.inverse_mass,1)} kg") }
+        if b.sensor { state.push(", sensor") }
+        if !b.active { state.push(", off") }
+        if b.sleeping { state.push(", asleep") }
+        out.push(InspectLine { label: "", text: state })
+        if b.velocity.length() > 0.001 { out.push(InspectLine { label: "Speed", text: "${std.text.fmt_f32_fixed(b.velocity.length(),2)} m/s" }) }
+        let touching: Vec<str> = []
+        for c in w.physics.contacts { if c.other(e) is .Some(other) { touching.push(w.inspect_name(other)) } }
+        if !touching.is_empty() { out.push(InspectLine { label: "Touches", text: if touching.len() > 4 { "${touching.len()} bodies" } else { std.text.join(touching,", ") } }) }
+    }
+    if w.lights.get(e) is .Some(l) { out.push(InspectLine { label: "Lamp", text: "range ${std.text.fmt_f32_fixed(l.range,1)} m${if l.shadows { ", shadows" } else { "" }}" }) }
+    inspect_looks(w,e,part,mut out)
+    for c in w.inspect.clips { for line in c.lines { out.push(InspectLine { label: "Clip", text: line.clone() }) } }
+    out
+}
+
+/// The meshes and materials of an entity and of everything below it, the picked part first.
+priv fn inspect_looks(w: World, e: Entity, part: Option<Entity>, mut out: Vec<InspectLine>) {
+    let rows: Vec<u64> = []
+    if part is .Some(p) && w.renderables.row(p) is .Some(i) { rows.push(i) }
+    for i in 0..w.renderables.len() {
+        let at = w.renderables.owners[i]
+        let mine = at == e
+        while !mine && w.parent(at) is .Some(up) {
+            at = up
+            mine = at == e
+        }
+        if mine && !rows.contains(i) { rows.push(i) }
+    }
+    if rows.is_empty() { return }
+    let assets = w.inspect_assets()
+    let (meshes,materials) = (inspect_first(assets,.Mesh),inspect_first(assets,.Material))
+    let (joints,triangles): (u64,u64) = (0,0)
+    for i in rows {
+        if w.skins.get_view(w.renderables.owners[i]) is .Some(s) { joints = std.num.max(joints,s.skin.joints.len()) }
+        if w.assets.has_mesh(w.renderables.values[i].mesh) { triangles += w.assets.mesh(w.renderables.values[i].mesh).indices.len()/3 }
+    }
+    out.push(InspectLine { label: "Draws", text: "${rows.len()} meshes, $triangles triangles${if joints > 0 { ", $joints joints" } else { "" }}" })
+    let shown: Vec<u64> = []
+    for i in rows {
+        let r = w.renderables.values[i]
+        if !w.assets.has_mesh(r.mesh) || !w.assets.has_material(r.material) { continue }
+        let at = materials+(if r.material.generation == 0 { r.material.index } else { w.assets.materials.len()+r.material.index })
+        if shown.contains(at) || shown.len() == 2 { continue }
+        shown.push(at)
+        let mesh = meshes+mesh_slot(w.assets,r.mesh)
+        out.push(InspectLine { label: "Mesh", text: "${assets.items[mesh].name}, used by ${assets.items[mesh].users}" })
+        let m = w.assets.material(r.material)
+        let look = "${assets.items[at].name}, rough ${std.text.fmt_f32_fixed(m.roughness,2)}, metal ${std.text.fmt_f32_fixed(m.metallic,2)}"
+        if m.blend != .Opaque { look.push(", see-through") }
+        if m.emission.length() > 0.0 { look.push(", glows") }
+        out.push(InspectLine { label: "Material", text: look })
+        for (word,map) in [("Color",m.texture),("Normals",m.normal_texture),("Surface",m.surface_texture),("Glow",m.emission_texture)] {
+            if map is .Some(t) && w.assets.has_texture(t) {
+                let image: view Texture = w.assets.texture(t)
+                out.push(InspectLine { label: word.clone(), text: "${assets.items[inspect_first(assets,.Texture)+texture_slot(w.assets,t)].name}, ${image.width} x ${image.height}" })
+            }
+        }
+    }
+    if rows.len() > 1 { out.push(InspectLine { label: "", text: "${shown.len()} of its materials shown" }) }
+}
+
+priv fn inspect_first(a: InspectAssets, kind: InspectKind) -> u64 {
+    for i in 0..a.items.len() { if a.items[i].kind == kind { return i } }
+    a.items.len()
+}

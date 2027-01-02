@@ -1,0 +1,55 @@
+namespace vena
+
+/// Draws everything twice: with a renderer that stays open, and with one that has
+/// just started and so has nothing to remember. Any difference is something that the
+/// first one kept and should have drawn again. Close it at the end.
+pub struct KeptCheck {
+    priv stage: ReviewStage,
+    pictures: u64 = 0,
+    /// Bytes that were not the same, over all pictures.
+    different: u64 = 0,
+    /// Squares of shadow maps that the first renderer drew, and that it kept.
+    drawn: u64 = 0, kept: u64 = 0,
+}
+
+pub fn open_kept_check(width: u64, height: u64) -> KeptCheck needs { Platform } fails { EngineError } {
+    KeptCheck { stage: open_stage(width,height,Graphics {},true)? }
+}
+pub fn KeptCheck.close(mut c: KeptCheck) needs { Platform } { close_stage(mut c.stage) }
+
+/// Returns how many bytes of this picture differ.
+pub fn KeptCheck.draw(mut c: KeptCheck, mut w: World, width: u64, height: u64) -> u64 needs { Platform } fails { EngineError } {
+    resize_stage(mut c.stage,width,height)?
+    stage_draw(mut c.stage,mut w)?
+    let kept = stage_pixels(mut c.stage)?
+    let fresh = draw_fresh(mut w,width,height)?
+    let n: u64 = 0
+    for i in 0..kept.len() { if kept[i] != fresh[i] { n += 1 } }
+    c.pictures += 1
+    c.different += n
+    c.drawn += c.stage.plan.stats.shadow_views
+    c.kept += c.stage.plan.stats.shadow_kept
+    n
+}
+
+priv fn draw_fresh(mut w: World, width: u64, height: u64) -> Vec<u8> needs { Platform } fails { EngineError } {
+    let stage = open_stage(width,height,Graphics {},true,true)?
+    defer close_stage(mut stage)
+    stage_draw(mut stage,mut w)?
+    stage_pixels(mut stage)?
+}
+
+/// As when somebody pulls at the window: the renderer stays, only the output changes.
+priv fn resize_stage(mut s: ReviewStage, width: u64, height: u64) needs { Platform } fails { EngineError } {
+    if s.width == width && s.height == height { return }
+    stage_finish(mut s)?
+    if std.os.target() is .MacOs {
+        s.metal[0].dst = Platform.auto(new_texture(s.metal[0].device,width:width,height:height,format:DISPLAY_BGRA,shared:true,usage:4)?)
+    } else {
+        let next = vk_texture(s.vk[0].device,width:width.to_u32(),height:height.to_u32(),format:VK_RGBA,usage:2)?
+        Platform.free_texture(s.vk[0].device,s.vk[0].dst)
+        s.vk[0].dst = next
+    }
+    s.width = width
+    s.height = height
+}

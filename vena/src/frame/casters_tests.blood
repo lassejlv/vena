@@ -1,0 +1,333 @@
+namespace vena
+
+// Everything that the passes get is compared with what the renderer made before it
+// remembered anything: each object from its parts in every frame, with a list of
+// whole instances for every view.
+
+priv struct WholePlan { color: DrawList, shadow: DrawList, views: Vec<DrawList>, palette: Vec<Mat4>, culled: u64 = 0 }
+
+priv fn whole_plan(mut out: WholePlan, w: World, mut plan: RenderPlan, aspect: f32) {
+    let meshes = w.assets.mesh_count()
+    reset_list(mut out.color,meshes)
+    reset_list(mut out.shadow,meshes)
+    while out.views.len() < plan.shadows.used { out.views.push(empty_list()) }
+    for v in mut out.views { reset_list(mut v,meshes) }
+    out.palette = [Mat4 {}]
+    out.culled = 0
+    let camera = Frustum.from_clip(w.camera.clip(aspect))
+    let sun = Frustum.from_clip(w.sun.clip())
+    let placed = w.sun.shadows && plan.shadows.count == 0
+    for i in 0..w.renderables.len() {
+        let r = w.renderables.values[i]
+        let owner = w.renderables.owners[i]
+        if !r.visible || !w.visible(owner) { continue }
+        let .Some(model) = w.global(owner) else { continue }
+        if !w.assets.has_mesh(r.mesh) || !w.assets.has_material(r.material) { continue }
+        let mesh = mesh_slot(w.assets,r.mesh)
+        let sphere = bounds_at(w.assets,mesh).transformed(model)
+        let start = out.palette.len()
+        let joint: f32 = 0.0
+        if w.skins.get_view(owner) is .Some(bound) {
+            if bound.mesh != r.mesh { continue }
+            let .Some(b) = append_skin(mut out.palette,w,bound.skin,bounds_at(w.assets,mesh)) else { continue }
+            sphere = b
+            joint = start.to_f32()
+        }
+        let visible = camera.intersects(sphere)
+        let m = w.assets.material(r.material)
+        let casts = placed && r.casts_shadow && m.blend == .Opaque && sun.intersects(sphere)
+        let hits: Vec<u64> = []
+        if r.casts_shadow && m.blend == .Opaque && plan.shadows.used > 0 {
+            find_views(mut plan.shadows,camera,owner,sphere)
+            hits = plan.shadows.hits.clone()
+        }
+        if !visible { out.culled += 1 }
+        if !visible && !casts && hits.is_empty() {
+            out.palette.truncate(start)
+            continue
+        }
+        if m.blend != .Opaque { continue }
+        let tris = mesh_at(w.assets,mesh).indices.len()/3
+        let flipped = model.x.xyz().cross(model.y.xyz()).dot(model.z.xyz()) < 0.0
+        let faces: u64 = if m.double_sided { 2 } else if flipped { 1 } else { 0 }
+        let maps = Maps {
+            color: map_number(w.assets,m.texture), normal: map_number(w.assets,m.normal_texture),
+            surface: map_number(w.assets,m.surface_texture), emission: map_number(w.assets,m.emission_texture),
+        }
+        let item = Instance {
+            model, base_roughness: m.color.hadamard(r.tint).extend(m.roughness), emission_metallic: m.emission.hadamard(r.tint).extend(m.metallic),
+            params: v4(joint,m.alpha_cutoff,if flipped { -1.0 } else { 1.0 },m.opacity), maps: v4(if maps.normal != 0 { m.normal_scale } else { 0.0 },0.0,0.0,0.0),
+        }
+        if visible { push_list(mut out.color,mesh,maps,faces,tris,item) }
+        let cutout = Maps { color: if m.alpha_cutoff > 0.0 { maps.color } else { 0 } }
+        if casts { push_list(mut out.shadow,mesh,cutout,faces,tris,item) }
+        for v in hits { push_list(mut out.views[v],mesh,cutout,faces,tris,item) }
+    }
+}
+
+priv fn instance_bits(i: Instance) -> [[u32; 4]; 8] {
+    [row_bits(i.model.x),row_bits(i.model.y),row_bits(i.model.z),row_bits(i.model.w),row_bits(i.base_roughness),row_bits(i.emission_metallic),row_bits(i.params),row_bits(i.maps)]
+}
+
+/// The same batches with the same instances, in the same order.
+priv fn same_list(a: DrawList, b: DrawList) -> bool {
+    if a.count != b.count || a.draws != b.draws || a.triangles != b.triangles { return false }
+    let drawn: Vec<u64> = [i for i in 0..b.batches.len() if !b.batches[i].instances.is_empty()]
+    let n: u64 = 0
+    for x in a.batches {
+        if x.instances.is_empty() { continue }
+        let y: view Batch = b.batches[drawn[n]]
+        n += 1
+        if x.mesh != y.mesh || x.maps != y.maps || x.faces != y.faces || x.program != y.program || x.instances.len() != y.instances.len() { return false }
+        for i in 0..x.instances.len() { if instance_bits(x.instances[i]) != instance_bits(y.instances[i]) { return false } }
+    }
+    n == drawn.len()
+}
+
+priv fn spell(rows: [[u32; 4]]) -> str {
+    let out = ""
+    for r in rows { out.push(" ${r[0]} ${r[1]} ${r[2]} ${r[3]}") }
+    out
+}
+
+/// A view draws the same meshes at the same places, in whatever order.
+priv fn same_casters(plan: RenderPlan, v: ShadowView, whole: DrawList) -> bool {
+    let shown: Vec<str> = []
+    for d in v.draws {
+        let k = plan.known.kinds[d.kind]
+        for j in d.first..d.first+d.count { shown.push("${k.mesh} ${k.faces} 0 ${spell(matrix_bits(plan.casters[plan.order[j].to_u64()]))}") }
+    }
+    for b in v.list.batches { for i in b.instances { shown.push("${b.mesh} ${b.faces} ${b.program} ${b.maps.color} ${spell(instance_bits(i))}") } }
+    let wanted: Vec<str> = []
+    for b in whole.batches {
+        for i in b.instances {
+            wanted.push(if b.program == 0 { "${b.mesh} ${b.faces} 0 ${spell(matrix_bits(i.model))}" } else { "${b.mesh} ${b.faces} ${b.program} ${b.maps.color} ${spell(instance_bits(i))}" })
+        }
+    }
+    shown.sort()
+    wanted.sort()
+    shown == wanted
+}
+
+/// A small world with everything that changes how an object is drawn.
+priv fn mixed_world(mut random: std.Tape) -> (World,Vec<Entity>,Vec<MeshId>,Vec<MaterialId>) {
+    let w = World.new()
+    let meshes = [w.assets.add_mesh(cuboid(splat(1.0))),w.assets.add_mesh(sphere(0.6)),w.assets.add_mesh(cuboid(v3(0.2,2.0,0.3)))]
+    let image = w.assets.add_texture(Texture { width: 1, height: 1, rgba: [200,90,60,128] })
+    let paints = [
+        w.assets.add_material(Material {}), w.assets.add_material(Material { color: v3(0.9,0.2,0.1), metallic: 1.0 }),
+        w.assets.add_material(Material { double_sided: true }), w.assets.add_material(Material { texture: .Some(image), alpha_cutoff: 0.3 }),
+        w.assets.add_material(Material { normal_texture: .Some(image), normal_scale: 0.4 }), w.assets.add_material(Material { blend: .Alpha, opacity: 0.5 }),
+    ]
+    let living: Vec<Entity> = []
+    for _i in 0..40 { living.push(w.spawn_mesh(meshes[random.pick(3)],paints[random.pick(6)],random_pose(mut random))) }
+    w.sun.shadow_distance = 40.0
+    for i in 0..3 { let _ = w.spawn_light(v3(i.to_f32()*3.0-3.0,2.0,0.0),light:splat(3.0),range:7.0,shadows:true) }
+    (w,living,[m for m in meshes],[p for p in paints])
+}
+
+/// What happens to looks, lights and the camera between two frames.
+priv fn redecorate(mut w: World, mut random: std.Tape, living: [Entity], meshes: [MeshId], paints: [MaterialId]) {
+    let some = if living.is_empty() { NOBODY } else { living[random.pick(living.len())] }
+    match random.pick(11) {
+        0 => { let _ = w.renderables.edit(some) { r => r.material = paints[random.pick(paints.len())] } },
+        1 => { let _ = w.renderables.edit(some) { r => r.mesh = meshes[random.pick(meshes.len())] } },
+        2 => { let _ = w.renderables.edit(some) { r => r.visible = !r.visible } },
+        3 => { let _ = w.renderables.edit(some) { r => r.casts_shadow = !r.casts_shadow } },
+        4 => { let _ = w.renderables.edit(some) { r => r.tint = v3(random.pick(9).to_f32()*0.1,1.0,1.0) } },
+        5 => {
+            let id = paints[random.pick(paints.len())]
+            let m = w.assets.material(id)
+            if random.pick(2) == 0 { m.roughness = random.pick(9).to_f32()*0.1 } else { m.alpha_cutoff = random.pick(3).to_f32()*0.25 }
+            w.assets.set_material(id,m)
+        },
+        6 => if w.alive(some) { put(mut w.renderables,some,Renderable { mesh: meshes[random.pick(meshes.len())], material: paints[random.pick(paints.len())] }) },
+        7 => { let _ = w.renderables.remove(some) },
+        8 => w.camera.eye = random_pose(mut random).translation.add(v3(0.0,3.0,9.0)),
+        9 => {
+            w.sun.shadow_distance = if random.pick(4) == 0 { 0.0 } else { 40.0 }
+            w.sun.shadows = random.pick(5) != 0
+        },
+        _ => w.quality = [Quality.Low,.Medium,.High][random.pick(3)],
+    }
+}
+
+test "every list is the same as when each object is made again in every frame" {
+    let (kept,drawn): (u64,u64) = (0,0)
+    for seed in 0..40u64 {
+        let random = std.tape.fresh(seed*104729+5)
+        let (w,living,meshes,paints) = mixed_world(mut random)
+        let plan = RenderPlan.new()
+        let whole = WholePlan { color: empty_list(), shadow: empty_list(), views: [], palette: [] }
+        for frame in 0..60 {
+            if random.pick(3) != 0 {
+                for _i in 0..random.pick(4) { disturb(mut w,mut random,mut living) }
+                for _i in 0..random.pick(3) { redecorate(mut w,mut random,living,meshes,paints) }
+            }
+            // A game adds something of its own, which moves the slots of a level's meshes.
+            if frame == 30 { meshes.push(w.assets.add_mesh(cuboid(splat(0.4)))) }
+            w.propagate()
+            plan.extract(w,1.6)
+            whole_plan(mut whole,w,mut plan,1.6)
+            assert plan.stats.culled == whole.culled && plan.palette.len() == whole.palette.len()
+            assert same_list(plan.color,whole.color) && same_list(plan.shadow,whole.shadow)
+            for i in 0..plan.shadows.used {
+                if plan.shadows.views[i].stale {
+                    assert same_casters(plan,plan.shadows.views[i],whole.views[i])
+                    drawn += 1
+                } else if plan.shadows.views[i].shown { kept += 1 }
+            }
+            // As the renderer does once the passes are recorded.
+            if random.pick(8) != 0 { keep_shadows(mut plan) }
+        }
+    }
+    assert kept > 200 && drawn > 1000
+}
+
+priv fn stale_views(plan: RenderPlan) -> Vec<u64> { [i for i in 0..plan.shadows.used if plan.shadows.views[i].stale] }
+
+test "a shadow map is drawn again when something in it changed, and only then" {
+    let w = World.new()
+    w.camera = Camera { eye: v3(0.0,3.0,9.0), target: v3(0.0,1.0,0.0) }
+    w.sun.shadow_distance = 60.0
+    let cube = w.assets.add_mesh(cuboid(splat(1.0)))
+    let paint = w.assets.add_material(Material {})
+    let near = w.spawn_mesh(cube,paint,at(1.5,1.0,0.0))
+    let far = w.spawn_mesh(cube,paint,at(8.0,1.0,-35.0))
+    let _ = w.spawn_light(v3(0.0,1.0,0.0),light:splat(2.0),range:5.0,shadows:true)
+    let plan = RenderPlan.new()
+    w.propagate()
+    plan.extract(w,1.6)
+    let used = plan.shadows.used
+    assert used == 10 && stale_views(plan).len() == used && plan.stats.shadow_kept == 0
+    keep_shadows(mut plan)
+    plan.extract(w,1.6)
+    assert stale_views(plan).is_empty() && plan.stats.shadow_draws == 0 && plan.stats.shadow_kept > 0 && plan.casters.is_empty()
+    // A color, and something that casts nothing, leave the shadows as they are.
+    let _ = w.renderables.edit(near) { r => r.tint = v3(0.5,0.1,0.1) }
+    let glass = w.assets.add_material(Material { blend: .Alpha, opacity: 0.5 })
+    let _ = w.spawn_mesh(cube,glass,at(0.0,2.0,1.0))
+    w.propagate()
+    plan.extract(w,1.6)
+    assert stale_views(plan).is_empty()
+    // The cube to the right of the lamp is in the square of +x, which is the first.
+    let _ = w.transforms.edit(near) { t => t.translation.y = 1.2 }
+    w.propagate()
+    plan.extract(w,1.6)
+    let changed = stale_views(plan)
+    assert changed.contains(4) && !changed.contains(5) && changed.contains(0)
+    keep_shadows(mut plan)
+    // Far away only the wide cascades see it.
+    let _ = w.transforms.edit(far) { t => t.translation.x = 9.0 }
+    w.propagate()
+    plan.extract(w,1.6)
+    let wide = stale_views(plan)
+    assert wide.contains(3) && !wide.contains(0) && wide.len() <= 2
+    // Nothing was drawn this time, so the next frame has to.
+    plan.extract(w,1.6)
+    assert stale_views(plan) == wide
+    keep_shadows(mut plan)
+    // Out of sight and back again without a frame in between is no change. With one it is.
+    w.set_visible(near,false)
+    w.propagate()
+    plan.extract(w,1.6)
+    assert stale_views(plan).contains(4)
+    keep_shadows(mut plan)
+    w.set_visible(near,true)
+    w.propagate()
+    plan.extract(w,1.6)
+    assert stale_views(plan).contains(4)
+    keep_shadows(mut plan)
+    // A new image, a new size and another number of cascades forget everything.
+    assert forget_map(mut plan.shadows.kept_sun,99) && !forget_map(mut plan.shadows.kept_sun,99)
+    plan.extract(w,1.6)
+    assert stale_views(plan) == [0,1,2,3]
+    keep_shadows(mut plan)
+    plan.shadows.sun_tile = 1024
+    plan.extract(w,1.6)
+    assert stale_views(plan) == [0,1,2,3]
+    keep_shadows(mut plan)
+    w.quality = .Medium
+    plan.extract(w,1.6)
+    assert stale_views(plan) == [0,1,2]
+    // And so does another store of assets.
+    keep_shadows(mut plan)
+    let other = World.new()
+    other.camera = w.camera
+    other.sun = w.sun
+    other.quality = .Medium
+    let _ = other.spawn_mesh(other.assets.add_mesh(cuboid(splat(1.0))),other.assets.add_material(Material {}),at(1.5,1.2,0.0))
+    other.propagate()
+    plan.extract(other,1.6)
+    assert stale_views(plan) == [0,1,2]
+}
+
+test "simpler meshes and a smallest size do nothing until a game asks for them" {
+    let w = World.new()
+    w.camera = Camera { eye: Vec3 {}, target: v3(0.0,0.0,-1.0) }
+    w.sun.shadow_distance = 200.0
+    let (fine,plain,flat) = (w.assets.add_mesh(sphere(1.0)),w.assets.add_mesh(cuboid(splat(1.6))),w.assets.add_mesh(cuboid(v3(1.6,1.6,0.1))))
+    let paint = w.assets.add_material(Material {})
+    for i in 1..11u64 { let _ = w.spawn_mesh(fine,paint,at(0.0,0.0,-10.0*i.to_f32())) }
+    w.assets.set_simpler(fine,[SimplerMesh { mesh: plain, below: 0.05 },SimplerMesh { mesh: flat, below: 0.025 }])
+    w.propagate()
+    let plan = RenderPlan.new()
+    plan.extract(w,1.0)
+    assert plan.stats.visible == 10 && plan.stats.draws == 1 && plan.stats.simpler == 0 && plan.stats.tiny == 0
+    let full = plan.stats.triangles
+    keep_shadows(mut plan)
+    // At 20 meters a sphere of 1 meter takes a tenth of the height.
+    let size = shown_size(w.camera,Bounds { center: v3(0.0,0.0,-20.0), radius: 1.0 })
+    assert (size-1.0/(20.0*std.f32.tan(0.44))).abs() < 0.0001
+    w.detail.simpler = 1.0
+    plan.extract(w,1.0)
+    // 1/(d tan 0.44) is below 0.05 from 42.5 meters on and below 0.025 from 85.
+    assert plan.stats.visible == 10 && plan.stats.draws == 3 && plan.stats.simpler == 6 && plan.stats.triangles == full/10*4+6*12
+    assert !stale_views(plan).is_empty()
+    w.detail.simpler = 2.0
+    plan.extract(w,1.0)
+    assert plan.stats.simpler == 8
+    w.detail.smallest = 0.03
+    plan.extract(w,1.0)
+    assert plan.stats.visible == 7 && plan.stats.tiny == 3
+    // Off again, everything is as it was, and the shadows that were kept still fit.
+    w.detail = Detail {}
+    plan.extract(w,1.0)
+    assert plan.stats.visible == 10 && plan.stats.draws == 1 && plan.stats.triangles == full
+    w.assets.set_simpler(fine,[])
+    w.detail.simpler = 1.0
+    plan.extract(w,1.0)
+    assert plan.stats.simpler == 0
+}
+
+/// As many entities, meshes and materials as the other, so that only the store tells them apart.
+priv fn small_room(mesh: Mesh, extra: u64) -> World {
+    let w = World.new()
+    let id = w.assets.add_mesh(mesh.clone())
+    let paint = w.assets.add_material(Material {})
+    for _i in 0..=extra { let _ = w.spawn_mesh(id,paint) }
+    for _i in 0..extra { let _ = w.assets.add_mesh(cuboid(splat(1.0))) }
+    w.camera = Camera { eye: v3(0.0,0.0,6.0) }
+    w.propagate()
+    w
+}
+
+test "one plan can go from world to world, as the editor does when a game plays in it" {
+    let plan = RenderPlan.new()
+    plan.extract(small_room(sphere(1.0),0),1.0)
+    let round = plan.stats.triangles
+    plan.extract(small_room(cuboid(splat(1.0)),0),1.0)
+    assert plan.stats.triangles == 12 && round > 100
+    // One that needs the depth ahead and many meshes, then one that needs neither.
+    let busy = World.new()
+    let paint = busy.assets.add_material(Material {})
+    for i in 0u64..40 { let _ = busy.spawn_mesh(busy.assets.add_mesh(cuboid(splat(0.2))),paint,at(0.0,0.02*i.to_f32(),0.0)) }
+    busy.camera = Camera { eye: v3(0.0,0.0,6.0) }
+    busy.picture.show = .Depth
+    busy.propagate()
+    plan.extract(busy,1.0)
+    assert plan.ahead.draws.len() == 40
+    plan.extract(small_room(cuboid(splat(1.0)),0),1.0)
+    for d in plan.ahead.draws { assert d.kind < plan.known.kinds.len() }
+    assert plan.ahead.draws.is_empty()
+}

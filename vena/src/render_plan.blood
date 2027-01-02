@@ -25,6 +25,7 @@ priv fn inside(p: Vec4, b: Bounds) -> bool {
     p.x*b.center.x + p.y*b.center.y + p.z*b.center.z + p.w >= -b.radius
 }
 
+@inline(always)
 pub fn Frustum.intersects(f: Frustum, b: Bounds) -> bool {
     inside(f.near, b) && inside(f.far, b) && inside(f.left, b) && inside(f.right, b)
         && inside(f.top, b) && inside(f.bottom, b)
@@ -92,7 +93,8 @@ priv fn DrawList.reset(mut list: DrawList, meshes: u64) {
 priv fn empty_list() -> DrawList { DrawList.new() }
 priv fn reset_list(mut list: DrawList, meshes: u64) { list.reset(meshes) }
 
-priv fn DrawList.push(mut list: DrawList, mesh: u64, maps: Maps, faces: u64, tris: u64, move item: Instance) {
+/// Returns the number of its batch, for DrawList.add.
+priv fn DrawList.push(mut list: DrawList, mesh: u64, maps: Maps, faces: u64, tris: u64, move item: Instance) -> u64 {
     // One sparse head per mesh, with separate batches for texture and raster state.
     let program: u64 = 0
     if item.params.x > 0.0 { program += SKINNED }
@@ -108,11 +110,19 @@ priv fn DrawList.push(mut list: DrawList, mesh: u64, maps: Maps, faces: u64, tri
         entry = list.batches.len()
         list.heads[mesh] = entry
     }
+    list.add(entry,tris,move item)
+    entry
+}
+/// Another one for a batch that push returned.
+@inline(always)
+priv fn DrawList.add(mut list: DrawList, entry: u64, tris: u64, move item: Instance) {
     if list.batches[entry - 1].instances.is_empty() { list.draws += 1 }
     list.batches[entry - 1].instances.push(move item)
     list.count += 1
     list.triangles += tris
 }
+// For the views, as above.
+priv fn push_list(mut list: DrawList, mesh: u64, maps: Maps, faces: u64, tris: u64, move item: Instance) { let _ = list.push(mesh,maps,faces,tris,move item) }
 
 @derive(Copy, Show)
 pub struct Stats {
@@ -125,6 +135,13 @@ pub struct Stats {
     glass: u64 = 0, quads: u64 = 0, mark_corners: u64 = 0,
     /// Draws of all three together.
     effect_draws: u64 = 0,
+    /// Squares of shadow maps that were needed and still held the right picture, so
+    /// that nothing was drawn. The shadow counts above leave them out.
+    shadow_kept: u64 = 0,
+    /// Objects drawn with a simpler mesh, and those left out as too small. See Detail.
+    simpler: u64 = 0, tiny: u64 = 0,
+    /// Render passes, and bytes sent to the GPU for this frame alone.
+    passes: u64 = 0, bytes: u64 = 0,
 }
 
 pub struct RenderPlan {
@@ -147,6 +164,17 @@ pub struct RenderPlan {
     /// Set it during extract to have motion_pass draw the depth that shaders read.
     priv wants_depth: bool = false,
     priv light_clip: Mat4 = Mat4 {},
+    priv known: KnownObjects = KnownObjects {},
+    /// What the one placed map and the depth that shaders read draw, by number in `known`.
+    priv placed: Vec<u64> = [],
+    priv ahead: ShadowView = ShadowView { list: empty_list() },
+    /// Matrices of everything that casts in this frame, whose they are, and the rows
+    /// that each draw takes from them, one draw after the other.
+    priv casters: Vec<Mat4> = [],
+    priv caster_objects: Vec<u64> = [],
+    priv order: Vec<u32> = [],
+    priv sorted: u64 = 0,
+    priv touched: Vec<u64> = [],
     stats: Stats = Stats {},
 }
 
@@ -174,14 +202,24 @@ priv fn map_number(a: Assets, id: Option<TextureId>) -> u64 {
     if id is .Some(t) && a.has_texture(t) { texture_slot(a,t) + 1 } else { 0 }
 }
 
+/// The pass that last moved a skinned mesh or one of its joints.
+priv fn skin_moved(w: World, skin: Skin, own: u64) -> u64 {
+    let last = own
+    for e in skin.joints { if w.transforms.row(e) is .Some(row) && row < w.tree.moved.len() { last = std.num.max(last,w.tree.moved[row]) } }
+    last
+}
+
 /// Camera and light visibility are independent. Off-camera objects can cast shadows.
 pub fn RenderPlan.extract(mut plan: RenderPlan, w: World, aspect: f32) {
+    let span = w.span("visibility")
+    defer span.end()
     if plan.identity != w.assets.identity || plan.generation != w.assets.bank.generation {
         plan.generation = w.assets.bank.generation
         plan.color = DrawList.new()
         plan.shadow = DrawList.new()
         plan.shadows.views.clear()
         plan.identity = w.assets.identity
+        forget_objects(mut plan.known)
         reset_effects(mut plan.effects,true)
     }
     reset_effects(mut plan.effects,false)
@@ -189,90 +227,115 @@ pub fn RenderPlan.extract(mut plan: RenderPlan, w: World, aspect: f32) {
     plan.palette.push(Mat4 {})
     plan.color.reset(w.assets.mesh_count())
     plan.shadow.reset(w.assets.mesh_count())
+    plan.placed.clear()
+    plan.ahead.casts.clear()
+    meet_paints(mut plan.known,w.assets)
     let still = w.camera.clip(aspect)
     plan_view(mut plan,w,still)
     plan.wants_depth = w.picture.show == .Depth
+    let tracked = plan.moves.on
     begin_moves(mut plan.moves,w.picture.show == .Motion || plan.view.smooth,plan.view.fresh)
+    // The rows of the last frame are not in the next one.
+    if tracked && !plan.moves.on { for item in mut plan.known.items { item.maps.y = 0.0 } }
     plan.light_clip = w.sun.clip()
     let camera = Frustum.from_clip(still)
     plan_surround(mut plan.surround,w,camera)
     let sun = Frustum.from_clip(plan.light_clip)
+    let part = w.span("visibility.lamps")
     gather_lamps(mut plan,w,camera)
+    part.end()
     fill_cells(mut plan.lamps,w.camera,aspect)
     plan_cascades(mut plan.shadows,w)
     open_views(mut plan.shadows,camera,w.assets.mesh_count())
     let placed = w.sun.shadows && plan.shadows.count == 0
-    let culled: u64 = 0
+    let (culled,simpler,tiny): (u64,u64,u64) = (0,0,0)
+    while plan.known.list.len() < w.renderables.len() {
+        plan.known.list.push(KnownObject {})
+        plan.known.items.push(Instance { model: Mat4 {}, base_roughness: Vec4 {}, emission_metallic: Vec4 {}, params: Vec4 {}, maps: Vec4 {} })
+    }
     for i in 0..w.renderables.len() {
-        let r = w.renderables.values[i]
-        if !r.visible || (!w.hidden_tree.is_empty() && !w.visible(w.renderables.owners[i])) { continue }
-        let .Some(model) = w.global(w.renderables.owners[i]) else { continue }
+        let r: view Renderable = w.renderables.values[i]
+        if !r.visible { continue }
+        let owner = w.renderables.owners[i]
+        let .Some(row) = w.transforms.row(owner) else { continue }
+        if row >= w.globals.len() || (row < w.hidden_tree.len() && w.hidden_tree[row]) { continue }
         if !w.assets.has_mesh(r.mesh) || !w.assets.has_material(r.material) { continue }
-        let mesh = mesh_slot(w.assets,r.mesh)
-        let sphere = bounds_at(w.assets,mesh).transformed(model)
+        let moved = w.tree.moved[row]
         let start = plan.palette.len()
         let joint: f32 = 0.0
-        if w.skins.len() > 0 && w.skins.get_view(w.renderables.owners[i]) is .Some(bound) {
+        let bent = Bounds { center: Vec3 {}, radius: 0.0 }
+        if w.skins.len() > 0 && w.skins.get_view(owner) is .Some(bound) {
             if bound.mesh != r.mesh { continue }
-            let .Some(b) = append_skin(mut plan.palette, w, bound.skin, bounds_at(w.assets,mesh)) else {
+            let .Some(b) = append_skin(mut plan.palette,w,bound.skin,bounds_at(w.assets,mesh_slot(w.assets,r.mesh))) else {
                 plan.palette.truncate(start)
                 continue
             }
-            sphere = b
+            bent = b
             joint = start.to_f32()
+            moved = skin_moved(w,bound.skin,moved)
         }
+        if !known(plan.known,w.assets,i,owner,r,moved) { meet_object(mut plan.known,w.assets,i,owner,r,w.globals[row],moved,0,joint > 0.0) }
+        if joint > 0.0 {
+            plan.known.list[i].sphere = bent
+            plan.known.list[i].whole = bent
+            plan.known.items[i].params.x = joint
+        }
+        if w.detail.smallest > 0.0 || (w.detail.simpler > 0.0 && plan.known.list[i].set > 0) || plan.known.list[i].level > 0 {
+            let size = shown_size(w.camera,plan.known.list[i].whole)
+            if size < w.detail.smallest {
+                tiny += 1
+                plan.palette.truncate(start)
+                continue
+            }
+            let level = if w.detail.simpler > 0.0 && plan.known.list[i].set > 0 { simpler_level(w.assets,plan.known.list[i].set,size/w.detail.simpler) } else { 0u64 }
+            if level != plan.known.list[i].level { meet_object(mut plan.known,w.assets,i,owner,r,w.globals[row],moved,level,false) }
+            if level > 0 { simpler += 1 }
+        }
+        let o: view KnownObject = plan.known.list[i]
+        let sphere = o.sphere
         let visible = camera.intersects(sphere)
-        let m = w.assets.material(r.material)
-        let casts = placed && r.casts_shadow && m.blend == .Opaque && sun.intersects(sphere)
+        let casts = placed && o.casts && sun.intersects(sphere)
         plan.shadows.hits.clear()
-        if r.casts_shadow && m.blend == .Opaque && plan.shadows.used > 0 { find_views(mut plan.shadows,camera,w.renderables.owners[i],sphere) }
-        if !visible { culled += 1 }
-        if !visible && !casts && plan.shadows.hits.is_empty() {
-            if joint > 0.0 { plan.palette.truncate(start) }
+        if o.casts && plan.shadows.used > 0 { find_views(mut plan.shadows,camera,owner,sphere) }
+        if !visible {
+            culled += 1
+            if !casts && plan.shadows.hits.is_empty() {
+                plan.palette.truncate(start)
+                continue
+            }
+        }
+        if plan.moves.on {
+            let earlier = if joint > 0.0 { track_moves(mut plan.moves,owner,plan.palette[start..]) } else { track_moves(mut plan.moves,owner,[plan.known.items[i].model]) }
+            plan.known.items[i].maps.y = earlier.to_f32()
+        }
+        if !o.opaque {
+            add_glass(mut plan.effects,w,o.mesh,o.maps,w.assets.material(r.material),plan.known.items[i],sphere)
             continue
         }
-        let tris = mesh_at(w.assets,mesh).indices.len() / 3
-        let color = m.color.hadamard(r.tint).extend(m.roughness)
-        let emission = m.emission.hadamard(r.tint).extend(m.metallic)
-        let flipped = model.x.xyz().cross(model.y.xyz()).dot(model.z.xyz()) < 0.0
-        let faces: u64 = if m.double_sided { 2 } else if flipped { 1 } else { 0 }
-        let params = v4(joint, m.alpha_cutoff, if flipped { -1.0 } else { 1.0 }, m.opacity)
-        let maps = Maps {
-            color: map_number(w.assets,m.texture), normal: map_number(w.assets,m.normal_texture),
-            surface: map_number(w.assets,m.surface_texture), emission: map_number(w.assets,m.emission_texture),
-        }
-        let earlier = if !plan.moves.on { 0u64 } else if joint > 0.0 { track_moves(mut plan.moves,w.renderables.owners[i],plan.palette[start..]) }
-            else { track_moves(mut plan.moves,w.renderables.owners[i],[model]) }
-        let normals = if maps.normal != 0 { m.normal_scale } else { 0.0 }
-        let item = Instance { model, base_roughness: color, emission_metallic: emission, params, maps: v4(normals,earlier.to_f32(),0.0,0.0) }
-        if m.blend != .Opaque {
-            add_glass(mut plan.effects,w,mesh,maps,m,item,sphere)
-            continue
+        for v in plan.shadows.hits { plan.shadows.views[v].casts.push(i) }
+        if visible { plan.ahead.casts.push(i) }
+        let (batch,shade) = (o.batch,o.shade)
+        if casts {
+            plan.placed.push(i)
+            if shade > 0 { plan.shadow.add(shade,o.tris,plan.known.items[i]) }
+            else { shade = plan.shadow.push(o.mesh,plan.known.kinds[o.kind].cutout,o.faces,o.tris,plan.known.items[i]) }
         }
         if visible {
-            plan.color.push(mesh, maps, faces, tris, item)
+            if batch > 0 { plan.color.add(batch,o.tris,plan.known.items[i]) }
+            else { batch = plan.color.push(o.mesh,o.maps,o.faces,o.tris,plan.known.items[i]) }
         }
-        let cutout = Maps { color: if m.alpha_cutoff > 0.0 { maps.color } else { 0 } }
-        if casts { plan.shadow.push(mesh, cutout, faces, tris, item) }
-        for v in 0..plan.shadows.hits.len() {
-            let to = plan.shadows.hits[v]
-            plan.shadows.views[to].list.push(mesh, cutout, faces, tris, item)
-        }
+        plan.known.list[i].batch = batch
+        plan.known.list[i].shade = shade
     }
-    close_views(mut plan.shadows,plan.shadow.count+plan.color.count)
+    let effects = w.span("visibility.effects")
     if gather_effects(mut plan.effects,w,camera) { plan.wants_depth = true }
+    effects.end()
+    for i in 0..plan.shadows.count { plan.shadows.views[i].clip = cascade_clip(plan.shadows,i) }
     plan.stats = Stats {
         visible: plan.color.count, culled, draws: plan.color.draws, triangles: plan.color.triangles,
-        shadow_instances: plan.shadow.count, shadow_draws: plan.shadow.draws, shadow_triangles: plan.shadow.triangles,
         lamps: plan.lamps.picks.len(), lamp_shadows: plan.shadows.lamps.len(),
         glass: plan.effects.glass.len(), quads: plan.effects.rows.len()/QUAD_ROWS, mark_corners: plan.effects.marks.len()/4,
-        effect_draws: plan.effects.runs.len()+plan.effects.mark_runs.len(),
+        effect_draws: plan.effects.runs.len()+plan.effects.mark_runs.len(), simpler, tiny,
     }
-    for i in 0..plan.shadows.used {
-        let list: view DrawList = plan.shadows.views[i].list
-        plan.stats.shadow_instances += list.count
-        plan.stats.shadow_draws += list.draws
-        plan.stats.shadow_triangles += list.triangles
-        if list.count > 0 { plan.stats.shadow_views += 1 }
-    }
+    sort_views(mut plan)
 }

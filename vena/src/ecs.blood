@@ -17,6 +17,7 @@ pub struct Entities {
 
 pub fn Entities.new() -> Entities { Entities { slots: [], free: [], count: 0 } }
 pub fn Entities.len(es: Entities) -> u64 { es.count }
+@inline(always)
 pub fn Entities.contains(es: Entities, e: Entity) -> bool {
     let i = e.index()
     i < es.slots.len() && es.slots[i].live && es.slots[i].generation == e.generation
@@ -54,9 +55,42 @@ pub struct Components<T> {
     priv sparse: Vec<u32>,
     priv owners: Vec<Entity>,
     priv values: Vec<T>,
+    /// Slots that something follows: 1 while nothing happened to them, 2 once they
+    /// are on the list. See physics/index.blood.
+    priv watched: Vec<u8> = [], priv changed: Vec<u32> = [],
+    /// Follow every row, also those to come.
+    priv watch_all: bool = false, priv stamp: u64 = 0,
 }
 
 pub fn Components.new<T>() -> Components<T> { Components { sparse: [], owners: [], values: [] } }
+
+@inline(always)
+priv fn note_slot<T>(mut s: Components<T>, slot: u64) {
+    if slot < s.watched.len() && s.watched[slot] == 1 {
+        s.watched[slot] = 2
+        s.changed.push(slot.to_u32())
+    }
+}
+
+priv fn watch_slot<T>(mut s: Components<T>, slot: u64) {
+    if s.watched.len() <= slot {
+        s.watched.reserve(slot+1-s.watched.len())
+        while s.watched.len() <= slot { s.watched.push(0) }
+    }
+    if s.watched[slot] == 0 { s.watched[slot] = 1 }
+}
+
+priv fn unwatch_slot<T>(mut s: Components<T>, slot: u64) { if slot < s.watched.len() { s.watched[slot] = 0 } }
+
+priv fn forget_changes<T>(mut s: Components<T>) {
+    for slot in s.changed { if s.watched[slot.to_u64()] == 2 { s.watched[slot.to_u64()] = 1 } }
+    s.changed.clear()
+}
+
+priv fn slot_row<T>(s: Components<T>, slot: u64) -> Option<u64> {
+    if slot < s.sparse.len() && s.sparse[slot] != 0 { .Some(s.sparse[slot].to_u64()-1) } else { .None }
+}
+
 pub fn Components.len<T>(s: Components<T>) -> u64 { s.owners.len() }
 pub fn Components.entity<T>(s: Components<T>, row: u64) -> Entity { s.owners[row] }
 pub fn Components.value<T>(s: Components<T>, row: u64) -> view T { s.values[row] }
@@ -66,7 +100,7 @@ pub fn Components.row<T>(s: Components<T>, e: Entity) -> Option<u64> {
     let i = e.index()
     if i >= s.sparse.len() { return .None }
     let pos = s.sparse[i].to_u64()
-    if pos == 0 || s.owners[pos - 1] != e { return .None }
+    if pos == 0 || s.owners[pos - 1].slot != e.slot || s.owners[pos - 1].generation != e.generation { return .None }
     .Some(pos - 1)
 }
 
@@ -90,6 +124,8 @@ priv fn put<T>(mut s: Components<T>, e: Entity, move value: T) {
         s.sparse.reserve(need - s.sparse.len())
         while s.sparse.len() < need { s.sparse.push(0) }
     }
+    if s.watch_all { watch_slot(mut s,i) }
+    note_slot(mut s,i)
     let pos = s.sparse[i].to_u64()
     if pos != 0 {
         s.owners[pos - 1] = e
@@ -109,10 +145,14 @@ pub fn Components.insert<T>(mut s: Components<T>, es: Entities, e: Entity, move 
 
 pub fn Components.remove<T>(mut s: Components<T>, e: Entity) -> bool {
     let .Some(i) = s.row(e) else { return false }
+    note_slot(mut s,e.index())
     let _ = s.owners.swap_remove(i) catch { std.NotFound {} => return false }
     let _ = s.values.swap_remove(i) catch { std.NotFound {} => return false }
     s.sparse[e.index()] = 0
-    if i < s.len() { s.sparse[s.owners[i].index()] = (i + 1).to_u32() }
+    if i < s.len() {
+        s.sparse[s.owners[i].index()] = (i + 1).to_u32()
+        note_slot(mut s,s.owners[i].index())
+    }
     true
 }
 
@@ -127,13 +167,17 @@ pub fn Components.prune<T>(mut s: Components<T>, es: Entities) {
 
 pub fn Components.edit<T: std.Storable>(mut s: Components<T>, e: Entity, f: (mut T) -> () from {}) -> bool {
     let .Some(i) = s.row(e) else { return false }
+    note_slot(mut s,e.index())
     f(mut s.values[i])
     true
 }
 
 /// Mutable iteration without allocation or exposing structurally mutable columns.
 pub fn Components.each<T: std.Storable>(mut s: Components<T>, f: (Entity, mut T) -> () from {}) {
-    for i in 0..s.len() { f(s.owners[i], mut s.values[i]) }
+    for i in 0..s.len() {
+        note_slot(mut s,s.owners[i].index())
+        f(s.owners[i], mut s.values[i])
+    }
 }
 
 /// A mutable/read-only query. Visit the shorter column and probe the other in O(1).
@@ -141,17 +185,26 @@ pub fn Components.join<T: std.Storable, U: std.Storable>(mut s: Components<T>, o
     if s.len() <= other.len() {
         for i in 0..s.len() {
             let e = s.owners[i]
-            if other.row(e) is .Some(j) { f(e, mut s.values[i], other.values[j]) }
+            if other.row(e) is .Some(j) {
+                note_slot(mut s,e.index())
+                f(e, mut s.values[i], other.values[j])
+            }
         }
     } else {
         for j in 0..other.len() {
             let e = other.owners[j]
-            if s.row(e) is .Some(i) { f(e, mut s.values[i], other.values[j]) }
+            if s.row(e) is .Some(i) {
+                note_slot(mut s,e.index())
+                f(e, mut s.values[i], other.values[j])
+            }
         }
     }
 }
 
 /// Carry a separate mutable resource, such as a command queue, through a query.
 pub fn Components.each_with<T: std.Storable, U: std.Storable>(mut s: Components<T>, mut context: U, f: (Entity, mut T, mut U) -> () from {}) {
-    for i in 0..s.len() { f(s.owners[i], mut s.values[i], mut context) }
+    for i in 0..s.len() {
+        note_slot(mut s,s.owners[i].index())
+        f(s.owners[i], mut s.values[i], mut context)
+    }
 }

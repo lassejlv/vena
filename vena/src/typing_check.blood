@@ -1,0 +1,91 @@
+namespace vena
+
+/// Keys into text and text through the clipboard, in a small window of its own.
+/// Gives what it found, or fails. What was on the clipboard is put back. For
+/// `vena --check-typing`.
+pub fn check_typing() -> str needs { Platform } fails { EngineError } {
+    if std.os.target() is .MacOs { mac_check_typing()? } else { sdl_check_typing()? }
+}
+
+priv fn check_clipboard() needs { Platform } fails { EngineError } {
+    let w = World.new()
+    let h = HostText {}
+    w.paste_text()
+    take_text(mut w,mut h)
+    give_text(mut w,mut h)
+    let before = w.typing.pasted.clone() ?? ""
+    let text = "Rødgrød på Ærø"
+    w.copy_text(text)
+    take_text(mut w,mut h)
+    w.paste_text()
+    take_text(mut w,mut h)
+    give_text(mut w,mut h)
+    let found = w.typing.pasted.clone() ?? ""
+    w.copy_text(before)
+    take_text(mut w,mut h)
+    if found != text { fail EngineError {message:"The clipboard gave '$found' for '$text'"} }
+}
+
+priv fn sdl_check_typing() -> str needs { Platform } fails { EngineError } {
+    if !Platform.init_sdl(32) { fail sdl_failure("Initialize SDL3 video") }
+    defer Platform.quit_sdl()
+    let win = vk_need(Platform.sdl_window(c"Vena",360,240,0),"Open window")?
+    defer Platform.sdl_close(win)
+    if !Platform.start_text(win) { fail sdl_failure("Ask for text") }
+    let _ = Platform.stop_text(win)
+    check_clipboard()?
+    "The window takes text, and the clipboard keeps æ, ø and å."
+}
+
+priv fn mac_check_typing() -> str needs { Platform } fails { EngineError } {
+    let session = pool()
+    defer Platform.drain(session)
+    let options = Window {title:"Vena",width:360,height:240,retina:false,exit_on_escape:false}
+    let d = open_window(open_device()?,options)?
+    defer Platform.close(d.window)
+    let input = Input {}
+    let ports = PadPorts {}
+    let typing = HostText {}
+    for _i in 0..20 {
+        let _ = poll_window(mut d,mut input,mut ports,mut typing,options)
+        if Platform.next(d.app,std.u64.MAX,Platform.after(Platform.date_class(),0.02),d.mode,true) is .Some(event) { Platform.send(d.app,event) }
+    }
+    mac_typing(mut d,mut typing,true)
+    input.release_all()
+    input.clear_edges()
+    // æ, ø, å and an accent before its letter, by their places on a US and on a Danish keyboard.
+    let alt: u64 = 0x80000
+    let us = [(39u16,alt),(31,alt),(0,alt),(14,alt),(14,0)]
+    let danish = [(41u16,0u64),(39,0),(33,0),(24,0),(14,0)]
+    let found = ""
+    for keys in [us,danish] {
+        typing.typed = ""
+        for (code,flags) in keys { mac_press(mut d,mut input,mut typing,code,flags,options) }
+        found.push("'${typing.typed}' ")
+    }
+    if !found.contains("æøåé") { fail EngineError {message:"The keys wrote $found"} }
+    if !input.just_pressed(.E) || !input.just_pressed(.A) { fail EngineError {message:"Typing hid the keys"} }
+    // Keys with a job of their own, and shortcuts, write nothing but arrive.
+    typing.typed = ""
+    for (code,flags) in [(36u16,0u64),(51,0),(117,0),(9,0x100000)] { mac_press(mut d,mut input,mut typing,code,flags,options) }
+    if !typing.typed.is_empty() || !input.just_pressed(.Return) || !input.just_pressed(.Delete) || !input.just_pressed(.V) {
+        fail EngineError {message:"Return, Delete or Command V went wrong, and wrote '${typing.typed}'"}
+    }
+    mac_typing(mut d,mut typing,false)
+    mac_press(mut d,mut input,mut typing,0,0,options)
+    if !typing.typed.is_empty() { fail EngineError {message:"Text arrived without being asked for"} }
+    input.clear_edges()
+    mac_press(mut d,mut input,mut typing,1,0x100000,options)
+    if input.just_pressed(.S) { fail EngineError {message:"A game that did not ask got a key pressed with Command"} }
+    check_clipboard()?
+    "The keys wrote $found, and the clipboard keeps æ, ø and å."
+}
+
+priv fn mac_press(mut d: Desktop, mut input: Input, mut typing: HostText, code: u16, flags: u64, options: Window) needs { Platform } {
+    for down in [true,false] {
+        let raw = Platform.key_event(0,code,down)
+        Platform.key_flags(raw,flags)
+        if Platform.event_of(Platform.event_class(),raw) is .Some(event) { process_event(mut d,mut input,mut typing,event,options) }
+        Platform.release_cf(raw)
+    }
+}

@@ -11,6 +11,8 @@ pub struct Review {
     /// Width and height that replace the ones in the path.
     size: Option<(u64,u64)> = .None,
     fault: ReviewFault = .None,
+    /// Where --review-timing writes every span, for vena-inspect and Chrome.
+    trace: str = "",
 }
 
 /// A character that a path can name in `outline=`. Everything attached to the
@@ -28,7 +30,7 @@ priv fn review_quality(name: str) -> Quality fails { EngineError } {
 
 /// Take the review options out of a command line and leave the rest for the game:
 /// --review PATH, --review-out FOLDER, --review-timing, --review-quality NAME,
-/// --review-size WIDTHxHEIGHT and --review-fault NAME.
+/// --review-size WIDTHxHEIGHT, --review-fault NAME and --review-trace FILE.
 pub fn review_options(mut args: Vec<str>) -> Option<Review> fails { EngineError } {
     let r = Review { path: "" }
     let rest: Vec<str> = []
@@ -52,6 +54,10 @@ pub fn review_options(mut args: Vec<str>) -> Option<Review> fails { EngineError 
         match flag {
             "--review" => r.path = value,
             "--review-out" => r.out = value,
+            "--review-trace" => {
+                r.trace = value
+                r.timing = true
+            },
             "--review-quality" => {
                 let _ = review_quality(value)?
                 r.quality = value
@@ -269,13 +275,20 @@ priv fn review_timing<G: std.Storable>(mut app: App<G>, r: Review, path: CameraP
     let skip = if ahead > cfg.warmup { ahead-cfg.warmup } else { 0u64 }
     for _i in 0..skip { app.step(1.0/60.0,input) }
     let own = ReviewShot { camera: app.world.camera, sun: app.world.sun, quality: app.world.quality }
-    let t = measure(mut app,cfg,true) { w, i, done =>
+    let t = measure(mut app,cfg,true,!r.trace.is_empty()) { w, i, done =>
         if done { restore_shot(mut w,own) }
         else {
             own = aim_shot(mut w,path,(skip+i+1).to_f32()/60.0,.None)
             w.quality = quality
         }
     }?
+    let taken = std.mem.replace(mut t.trace,.None)
+    if move taken is .Some(found) {
+        let spans = move found
+        spans.note("path",r.path)
+        spans.note("quality",r.quality)
+        save_review(r.trace,spans.text())?
+    }
     let text = t.report(r.path,cfg,r.quality)
     save_review("${r.out}/timing-${r.quality}.txt",text)?
     text.trim()

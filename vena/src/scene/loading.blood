@@ -26,12 +26,14 @@ priv struct LoadGauge {
     read_size: std.sync.Atomic<u64>,
     work: std.sync.Atomic<u64>,
     work_size: std.sync.Atomic<u64>,
+    /// Where the worker's spans go, see Spans. It changes when the inspector does.
+    spans: std.sync.Atomic<u64>,
 }
 
 priv fn new_gauge() -> LoadGauge {
     LoadGauge {
         wanted:std.sync.Atomic.new(0),ticket:std.sync.Atomic.new(0),read:std.sync.Atomic.new(0),
-        read_size:std.sync.Atomic.new(0),work:std.sync.Atomic.new(0),work_size:std.sync.Atomic.new(0),
+        read_size:std.sync.Atomic.new(0),work:std.sync.Atomic.new(0),work_size:std.sync.Atomic.new(0),spans:std.sync.Atomic.new(0),
     }
 }
 
@@ -39,6 +41,8 @@ priv fn new_gauge() -> LoadGauge {
 priv fn gauge_check(g: LoadGauge) fails { EngineError } {
     if g.wanted.load(.Relaxed) != g.ticket.load(.Relaxed) { fail EngineError {message:LOAD_DROPPED} }
 }
+
+priv fn gauge_span(g: LoadGauge, name: str) -> Span { span_begin(Spans {store:g.spans.load(.Relaxed)},name) }
 
 priv fn gauge_start(g: LoadGauge, ticket: u64) {
     // Nobody reads the counters until they see the new ticket.
@@ -78,6 +82,7 @@ priv struct LoadOrder {
     discard: bool = false,
     /// What to show when it is done.
     note: str = "",
+    nav: Option<NavAhead> = .None,
 }
 
 /// A replay opens its levels on the ticks that the recording did.
@@ -142,6 +147,7 @@ priv struct BuildOrder {
     running: Option<LoadOutline>,
     /// The bank that a level with the same assets goes on using.
     generation: u64,
+    nav: Option<NavAhead>,
 }
 
 /// Everything that can fail has happened.
@@ -152,6 +158,7 @@ priv struct ReadyLevel {
     watched: Vec<Watched>,
     generation: u64,
     hash: str,
+    nav: Option<NavMesh>,
 }
 
 /// The same for the same content, however the file is laid out.
@@ -182,7 +189,7 @@ priv fn load_watch(r: ReadOrder, doc: Scene) -> Vec<Watched> needs { std.sys.Fs 
 /// `decode` turns packed images into decoded ones, on this thread or on several.
 priv fn build_level_step(move order: BuildOrder, gauge: LoadGauge, decode: (move Vec<PackedImage>) -> Vec<DecodedImage> from {})
     -> ReadyLevel needs { std.sys.Fs } fails { EngineError } {
-    let BuildOrder {path,page,bodies,running,generation,..} = move order
+    let BuildOrder {path,page,bodies,running,generation,nav,..} = move order
     let LevelPage {doc,names,mark,conflict,watched} = move page
     let size: u64 = 0
     for w in watched { if w.path != path { size += w.stamp.size } }
@@ -207,13 +214,20 @@ priv fn build_level_step(move order: BuildOrder, gauge: LoadGauge, decode: (move
         gauge_check(gauge)?
         published = .Some(prepare_bank(doc,names,sources,mut ready,gauge)?)
     }
+    let floor: Option<NavMesh> = .None
+    if nav is .Some(wanted) {
+        gauge_check(gauge)?
+        let span = gauge_span(gauge,"load.navigation")
+        floor = nav_beside(doc,bodies,wanted)
+        span.end()
+    }
     gauge.work_size.store(1,.Relaxed)
     gauge.work.store(1,.Relaxed)
     let hash = scene_hash(doc)?
     let SourceSet {dependencies,..} = move sources
     ReadyLevel {
         next:StagedScene {doc:move doc,names:move names,bodies:move bodies,dependencies:move dependencies,published:move published},
-        mark,conflict,watched:move watched,generation,hash:move hash,
+        mark,conflict,watched:move watched,generation,hash:move hash,nav:move floor,
     }
 }
 
@@ -302,7 +316,7 @@ priv fn load_judge(mut w: World, ticket: u64, move page: LevelPage, rules: fn(Sc
             return .None
         },
     }
-    .Some(BuildOrder {ticket,path:move path,page:move page,bodies:move bodies,running:load_outline(w),generation:w.assets.bank.generation})
+    .Some(BuildOrder {ticket,path:move path,page:move page,bodies:move bodies,running:load_outline(w),generation:w.assets.bank.generation,nav:order.nav.clone()})
 }
 
 priv fn load_deliver(mut w: World, ticket: u64, move level: ReadyLevel) {
@@ -344,7 +358,9 @@ priv fn load_land(mut w: World) -> bool {
     }
     let .Some(order) = std.mem.replace(mut w.scene.load.order,.None) else { return false }
     let .Some(level) = std.mem.replace(mut w.scene.load.level,.None) else { return false }
-    let ReadyLevel {next,mark,conflict,watched,hash,..} = move level
+    let span = w.span("level.swap")
+    defer span.end()
+    let ReadyLevel {next,mark,conflict,watched,hash,nav,..} = move level
     w.scene.load.hash = move hash
     if order.kind == .Refresh {
         let keep = w.scene.files.dirty && !order.discard
@@ -356,6 +372,7 @@ priv fn load_land(mut w: World) -> bool {
         } else { settle_files(mut w.scene.files,mark) }
     } else {
         commit_scene(mut w,move next,.Replace)
+        w.scene.nav = move nav
         follow_files(mut w.scene.files,order.path,move watched,mark)
     }
     drop_load(mut w)
@@ -378,10 +395,15 @@ priv fn follow_files(mut files: SceneFiles, path: str, move watched: Vec<Watched
 ///
 /// Two levels are in memory until the swap. If the new one is refused, loading
 /// returns None, scene_problem says why and the running level stays.
-pub fn World.begin_load(mut w: World, path: str) {
+///
+/// With `nav` the navigation mesh of the level's own bodies is built on the way, for
+/// World.take_nav.
+pub fn World.begin_load(mut w: World, path: str, nav: Option<NavAhead> = .None) {
     let file = forward_slashes(path)
     if w.scene.load.order is .Some(o) && o.kind == .Open && o.path == file { return }
     load_ask(mut w,.Open,file,"")
+    w.budget_note.most = 0
+    set_nav(mut w,nav)
 }
 
 /// How much of the load is done, from 0 to 1, or None without one. It counts
