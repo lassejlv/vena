@@ -23,6 +23,15 @@ let _ = w.walk(g.body,mut g.walker,vena.WalkIntent { direction: way },f.time.del
 
 **From the level.** `NavMesh.from_colliders(world)` takes the tops of static boxes, ramps, stairs, compounds, planes and mesh colliders, and leaves out floor that is covered or too low to stand under. Spheres and capsules only block. Moving bodies and sensors are not part of it. Edges are exact, so a gap is as wide as it is in the level. Every flat top is floor, also that of a wall. Nothing leads there, so it does no harm.
 
+**On the way with a level.** Building the mesh is the longest part of opening a level, 3 to 9 ms in Vigil. `begin_load` can do it on the thread that loads:
+
+```blood
+w.begin_load(path, .Some(vena.NavAhead { build: cfg, radii: [0.8] }))   // radii beside cfg.radius
+let nav = w.take_nav(cfg) ?? vena.NavMesh.from_colliders(w, cfg)?        // once it is open
+```
+
+The mesh is the same. It knows the level's own bodies, so a game that adds static ones to those layers builds it afterwards.
+
 **From a file.** `load_navmesh("levels/ruin.glb", "Nav")` reads the meshes on a node and below it. Without a name it reads the whole scene. `NavMesh.from_glb` does the same with bytes. Draw the floor up to the walls: agents keep their radius from its outer edges. Faces must point up. Vertices do not have to be shared, and edges may meet halfway. A bad face is refused with its number, its place and what to do:
 
 ```text

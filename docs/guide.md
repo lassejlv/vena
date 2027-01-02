@@ -60,6 +60,14 @@ Register systems individually or group them in a plugin, a function taking `mut 
 
 The default tick is 1/60 s. Set `app.fixed_dt = 1.0/120.0` for a faster simulation. The scheduler clamps large wall-clock deltas to 250 ms, runs up to `app.max_steps` ticks and counts remaining discarded whole ticks in `dropped_ticks`. Between ticks, bodies are drawn where the last tick left them. Set `world.blend_motion = true` to draw every moving body, and what is attached to it, between its last two ticks instead. It only changes the picture: transforms and physics stay on the tick. Pass `frame.time.alpha` to the follow camera at the same time, as [Trail](../examples/trail/src/look.blood) does. Relay blends its ship by hand in its [chase camera](../examples/relay/src/view.blood), so it leaves this off.
 
+A system can say what it touches. `App.side_by_side` then lists which systems could run at the same time, and after `App.check_access` every write that nobody declared is in `App.access_problems`, which a test can look at:
+
+```blood
+app.add_system(.Update, sway, "sway", .Some(vena.Touches { reads: [.Places], writes: [.View, .Game] }))
+```
+
+Systems still run one after the other. What runs beside them is [loading, saving](levels.md#load-a-level-while-the-game-runs) and the sound. [Why](performance.md#what-runs-on-other-threads).
+
 For tests, call `app.step(seconds, input)`. To record a run and play it back at any frame rate, see [replays](replay.md). The renderer is independent. A call to `world.propagate()` refreshes world matrices outside the renderer. A system can request a clean exit by setting `world.exit_requested = true`. To reserve F and Tab for gameplay or handle Escape yourself, set `debug_keys: false` or `exit_on_escape: false` in `vena.Window`.
 
 ## Components and entities

@@ -299,3 +299,35 @@ test "simpler meshes and a smallest size do nothing until a game asks for them" 
     plan.extract(w,1.0)
     assert plan.stats.simpler == 0
 }
+
+/// As many entities, meshes and materials as the other, so that only the store tells them apart.
+priv fn small_room(mesh: Mesh, extra: u64) -> World {
+    let w = World.new()
+    let id = w.assets.add_mesh(mesh.clone())
+    let paint = w.assets.add_material(Material {})
+    for _i in 0..=extra { let _ = w.spawn_mesh(id,paint) }
+    for _i in 0..extra { let _ = w.assets.add_mesh(cuboid(splat(1.0))) }
+    w.camera = Camera { eye: v3(0.0,0.0,6.0) }
+    w.propagate()
+    w
+}
+
+test "one plan can go from world to world, as the editor does when a game plays in it" {
+    let plan = RenderPlan.new()
+    plan.extract(small_room(sphere(1.0),0),1.0)
+    let round = plan.stats.triangles
+    plan.extract(small_room(cuboid(splat(1.0)),0),1.0)
+    assert plan.stats.triangles == 12 && round > 100
+    // One that needs the depth ahead and many meshes, then one that needs neither.
+    let busy = World.new()
+    let paint = busy.assets.add_material(Material {})
+    for i in 0u64..40 { let _ = busy.spawn_mesh(busy.assets.add_mesh(cuboid(splat(0.2))),paint,at(0.0,0.02*i.to_f32(),0.0)) }
+    busy.camera = Camera { eye: v3(0.0,0.0,6.0) }
+    busy.picture.show = .Depth
+    busy.propagate()
+    plan.extract(busy,1.0)
+    assert plan.ahead.draws.len() == 40
+    plan.extract(small_room(cuboid(splat(1.0)),0),1.0)
+    for d in plan.ahead.draws { assert d.kind < plan.known.kinds.len() }
+    assert plan.ahead.draws.is_empty()
+}

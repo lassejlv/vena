@@ -87,7 +87,8 @@ priv fn sort_views(mut plan: RenderPlan) {
             reset_list(mut plan.shadows.views[i].list,0)
         }
     }
-    if plan.wants_depth && !plan.moves.on { sort_ahead(mut plan) }
+    // What it drew last may name kinds that are gone by now.
+    if plan.wants_depth && !plan.moves.on { sort_ahead(mut plan) } else { plan.ahead.draws.clear() }
     plan.stats.shadow_kept = kept
     count_shadows(mut plan)
 }

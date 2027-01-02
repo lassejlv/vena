@@ -113,7 +113,7 @@ priv fn edit_between<H: std.Storable>(mut a: App<EditDesk>, mut games: Vec<App<H
     open: (str) -> Result<App<H>,EngineError> from {}, beside: (mut Editor) -> () from {}) needs { std.sys.Fs } {
     let quiet = input
     if !games.is_empty() {
-        let leave = (input.down(a.game.editor.ui.command) && input.just_pressed(.P)) || (kit.escape && input.just_pressed(.Escape))
+        let leave = (ui_with(input,a.game.editor.ui.command) && input.just_pressed(.P)) || (kit.escape && input.just_pressed(.Escape))
         // Its own way out leads back here as well.
         if leave || a.world.exit_requested {
             games.clear()

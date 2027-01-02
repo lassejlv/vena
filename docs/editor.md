@@ -61,6 +61,15 @@ Without a game you walk around in the level. With `--game PROGRAM`, the game sta
 - **After a crash.** Unsaved work is kept every two seconds in `Vena/editor/recovery` in [the player's folder](levels.md#where-levels-live), and offered when you open the level again. Answer that question first, since nothing new is kept until then. Closing the window keeps unsaved work the same way.
 - **The command line** works as before. The files are the same, and a game that runs beside the editor reloads what you save.
 
+## Vigil
+
+```sh
+./build/vigil --edit                      # the Ruin, or with --chapter cistern or crown
+./build/vigil --edit --level FILE
+```
+
+This is the same editor with Vigil's rules, names for its roles, and the game itself to play. P plays in the same window, and Ctrl P, or Command P, leads back, because the game uses Esc itself. The way out ends the game there. The code is [edit.blood](../examples/vigil/src/edit.blood).
+
 ## In your own game
 
 A game can bring its own rules, names for its roles, and itself to play. It then plays in the editor's window.

@@ -33,6 +33,8 @@ pub struct GameLevel {
     whole: FrameTimes = FrameTimes {}, work: FrameTimes = FrameTimes {}, gpu: FrameTimes = FrameTimes {},
     /// The systems of its frames, when spans were asked for.
     systems: Vec<InspectSystem> = [],
+    /// INSPECT_COUNTS of its frames, mean and most, when spans were asked for.
+    counts: Option<InspectLevel> = .None,
     /// Its memory on the GPU when it opened, against World.budget.
     budget: BudgetUse = BudgetUse {},
 }
@@ -153,7 +155,11 @@ priv fn measure_frames<G: std.Storable>(mut app: App<G>, rules: fn(Scene) -> Opt
     }
     stage_finish(mut stage)?
     run.seconds = (std.perf.now_ns()-start).to_f64()/1000000000.0
-    for l in mut run.levels { l.systems = app.world.inspect_level_systems(l.level) }
+    let counts = app.world.inspect_levels()
+    for l in mut run.levels {
+        l.systems = app.world.inspect_level_systems(l.level)
+        for c in counts { if c.level == l.level { l.counts = .Some(c.clone()) } }
+    }
     run.trace = app.world.stop_trace()
 }
 
@@ -186,6 +192,7 @@ pub fn GameRun.text(r: GameRun) -> str {
     for l in r.levels { out.push("${pad_end(l.level,10)} textures ${byte_text(l.budget.textures)}, meshes ${byte_text(l.budget.meshes)}, most sent in a frame ${byte_text(l.budget.stream)}${if l.budget.problem.is_empty() { "" } else { "\n  OVER BUDGET: ${l.budget.problem}" }}\n") }
     for l in r.levels {
         if l.systems.is_empty() { continue }
+        if l.counts is .Some(c) { out.push("\n${l.level}, mean / most in a frame: ${std.text.join(["${INSPECT_COUNTS[k]} ${c.mean[k]} / ${c.most[k]}" for k in 2..14],", ")}\n") }
         out.push("\n${l.level}, own time in ms a frame            mean   worst    calls  allocations\n")
         for s in l.systems { if s.mean_ms >= 0.0005 || s.worst_ms >= 0.5 { out.push("  ${pad_end(s.name,32)}${pad_start(std.text.fmt_f64_fixed(s.mean_ms,4),9)}${run_ms(s.worst_ms)}${pad_start(std.text.fmt_f64_fixed(s.calls,1),9)}${pad_start(std.text.fmt_f64_fixed(s.allocations,1),9)}\n") } }
     }
